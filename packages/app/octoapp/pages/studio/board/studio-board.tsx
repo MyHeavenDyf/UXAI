@@ -1350,8 +1350,13 @@ export default function StudioBoard(props: {
     groupsDirty = true
     updateAnchor()
   })
+  const canGroupSelection = createMemo(() =>
+    !state.selectedGroupID &&
+    state.selectedIDs.length >= 2 &&
+    !state.document.groups.some((group) => group.cardIDs.some((id) => state.selectedIDs.includes(id))),
+  )
   function groupSelection() {
-    if (awaitingRecovery() || state.selectedIDs.length < 2) return
+    if (awaitingRecovery() || !canGroupSelection()) return
     if (state.document.groups.length >= BOARD_CARD_LIMIT) {
       notify("画布最多支持 500 个编组")
       return
@@ -1359,11 +1364,7 @@ export default function StudioBoard(props: {
     change(() => {
       const id = crypto.randomUUID()
       setState("document", "groups", (groups) => [
-        ...groups
-          .map((group) => ({
-            ...group,
-            cardIDs: group.cardIDs.filter((member) => !state.selectedIDs.includes(member)),
-          })),
+        ...groups,
         { id, title: `编组 ${groups.length + 1}`, cardIDs: [...state.selectedIDs] },
       ])
       setState("selectedGroupID", id)
@@ -1379,36 +1380,83 @@ export default function StudioBoard(props: {
     })
     syncGroups()
   }
+  const canArrangeSelection = createMemo(() =>
+    state.selectedIDs.length > 0 &&
+    (!!state.selectedGroupID || !state.document.groups.some((group) =>
+      group.cardIDs.some((id) => state.selectedIDs.includes(id)) &&
+      !group.cardIDs.every((id) => state.selectedIDs.includes(id)),
+    )),
+  )
   function arrange(direction: "horizontal" | "vertical") {
-    if (awaitingRecovery()) return
+    if (awaitingRecovery() || !canArrangeSelection()) return
     const box = selectionBounds()
     if (!box) return
     const cards = state.document.cards
       .filter((card) => state.selectedIDs.includes(card.id))
-      .sort((a, b) => (direction === "horizontal" ? a.position.x - b.position.x : a.position.y - b.position.y))
     if (!cards.length) return
+    const groups = state.selectedGroupID ? [] : state.document.groups.filter((group) =>
+      group.cardIDs.length > 0 && group.cardIDs.every((id) => state.selectedIDs.includes(id)),
+    )
+    const items = [
+      ...groups.flatMap((group) => {
+        if (!group.bounds) return []
+        const boxes = [group.bounds, ...cards.filter((card) => group.cardIDs.includes(card.id)).map((card) => ({
+          x: card.position.x,
+          y: card.position.y,
+          width: cardSizes.get(card.id)?.width ?? WIDTH,
+          height: cardSizes.get(card.id)?.height ?? HEIGHT,
+        }))]
+        const x = Math.min(...boxes.map((box) => box.x))
+        const y = Math.min(...boxes.map((box) => box.y))
+        return [{
+          groupID: group.id,
+          cardIDs: group.cardIDs,
+          frame: { ...group.bounds },
+          x,
+          y,
+          width: Math.max(...boxes.map((box) => box.x + box.width)) - x,
+          height: Math.max(...boxes.map((box) => box.y + box.height)) - y,
+        }]
+      }),
+      ...cards.filter((card) => !groups.some((group) => group.cardIDs.includes(card.id))).map((card) => ({
+        groupID: "",
+        cardIDs: [card.id],
+        frame: undefined,
+        x: card.position.x,
+        y: card.position.y,
+        width: cardSizes.get(card.id)?.width ?? WIDTH,
+        height: cardSizes.get(card.id)?.height ?? HEIGHT,
+      })),
+    ].sort((a, b) => direction === "horizontal" ? a.x - b.x : a.y - b.y)
+    if (!items.length) return
+    const origin = state.selectedGroupID ? { x: box.x + 18, y: box.y + 18 } : {
+      x: Math.min(...items.map((item) => item.x)),
+      y: Math.min(...items.map((item) => item.y)),
+    }
     change(() => {
-      cards.forEach((card, index) => {
-        const offset = cards
+      items.forEach((item, index) => {
+        const offset = items
           .slice(0, index)
           .reduce(
-            (sum, item) =>
-              sum +
-              (direction === "horizontal"
-                ? (cardSizes.get(item.id)?.width ?? WIDTH) + 40
-                : (cardSizes.get(item.id)?.height ?? HEIGHT) + 36),
+            (sum, item) => sum + (direction === "horizontal" ? item.width + 40 : item.height + 36),
             0,
           )
-        editCard(card.id, {
-          position: {
-            x: box.x + (state.selectedGroupID ? 18 : 0) + (direction === "horizontal" ? offset : 0),
-            y: box.y + (state.selectedGroupID ? 18 : 0) + (direction === "vertical" ? offset : 0),
-          },
+        const x = origin.x + (direction === "horizontal" ? offset : 0)
+        const y = origin.y + (direction === "vertical" ? offset : 0)
+        item.cardIDs.forEach((id) => {
+          const card = cards.find((card) => card.id === id)!
+          const position = { x: card.position.x + x - item.x, y: card.position.y + y - item.y }
+          editCard(id, { position })
+          const node = graph?.getCellById(id)
+          if (node?.isNode()) node.position(position.x, position.y)
         })
-        const node = graph?.getCellById(card.id)
-        if (node?.isNode()) {
-          const position = state.document.cards.find((item) => item.id === card.id)!.position
-          node.position(position.x, position.y)
+        if (item.frame) {
+          setState("document", "groups", (group) => group.id === item.groupID, "bounds", {
+            x: item.frame.x + x - item.x,
+            y: item.frame.y + y - item.y,
+            width: item.frame.width,
+            height: item.frame.height,
+          })
         }
       })
       if (state.selectedGroupID) {
@@ -1429,7 +1477,6 @@ export default function StudioBoard(props: {
     })
     syncGroups()
     setState("layoutMenu", false)
-    changeZoom("fit")
   }
   function copySelection() {
     if (!state.selectedIDs.length && !state.selectedGroupID) return
@@ -4548,7 +4595,7 @@ export default function StudioBoard(props: {
         >
           <button
             type="button"
-            disabled={awaitingRecovery()}
+            disabled={awaitingRecovery() || (!state.selectedGroupID && !canGroupSelection())}
             onClick={() => (state.selectedGroupID ? ungroup() : groupSelection())}
           >
             <img src="/studio/board-selection-group.svg" width={20} height={20} alt="" draggable={false} />
@@ -4558,7 +4605,7 @@ export default function StudioBoard(props: {
           <button
             type="button"
             aria-haspopup="menu"
-            disabled={awaitingRecovery() || state.selectedIDs.length === 0}
+            disabled={awaitingRecovery() || !canArrangeSelection()}
             aria-expanded={state.layoutMenu}
             onClick={() => {
               setState("layoutMenu", (value) => !value)
@@ -4578,11 +4625,11 @@ export default function StudioBoard(props: {
               aria-label="整理选区"
               onKeyDown={(event) => menuKeydown(event, event.currentTarget, () => setState("layoutMenu", false))}
             >
-              <button type="button" role="menuitem" onClick={() => arrange("horizontal")}>
+              <button type="button" role="menuitem" disabled={awaitingRecovery() || !canArrangeSelection()} onClick={() => arrange("horizontal")}>
                 <img src="/studio/board-arrange-horizontal.svg" width={20} height={20} alt="" draggable={false} />
                 水平排列
               </button>
-              <button type="button" role="menuitem" onClick={() => arrange("vertical")}>
+              <button type="button" role="menuitem" disabled={awaitingRecovery() || !canArrangeSelection()} onClick={() => arrange("vertical")}>
                 <img src="/studio/board-arrange-vertical.svg" width={20} height={20} alt="" draggable={false} />
                 垂直排列
               </button>

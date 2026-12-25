@@ -2135,6 +2135,9 @@
 .studio-board-history-grid figure.current {
   outline-color: transparent;
 }
+.studio-board-history-grid figure:has(.studio-board-history-video) {
+  min-width: 92px;
+}
 .studio-board-history-grid figure img,
 .studio-board-history-grid figure video {
   width: 100%;
@@ -2185,6 +2188,15 @@
 }
 .studio-board-history-video .studio-video-player-time {
   font-size: clamp(10px, 3.4cqw, 12px);
+}
+@container (width < 180px) {
+  .studio-board-history-video .studio-video-player-card-time {
+    gap: 0;
+    padding: 0;
+  }
+  .studio-board-history-video .studio-video-player-card-time .studio-video-player-time {
+    display: none;
+  }
 }
 .studio-board-history-grid figcaption {
   display: flex;

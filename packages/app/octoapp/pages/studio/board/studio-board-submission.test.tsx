@@ -6084,11 +6084,47 @@ test("NC-051 NC-052 NC-053 NC-057 groups are single-level and ungrouping preserv
   button(value.container, "创建编组").click()
   value.select("review-a")
   value.select("review-b", true)
-  button(value.container, "创建编组").click()
+  const regroup = button(value.container, "创建编组")
+  expect(regroup.disabled).toBe(true)
+  // Bypass the disabled UI to verify the action also protects group membership.
+  regroup.disabled = false
+  regroup.click()
   await value.save()
-  expect(value.stored.document.groups).toHaveLength(2)
-  expect(value.stored.document.groups.filter((item) => item.cardIDs.length === 0)).toHaveLength(1)
-  expect(new Set(value.stored.document.groups.flatMap((item) => item.cardIDs)).size).toBe(2)
+  expect(value.stored.document.groups).toHaveLength(1)
+  expect(value.stored.document.groups[0].cardIDs).toEqual(["review-a", "review-b"])
+})
+
+test.each(["whole", "partial", "mixed", "cross", "free"] as const)("marquee grouping respects existing membership for %s selections", async (scenario) => {
+  const ids = scenario === "whole" ? ["a", "b", "c"] : scenario === "partial" ? ["a", "c"] : scenario === "mixed" ? ["a", "free"] : scenario === "cross" ? ["a", "d"] : ["free", "other"]
+  const groups = [
+    { id: "first", title: "原编组", cardIDs: ["a", "b", "c"] },
+    { id: "second", title: "其他编组", cardIDs: ["d"] },
+  ]
+  using value = await canvasReview({ document: {
+    ...emptyBoard(),
+    cards: ["a", "b", "c", "d", "free", "other"].map((id, index) => newBoardCard(id, "image", {
+      x: ids.includes(id) ? 100 + ids.indexOf(id) * 400 : 2000 + index * 400,
+      y: 100,
+    })),
+    groups,
+  } })
+  await value.save()
+  const before = structuredClone(value.stored.document.groups)
+  const canvas = value.container.querySelector(".studio-board-graph")!
+  canvas.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: 80, clientY: 80 }))
+  document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 1250, clientY: 450 }))
+  document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))
+  await Bun.sleep(10)
+  expect(Array.from(value.container.querySelectorAll(".studio-board-card.selected")).map((card) => card.closest("[data-cell-id]")!.getAttribute("data-cell-id")).sort()).toEqual([...ids].sort())
+  const create = button(value.container, "创建编组")
+  expect(create.disabled).toBe(scenario !== "free")
+  expect(button(value.container, "整理").disabled).toBe(scenario !== "whole" && scenario !== "free")
+  create.disabled = false
+  create.click()
+  await value.save()
+  expect(value.stored.document.groups.slice(0, 2)).toEqual(before)
+  expect(value.stored.document.groups).toHaveLength(scenario === "free" ? 3 : 2)
+  if (scenario === "free") expect(value.stored.document.groups[2].cardIDs).toEqual(ids)
 })
 
 test("viewport transforms reuse world geometry and member changes preserve fixed group frames", async () => {
@@ -6146,6 +6182,9 @@ test.each(["水平排列", "垂直排列"])("NC-058 NC-059 NC-066 arranging %s u
   using value = await canvasReview({ document: { ...emptyBoard(), cards: [a, b] } })
   value.select(a.id)
   value.select(b.id, true)
+  value.graph!.zoomTo(1.5)
+  value.graph!.translate(130, -70)
+  const viewport = { zoom: value.graph!.zoom(), translation: value.graph!.translate() }
   button(value.container, "整理").click()
   button(value.container, direction).click()
   await value.save()
@@ -6158,10 +6197,163 @@ test.each(["水平排列", "垂直排列"])("NC-058 NC-059 NC-066 arranging %s u
     expect(boxes[0].y - boxes[1].bottom).toBe(36)
     expect(boxes[0].x).toBe(boxes[1].x)
   }
-  expect(value.graph!.zoom()).toBeLessThanOrEqual(1)
+  expect(value.graph!.zoom()).toBe(viewport.zoom)
+  expect(value.graph!.translate()).toEqual(viewport.translation)
   value.key("z", true)
   await Bun.sleep(50)
   expect(value.stored.document.cards.map((card) => card.position)).toEqual([a.position, b.position])
+})
+
+test.each([
+  ["水平排列", false], ["垂直排列", false], ["水平排列", true], ["垂直排列", true],
+] as const)("marquee %s moves complete groups atomically with free cards (multiple groups: %s)", async (direction, multiple) => {
+  const initial = {
+    ...emptyBoard(),
+    cards: [
+      newBoardCard("a", "image", { x: 100, y: 100 }),
+      newBoardCard("b", "image", { x: 500, y: 100 }),
+      newBoardCard("free", "image", { x: 1100, y: 450 }),
+      ...(multiple ? [newBoardCard("c", "image", { x: 100, y: 650 }), newBoardCard("d", "image", { x: 500, y: 650 })] : []),
+      newBoardCard("distant", "image", { x: 10000, y: 10000 }),
+    ],
+    groups: [
+      { id: "first", title: "第一组", cardIDs: ["a", "b"], bounds: { x: 80, y: 80, width: 740, height: 360 } },
+      ...(multiple ? [{ id: "second", title: "第二组", cardIDs: ["c", "d"], bounds: { x: 80, y: 630, width: 740, height: 360 } }] : []),
+      { id: "empty", title: "远处空组", cardIDs: [], bounds: { x: 12000, y: 12000, width: 500, height: 500 } },
+    ],
+    draftEdges: [{ id: "internal", sourceID: "a", targetID: "b", role: "reference" as const }],
+  }
+  const value = await canvasReview({ document: initial })
+  try {
+    const canvas = value.container.querySelector(".studio-board-graph")!
+    canvas.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: 40, clientY: 40 }))
+    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 1500, clientY: 1100 }))
+    document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))
+    await Bun.sleep(10)
+    expect(value.container.querySelectorAll(".studio-board-card.selected")).toHaveLength(multiple ? 5 : 3)
+    expect(button(value.container, "整理").disabled).toBe(false)
+    value.graph!.zoomTo(1.5)
+    value.graph!.translate(130, -70)
+    const viewport = { zoom: value.graph!.zoom(), translation: value.graph!.translate() }
+    button(value.container, "整理").click()
+    button(value.container, direction).click()
+    await value.save()
+    const saved = BoardDocument.parse(value.stored.document)
+    expect(value.graph!.zoom()).toBe(viewport.zoom)
+    expect(value.graph!.translate()).toEqual(viewport.translation)
+    initial.groups.filter((group) => group.cardIDs.length).forEach((group) => {
+      const updated = saved.groups.find((item) => item.id === group.id)!
+      expect(updated.cardIDs).toEqual(group.cardIDs)
+      expect(updated.bounds!.width).toBe(group.bounds.width)
+      expect(updated.bounds!.height).toBe(group.bounds.height)
+      group.cardIDs.forEach((id) => {
+        const card = saved.cards.find((card) => card.id === id)!
+        const before = initial.cards.find((card) => card.id === id)!
+        expect(card.position.x - updated.bounds!.x).toBe(before.position.x - group.bounds.x)
+        expect(card.position.y - updated.bounds!.y).toBe(before.position.y - group.bounds.y)
+      })
+      expect(value.graph!.getCellById(`group:${group.id}`)!.getBBox().toJSON()).toEqual(updated.bounds!)
+    })
+    const boxes = [
+      ...saved.groups.filter((group) => group.cardIDs.length).map((group) => group.bounds!),
+      value.graph!.getCellById("free")!.getBBox().toJSON(),
+    ].sort((a, b) => direction === "水平排列" ? a.x - b.x : a.y - b.y)
+    boxes.slice(1).forEach((box, index) => {
+      expect(direction === "水平排列" ? box.x - boxes[index].x - boxes[index].width : box.y - boxes[index].y - boxes[index].height).toBe(direction === "水平排列" ? 40 : 36)
+      expect(direction === "水平排列" ? box.y : box.x).toBe(direction === "水平排列" ? boxes[0].y : boxes[0].x)
+    })
+    expect(saved.groups.at(-1)).toEqual(initial.groups.at(-1))
+    expect(saved.cards.find((card) => card.id === "distant")!.position).toEqual({ x: 10000, y: 10000 })
+    expect(saved.draftEdges).toEqual(initial.draftEdges)
+    value.key("z", true)
+    await Bun.sleep(80)
+    expect(value.stored.document.cards.map((card) => card.position)).toEqual(initial.cards.map((card) => card.position))
+    expect(value.stored.document.groups).toEqual(initial.groups)
+    value.dispose()
+    using reopened = await canvasReview({ document: saved })
+    expect(reopened.stored.document.groups).toEqual(saved.groups)
+    saved.groups.forEach((group) => expect(reopened.graph!.getCellById(`group:${group.id}`)!.getBBox().toJSON()).toEqual(group.bounds!))
+  } finally { value.dispose() }
+})
+
+test.each(["水平排列", "垂直排列"])("%s reserves protruding group members while preserving a shrunken frame", async (direction) => {
+  const a = newBoardCard("overhang-a", "image", { x: 100, y: 100 })
+  a.draft.settings.aspectRatio = "16:9"
+  const b = newBoardCard("overhang-b", "image", { x: 320, y: 320 })
+  b.draft.settings.aspectRatio = "9:16"
+  const initial = { ...emptyBoard(), cards: [
+    newBoardCard("before", "image", { x: -400, y: -400 }), a, b,
+    newBoardCard("after", "image", { x: 1000, y: 1000 }),
+  ], groups: [{ id: "small", title: "缩小组框", cardIDs: [a.id, b.id], bounds: { x: 300, y: 300, width: 64, height: 64 } }] }
+  using value = await canvasReview({ document: initial })
+  initial.cards.forEach((card, index) => value.select(card.id, index > 0))
+  value.graph!.zoomTo(1.5)
+  value.graph!.translate(130, -70)
+  const viewport = { zoom: value.graph!.zoom(), translation: value.graph!.translate() }
+  button(value.container, "整理").click()
+  button(value.container, direction).click()
+  await value.save()
+  const frame = value.graph!.getCellById("group:small")!.getBBox()
+  const members = [a, b].map((card) => value.graph!.getCellById(card.id)!.getBBox())
+  const before = value.graph!.getCellById("before")!.getBBox()
+  const after = value.graph!.getCellById("after")!.getBBox()
+  // Members protrude on every side, so both neighbors must clear the entire group.
+  expect(Math.min(...members.map((box) => box.x))).toBeLessThan(frame.x)
+  expect(Math.min(...members.map((box) => box.y))).toBeLessThan(frame.y)
+  expect(Math.max(...members.map((box) => box.right))).toBeGreaterThan(frame.right)
+  expect(Math.max(...members.map((box) => box.bottom))).toBeGreaterThan(frame.bottom)
+  if (direction === "水平排列") {
+    expect(Math.min(...members.map((box) => box.x)) - before.right).toBe(40)
+    expect(after.x - Math.max(...members.map((box) => box.right))).toBe(40)
+    expect(before.y).toBe(after.y)
+    expect(Math.min(...members.map((box) => box.y))).toBe(before.y)
+  }
+  if (direction === "垂直排列") {
+    expect(Math.min(...members.map((box) => box.y)) - before.bottom).toBe(36)
+    expect(after.y - Math.max(...members.map((box) => box.bottom))).toBe(36)
+    expect(before.x).toBe(after.x)
+    expect(Math.min(...members.map((box) => box.x))).toBe(before.x)
+  }
+  expect(frame.width).toBe(64)
+  expect(frame.height).toBe(64)
+  members.forEach((box, index) => {
+    expect(box.x - frame.x).toBe([a, b][index].position.x - 300)
+    expect(box.y - frame.y).toBe([a, b][index].position.y - 300)
+  })
+  expect(value.stored.document.groups[0]).toEqual({ ...initial.groups[0], bounds: frame.toJSON() })
+  expect(value.graph!.zoom()).toBe(viewport.zoom)
+  expect(value.graph!.translate()).toEqual(viewport.translation)
+  value.key("z", true)
+  await Bun.sleep(80)
+  expect(value.stored.document.groups).toEqual(initial.groups)
+  expect(value.stored.document.cards.map((card) => card.position)).toEqual(initial.cards.map((card) => card.position))
+})
+
+test.each(["水平排列", "垂直排列"])("partial group selection rejects %s even when disabled controls are bypassed", async (direction) => {
+  const initial = { ...emptyBoard(), cards: [
+    newBoardCard("a", "image", { x: 100, y: 100 }),
+    newBoardCard("b", "image", { x: 500, y: 400 }),
+    newBoardCard("free", "image", { x: 1000, y: 100 }),
+  ], groups: [{ id: "original", title: "原组", cardIDs: ["a", "b"], bounds: { x: 80, y: 80, width: 740, height: 640 } }] }
+  using value = await canvasReview({ document: initial })
+  const canvas = value.container.querySelector(".studio-board-graph")!
+  canvas.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: 90, clientY: 90 }))
+  document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 1350, clientY: 390 }))
+  document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))
+  await Bun.sleep(10)
+  expect(value.container.querySelectorAll(".studio-board-card.selected")).toHaveLength(2)
+  const arrange = button(value.container, "整理")
+  expect(arrange.disabled).toBe(true)
+  arrange.disabled = false
+  arrange.click()
+  // Both the menu and action protect membership if disabled controls are bypassed.
+  const action = button(value.container, direction)
+  expect(action.disabled).toBe(true)
+  action.disabled = false
+  action.click()
+  await value.save()
+  expect(value.stored.document.cards.map((card) => card.position)).toEqual(initial.cards.map((card) => card.position))
+  expect(value.stored.document.groups).toEqual(initial.groups)
 })
 
 test("NC-060 deleting a group removes its nodes and internal edges", async () => {
@@ -7879,9 +8071,14 @@ test.each([
   try {
     await groupFrames()
     value.select("group:arranged")
+    value.graph!.zoomTo(1.5)
+    value.graph!.translate(130, -70)
+    const viewport = { zoom: value.graph!.zoom(), translation: value.graph!.translate() }
     button(value.container, "整理").click()
     button(value.container, direction).click()
     await value.save()
+    expect(value.graph!.zoom()).toBe(viewport.zoom)
+    expect(value.graph!.translate()).toEqual(viewport.translation)
     const boxes = [a, b].map((card) => value.graph!.getCellById(card.id)!.getBBox())
     const frame = value.graph!.getCellById("group:arranged")!.getBBox()
     expect(frame.x).toBe(initial.x)
