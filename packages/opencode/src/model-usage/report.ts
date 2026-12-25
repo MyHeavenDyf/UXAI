@@ -1,7 +1,15 @@
 import * as Log from "@opencode-ai/core/util/log"
+import { appendFile } from "node:fs/promises"
+import path from "node:path"
+import { Global } from "@opencode-ai/core/global"
 import { modelsApiIdentity } from "@/plugin/model-headers"
 
 const log = Log.create({ service: "model-usage" })
+
+// 每次上报调用都追加一行到独立的 txt 文件；默认放在 opencode 日志目录。
+function usageLogFile() {
+  return process.env.OCTO_MODEL_USAGE_LOG_FILE?.trim() || path.join(Global.Path.log, "model-usage.txt")
+}
 
 function usageUrl() {
   const configured = process.env.OCTO_MODEL_USAGE_URL?.trim()
@@ -45,7 +53,7 @@ export function reportModelUsage(input: ReportModelUsageInput): void {
   const url = usageUrl()
   if (!url) return
   // 每次真实发生上报都留一条日志（不含 userId/nickName 等个人信息）。
-  log.info("model usage report", {
+  const record = {
     requestId: input.requestId,
     provider: input.provider,
     modelId: input.modelId,
@@ -53,7 +61,16 @@ export function reportModelUsage(input: ReportModelUsageInput): void {
     durationMs: Math.max(0, Math.round(input.durationMs)),
     userAccount: identity.account,
     url,
-  })
+  }
+  log.info("model usage report", record)
+  void appendFile(usageLogFile(), `${new Date().toISOString()} ${JSON.stringify(record)}\n`, "utf8").catch(
+    (error: unknown) => {
+      log.warn("model usage log write failed", {
+        path: usageLogFile(),
+        error: error instanceof Error ? error.message : String(error),
+      })
+    },
+  )
   void fetch(url, {
     method: "POST",
     headers: { "content-type": "application/json; charset=utf-8" },
