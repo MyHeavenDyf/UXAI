@@ -529,7 +529,16 @@ export function StudioDoodleEditDialog(props: {
   restore?: DoodleEditState
   // 当前会话的任务正在生成中：不能发送，任务结束或取消后恢复
   busy?: boolean
+  // 弹框标题：图层编辑复用本弹框时传入「图层编辑」，默认沿用涂鸦编辑
+  title?: string
+  // 隐藏左侧工具栏（图层编辑复用时不显示涂鸦工具栏）
+  hideNav?: boolean
+  // 隐藏底部提示词输入行（图层编辑复用时不显示涂鸦输入与发送区域）
+  hidePromptRow?: boolean
+  // 隐藏输入行后显示的底部区域（图层编辑用于放置自己的新内容）
+  footer?: JSX.Element
 }): JSX.Element {
+  const dialogTitle = () => props.title ?? "涂鸦编辑"
   let closeRef!: HTMLButtonElement
   // 调节面板的定位基准：画布底部正中、距底边 16px（与缩放控件的底边对齐），面板在这里向上展开并左右居中
   let panelAnchorRef!: HTMLElement
@@ -2155,12 +2164,12 @@ export function StudioDoodleEditDialog(props: {
         onKeyDown={handleKeyDown}
       >
         <header class="studio-doodle-edit-header">
-          <h2 id="studio-doodle-edit-title" class="studio-doodle-edit-title">涂鸦编辑</h2>
+          <h2 id="studio-doodle-edit-title" class="studio-doodle-edit-title">{dialogTitle()}</h2>
           <button
             ref={closeRef}
             type="button"
             class="studio-doodle-edit-close"
-            aria-label="关闭涂鸦编辑"
+            aria-label={`关闭${dialogTitle()}`}
             onClick={() => {
               tracker.interaction({ module: "studio", name: "doodle-edit-close" })
               requestClose()
@@ -2255,8 +2264,9 @@ export function StudioDoodleEditDialog(props: {
               )}
             </Show>
             <input ref={fileInputRef} class="studio-doodle-edit-file-input" type="file" accept="image/*" aria-label="上传图片" onChange={handleFileChange} />
-            <nav class="studio-doodle-edit-nav" aria-label="涂鸦编辑导航栏" style={{ transform: `scale(${navScale()})`, "transform-origin": "top left" }}>
-              <StudioDoodleEditNavItem icon={locationNorthUpRightPng} active={editor.tool === "select"} onClick={() => chooseTool("select")} />
+            <Show when={!props.hideNav}>
+              <nav class="studio-doodle-edit-nav" aria-label="涂鸦编辑导航栏" style={{ transform: `scale(${navScale()})`, "transform-origin": "top left" }}>
+                <StudioDoodleEditNavItem icon={locationNorthUpRightPng} active={editor.tool === "select"} onClick={() => chooseTool("select")} />
               <StudioDoodleEditNavItem icon={aiAreaPng} tip="矩形框选" active={editor.tool === "rect-select"} onClick={() => chooseTool("rect-select")} />
               {/* 笔触和橡皮擦的粗细面板：样式一致，都带颜色选择 */}
               <StudioDoodleEditToolPopover
@@ -2314,10 +2324,11 @@ export function StudioDoodleEditDialog(props: {
                 onSelect={() => chooseTool("rect")}
               />
               <StudioDoodleEditNavItem icon={uploadPng} onClick={() => fileInputRef.click()} />
-              <span class="studio-doodle-edit-nav-divider" aria-hidden="true" />
-              <StudioDoodleEditNavItem icon={undoPng} disabled={editor.past.length === 0} onClick={undo} />
-              <StudioDoodleEditNavItem icon={redoPng} disabled={editor.future.length === 0} onClick={redo} />
-            </nav>
+                <span class="studio-doodle-edit-nav-divider" aria-hidden="true" />
+                <StudioDoodleEditNavItem icon={undoPng} disabled={editor.past.length === 0} onClick={undo} />
+                <StudioDoodleEditNavItem icon={redoPng} disabled={editor.future.length === 0} onClick={redo} />
+              </nav>
+            </Show>
             <div class="studio-doodle-edit-zoom" role="group" aria-label="图片缩放">
               <button
                 type="button"
@@ -2372,6 +2383,7 @@ export function StudioDoodleEditDialog(props: {
           </div>
           {/* 画布下方的提示词输入框。单行时（行容器带 single）输入框在左，分辨率下拉和发送按钮在右、
               占实际需要的宽度，文字只在输入框里换行；超过一行后输入框占满整行，控件排在输入框的下方，行随内容加高 */}
+          <Show when={!props.hidePromptRow}>
           <div ref={promptRowRef} class="studio-doodle-edit-prompt-row" classList={{ single: editor.promptSingle }}>
             {/* 输入框和它的占位提示：占位提示以这一层为基准定位，宽度不会超过输入框 */}
             <div class="studio-doodle-edit-prompt-field">
@@ -2463,6 +2475,10 @@ export function StudioDoodleEditDialog(props: {
               {(message) => <div class="studio-doodle-edit-notice" role="status">{message()}</div>}
             </Show>
           </div>
+          </Show>
+          <Show when={props.hidePromptRow}>
+            <div class="studio-doodle-edit-footer">{props.footer}</div>
+          </Show>
         </div>
       </section>
       {/* 框选数量达到上限时的提示：与上传图片的提示是同一种样式（白色圆角卡片的浮动提示）。窗口高度足够时显示在弹框的

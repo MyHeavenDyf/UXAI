@@ -24,6 +24,10 @@ plugin({
 })
 const { buildStudioLayerSeparationComposite, StudioLayerSeparationComposite } = await import("./studio-layer-separation-composite")
 const { setStudioLayerHidden } = await import("./studio-layer-visibility")
+const { getStudioLayerPosition, setStudioLayerPosition } = await import("./studio-layer-position")
+const { resolveStudioLayerSeparationExportModel, studioLayerSeparationDownloadLabel } = await import(
+  "./studio-layer-separation-export"
+)
 
 const BASE_IMAGE = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 const LAYER_IMAGE = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4="
@@ -128,6 +132,106 @@ test("layer separation composite hides and restores layer visibility", () => {
   } finally {
     unmount()
     container.remove()
+  }
+})
+
+test("layer separation composite can ignore shared layer visibility for result thumbnails", () => {
+  const id = "studio_gen_layer_visibility_ignored"
+  const container = document.createElement("div")
+  document.body.append(container)
+  const unmount = render(
+    () =>
+      createComponent(StudioLayerSeparationComposite, {
+        result: result({
+          id,
+          layers: [{ image: `${LAYER_IMAGE}1`, zIndex: 1, name: "素材 1", boundingBox: { normalized: [100, 200, 400, 600] } }],
+        }),
+        ignoreLayerVisibility: true,
+      }),
+    container,
+  )
+  try {
+    setStudioLayerHidden(id, 1, true)
+    expect(container.querySelectorAll(".studio-layer-separation-composite-layer")).toHaveLength(1)
+  } finally {
+    setStudioLayerHidden(id, 1, false)
+    unmount()
+    container.remove()
+  }
+})
+
+test("layer separation composite drags layers within the canvas and clamps to bounds", () => {
+  const id = "studio_gen_layer_drag"
+  const container = document.createElement("div")
+  document.body.append(container)
+  const clicks: number[] = []
+  const unmount = render(
+    () =>
+      createComponent(StudioLayerSeparationComposite, {
+        result: result({
+          id,
+          layers: [{ image: `${LAYER_IMAGE}1`, zIndex: 1, name: "素材 1", boundingBox: { normalized: [100, 200, 400, 600] } }],
+        }),
+        layerDraggable: true,
+        onClick: () => clicks.push(1),
+      }),
+    container,
+  )
+  try {
+    const composite = container.querySelector<HTMLElement>(".studio-layer-separation-composite")!
+    composite.getBoundingClientRect = () =>
+      ({ x: 0, y: 0, left: 0, top: 0, right: 500, bottom: 250, width: 500, height: 250, toJSON: () => ({}) })
+    const layer = container.querySelector<HTMLImageElement>(".studio-layer-separation-composite-layer")!
+    expect(layer.classList.contains("studio-layer-separation-composite-layer--draggable")).toBe(true)
+    layer.setPointerCapture = () => {}
+    const pointer = (type: string, clientX: number, clientY: number) =>
+      layer.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, pointerId: 1, clientX, clientY }))
+    pointer("pointerdown", 100, 100)
+    pointer("pointermove", 200, 150)
+    pointer("pointerup", 200, 150)
+    expect(layer.style.left).toBe("30%")
+    expect(layer.style.top).toBe("40%")
+    expect(getStudioLayerPosition(id, 1)).toEqual({ left: 30, top: 40 })
+    layer.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+    expect(clicks).toHaveLength(0)
+    pointer("pointerdown", 0, 0)
+    pointer("pointermove", 1000, 1000)
+    pointer("pointerup", 1000, 1000)
+    expect(layer.style.left).toBe("70%")
+    expect(layer.style.top).toBe("60%")
+    expect(getStudioLayerPosition(id, 1)).toEqual({ left: 70, top: 60 })
+  } finally {
+    unmount()
+    container.remove()
+  }
+})
+
+test("layer separation export model uses dragged layer positions and skips hidden layers", () => {
+  const id = "studio_gen_layer_export"
+  setStudioLayerPosition(id, 1, { left: 60, top: 50 })
+  setStudioLayerHidden(id, 2, true)
+  try {
+    const model = resolveStudioLayerSeparationExportModel({
+      result: result({
+        id,
+        layers: [
+          { image: `${LAYER_IMAGE}1`, zIndex: 1, name: "素材 1", boundingBox: { normalized: [100, 200, 400, 600] } },
+          { image: `${LAYER_IMAGE}2`, zIndex: 2, name: "素材 2", boundingBox: { normalized: [500, 600, 900, 800] } },
+        ],
+      }),
+    })
+    expect(model.layers).toHaveLength(1)
+    expect(model.layers[0]).toMatchObject({
+      zIndex: 1,
+      left: 60,
+      top: 50,
+      width: 30,
+      height: 40,
+    })
+    expect(studioLayerSeparationDownloadLabel("result.jpg")).toBe("result.png")
+    expect(studioLayerSeparationDownloadLabel("result")).toBe("result.png")
+  } finally {
+    setStudioLayerHidden(id, 2, false)
   }
 })
 

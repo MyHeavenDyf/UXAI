@@ -645,6 +645,17 @@
   height: 100%;
 }
 
+/* 画布中的图层分离结果：非底图图层可拖动画布内位置 */
+.studio-layer-separation-composite .studio-layer-separation-composite-layer--draggable {
+  pointer-events: auto;
+  cursor: grab;
+  touch-action: none;
+}
+
+.studio-layer-separation-composite .studio-layer-separation-composite-layer--draggable:active {
+  cursor: grabbing;
+}
+
 .studio-canvas-image-wrapper .studio-layer-separation-composite {
   border-radius: 6px;
 }

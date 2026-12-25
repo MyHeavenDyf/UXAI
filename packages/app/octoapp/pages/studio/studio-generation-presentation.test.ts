@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test"
-import { studioGenerationProgress, studioGenerationQueueLabel, studioGenerationFailureMessage } from "./studio-shared"
+import {
+  studioGenerationDisplayPrompt,
+  studioGenerationProgress,
+  studioGenerationQueueLabel,
+  studioGenerationFailureMessage,
+} from "./studio-shared"
 
 describe("Studio generation presentation", () => {
   test("preserves a zero queue count and never invents a missing count", () => {
@@ -15,6 +20,17 @@ describe("Studio generation presentation", () => {
     expect(studioGenerationProgress(-1)).toBe(0)
     expect(studioGenerationProgress(Number.NaN)).toBe(0)
     expect(studioGenerationProgress()).toBe(0)
+  })
+  test("shows the layer separation default text when the user submits without a prompt", () => {
+    expect(studioGenerationDisplayPrompt({ capability: "image.layer-separation", prompt: "" })).toBe("将图层分离")
+    expect(studioGenerationDisplayPrompt({ capability: "image.layer-separation", prompt: "   " })).toBe("将图层分离")
+    expect(studioGenerationDisplayPrompt({ capability: "image.layer-separation", prompt: "分离主体" })).toBeUndefined()
+    expect(studioGenerationDisplayPrompt({
+      capability: "image.layer-separation",
+      prompt: "",
+      displayPrompt: "自定义显示",
+    })).toBe("自定义显示")
+    expect(studioGenerationDisplayPrompt({ capability: "image.generate", prompt: "" })).toBeUndefined()
   })
   test("recognizes confirmed cancellation and preserves the actual failure reason", () => {
     expect(studioGenerationFailureMessage({ status: "failed", rawStatus: "4", error: "通用错误" })).toBe("用户取消生成")

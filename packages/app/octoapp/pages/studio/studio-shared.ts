@@ -224,6 +224,17 @@ export function studioGenerationLabel(capability: StudioCapability | undefined) 
   return "图片生成"
 }
 
+// 图层分离允许不填文案直接发送，此时用固定文案作为用户气泡显示内容。
+export function studioGenerationDisplayPrompt(input: {
+  capability: StudioCapability
+  prompt: string
+  displayPrompt?: string
+}) {
+  if (input.displayPrompt?.trim()) return input.displayPrompt
+  if (input.capability === "image.layer-separation" && !input.prompt.trim()) return "将图层分离"
+  return undefined
+}
+
 export function studioGenerationTitle(
   capability: StudioCapability | undefined,
   status: "running" | "succeeded" | "create_failed" | "failed" | "abnormal",

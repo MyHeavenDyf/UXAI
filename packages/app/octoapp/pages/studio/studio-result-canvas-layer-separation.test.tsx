@@ -23,6 +23,8 @@ plugin({
   },
 })
 const { StudioResultCanvas } = await import("./studio-conversation")
+const { StudioLayerEditDialog } = await import("./studio-layer-edit-dialog")
+const { getStudioLayerPosition } = await import("./studio-layer-position")
 const { LanguageProvider } = await import("@/context/language")
 const { PlatformProvider } = await import("@/context/platform")
 
@@ -149,5 +151,49 @@ test("running layer separation without layers does not show the 图层编辑 ent
     expect(actionButtons(view.container).map((button) => button.textContent?.trim())).not.toContain("图层编辑")
   } finally {
     view.dispose()
+  }
+})
+
+test("layer edit dialog shows draggable layer separation composite with 图层编辑 title", () => {
+  const container = document.createElement("div")
+  document.body.append(container)
+  const value = result({
+    id: "studio_gen_layer_edit_drag",
+    layers: [
+      { image: RESULT_IMAGE, zIndex: 0, name: "底图" },
+      { image: LAYER_IMAGE, zIndex: 1, name: "素材 1", boundingBox: { normalized: [100, 200, 400, 600] } },
+    ],
+  })
+  const unmount = render(() => createComponent(StudioLayerEditDialog, {
+    result: value,
+    onClose: () => {},
+  }), container)
+  try {
+    expect(container.querySelector(".studio-doodle-edit-header .studio-doodle-edit-title")?.textContent).toBe("图层编辑")
+    expect(container.querySelector(".studio-doodle-edit-header .studio-doodle-edit-close")?.getAttribute("aria-label")).toBe("关闭图层编辑")
+    expect(container.querySelector(".studio-doodle-edit-nav")).toBeNull()
+    expect(container.querySelector(".studio-doodle-edit-prompt-row")).toBeNull()
+    expect(container.querySelector(".studio-doodle-edit-footer")).not.toBeNull()
+    expect(container.querySelector(".studio-layer-edit-stage .studio-layer-separation-composite-base")).not.toBeNull()
+    const composite = container.querySelector<HTMLElement>(".studio-layer-separation-composite")!
+    composite.getBoundingClientRect = () =>
+      ({ x: 0, y: 0, left: 0, top: 0, right: 500, bottom: 250, width: 500, height: 250, toJSON: () => ({}) })
+    const layer = container.querySelector<HTMLImageElement>(".studio-layer-edit-stage .studio-layer-separation-composite-layer")!
+    expect(layer.classList.contains("studio-layer-separation-composite-layer--draggable")).toBe(true)
+    layer.setPointerCapture = () => {}
+    const pointer = (type: string, clientX: number, clientY: number) =>
+      layer.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, pointerId: 1, clientX, clientY }))
+    pointer("pointerdown", 100, 100)
+    pointer("pointermove", 200, 150)
+    pointer("pointerup", 200, 150)
+    expect(layer.style.left).toBe("30%")
+    expect(layer.style.top).toBe("40%")
+    // 拖动中只更新弹框内的草稿位置，不立即同步到主画布的全局位置
+    expect(getStudioLayerPosition(value.id, 1)).toBeUndefined()
+    container.querySelector<HTMLButtonElement>(".studio-doodle-edit-close")!.click()
+    expect(getStudioLayerPosition(value.id, 1)).toEqual({ left: 30, top: 40 })
+  } finally {
+    unmount()
+    container.remove()
   }
 })

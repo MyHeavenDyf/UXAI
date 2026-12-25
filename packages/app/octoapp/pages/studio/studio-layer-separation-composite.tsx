@@ -2,6 +2,7 @@ import { createMemo, createSignal, For, Show, type JSX } from "solid-js"
 import type { StudioGenerationLayer, StudioGenerationResult } from "./types"
 import { originalMediaSrc, resolveStudioMediaUrl } from "./studio-media"
 import { isStudioLayerHidden } from "./studio-layer-visibility"
+import { getStudioLayerPosition, setStudioLayerPosition } from "./studio-layer-position"
 
 type CompositeSize = { width: number; height: number }
 
@@ -162,8 +163,18 @@ export function StudioLayerSeparationComposite(props: {
   sdkUrl?: string
   directory?: string
   class?: string
+  // 结果卡缩略图始终展示完整复位原图，不跟随详情里的图层显示/隐藏状态
+  ignoreLayerVisibility?: boolean
+  // 结果卡缩略图始终展示复位原图位置，不跟随画布中的图层拖动
+  ignoreLayerPositions?: boolean
+  layerDraggable?: boolean
+  // 自定义图层位置读写（图层编辑弹框使用草稿位置，关闭弹框时再提交到全局位置）
+  getLayerPosition?: (zIndex: number) => { left: number; top: number } | undefined
+  onLayerPositionChange?: (zIndex: number, position: { left: number; top: number }) => void
   onClick?: (event: MouseEvent) => void
 }): JSX.Element {
+  let compositeRef: HTMLDivElement | undefined
+  let suppressClick = false
   const [naturalSize, setNaturalSize] = createSignal<{ src: string; width: number; height: number }>()
   const model = createMemo(() =>
     buildStudioLayerSeparationComposite({
@@ -180,10 +191,55 @@ export function StudioLayerSeparationComposite(props: {
   })
   const widthRatio = () => ratio(displaySize().width / displaySize().height)
   const heightRatio = () => ratio(displaySize().height / displaySize().width)
+  const layerPosition = (layer: StudioLayerSeparationCompositeLayer) => {
+    if (props.ignoreLayerPositions) return { left: layer.left, top: layer.top }
+    if (props.getLayerPosition) return props.getLayerPosition(layer.zIndex) ?? { left: layer.left, top: layer.top }
+    return getStudioLayerPosition(props.result.id, layer.zIndex) ?? { left: layer.left, top: layer.top }
+  }
+  const clampPercent = (value: number, size: number) => Number(Math.min(Math.max(value, 0), Math.max(0, 100 - size)).toFixed(4))
+  const startLayerDrag = (event: PointerEvent, layer: StudioLayerSeparationCompositeLayer) => {
+    if (!props.layerDraggable || event.button !== 0) return
+    const rect = compositeRef?.getBoundingClientRect()
+    if (!rect || !(rect.width > 0) || !(rect.height > 0)) return
+    const target = event.currentTarget as HTMLImageElement
+    const pointerID = event.pointerId
+    const startX = event.clientX
+    const startY = event.clientY
+    const startPosition = layerPosition(layer)
+    let moved = false
+    suppressClick = false
+    target.setPointerCapture?.(pointerID)
+    const move = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== pointerID) return
+      const dx = moveEvent.clientX - startX
+      const dy = moveEvent.clientY - startY
+      if (!moved && Math.hypot(dx, dy) < 3) return
+      moved = true
+      const position = {
+        left: clampPercent(startPosition.left + (dx / rect.width) * 100, layer.width),
+        top: clampPercent(startPosition.top + (dy / rect.height) * 100, layer.height),
+      }
+      if (props.onLayerPositionChange) props.onLayerPositionChange(layer.zIndex, position)
+      else setStudioLayerPosition(props.result.id, layer.zIndex, position)
+    }
+    const end = (endEvent: PointerEvent) => {
+      if (endEvent.pointerId !== pointerID) return
+      if (moved) suppressClick = true
+      target.removeEventListener("pointermove", move)
+      target.removeEventListener("pointerup", end)
+      target.removeEventListener("pointercancel", end)
+      target.removeEventListener("lostpointercapture", end)
+    }
+    target.addEventListener("pointermove", move)
+    target.addEventListener("pointerup", end)
+    target.addEventListener("pointercancel", end)
+    target.addEventListener("lostpointercapture", end)
+  }
 
   return (
     <div class={`studio-layer-separation-composite-fit${props.class ? ` ${props.class}` : ""}`}>
       <div
+        ref={compositeRef}
         class="studio-layer-separation-composite"
         style={{
           "--studio-layer-composite-width-ratio": String(widthRatio()),
@@ -210,9 +266,9 @@ export function StudioLayerSeparationComposite(props: {
         </Show>
         <For each={model().layers}>
           {(layer) => (
-            <Show when={!isStudioLayerHidden(props.result.id, layer.zIndex)}>
+            <Show when={props.ignoreLayerVisibility || !isStudioLayerHidden(props.result.id, layer.zIndex)}>
               <img
-                class="studio-layer-separation-composite-layer"
+                class={`studio-layer-separation-composite-layer${props.layerDraggable ? " studio-layer-separation-composite-layer--draggable" : ""}`}
                 src={layer.src}
                 alt={layer.name ?? ""}
                 title={layer.description ?? layer.name ?? ""}
@@ -220,10 +276,17 @@ export function StudioLayerSeparationComposite(props: {
                 decoding="async"
                 draggable={false}
                 style={{
-                  left: `${layer.left}%`,
-                  top: `${layer.top}%`,
+                  left: `${layerPosition(layer).left}%`,
+                  top: `${layerPosition(layer).top}%`,
                   width: `${layer.width}%`,
                   height: `${layer.height}%`,
+                }}
+                onPointerDown={(event) => startLayerDrag(event, layer)}
+                onClick={(event) => {
+                  if (!suppressClick) return
+                  suppressClick = false
+                  event.preventDefault()
+                  event.stopPropagation()
                 }}
               />
             </Show>

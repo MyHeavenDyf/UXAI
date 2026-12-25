@@ -223,7 +223,13 @@ export function StudioConversation(props: {
               <Show when={!turn.hideUserBubble && turn.recommendation?.kind !== "guide"}><div class="studio-user-bubble">
                 {/* 引用的图片以文件路径保存在生成记录里时（例如涂鸦编辑里主体物的缩略图），换成可以访问的地址后显示 */}
                 <StudioUserBubbleText
-                  text={turn.userText || props.result?.prompt?.split("\n")[0] || "Octo Studio"}
+                  text={
+                    turn.userText ||
+                    (turn.result?.capability === "image.layer-separation" ||
+                    props.result?.capability === "image.layer-separation"
+                      ? "将图层分离"
+                      : props.result?.prompt?.split("\n")[0] || "Octo Studio")
+                  }
                   mentionImages={resolveStudioMentionImages({ images: turn.mentionImages ?? {}, sdkUrl: props.sdkUrl, directory: props.directory })}
                   doodleEdit={turn.doodleEdit}
                 />
@@ -748,6 +754,7 @@ export function StudioResultCanvas(props: {
                         result={result()}
                         sdkUrl={props.sdkUrl}
                         directory={props.directory}
+                        layerDraggable
                         onClick={() => {
                           tracker.interaction({ module: "studio", name: "canvas-fullscreen-open" })
                           if (props.image) setFullscreenImage(props.image)

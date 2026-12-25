@@ -278,6 +278,33 @@
   align-items: start;
 }
 
+/* 画布下方的底部区域（图层编辑复用弹框时替换涂鸦的输入行），默认占位高度 44px，供图层编辑放置新内容 */
+.studio-doodle-edit-footer {
+  box-sizing: border-box;
+  flex-shrink: 0;
+  width: 100%;
+  height: 44px;
+}
+
+/* 图层编辑弹框的画布区域：展示可拖动的图层分离拼装，尺寸与涂鸦编辑画布区域一致 */
+.studio-layer-edit-stage {
+  position: relative;
+  box-sizing: border-box;
+  width: 100%;
+  height: 500px;
+  max-height: calc(100vh - 220px);
+  border-radius: 12px;
+  background: #f3f3f3;
+  overflow: hidden;
+}
+
+.studio-layer-edit-fallback-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
 /* 输入框和它的占位提示所在的一层：占位提示以它为基准定位，宽度不会超过输入框 */
 .studio-doodle-edit-prompt-field {
   position: relative;

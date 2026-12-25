@@ -24,6 +24,8 @@ plugin({
   },
 })
 const { StudioResultCard, studioLayerSeparationVisibleCount } = await import("./studio-result-card")
+const { setStudioLayerHidden } = await import("./studio-layer-visibility")
+const { setStudioLayerPosition } = await import("./studio-layer-position")
 
 const INPUT_IMAGE = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
 const RESULT_IMAGE = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
@@ -220,6 +222,68 @@ test("completed layer separation thumb renders the restored composite from resul
     ])
     thumb?.querySelector<HTMLElement>(".studio-layer-separation-composite")?.click()
     expect(openedDetails.map((item) => item.id)).toEqual(["studio_gen_layer"])
+  } finally {
+    view.dispose()
+  }
+})
+
+test("completed layer separation thumb keeps showing hidden layers when details toggles visibility", () => {
+  const id = "studio_gen_layer_card_visibility"
+  const view = renderCard(
+    turn({
+      result: result({
+        id,
+        images: [{ id: "base", url: RESULT_IMAGE }],
+        layers: [
+          { image: RESULT_IMAGE, zIndex: 0, name: "底图" },
+          {
+            image: LAYER_IMAGE,
+            zIndex: 1,
+            name: "素材 1",
+            boundingBox: { normalized: [100, 200, 400, 600] },
+          },
+        ],
+      }),
+    }),
+  )
+  try {
+    setStudioLayerHidden(id, 1, true)
+    const thumb = view.container.querySelector<HTMLButtonElement>(".studio-layer-separation-thumb")
+    const layers = thumb?.querySelectorAll<HTMLImageElement>(".studio-layer-separation-composite-layer")
+    expect(layers).toHaveLength(1)
+    expect(layers?.[0]?.getAttribute("src")).toBe(LAYER_IMAGE)
+  } finally {
+    setStudioLayerHidden(id, 1, false)
+    view.dispose()
+  }
+})
+
+test("completed layer separation thumb keeps original layer positions after canvas dragging", () => {
+  const id = "studio_gen_layer_card_position"
+  setStudioLayerPosition(id, 1, { left: 60, top: 50 })
+  const view = renderCard(
+    turn({
+      result: result({
+        id,
+        images: [{ id: "base", url: RESULT_IMAGE }],
+        layers: [
+          { image: RESULT_IMAGE, zIndex: 0, name: "底图" },
+          {
+            image: LAYER_IMAGE,
+            zIndex: 1,
+            name: "素材 1",
+            boundingBox: { normalized: [100, 200, 400, 600] },
+          },
+        ],
+      }),
+    }),
+  )
+  try {
+    const layer = view.container.querySelector<HTMLImageElement>(
+      ".studio-layer-separation-thumb .studio-layer-separation-composite-layer",
+    )
+    expect(layer?.style.left).toBe("10%")
+    expect(layer?.style.top).toBe("20%")
   } finally {
     view.dispose()
   }

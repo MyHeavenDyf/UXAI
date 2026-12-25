@@ -1,4 +1,4 @@
-import { octoLog } from "@/utils/octo-log"
+import { octoLog, octoWarn } from "@/utils/octo-log"
 import { boardPrompt } from "@opencode-ai/core/studio-board-mention"
 import { studioReferenceNames } from "@opencode-ai/core/studio-mentions"
 import { buildStudioMentionHTML } from "./studio/studio-mentions"
@@ -99,7 +99,11 @@ import { StudioOutpaintEditor } from "./studio/studio-outpaint-editor"
 import { StudioVideoRiskDialog } from "./studio/studio-video-risk-dialog"
 import { StudioStyleTemplateDeleteDialog } from "./studio/studio-style-template-delete-dialog"
 import { StudioDoodleEditDialog } from "./studio/studio-doodle-edit-dialog"
-import { StudioLayerEditDialog, createStudioLayerEditAsset } from "./studio/studio-layer-edit-dialog"
+import { StudioLayerEditDialog } from "./studio/studio-layer-edit-dialog"
+import {
+  renderStudioLayerSeparationComposite,
+  studioLayerSeparationDownloadLabel,
+} from "./studio/studio-layer-separation-export"
 import { DOODLE_EDIT_STYLE_MODEL, doodleEditOutputSize, parseDoodleEditState, resolveDoodleEditStateImages, type DoodleEditState, type DoodleLayer } from "./studio/studio-doodle-edit-model"
 import type { StudioStyleTemplateListInput, StudioStyleTemplateListItem, StudioStyleTemplateListResult } from "./studio/studio-style-template-menu"
 import {
@@ -132,6 +136,7 @@ import {
   isStudioGenerationStatusRegression,
   isPromptExpansionGeneration,
   matchStudioLayerSeparationAspectRatio,
+  studioGenerationDisplayPrompt,
   studioRegenerationExtra,
   studioGenerationModelUnavailableMessage,
   recordValue,
@@ -671,7 +676,7 @@ function StudioPageContent() {
   const canCreateStyleTemplate = () => studioPermissionState.createStyleTemplate
   const [videoRiskDialogOpen, setVideoRiskDialogOpen] = createSignal(false)
   const [doodleEditAsset, setDoodleEditAsset] = createSignal<StudioAsset>()
-  const [layerEditAsset, setLayerEditAsset] = createSignal<StudioAsset>()
+  const [layerEditState, setLayerEditState] = createSignal<{ image?: StudioAsset; result?: StudioGenerationResult }>()
   // 点击「重新编辑」重新打开涂鸦编辑弹框时，用它恢复成发送前的状态；从其他入口打开时为空
   const [doodleEditRestore, setDoodleEditRestore] = createSignal<DoodleEditState>()
   const [videoRiskConfirmedSessionID, setVideoRiskConfirmedSessionID] = createSignal<string>()
@@ -2502,13 +2507,34 @@ function StudioPageContent() {
     if (!image) return
     const source = image.remoteUrl ?? image.url
     const fallbackMime = isVideoMedia(image) ? "video/mp4" : "image/png"
-    const prepared = await prepareStudioMediaDownload({ source, fallbackMime })
+    const layerResult = canvasResult()
+    const useLayerComposite = Boolean(
+      layerResult &&
+      layerResult.capability === "image.layer-separation" &&
+      layerResult.status === "succeeded" &&
+      !isVideoMedia(image) &&
+      (layerResult.layers?.length ?? 0) > 0,
+    )
+    const [prepared, compositeBlob] = await Promise.all([
+      prepareStudioMediaDownload({ source, fallbackMime }),
+      useLayerComposite && layerResult
+        ? renderStudioLayerSeparationComposite({
+            result: layerResult,
+            sdkUrl: globalSDK.url,
+            directory: projectDir(),
+          }).catch((error) => {
+            octoWarn("[studio] layer separation composite export failed", error)
+            return undefined
+          })
+        : undefined,
+    ])
+    const label = compositeBlob ? studioLayerSeparationDownloadLabel(prepared.label) : prepared.label
     tracker.interaction({
       module: "studio",
       name: "download",
-      extend: JSON.stringify({ name: prepared.label, url: source }),
+      extend: JSON.stringify({ name: label, url: source }),
     })
-    const result = await saveStudioMediaDownload({ source, ...prepared })
+    const result = await saveStudioMediaDownload({ source, label, blob: compositeBlob ?? prepared.blob })
     if (result.saved) showDownloadNotice(language.t("studio.download.success"))
     else if (result.fallback) showDownloadNotice(language.t("studio.download.fallback"))
   }
@@ -4754,6 +4780,11 @@ function StudioPageContent() {
         ? actualUserPrompt
         : undefined
     )
+    const displayPrompt = studioGenerationDisplayPrompt({
+      capability: nextCapability,
+      prompt: actualUserPrompt,
+      displayPrompt: overrides?.displayPrompt,
+    })
     const detailTitle = overrides?.detailTitle ??
       buildStudioDisplayPrompt(detailPrompt || text || (nextCapability === "image.layer-separation" ? "图层分离" : ""))
     const currentToken = ++generationToken
@@ -4871,7 +4902,7 @@ function StudioPageContent() {
       status: "creating",
       capability: nextCapability,
       prompt: overrides?.effectivePrompt ?? overrides?.refinedPrompt ?? text,
-      displayPrompt: overrides?.displayPrompt,
+      displayPrompt,
       detailPrompt,
       detailTitle,
       provider: "internel",
@@ -4947,7 +4978,7 @@ function StudioPageContent() {
       const generation = await createStudioGeneration({
         sessionID,
         text,
-        displayPrompt: overrides?.displayPrompt,
+        displayPrompt,
         detailPrompt,
         detailTitle,
         initialSessionTitle: existingSession ? undefined : detailTitle,
@@ -5375,33 +5406,16 @@ function StudioPageContent() {
     setDoodleEditAsset(asset)
   }
 
-  async function openLayerEditAsset(input: { id?: string; name?: string; url?: string }) {
-    if (recommendationMode.taskBlocked() || !input.url) return
-    const asset = await createStudioLayerEditAsset({
-      id: input.id,
-      name: input.name,
-      url: input.url,
-      sdkUrl: globalSDK.url,
-      directory: projectDir(),
-    }).catch((error: unknown) => {
-      showFloatingNotice("error", sessionErrorMessage(error, "无法打开图层编辑"))
-      return undefined
-    })
-    if (asset) setLayerEditAsset(asset)
+  function openLayerSeparationLayerEdit(_layer: StudioGenerationLayer) {
+    if (recommendationMode.taskBlocked()) return
+    const current = canvasResult() ?? result()
+    if (!current) return
+    setLayerEditState({ result: current })
   }
 
-  async function openLayerSeparationLayerEdit(layer: StudioGenerationLayer) {
-    await openLayerEditAsset({
-      id: crypto.randomUUID(),
-      name: layer.name?.trim() || `layer-${layer.zIndex}`,
-      url: layer.image,
-    })
-  }
-
-  async function openLayerSeparationResultEdit(result: StudioGenerationResult) {
-    const image = selectedImage() ?? result.images[0]
-    if (!image) return
-    await openLayerEditAsset({ id: image.id, name: image.id, url: image.remoteUrl ?? image.url })
+  function openLayerSeparationResultEdit(result: StudioGenerationResult) {
+    if (recommendationMode.taskBlocked()) return
+    setLayerEditState({ result })
   }
 
   // 图片详情里的入口：详情里显示的是生成结果的图片地址，弹框要在这张图上绘制并导出，所以先把图片读成数据，
@@ -6536,12 +6550,15 @@ function StudioPageContent() {
           />
         )}
       </Show>
-      <Show when={layerEditAsset()}>
-        {(asset) => (
+      <Show when={layerEditState()}>
+        {(state) => (
           <StudioLayerEditDialog
-            image={asset()}
+            image={state().image}
+            result={state().result}
+            sdkUrl={globalSDK.url}
+            directory={projectDir()}
             busy={isBusy()}
-            onClose={() => setLayerEditAsset(undefined)}
+            onClose={() => setLayerEditState(undefined)}
           />
         )}
       </Show>

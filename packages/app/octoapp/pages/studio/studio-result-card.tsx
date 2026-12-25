@@ -337,6 +337,8 @@ export function StudioResultCard(props: StudioResultCardProps) {
                             result={result()}
                             sdkUrl={props.sdkUrl}
                             directory={props.directory}
+                            ignoreLayerVisibility
+                            ignoreLayerPositions
                             onClick={(event) => {
                               event.stopPropagation()
                               openLayerSeparationDetails()

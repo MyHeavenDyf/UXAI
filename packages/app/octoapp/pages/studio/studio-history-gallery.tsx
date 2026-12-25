@@ -26,11 +26,15 @@ import { tracker } from "@/utils/tracker"
 import { StudioDetails, StudioEmptyState } from "./studio-conversation"
 import { StudioVideoPlayer } from "./studio-video-player"
 import { StudioLayerSeparationComposite } from "./studio-layer-separation-composite"
-import { StudioLayerEditDialog, createStudioLayerEditAsset } from "./studio-layer-edit-dialog"
+import {
+  renderStudioLayerSeparationComposite,
+  studioLayerSeparationDownloadLabel,
+} from "./studio-layer-separation-export"
+import { StudioLayerEditDialog } from "./studio-layer-edit-dialog"
 import { getImageOrientation, isVideoMedia } from "./studio-shared"
 import { resolveStudioMediaUrl, resolveStudioThumbnailUrl } from "./studio-media"
 import { useServer } from "@/context/server"
-import type { StudioAsset, StudioGenerationLayer, StudioGenerationResult, StudioImage } from "./types"
+import type { StudioGenerationResult, StudioImage } from "./types"
 
 type GlobalSDK = ReturnType<typeof import("@/context/global-sdk").useGlobalSDK>
 type HistoryTab = "all" | "image" | "video"
@@ -209,7 +213,7 @@ export function StudioHistoryGallery(props: {
   })
   const [showDetailPanel, setShowDetailPanel] = createSignal(true)
   const [fullscreenItem, setFullscreenItem] = createSignal<HistoryMedia | undefined>()
-  const [layerEditAsset, setLayerEditAsset] = createSignal<StudioAsset>()
+  const [layerEditState, setLayerEditState] = createSignal<{ result?: StudioGenerationResult }>()
   let noticeTimer: ReturnType<typeof setTimeout> | undefined
   let requestSeq = 0
   // 详情请求序号：快速连续切换条目时丢弃旧响应，避免慢请求覆盖新条目的数据。
@@ -252,19 +256,9 @@ export function StudioHistoryGallery(props: {
     return resolveStudioMediaUrl({ value: item.url, sdkUrl: props.globalSDK.url, directory: props.directory }) ?? item.url
   }
 
-  async function openLayerEdit(layer: StudioGenerationLayer) {
-    const asset = await createStudioLayerEditAsset({
-      id: crypto.randomUUID(),
-      name: layer.name?.trim() || `layer-${layer.zIndex}`,
-      url: layer.image,
-      sdkUrl: props.globalSDK.url,
-      directory: props.directory,
-    }).catch((error: unknown) => {
-      console.error("[studio.history] failed to open layer edit", error)
-      showNotice("error", language.t("common.requestFailed"))
-      return undefined
-    })
-    if (asset) setLayerEditAsset(asset)
+  function openLayerEdit() {
+    const result = detailResult()
+    if (result) setLayerEditState({ result })
   }
 
   async function downloadDetailMedia() {
@@ -274,13 +268,27 @@ export function StudioHistoryGallery(props: {
     try {
       const source = mediaUrl(item)
       const fallbackMime = item.kind === "video" ? "video/mp4" : "image/png"
-      const prepared = await prepareStudioMediaDownload({ source, fallbackMime })
+      const layerResult = detailLayerSeparation() ? detailResult() : undefined
+      const [prepared, compositeBlob] = await Promise.all([
+        prepareStudioMediaDownload({ source, fallbackMime }),
+        layerResult
+          ? renderStudioLayerSeparationComposite({
+              result: layerResult,
+              sdkUrl: props.globalSDK.url,
+              directory: props.directory,
+            }).catch((error) => {
+              console.warn("[studio.history] layer separation composite export failed", error)
+              return undefined
+            })
+          : undefined,
+      ])
+      const label = compositeBlob ? studioLayerSeparationDownloadLabel(prepared.label) : prepared.label
       tracker.interaction({
         module: "studio",
         name: "history-download",
-        extend: JSON.stringify({ name: prepared.label, url: source }),
+        extend: JSON.stringify({ name: label, url: source }),
       })
-      const result = await saveStudioMediaDownload({ source, ...prepared })
+      const result = await saveStudioMediaDownload({ source, label, blob: compositeBlob ?? prepared.blob })
       if (result.saved) showNotice("success", language.t("studio.download.success"))
       else if (result.fallback) showNotice("error", language.t("studio.download.fallback"))
     } catch (error) {
@@ -935,6 +943,7 @@ export function StudioHistoryGallery(props: {
                           result={result()}
                           sdkUrl={props.globalSDK.url}
                           directory={props.directory}
+                          layerDraggable
                           onClick={() => { tracker.interaction({ module: "studio", name: "history-fullscreen-open" }); setFullscreenItem(item()) }}
                         />
                       )}
@@ -1038,11 +1047,13 @@ export function StudioHistoryGallery(props: {
           }}
         />
       </Show>
-      <Show when={layerEditAsset()}>
-        {(asset) => (
+      <Show when={layerEditState()}>
+        {(state) => (
           <StudioLayerEditDialog
-            image={asset()}
-            onClose={() => setLayerEditAsset(undefined)}
+            result={state().result}
+            sdkUrl={props.globalSDK.url}
+            directory={props.directory}
+            onClose={() => setLayerEditState(undefined)}
           />
         )}
       </Show>
