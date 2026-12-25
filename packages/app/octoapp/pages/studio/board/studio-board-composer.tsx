@@ -9,7 +9,8 @@ import {
 import { SelectedTemplateButton, StyleTemplatePresetEditor } from "../studio-style-template-parts"
 import type { StudioStyleDescriptionFieldId } from "../studio-style-template-utils"
 import { StudioBoardTemplateInput } from "./studio-board-template-input"
-import { batch, For, Show } from "solid-js"
+import { batch, createEffect, For, on, Show } from "solid-js"
+import { createVoiceInput, VoiceInputButton, VoiceWave } from "../../make/components/voice-input"
 import {
   boardFrameSourceCount,
   BOARD_VIDEO_REFERENCE_LIMIT,
@@ -75,10 +76,43 @@ export function StudioBoardComposer(props: {
   onRetryPermission: () => void
 }) {
   let input!: HTMLTextAreaElement
+  let templateInput: HTMLTextAreaElement | undefined
   let prompt: BoardPromptApi | undefined
   let referenceButton!: HTMLDivElement
   const inputMode = () => props.card.draft.settings.videoInputMode ?? "first-last-frame"
   const firstLastFrame = () => props.card.kind === "video" && inputMode() === "first-last-frame"
+  const voiceDisabled = () => !!props.hidden || props.blocked || props.card.draft.styleTemplate?.definition.prompt_setting === "not_supported"
+  const voice = createVoiceInput({
+    visible: () => !props.hidden,
+    disabled: voiceDisabled,
+    getTarget: () => {
+      if (voiceDisabled()) return undefined
+      const usage = props.card.draft.styleTemplate
+      if (props.showMentionEntry || usage?.definition.template_type === "preset_recipe") return prompt
+      const element = usage ? templateInput : input
+      if (!element?.isConnected) return undefined
+      return {
+        focus: () => element.focus(),
+        insertText: (text: string) => {
+          element.focus()
+          element.setRangeText(text, element.selectionStart, element.selectionEnd, "end")
+          if (usage) {
+            props.onTemplateInput?.("custom", element.value, [])
+            return
+          }
+          props.onPrompt(element.value)
+        },
+      }
+    },
+  })
+  createEffect(on(
+    () => [props.card.id, props.card.draft.styleTemplate?.definition, props.showMentionEntry, inputMode(), props.hidden, props.blocked],
+    () => voice.stop(),
+  ))
+  const generate = () => {
+    voice.stop()
+    props.onGenerate()
+  }
   const frame = (role: BoardReference["role"]) => props.references.find((ref) => ref.role === role)
   const drop = (event: DragEvent, role: BoardReference["role"]) => {
     const files = Array.from(event.dataTransfer?.files ?? []).filter((file) => file.type.startsWith("image/"))
@@ -211,7 +245,7 @@ export function StudioBoardComposer(props: {
                   onKeyDown={(event) => {
                     if (!props.blocked && !event.isComposing && event.keyCode !== 229 && event.key === "Enter" && !event.shiftKey && !event.altKey) {
                       event.preventDefault()
-                      props.onGenerate()
+                      generate()
                     }
                   }}
                 />
@@ -233,7 +267,7 @@ export function StudioBoardComposer(props: {
                   props.onMenuTab("references")
                 }}
                 onClose={() => props.onMenuTab("")}
-                onGenerate={props.onGenerate}
+                onGenerate={generate}
                 onUpload={(files) => props.onDropUpload(files, "reference")}
               />
             </Show>
@@ -251,12 +285,13 @@ export function StudioBoardComposer(props: {
               onReady={(api) => {
                 prompt = api
               }}
+              onTextareaReady={(element) => { templateInput = element }}
               onOpen={(anchor) => {
                 props.elements.menuButton("references", anchor)
                 props.onMenuTab("references")
               }}
               onClose={() => props.onMenuTab("")}
-              onGenerate={props.onGenerate}
+              onGenerate={generate}
               onUpload={(files) => props.onDropUpload(files, "reference")}
             />
           )}
@@ -268,7 +303,7 @@ export function StudioBoardComposer(props: {
         </p>
       </Show>
       <div class="studio-board-composer-footer">
-        <div class="studio-board-parameters">
+        <div class="studio-board-parameters" classList={{ "voice-active": voice.recording() }}>
           <Show
             when={props.card.kind === "image"}
             fallback={
@@ -367,15 +402,19 @@ export function StudioBoardComposer(props: {
               </StudioToolbarTooltip>
             </div>
           </Show>
+          <VoiceWave input={voice} class="studio-composer-voice-wave" />
         </div>
-        <button
-          type="button"
-          class="studio-board-generate studio-composer-send"
-          title="发送新任务（Enter 发送，Shift + Enter 换行）"
-          aria-label="发送新任务"
-          disabled={!props.canGenerate}
-          onClick={() => props.onGenerate()}
-        />
+        <div class="flex items-center gap-1 flex-shrink-0">
+          <VoiceInputButton input={voice} disabled={voiceDisabled()} />
+          <button
+            type="button"
+            class="studio-board-generate studio-composer-send"
+            title="发送新任务（Enter 发送，Shift + Enter 换行）"
+            aria-label="发送新任务"
+            disabled={!props.canGenerate}
+            onClick={generate}
+          />
+        </div>
       </div>
       <Show when={props.menuTab && !props.menusBlocked}>
         <div

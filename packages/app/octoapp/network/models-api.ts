@@ -40,7 +40,7 @@ type ApiProvider = {
   env?: string[]
   title_model?: string[]
   requires_api_key?: boolean
-  reauth_after_hours?: number
+  reauth_after_ms?: number
   models?: Record<string, ApiModel> | ApiModel[]
 }
 
@@ -371,7 +371,7 @@ function authHeadersFingerprint(models: ApiModels) {
 function modelsConfigSignature(models: ApiModels) {
   return JSON.stringify(Object.entries(models).map(([id, provider]) => {
     if (!isRecord(provider)) return [id, provider]
-    const { reauth_after_hours: _, ...config } = provider
+    const { reauth_after_ms: _, ...config } = provider
     if (!isRecord(config.models)) return [id, config]
     return [
       id,

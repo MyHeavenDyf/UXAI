@@ -30,10 +30,10 @@ import {
   errorText,
   formOf,
   formatTime,
-  hasDuplicateMemory,
-  matchesQuery,
+  MEMORY_PAGE_SIZE,
   saveErrorKey,
   unwrapArray,
+  unwrapData,
   unwrapResource,
   type MemoryForm,
   type MemoryRow,
@@ -837,9 +837,22 @@ export const DialogMemory: Component = () => {
 
   const store = createMemoryDialog({
     directory: projectDir,
-    // 请求失败或数据不是数组时抛出明确错误(不把 undefined 断言成数组、不伪装成空列表)
-    load: async (directory) =>
-      memoryRows(unwrapArray(await client(directory).memory.list({ scope: "all" }), t("memory.dialog.loadFailed"))),
+    pageSize: MEMORY_PAGE_SIZE,
+    // 表格每次只取一页(服务端按更新时间倒序、按搜索词过滤),不一次性加载全部记忆;
+    // 请求失败或没有数据时抛出明确错误(不把 undefined 断言成对象、不伪装成空列表)
+    load: async (directory, page) => {
+      const data = unwrapData(
+        await client(directory).memory.page({
+          scope: "all",
+          ...(page.q ? { q: page.q } : {}),
+          limit: MEMORY_PAGE_SIZE,
+          offset: page.offset,
+        }),
+        t("memory.dialog.loadFailed"),
+      )
+      // SDK 把数值字段的类型生成为 number 与几个特殊字面量的联合,这里统一转成数字
+      return { rows: memoryRows(data.items), total: Number(data.total) }
+    },
     remove: async (directory, row) => {
       ensureSuccess(
         (await client(directory).memory.remove({ topic: row.topic, scope: row.scope })).data,
@@ -888,7 +901,23 @@ export const DialogMemory: Component = () => {
   // 只展示已成功加载且属于当前项目目录的数据:loadedDirectory 与当前目录不一致时视为无数据
   // (项目切换后、加载完成前,或弹窗重新打开时,绝不残留上一个项目的记忆)
   const currentRows = createMemo(() => (store.store.loadedDirectory === projectDir() ? store.store.rows : []))
-  const filtered = createMemo(() => currentRows().filter((row) => matchesQuery(row, ui.query)))
+  // 分页与搜索都由服务端完成:当前页码由偏移量换算(每页 10 条,按更新时间倒序)
+  const page = () => store.store.offset / MEMORY_PAGE_SIZE
+
+  // 搜索在服务端完成:输入停顿 250ms 后以当前关键词从第一页重新取数,
+  // 避免每输入一个字符就发一次请求
+  let searchTimer: ReturnType<typeof setTimeout> | undefined
+  createEffect(
+    on(
+      () => ui.query,
+      (value) => {
+        clearTimeout(searchTimer)
+        searchTimer = setTimeout(() => void store.search(value), 250)
+      },
+      { defer: true },
+    ),
+  )
+  onCleanup(() => clearTimeout(searchTimer))
 
   const closeEditor = () => setUi("editor", undefined)
   const openCreate = () => setUi("editor", { form: emptyForm() })
@@ -923,11 +952,8 @@ export const DialogMemory: Component = () => {
       memoryMessage.error(t(overLimit))
       return
     }
-    // 当前列表中已有相同标题与内容的记忆时不允许重复保存(编辑时忽略自身)
-    if (hasDuplicateMemory(currentRows(), editor.form, editor.row)) {
-      memoryMessage.error(t("memory.dialog.duplicate"))
-      return
-    }
+    // 查重由服务端在保存时执行(表格只加载当前页,前端不再持有全部记忆):
+    // 名称与内容都相同的记忆已存在时,服务端返回原因码 duplicate,映射为下方提示
     if (await store.save(editor.form, editor.row)) {
       closeEditor()
       memoryMessage.success(t("memory.dialog.saved"))
@@ -990,7 +1016,7 @@ export const DialogMemory: Component = () => {
     if (verified) go(verified)
   }
 
-  // 项目切换:记忆列表重新加载
+  // 项目切换:记忆列表重新加载(页位置回到第一页,由 store 按目录切换处理)
   createEffect(on(projectDir, () => void store.refresh()))
 
   // 关联对话候选(缓存与请求凭证由 store 维护,这里只负责触发时机):
@@ -1511,7 +1537,7 @@ export const DialogMemory: Component = () => {
                 </div>
               </Show>
               {/* 空态:没有记忆,或搜索没有命中 */}
-              <Show when={!store.store.loading && filtered().length === 0}>
+              <Show when={!store.store.loading && currentRows().length === 0}>
                 <div
                   data-memory-empty
                   class="flex h-full min-h-[160px] flex-col items-center justify-center gap-3 py-12 text-center"
@@ -1526,7 +1552,7 @@ export const DialogMemory: Component = () => {
                   </span>
                 </div>
               </Show>
-              <Show when={!store.store.loading && filtered().length > 0}>
+              <Show when={!store.store.loading && currentRows().length > 0}>
               <table style={{ width: "100%", "min-width": "840px", "border-collapse": "collapse", "table-layout": "fixed" }}>
                 <colgroup>
                   <For each={COLUMNS}>{(column) => <col style={{ width: column.width }} />}</For>
@@ -1576,7 +1602,7 @@ export const DialogMemory: Component = () => {
                   </tr>
                 </thead>
                 <tbody>
-                  <For each={filtered()}>
+                  <For each={currentRows()}>
                     {(row) => (
                       <tr data-memory-row style={{ height: "48px", cursor: "pointer" }} onClick={() => openEdit(row)}>
                         <td style={cell("9px 16px")} title={displayTitle(row)}>
@@ -1680,6 +1706,45 @@ export const DialogMemory: Component = () => {
               </table>
               </Show>
             </div>
+                {/* 分页:记忆超过一页时出现,每页 10 条、按时间倒序;每次只向服务端取当前页 */}
+                <Show when={!store.store.loading && store.pages() > 1}>
+                  <div
+                    data-memory-pager
+                    style={{
+                      display: "flex",
+                      "align-items": "center",
+                      "justify-content": "space-between",
+                      gap: "12px",
+                      "flex-shrink": 0,
+                      "font-size": "12px",
+                      "line-height": "20px",
+                      color: muted,
+                    }}
+                  >
+                    <span>{t("memory.dialog.page.total", { total: store.store.total })}</span>
+                    <div style={{ display: "flex", "align-items": "center", gap: "4px" }}>
+                      <IconButton
+                        data-action="memory-dialog-page-prev"
+                        icon="chevron-left"
+                        variant="ghost"
+                        disabled={page() === 0}
+                        aria-label={t("memory.dialog.page.prev")}
+                        onClick={() => store.goPage(page() - 1)}
+                      />
+                      <span data-memory-page-info style={{ "min-width": "88px", "text-align": "center", color: text }}>
+                        {t("memory.dialog.page.info", { page: page() + 1, total: store.pages() })}
+                      </span>
+                      <IconButton
+                        data-action="memory-dialog-page-next"
+                        icon="chevron-right"
+                        variant="ghost"
+                        disabled={page() >= store.pages() - 1}
+                        aria-label={t("memory.dialog.page.next")}
+                        onClick={() => store.goPage(page() + 1)}
+                      />
+                    </div>
+                  </div>
+                </Show>
               </div>
             </Show>
           </section>

@@ -277,10 +277,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
         const match = Binary.search(store.session, sessionID, (s) => s.id)
         return match.found ? store.session[match.index] : undefined
       },
-      load: async (_directory, sessionID) => {
-        const response = await retry(() => sdk.client.session.get({ sessionID }))
-        return (response.data as Session | undefined) ?? undefined
-      },
+      load: globalSync.fetchSessionMeta,
       apply: (directory, sessionID, session, canApply) => {
         if (canApply && !canApply()) return
         const [, setStore] = globalSync.child(directory)

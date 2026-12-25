@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import type { OpencodeClient, Path, Project, ProviderListResponse } from "@opencode-ai/sdk/v2/client"
 import { QueryClient } from "@tanstack/solid-query"
 import { createStore } from "solid-js/store"
-import { bootstrapDirectory, isBootstrapRecent, mergeSessionStatusSnapshot } from "./bootstrap"
+import { bootstrapDirectory, insertMissingSession, isBootstrapRecent, mergeSessionStatusSnapshot } from "./bootstrap"
 import type { State, VcsCache } from "./types"
 
 describe("global sync bootstrap", () => {
@@ -126,21 +126,27 @@ describe("global sync bootstrap", () => {
       setStore,
       vcsCache: { store: vcs, setStore: setVcs, ready: () => true } as VcsCache,
       loadSessions: () => sessions,
+      fetchSessionMeta: async () => undefined,
       translate: (key) => key,
-      global: { config: {}, path, project: [project], provider },
+      global: { config: { permission: "allow" }, path, project: [project], provider },
       queryClient: new QueryClient(),
     }).then(() => {
       completed = true
     })
 
+    expect(store.config.permission).toBe("allow")
+    expect(store.configStatus).toBeUndefined()
     await Bun.sleep(75)
     expect(completed).toBe(false)
     expect(store.status).toBe("partial")
+    expect(store.sessionStatusReady).toBe(true)
 
     release()
     await bootstrap
     expect(completed).toBe(true)
     expect(store.status).toBe("complete")
+    expect(store.configStatus).toBe("ready")
+    expect(store.config.permission).toBeUndefined()
   })
 
   const makeState = (path: Path): State => ({
@@ -171,7 +177,15 @@ describe("global sync bootstrap", () => {
     part: {},
   })
 
-  test("calls onPermissionsLoaded with re-pulled pending asks (断连恢复补拉通道)", async () => {
+  test("metadata inserts preserve ID order and never replace newer SSE data", () => {
+    const [store, setStore] = createStore<State>(makeState({ directory: "/repo" } as Path))
+    for (const id of ["c", "a", "b"]) insertMissingSession(setStore, { id, title: "new" } as State["session"][number])
+    insertMissingSession(setStore, { id: "b", title: "old" } as State["session"][number])
+    expect(store.session.map((item) => item.id)).toEqual(["a", "b", "c"])
+    expect(store.session[1].title).toBe("new")
+  })
+
+  test.each(["success", "reject", "error", "race", "invalid", "late-config"])("recovers pending asks on list %s", async (mode) => {
     const directory = "/tmp/octo-bootstrap-perm"
     const path = { directory } as Path
     const project = { id: "project", worktree: directory } as Project
@@ -185,21 +199,37 @@ describe("global sync bootstrap", () => {
       metadata: {},
       always: [],
     }
+    const newer = { ...entry, id: "per_002" }
+    const config = Promise.withResolvers<void>()
+    if (mode !== "success" && mode !== "late-config") setStore("permission", entry.sessionID, [entry])
     const sdk = {
       app: { agents: async () => ({ data: [] }) },
-      config: { get: async () => ({ data: {} }) },
+      config: { get: async () => {
+        if (mode !== "late-config") return { data: {} }
+        await config.promise
+        return { data: { permission: "allow" } }
+      } },
       session: {
         status: async () => ({ data: {} }),
         get: async () => ({ data: { id: "ses_perm" } }),
       },
       vcs: { get: async () => ({ data: undefined }) },
       command: { list: async () => ({ data: [] }) },
-      permission: { list: async () => ({ data: [entry] }) },
+      permission: {
+        list: async () => {
+          if (mode === "race") setStore("permission", entry.sessionID, [newer])
+          if (mode === "invalid") return { data: [null] }
+          if (mode === "reject") throw new Error("unavailable")
+          if (mode === "error") return { error: "Forbidden", response: { status: 403 } }
+          return { data: [entry] }
+        },
+      },
       question: { list: async () => ({ data: [] }) },
       mcp: { status: async () => ({ data: {} }) },
       provider: { list: async () => ({ data: { all: [], connected: [], default: {} } }) },
     } as unknown as OpencodeClient
     const loaded: Array<{ directory: string; permissions: unknown[] }> = []
+    const lookups: string[] = []
 
     await bootstrapDirectory({
       directory,
@@ -208,19 +238,29 @@ describe("global sync bootstrap", () => {
       setStore,
       vcsCache: { store: vcs, setStore: setVcs, ready: () => true } as VcsCache,
       loadSessions: () => Promise.resolve(),
+      fetchSessionMeta: async (_, id) => {
+        lookups.push(id)
+        return undefined
+      },
       translate: (key) => key,
       global: { config: {}, path, project: [project], provider: store.provider },
       queryClient: new QueryClient(),
       onPermissionsLoaded: (directory, permissions) => {
         loaded.push({ directory, permissions: permissions.slice() })
+        config.resolve()
       },
     })
 
-    expect(loaded).toEqual([
-      { directory, permissions: [entry] },
-    ])
-    // warmSessions 已把 pending ask 的会话拉进 store,父链遍历可用
-    expect(store.session.map((s) => s.id)).toContain("ses_perm")
-    expect(store.permission["ses_perm"]).toEqual([entry])
+    expect(lookups).toEqual([])
+    const expected = mode === "race" ? newer : entry
+    if (mode === "late-config") {
+      expect(loaded).toHaveLength(2)
+      expect(loaded[1]).toEqual({ directory, permissions: [entry] })
+      expect(store.configStatus).toBe("ready")
+      return
+    }
+    expect(loaded).toEqual([{ directory, permissions: [expected] }])
+    expect(store.session).toHaveLength(0)
+    expect(store.permission["ses_perm"]).toEqual([expected])
   })
 })

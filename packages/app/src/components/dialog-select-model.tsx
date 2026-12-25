@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 import { Popover as Kobalte } from "@kobalte/core/popover"
 import { Component, ComponentProps, createMemo, JSX, Show, ValidComponent } from "solid-js"
 import { createStore } from "solid-js/store"
@@ -64,7 +65,7 @@ const ModelList: Component<{
         </Tooltip>
       )}
       onSelect={(x) => {
-        console.log("[model-select-src] onSelect", x?.id, "isExternal=", x?.isExternal)
+        octoLog("[model-select-src] onSelect", x?.id, "isExternal=", x?.isExternal)
         model.set(x ? { modelID: x.id, providerID: x.provider.id } : undefined, {
           recent: true,
         })

@@ -25,6 +25,7 @@ import './revert-panel.css'
 import { createReportedSet } from "../utils/track-dedup"
 import { useWorkspaceKind } from "@/hooks/use-workspace-kind"
 import { tracker } from "@/utils/tracker"
+import { octoInfo, octoWarn } from "@/utils/octo-log"
 import { parseUploadedFiles } from "../../insight/lib/upload"
 import { ExpandableBubble } from "@/components/expandable-bubble"
 
@@ -1489,7 +1490,7 @@ const stateStatus = state.status as string | undefined
       const key = messageID + stage
       if (noticeStages.has(key)) return
       noticeStages.add(key)
-      console.info("[Design 交付通知]", turn, stage)
+      octoInfo("[Design 交付通知]", turn, stage)
     }
     if (!notification) return log("01 跳过：未绑定通知回调")
     if (sessionID !== props.mainSessionID) return log("01 子会话由主轮汇总")
@@ -1619,7 +1620,7 @@ const stateStatus = state.status as string | undefined
       notification.send(sessionID, notice.key)
       // 终态:已发起推送(send 内部有 in-flight/已提交去重)。标记防重挂重跑
       notification.mark?.(turn)
-    }).catch(() => console.warn("[Design 交付通知]", turn, "05 工程查询或通知回调异常"))
+    }).catch(() => octoWarn("[Design 交付通知]", turn, "05 工程查询或通知回调异常"))
     }) // deferNotice end
   })
 

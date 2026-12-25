@@ -8,7 +8,7 @@ import * as Log from "@opencode-ai/core/util/log"
 import { NamedError } from "@opencode-ai/core/util/error"
 import z from "zod"
 import path from "path"
-import { readFileSync, readdirSync, existsSync } from "fs"
+import { readFileSync, readdirSync, existsSync, statSync } from "fs"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { InstallationChannel } from "@opencode-ai/core/installation/version"
 import { InstanceState } from "@/effect/instance-state"
@@ -103,11 +103,32 @@ export const Client = lazy(() => {
   const db = init(Path)
 
   db.run("PRAGMA journal_mode = WAL")
-  db.run("PRAGMA synchronous = NORMAL")
+  // 极端慢盘机器的 opt-in 杠杆:OPENCODE_DB_SYNCHRONOUS=off 时 checkpoint 不做
+  // fsync(纯页拷贝),实测该机型 1MB checkpoint 从 ~1s 降到 ~0.2s。代价:掉电
+  // 丢失最近若干秒的已提交事务(进程崩溃不丢,仅 OS/掉电级故障)——会话/消息
+  // 数据可再生,用户可自行权衡;默认保持 NORMAL。
+  if (process.env.OPENCODE_DB_SYNCHRONOUS === "off") db.run("PRAGMA synchronous = OFF")
+  else db.run("PRAGMA synchronous = NORMAL")
   db.run("PRAGMA busy_timeout = 5000")
   db.run("PRAGMA cache_size = -64000")
   db.run("PRAGMA foreign_keys = ON")
   db.run("PRAGMA wal_checkpoint(PASSIVE)")
+  // autocheckpoint 阈值 1000 页(4MB) → 256 页(1MB):慢盘/杀毒机器上单次
+  // 语句级 checkpoint 实测 ~1s(1013ms use.slow),缩小到 1/4 让停顿降到
+  // 感知阈值附近、频率 4×(快盘上每次 ~ms 级,开销可忽略);WAL 常态更小,
+  // 读扫描也更短。方向与空闲 checkpoint 实验(已回退)相反——该机型实测
+  // 「宁可频繁小停顿,不要罕见大停顿」。
+  db.run("PRAGMA wal_autocheckpoint = 256")
+  // 空闲 checkpoint(把 fsync 搬出用户操作路径)——默认关闭,显式 opt-in:
+  // OPENCODE_DB_IDLE_CHECKPOINT=1。2026-12-18 用户机器(极慢磁盘/疑似杀毒
+  // 实时扫描)实测净负收益:WAL 涨到 16MB 才收导致读放大(全天变慢),写
+  // 持续时空闲不成立、硬上限强收造成 27.5s 级零 CPU 大停顿。默认恢复 SQLite
+  // 原生 autocheckpoint;机制保留供确认有收益的机器显式开启(见 maybeCheckpoint)。
+  if (IDLE_CHECKPOINT_ENABLED) db.run("PRAGMA wal_autocheckpoint = 0")
+  if (!checkpointTimer) {
+    checkpointTimer = setInterval(maybeCheckpoint, IDLE_CHECKPOINT_MS)
+    checkpointTimer.unref?.()
+  }
 
   // Apply schema migrations
   const entries =
@@ -130,7 +151,50 @@ export const Client = lazy(() => {
   return db
 })
 
+// ── 空闲 checkpoint 调度(默认关闭,OPENCODE_DB_IDLE_CHECKPOINT=1 开启)──
+// WAL 超过软阈值且「写空闲」≥10s(用 WAL 文件 mtime 判定,读不触碰 -wal)
+// → TRUNCATE checkpoint;持续活跃时硬上限强制收一次防无限增长。调度与所有
+// bun:sqlite 操作同在事件循环上,检查→执行是同步块,不会与事务交错。
+// TRUNCATE busy=1 时跳过本轮重试;慢于阈值打 checkpoint.slow。
+const IDLE_CHECKPOINT_MS = 30_000
+const IDLE_REQUIRED_MS = 10_000
+const WAL_SOFT_BYTES = 1024 * 1024
+const WAL_HARD_BYTES = 16 * 1024 * 1024
+const IDLE_CHECKPOINT_ENABLED = ["1", "true", "on"].includes(
+  (process.env.OPENCODE_DB_IDLE_CHECKPOINT ?? "").toLowerCase(),
+)
+let checkpointTimer: ReturnType<typeof setInterval> | undefined
+
+function maybeCheckpoint() {
+  if (!IDLE_CHECKPOINT_ENABLED) return
+  if (Path === ":memory:") return
+  let stat
+  try {
+    stat = statSync(`${Path}-wal`)
+  } catch {
+    return
+  }
+  const walBytes = stat.size
+  if (stat.size < WAL_SOFT_BYTES) return
+  // 只看 WAL 文件 mtime:读操作不触碰 -wal(读走 shm/WAL-index),mtime 变化 = 写。
+  // 后台周期性读(schedule tick/状态查询)不会把「空闲」永久续期——这正是
+  // 上一版 lastDbActivity 的缺陷,实测 45s 空闲后调度器始终不触发。
+  const idleFor = Date.now() - stat.mtimeMs
+  if (stat.size < WAL_HARD_BYTES && idleFor < IDLE_REQUIRED_MS) return
+  const result = Client()
+    .all<{ busy: number; log: number; checkpointed: number }>(sql.raw("PRAGMA wal_checkpoint(TRUNCATE)"))
+    .at(0)
+  if (result?.busy) {
+    // 有并发读持有 WAL → 本轮放弃,下个 tick 再试
+    log.debug("idle checkpoint busy, will retry", { walBytes })
+  }
+}
+
 export function close() {
+  if (checkpointTimer) {
+    clearInterval(checkpointTimer)
+    checkpointTimer = undefined
+  }
   if (!Client.loaded()) return
   Client().$client.close()
   Client.reset()

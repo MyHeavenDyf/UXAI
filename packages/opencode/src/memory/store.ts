@@ -5,6 +5,8 @@ import * as persist from "./persist"
 
 export const DEFAULT_BUDGET_TOKENS = 2000
 export const MIN_BUDGET_TOKENS = 300
+// 未配置预算时,默认预算随模型上下文窗口自动放大的上限
+export const MAX_AUTO_BUDGET_TOKENS = 16_000
 const TITLE_MAX = 100
 const SOURCE_MAX = 100
 const CONTENT_MAX = 2000
@@ -35,6 +37,7 @@ const REASONS: Record<string, string> = {
   "length-cap": "invalid-content",
   sensitive: "sensitive-content",
   "missing-topic": "not-found",
+  duplicate: "duplicate",
 }
 
 // 原因码对应的接口提示消息
@@ -47,6 +50,7 @@ export const REASON_MESSAGES: Record<string, string> = {
   "not-found": "Memory topic not found",
   "move-failed": "Failed to move the memory to the requested scope",
   "topic-conflict": "A memory with the same topic already exists in the target scope",
+  duplicate: "A memory with the same title and content already exists",
   "persist-failed": "Failed to save the memory",
 }
 
@@ -62,9 +66,14 @@ export function personalDisabled(cfg?: ConfigMemory.Info) {
   return Flag.OCTO_DISABLE_MEMORY || cfg?.personal === false
 }
 
-// 动态预算:索引不得超过模型上下文窗口的 1/8
-export function effectiveBudget(base: number, contextLimit?: number) {
-  if (!contextLimit || contextLimit <= 0) return base
+// 动态预算:索引不得超过模型上下文窗口的 1/8(下限 300)。
+// configured 为配置的 budget_tokens;未配置时默认预算随上下文窗口自动放大(约为窗口的 1%,
+// 范围 2000 ~ 16000),200K 及以下的窗口仍为 2000,1M 窗口为 10000——无需逐个模型配置。
+// 上下文窗口未知时不做任何换算
+export function effectiveBudget(configured: number | undefined, contextLimit?: number) {
+  if (!contextLimit || contextLimit <= 0) return configured ?? DEFAULT_BUDGET_TOKENS
+  const base =
+    configured ?? Math.min(MAX_AUTO_BUDGET_TOKENS, Math.max(DEFAULT_BUDGET_TOKENS, Math.floor(contextLimit / 100)))
   return Math.max(MIN_BUDGET_TOKENS, Math.min(base, Math.floor(contextLimit / 8)))
 }
 
@@ -87,6 +96,29 @@ export function listScoped(scope: Scope, project: MemoryScopeID): ScopedItem[] {
   return [...tag(persist.list(PERSONAL_SCOPE_ID), "personal"), ...tag(persist.list(project), "project")].sort(
     (a, b) => b.time_updated - a.time_updated,
   )
+}
+
+// 表格分页的默认页大小
+export const DEFAULT_PAGE_SIZE = 10
+
+// 表格分页:按更新时间倒序取一页。搜索词(q)在服务端按名称、正文与来源对话标题做不区分大小写的
+// 子串匹配(与界面原有的搜索规则一致)。只返回这一页的条目与过滤后的总数,
+// 表格不再一次性加载全部记忆的正文
+export function pageScoped(
+  scope: Scope,
+  project: MemoryScopeID,
+  input: { q?: string; limit?: number; offset?: number } = {},
+) {
+  const q = input.q?.trim().toLowerCase() ?? ""
+  const rows = listScoped(scope, project).filter(
+    (item) =>
+      !q ||
+      [item.title || item.summary || item.topic, item.content, item.source_session_title ?? ""].some((text) =>
+        text.toLowerCase().includes(q),
+      ),
+  )
+  const offset = input.offset ?? 0
+  return { items: rows.slice(offset, offset + (input.limit ?? DEFAULT_PAGE_SIZE)), total: rows.length }
 }
 
 // 删除单条:走 applyActions delete 写墓碑,防止迟到的提取批次复活该记忆
@@ -116,17 +148,25 @@ export async function update(
   const invalid = validate(input)
   if (invalid) return { ok: false, reason: invalid }
   const result = await persist
-    .move(current.scopeID, scopeID, current.topic, () => ({
-      type: input.type,
-      content: input.content.trim(),
-      summary: summaryOf(input.content),
-      title: input.title.trim(),
-      origin: "user",
-      locked: true,
-      source: input.source,
-      sessionId: input.sessionId,
-      sessionTitle: input.sessionTitle,
-    }))
+    .move(
+      current.scopeID,
+      scopeID,
+      current.topic,
+      () => ({
+        type: input.type,
+        content: input.content.trim(),
+        // 手动保存的记忆没有单独的摘要:以名称作摘要,索引行只放名称,不截取正文
+        summary: input.title.trim(),
+        title: input.title.trim(),
+        origin: "user",
+        locked: true,
+        source: input.source,
+        sessionId: input.sessionId,
+        sessionTitle: input.sessionTitle,
+      }),
+      // 目标作用域的查重在迁移的锁内执行:此时已持有源与目标两个作用域的锁,且尚未写入任何内容
+      () => (duplicateIn(scopeID, input, current.topic) ? "duplicate" : undefined),
+    )
     .catch(() => ({ status: "move-failed" as const }))
   if (result.status === "topic-conflict") return { ok: false, reason: "topic-conflict" }
   if (result.status === "rejected") return { ok: false, reason: REASONS[result.reason] ?? "persist-failed" }
@@ -145,17 +185,27 @@ function validate(input: SaveInput) {
   return undefined
 }
 
-// 手动记忆没有单独的摘要,取内容开头的单行文本作摘要(供索引与注入使用)
-const summaryOf = (content: string) =>
-  content
-    .replace(/\s*\n\s*/g, " ")
-    .trim()
-    .slice(0, 200)
+// 去重校验(保存时在服务端执行):同一作用域内已有名称与内容都相同的其他记忆时拒绝保存,
+// 编辑时忽略正在保存的那一条。名称按列表展示的名称比较(没有名称时依次回退到摘要、主题名)。
+// 本函数只在作用域写锁内调用(作为锁内守卫):查重与写入互斥,不存在"检查后、写入前"被其他写入插入的窗口
+function duplicateIn(scopeID: MemoryScopeID, input: SaveInput, exceptTopic?: string) {
+  const title = input.title.trim()
+  const content = input.content.trim()
+  return persist
+    .list(scopeID)
+    .some(
+      (row) =>
+        row.topic !== exceptTopic &&
+        (row.title || row.summary || row.topic) === title &&
+        row.content.trim() === content,
+    )
+}
 
 // 新增与编辑共用
 async function save(scopeID: MemoryScopeID, topic: string, input: SaveInput): Promise<SaveResult> {
   const invalid = validate(input)
   if (invalid) return { ok: false, reason: invalid }
+  // 查重作为锁内守卫执行:与写入同处作用域写锁内,并发的两次保存不会同时通过查重而写出重复记忆
   const version = Date.now()
   const result = await persist
     .applyActionsDetailed(
@@ -167,7 +217,8 @@ async function save(scopeID: MemoryScopeID, topic: string, input: SaveInput): Pr
           topic,
           title: input.title,
           content: input.content,
-          summary: summaryOf(input.content),
+          // 手动保存(新增或编辑)没有单独的摘要:以名称作摘要,索引行只放名称,不截取正文
+          summary: input.title.trim(),
           source: input.source,
           sessionId: input.sessionId,
           sessionTitle: input.sessionTitle,
@@ -175,7 +226,7 @@ async function save(scopeID: MemoryScopeID, topic: string, input: SaveInput): Pr
       ],
       version,
       undefined,
-      undefined,
+      () => (duplicateIn(scopeID, input, topic) ? "duplicate" : true),
       "user",
     )
     .catch(() => ({ applied: 0, rejections: [{ index: 0, action: "update", topic, reason: "persist-failed" }] }))

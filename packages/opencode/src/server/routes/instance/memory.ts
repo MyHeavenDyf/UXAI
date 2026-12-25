@@ -15,6 +15,12 @@ import { jsonRequest } from "./trace"
 // scope 查询参数:缺省 project(当前实例目录派生)| personal(全局个人记忆,
 // 任意实例访问的都是同一份);列表额外支持 all(两者合并)
 const ListQuery = z.object({ scope: z.enum(["project", "personal", "all"]).optional() })
+// 分页列表:q 为搜索词(名称、正文、来源对话标题),limit/offset 为页大小与偏移(条数)
+const PageQuery = ListQuery.extend({
+  q: z.string().optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+  offset: z.coerce.number().int().min(0).optional(),
+})
 const ScopeQuery = z.object({ scope: z.enum(["project", "personal"]).optional() })
 
 const scopeOf = (scope: "project" | "personal" | undefined, directory: string) =>
@@ -81,6 +87,35 @@ export const MemoryRoutes = lazy(() =>
         jsonRequest("MemoryRoutes.list", c, function* () {
           const ctx = yield* InstanceState.context
           return MemoryStore.listScoped(c.req.valid("query").scope ?? "project", MemoryStore.scopeID(ctx.directory))
+        }),
+    )
+    .get(
+      "/page",
+      describeRoute({
+        summary: "List one page of memories",
+        description:
+          "Return one page of memories sorted by update time (newest first): the current project scope (default), the personal cross-project scope (scope=personal), or both merged (scope=all). Optional q filters by title, content or linked session title (case-insensitive substring). Returns the page items and the total number of matching memories, so the table never has to load every memory. Secrets are redacted.",
+        operationId: "memory.page",
+        responses: {
+          200: {
+            description: "One page of memories",
+            content: {
+              "application/json": {
+                schema: resolver(MemoryItem.Page.zod),
+              },
+            },
+          },
+        },
+      }),
+      validator("query", PageQuery),
+      async (c) =>
+        jsonRequest("MemoryRoutes.page", c, function* () {
+          const ctx = yield* InstanceState.context
+          return MemoryStore.pageScoped(
+            c.req.valid("query").scope ?? "project",
+            MemoryStore.scopeID(ctx.directory),
+            c.req.valid("query"),
+          )
         }),
     )
     .post(
