@@ -17,6 +17,7 @@
 // 见 spec insight-markdown-editor.md §3。
 
 import { octoLog, octoWarn } from "@/utils/octo-log"
+import { pathKey } from "@/utils/path-key"
 import { createSignal } from "solid-js"
 import { getDesktopApi } from "../lib/electron-api"
 import type { ResultTab } from "../components/result-viewer/tab-store"
@@ -50,6 +51,11 @@ export function describeResourceError(err: unknown): string {
 // (uri 卡有 uri 无 filePath、文件管理卡有 filePath 无 uri),不登记就会开出两个 tab。
 // openTab 据此给已落盘的 uri 卡补上 filePath,让 (filePath,type) 去重同时覆盖两个入口。
 const materializedPaths = new Map<string, string>()
+
+// 卡片和个人助手可能同时请求同一资源。主进程只缓存已落盘文件，这里只合并在途下载，
+// 每张卡片仍分别维护状态和路径，完成或失败后再次调用仍由主进程检查文件是否存在。
+const pendingDownloads = new Map<string, Promise<string>>()
+const pendingNames = new Map<string, Promise<string>>()
 
 /** 查 uri 卡 eager 落盘后的本地副本路径;未落盘(或落在 OS 临时目录)返回 undefined。 */
 export function materializedLocalPath(cardId: string): string | undefined {
@@ -152,7 +158,21 @@ export async function materializeUriCardToOutputs(
   setMaterializeState(card.id, { state: "pending" })
   try {
     // 幂等键传 uri(资源身份),不传 card.id —— 见文件头说明。
-    const localPath = await api.downloadResourceToTemp!(card.uri, card.uri, filename, projectDir, sessionId)
+    const uri = card.uri
+    const key = JSON.stringify([pathKey(projectDir), sessionId, uri])
+    if (!pendingDownloads.has(key)) {
+      // 主进程下载前选定落点。同名不同 URI 必须等前一个写完，才能正确追加重名后缀。
+      const name = JSON.stringify([pathKey(projectDir), sessionId, filename.toLowerCase()])
+      const previous = pendingNames.get(name)
+      const download = () => api.downloadResourceToTemp!(uri, uri, filename, projectDir, sessionId)
+      const task = (previous ? previous.then(download, download) : download()).finally(() => {
+        pendingDownloads.delete(key)
+        if (pendingNames.get(name) === task) pendingNames.delete(name)
+      })
+      pendingNames.set(name, task)
+      pendingDownloads.set(key, task)
+    }
+    const localPath = await pendingDownloads.get(key)!
     // 登记本地副本路径:openTab 据此给 uri 卡补 filePath,与「文件管理打开同一文件」去重到同一个 tab。
     materializedPaths.set(card.id, localPath)
     setMaterializeState(card.id, { state: "ready" })

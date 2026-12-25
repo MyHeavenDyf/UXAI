@@ -106,7 +106,7 @@ function extractImportmapRefs(html: string): string[] {
 }
 
 /** 从一段内容中提取所有相对路径引用（剥 query/hash、URL 解码、过滤绝对/协议/锚点） */
-export function extractReferences(content: string, type: ContentType): string[] {
+export function extractReferences(content: string, type: ContentType, displayOnly = false): string[] {
   if (!content) return []
   const refs: string[] = []
 
@@ -118,6 +118,24 @@ export function extractReferences(content: string, type: ContentType): string[] 
     }
   }
 
+  if (type === "html" && displayOnly) {
+    // 自动推送只能收集明确用于渲染的资源，不扫描正文、普通链接或脚本字符串。
+    const template = document.createElement("template")
+    template.innerHTML = content
+    for (const node of template.content.querySelectorAll("img, source, video, audio, script, link, style, [style]")) {
+      const tag = node.localName
+      if (["img", "source", "video", "audio", "script"].includes(tag)) refs.push(node.getAttribute("src") ?? "")
+      if (tag === "video") refs.push(node.getAttribute("poster") ?? "")
+      if (tag === "img" || tag === "source") {
+        for (const item of (node.getAttribute("srcset") ?? "").split(",")) refs.push(item.trim().split(/\s+/)[0])
+      }
+      if (tag === "link" && node.getAttribute("rel")?.toLowerCase() === "stylesheet") refs.push(node.getAttribute("href") ?? "")
+      if (tag === "style") refs.push(...extractReferences(node.textContent ?? "", "css", true))
+      if (tag === "script") refs.push(...extractReferences(node.textContent ?? "", "js", true))
+      if (node.hasAttribute("style")) refs.push(...extractReferences(node.getAttribute("style") ?? "", "css", true))
+    }
+    return unique(refs.filter(isRelativeRef).map(normalizeRef))
+  }
   if (type === "html") {
     collectAllMatches(REF_ATTR_REGEX)
     collectAllMatches(SRCSET_REGEX)
@@ -155,7 +173,7 @@ export function extractReferences(content: string, type: ContentType): string[] 
   }
 
   // 兜底扫描（html/js；css 无运行时加载语义）
-  if (type !== "css") {
+  if (!displayOnly && type !== "css") {
     JS_STRING_LITERAL_REGEX.lastIndex = 0
     let strMatch: RegExpExecArray | null
     while ((strMatch = JS_STRING_LITERAL_REGEX.exec(content)) !== null) {
@@ -177,6 +195,7 @@ export function checkHasRelativeRefs(html: string): boolean {
 }
 
 export interface CollectOptions {
+  displayOnly?: boolean
   rootContent: string
   rootType: ContentType
   /** 根文件的绝对路径（如 HTML 文件路径）。用于解析 `..` 等相对引用。 */
@@ -209,7 +228,7 @@ export async function collectReferencedFiles(options: CollectOptions): Promise<S
     depth++
 
     for (const item of batch) {
-      const refs = extractReferences(item.content, item.type)
+      const refs = extractReferences(item.content, item.type, options.displayOnly)
       for (const ref of refs) {
         const abs = resolvePath(item.dir, ref)
         if (referenced.has(abs)) continue

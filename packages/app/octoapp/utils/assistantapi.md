@@ -162,7 +162,13 @@ onMount(() =>
 
 1. **全局位置订阅（自救约定）**：需要全量接收 WeLink 回复的第三方，把订阅写到**全局位置**（应用启动即注册——headless 模块/Runner 同级），而非页面挂载周期内——应用运行期间不存在未注册窗口。
 2. **应用关闭/断连期间的消息不可达**：WS 不存在时消息帧从未到达客户端，任何客户端机制（包括订阅）都无法补收；仅服务端排队可解。
-3. **「收到」≠「进会话」**：`ctx.agent === "octo_make"` 的消息由全局 Runner 自动 prompt 进对应 session（订阅者只是旁路观察，勿重复发送）；**缺 agent/sessionId 的消息**由 Runner 在 Design 页新建 session 并导航。**其他 agent 的会话**目前 Runner 不分发——第三方需在自己的订阅回调里自行投递，或等待 Runner 按 agent 扩展。
+3. **会话投递**：全局 Runner 已处理 Design（`octo_make` / `octo_design`）和 Insight（`octo_insight`）。订阅者只观察这些消息，勿重复投递。Insight 回复须匹配原主会话及其 `folder`，带 `questionId` 的回复只用于回答尚未处理的问题。无会话上下文的普通消息沿用 Design 新建会话逻辑。其他 Agent 仍需自行订阅并投递。
+
+## 4. Insight 产物自动推送
+
+共用「云同步&推送」开关。个人助手激活后，仅归档本轮 AI 生成并已落盘到当前会话 `outputs/` 的 HTML、Markdown 交付件。扩展名按 Insight 的 `resolveOutputType` 识别。上传附件、内联预览和未完成的任务不参与自动归档。
+
+复用 Design 的 `uploadPackage` 和 `getDecompressStatus`，正文先发，归档成功后逐条推送返回的 `path`。自动推送不调用手动分享的 `createShare`。
 
 ---
 

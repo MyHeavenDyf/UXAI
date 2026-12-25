@@ -326,7 +326,7 @@ export async function bootstrapDirectory(input: {
         }),
     () =>
       retry(() =>
-        input.sdk.session.status().then((x) =>
+        input.sdk.session.status().then((x) => {
           input.setStore(
             "session_status",
             reconcile(
@@ -338,8 +338,9 @@ export async function bootstrapDirectory(input: {
               }),
               { merge: false },
             ),
-          ),
-        ),
+          )
+          input.setStore("sessionStatusReady", true)
+        }),
       ),
     !seededProject &&
       (() => retry(() => input.sdk.project.current()).then((x) => input.setStore("project", x.data!.id))),

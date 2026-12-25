@@ -139,6 +139,7 @@ describe("global sync bootstrap", () => {
     await Bun.sleep(75)
     expect(completed).toBe(false)
     expect(store.status).toBe("partial")
+    expect(store.sessionStatusReady).toBe(true)
 
     release()
     await bootstrap
