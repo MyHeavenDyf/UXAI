@@ -9,6 +9,7 @@ import { useSync } from "@/context/sync"
 import { getSessionHandoff, setSessionHandoff } from "@/pages/session/handoff"
 import { useSessionKey } from "@/pages/session/session-layout"
 import { SessionPermissionDock } from "@/pages/session/composer/session-permission-dock"
+import { PermissionWaitingNotice } from "@/components/permission-dialog"
 import { SessionQuestionDock } from "@/pages/session/composer/session-question-dock"
 import { SessionFollowupDock } from "@/pages/session/composer/session-followup-dock"
 import { QueueBanner } from "@/components/queue-banner"
@@ -163,6 +164,12 @@ export function SessionComposerRegion(props: {
               />
             </div>
           )}
+        </Show>
+
+        <Show when={!props.state.permissionRequest() && props.state.permissionWaiting()}>
+          <div style={{ "margin-bottom": "12px" }}>
+            <PermissionWaitingNotice />
+          </div>
         </Show>
 
         <Show when={showComposer()}>

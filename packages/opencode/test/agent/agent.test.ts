@@ -492,6 +492,8 @@ test("octo_insight denies escape-hatch tools and keeps analysis toolset", async 
       expect(evalPerm(insight, "skill")).toBe("allow")
       expect(evalPerm(insight, "webfetch")).toBe("allow")
       expect(evalPerm(insight, "websearch")).toBe("allow")
+      // 内置 MCP 绑定:uxr-tool(用研)+ octo-d2c(与 make 链同源,洞察页取设计数据)
+      expect(insight?.mcp).toEqual(["uxr-tool", "octo-d2c"])
       // 外部目录询问不放宽(SPEC-INS-021 §2)
       expect(evalPerm(insight, "external_directory")).toBe("ask")
     },
@@ -951,8 +953,9 @@ test("octo_make router: task candidates converge to octo_design/octo_code/plan",
       expect(Permission.disabled(["task"], make!.permission).has("task")).toBe(false)
       // skill 不能 deny:@skill 的 session.command 模板注入链路依赖(prompt.ts command() 守卫)
       expect(evalPerm(make, "skill")).toBe("allow")
-      // pixso MCP 与 skills 声明随设计职责移交 octo_design
-      expect(make?.mcp).toBeUndefined()
+      // pixso MCP 与 skills 声明随设计职责移交 octo_design;octo-d2c 自 0fdfe9606 起
+      // 绑定给设计页全链(含路由 agent octo_make,见 builtin-mcp.ts 注释)
+      expect(make?.mcp).toEqual(["octo-d2c"])
     },
   })
 })
@@ -987,9 +990,9 @@ test("octo_design/octo_code subagents carry design/code toolset", async () => {
       expect(evalPerm(code, "question")).toBe("allow")
       // 路由转发 skill 名后由子代理自行加载,skill 必须可用
       expect(evalPerm(design, "skill")).toBe("allow")
-      // pixso MCP 绑定随设计职责移交 design
-      expect(design?.mcp).toEqual(["pixso"])
-      expect(code?.mcp).toBeUndefined()
+      // pixso MCP 绑定随设计职责移交 design;octo-d2c 自 0fdfe9606 起随设计页全链绑定
+      expect(design?.mcp).toEqual(["pixso", "octo-d2c"])
+      expect(code?.mcp).toEqual(["octo-d2c"])
     },
   })
 })

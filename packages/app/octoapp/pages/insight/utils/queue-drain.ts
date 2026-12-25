@@ -138,7 +138,8 @@ export async function sendQueuedItem(
       }),
     )
   }
-  const promptLocalDocuments = (await resolvePromptLocalDocuments(item.text, getDesktopApi(), home))
+  // WeLink 下行只传文本，不把远程消息里的本地路径自动作为附件读入。
+  const promptLocalDocuments = item.assistantActive ? [] : (await resolvePromptLocalDocuments(item.text, getDesktopApi(), home))
     .filter(file => !containsProductAssetPath(file.path, assetPrompt.assets))
   const inlineFiles = [
     ...(item.uploads ?? []),

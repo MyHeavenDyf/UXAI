@@ -134,6 +134,15 @@ export const dict = {
   "command.prompt.mode.normal": "Prompt",
 
   "command.permissions.autoaccept.enable": "自动接受权限",
+  "prompt.approval.label": "权限批准",
+  "prompt.approval.compact": "权限",
+  "prompt.approval.compact.ask": "手动",
+  "prompt.approval.compact.auto": "自动",
+  "prompt.approval.ask": "手动批准",
+  "prompt.approval.ask.description": "遇到权限请求时，由你确认",
+  "prompt.approval.auto": "自动批准",
+  "prompt.approval.auto.description": "自动批准当前及后续权限请求，包括继承此设置的子任务",
+  "prompt.approval.waiting": "正在尝试自动批准…",
   "command.permissions.autoaccept.disable": "停止自动接受权限",
 
   "command.workspace.toggle": "切换工作区",
