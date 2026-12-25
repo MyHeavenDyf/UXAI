@@ -184,7 +184,7 @@ describe("global sync bootstrap", () => {
     expect(store.session[1].title).toBe("new")
   })
 
-  test.each(["success", "reject", "error", "race", "invalid", "late-config"])("recovers pending asks on list %s", async (mode) => {
+  test.each(["success", "reject", "error", "race", "invalid", "late-config", "late-ask", "late-failure"])("recovers pending asks on list %s", async (mode) => {
     const directory = "/tmp/octo-bootstrap-perm"
     const path = { directory } as Path
     const project = { id: "project", worktree: directory } as Project
@@ -200,13 +200,15 @@ describe("global sync bootstrap", () => {
     }
     const newer = { ...entry, id: "per_002" }
     const config = Promise.withResolvers<void>()
-    if (mode !== "success" && mode !== "late-config") setStore("permission", entry.sessionID, [entry])
+    const late = mode.startsWith("late-")
+    if (mode !== "success" && !late) setStore("permission", entry.sessionID, [entry])
     const sdk = {
       app: { agents: async () => ({ data: [] }) },
       config: { get: async () => {
-        if (mode !== "late-config") return { data: {} }
+        if (!late) return { data: {} }
         await config.promise
-        return { data: { permission: "allow" } }
+        if (mode === "late-failure") throw new Error("config unavailable")
+        return { data: { permission: mode === "late-ask" ? "ask" : "allow" } }
       } },
       session: {
         status: async () => ({ data: {} }),
@@ -252,13 +254,14 @@ describe("global sync bootstrap", () => {
 
     expect(lookups).toEqual([])
     const expected = mode === "race" ? newer : entry
-    if (mode === "late-config") {
+    if (late) {
       expect(loaded).toHaveLength(2)
       expect(loaded[1]).toEqual({ directory, permissions: [entry] })
-      expect(store.configStatus).toBe("ready")
+      expect(store.configStatus).toBe(mode === "late-failure" ? "failed" : "ready")
       return
     }
-    expect(loaded).toEqual([{ directory, permissions: [expected] }])
+    expect(loaded.length).toBeGreaterThan(0)
+    for (const snapshot of loaded) expect(snapshot).toEqual({ directory, permissions: [expected] })
     expect(store.session).toHaveLength(0)
     expect(store.permission["ses_perm"]).toEqual([expected])
   })

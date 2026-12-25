@@ -297,6 +297,14 @@ export async function bootstrapDirectory(input: {
   const sessionStatusBefore = Object.fromEntries(
     Object.entries(input.store.session_status).map(([sessionID, status]) => [sessionID, JSON.stringify(status)]),
   )
+  function settleConfig(status: "ready" | "failed") {
+    const shouldRecheck = !input.store.configStatus
+    input.setStore("configStatus", status)
+    if (!shouldRecheck) return
+    const cached = Object.values(input.store.permission).flat()
+    if (cached.length) input.onPermissionsLoaded?.(input.directory, cached)
+  }
+
   const slow = [
     () => Promise.resolve(input.loadSessions(input.directory)),
     () =>
@@ -310,18 +318,13 @@ export async function bootstrapDirectory(input: {
         // bootstrap 能拿到最新配置。
         .fetchQuery(loadInstanceConfigQuery(input.directory, input.sdk))
         .then((data) => {
-          const activate = data.permission === "allow" &&
-            (input.store.configStatus !== "ready" || input.store.config.permission !== "allow")
           batch(() => {
             input.setStore("config", reconcile(data, { merge: false }))
-            input.setStore("configStatus", "ready")
-            if (!activate) return
-            const cached = Object.values(input.store.permission).flat()
-            if (cached.length) input.onPermissionsLoaded?.(input.directory, cached)
+            settleConfig("ready")
           })
         })
         .catch((error) => {
-          input.setStore("configStatus", "failed")
+          settleConfig("failed")
           throw error
         }),
     () =>
