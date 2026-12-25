@@ -265,4 +265,55 @@ describe("global sync bootstrap", () => {
     expect(store.session).toHaveLength(0)
     expect(store.permission["ses_perm"]).toEqual([expected])
   })
+
+  test("rechecks pending asks when a failed config later loads", async () => {
+    const directory = "/tmp/octo-bootstrap-perm-recover"
+    const path = { directory } as Path
+    const project = { id: "project", worktree: directory } as Project
+    const [store, setStore] = createStore<State>(makeState(path))
+    const [vcs, setVcs] = createStore({ value: undefined })
+    const entry = {
+      id: "per_001",
+      sessionID: "ses_perm",
+      permission: "edit",
+      patterns: ["foo.ts"],
+      metadata: {},
+      always: [],
+    }
+    setStore("configStatus", "failed")
+    setStore("permission", entry.sessionID, [entry])
+    const sdk = {
+      app: { agents: async () => ({ data: [] }) },
+      config: { get: async () => ({ data: { permission: "allow" } }) },
+      session: { status: async () => ({ data: {} }) },
+      vcs: { get: async () => ({ data: undefined }) },
+      command: { list: async () => ({ data: [] }) },
+      permission: { list: async () => ({ data: [entry] }) },
+      question: { list: async () => ({ data: [] }) },
+      mcp: { status: async () => ({ data: {} }) },
+      provider: { list: async () => ({ data: { all: [], connected: [], default: {} } }) },
+    } as unknown as OpencodeClient
+    const loaded: Array<{ directory: string; permissions: unknown[] }> = []
+
+    await bootstrapDirectory({
+      directory,
+      sdk,
+      store,
+      setStore,
+      vcsCache: { store: vcs, setStore: setVcs, ready: () => true } as VcsCache,
+      loadSessions: () => Promise.resolve(),
+      fetchSessionMeta: async () => undefined,
+      translate: (key) => key,
+      global: { config: {}, path, project: [project], provider: store.provider },
+      queryClient: new QueryClient(),
+      onPermissionsLoaded: (target, permissions) => {
+        loaded.push({ directory: target, permissions: permissions.slice() })
+      },
+    })
+
+    expect(store.configStatus).toBe("ready")
+    expect(loaded).toHaveLength(2)
+    for (const snapshot of loaded) expect(snapshot).toEqual({ directory, permissions: [entry] })
+    expect(store.permission["ses_perm"]).toEqual([entry])
+  })
 })

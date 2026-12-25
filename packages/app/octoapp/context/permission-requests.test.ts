@@ -2,7 +2,7 @@ import { createMemo, createRoot } from "solid-js"
 import { sessionPermissionRequest } from "../pages/session/composer/session-request-tree"
 import { expect, test } from "bun:test"
 import { createOpencodeClient, type PermissionRequest } from "@opencode-ai/sdk/v2/client"
-import { autoRespondsPermission } from "./permission-auto-respond"
+import { autoRespondsPermission, directoryAcceptKey, directoryDecision, permissionDecision } from "./permission-auto-respond"
 import { createPermissionRequests } from "./permission-requests"
 
 const ask: PermissionRequest = {
@@ -206,4 +206,35 @@ test("cancelling before the waiting delay does not expose stale feedback", async
   await running
   expect(state.pending.has(ask.id)).toBe(true)
   expect(state.hidden(ask, dir)).toBe(false)
+})
+
+test.each([
+  { name: "unset preference with allow", preference: undefined, configStatus: "ready", responses: [] },
+  { name: "unset preference with failed config", preference: undefined, configStatus: "failed", responses: [] },
+  { name: "unset preference while config loads", preference: undefined, configStatus: undefined, responses: [] },
+  { name: "explicit directory auto-approval", preference: true, configStatus: undefined, responses: ["once"] },
+  { name: "explicit directory manual approval", preference: false, configStatus: "ready", responses: [] },
+] as const)("$name decides whether a response is submitted", async ({ preference, configStatus, responses }) => {
+  const directory = "/repo"
+  const request = { ...ask, sessionID: "root" }
+  const pending = new Set([request.id])
+  const sent: string[] = []
+  const prefs = preference === undefined ? {} : { [directoryAcceptKey(directory)]: preference }
+  const requests = createPermissionRequests({
+    allowed: (perm, target) =>
+      permissionDecision(prefs, [{ id: "root" }], perm, target, undefined, directoryDecision(preference, configStatus)) ===
+      true,
+    pending: (perm, target) => target === directory && pending.has(perm.id),
+    remove: (perm) => pending.delete(perm.id),
+    send: (_perm, _target, response) => {
+      sent.push(response)
+      return Promise.resolve(ok)
+    },
+  })
+
+  // Bootstrapping can re-evaluate the same pending request more than once.
+  await Promise.all([requests.run(request, directory), requests.run(request, directory)])
+
+  expect(sent).toEqual([...responses])
+  expect(pending.size).toBe(responses.length === 0 ? 1 : 0)
 })

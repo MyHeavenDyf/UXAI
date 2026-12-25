@@ -2,7 +2,12 @@ import { expect, test } from "bun:test"
 import { createRoot } from "solid-js"
 import { createStore } from "solid-js/store"
 import { makePersisted } from "@solid-primitives/storage"
-import { createPermissionPreferences } from "./permission-preferences"
+import { acceptKey, directoryAcceptKey } from "./permission-auto-respond"
+import {
+  createPermissionPreferences,
+  migratePermissionPreferences,
+  permissionPreferencesVersion,
+} from "./permission-preferences"
 
 test("late storage hydration merges the last explicit choice before queued approvals resume", async () => {
   await createRoot(async (dispose) => {
@@ -31,6 +36,53 @@ test("late storage hydration merges the last explicit choice before queued appro
     expect(prefs.values()).toEqual({ other: true, "repo/child": false })
     expect(writes).toHaveLength(1)
     dispose()
+  })
+})
+
+test("clears legacy directory auto-approval once while keeping session choices", () => {
+  const directory = "/repo"
+  const migrated = migratePermissionPreferences({
+    autoAccept: {
+      [directoryAcceptKey(directory)]: true,
+      [directoryAcceptKey("/other")]: true,
+      [directoryAcceptKey("/manual")]: false,
+      [acceptKey("child", directory)]: true,
+      [acceptKey("parent", directory)]: false,
+      child: true,
+    },
+  })
+
+  expect(migrated).toEqual({
+    autoAccept: {
+      [directoryAcceptKey("/manual")]: false,
+      [acceptKey("child", directory)]: true,
+      [acceptKey("parent", directory)]: false,
+      child: true,
+    },
+    autoAcceptVersion: permissionPreferencesVersion,
+  })
+
+  // User re-enables directory auto-accept after the upgrade: the migration must not run again.
+  const current = {
+    autoAccept: { [directoryAcceptKey(directory)]: true },
+    autoAcceptVersion: permissionPreferencesVersion,
+  }
+  expect(migratePermissionPreferences(current)).toBe(current)
+})
+
+test("keeps legacy session preferences while clearing migrated directory entries", () => {
+  const directory = "/repo"
+  const legacy = {
+    autoAcceptEdits: {
+      [directoryAcceptKey(directory)]: true,
+      [acceptKey("child", directory)]: true,
+    },
+  }
+
+  expect(migratePermissionPreferences(legacy)).toEqual({
+    autoAcceptEdits: legacy.autoAcceptEdits,
+    autoAccept: { [acceptKey("child", directory)]: true },
+    autoAcceptVersion: permissionPreferencesVersion,
   })
 })
 

@@ -4,10 +4,12 @@ import { base64Encode } from "@opencode-ai/core/util/encode"
 import {
   approvalMode,
   autoRespondsPermission,
+  directoryAcceptKey,
   directoryDecision,
   isDirectoryAutoAccepting,
   permissionDecision,
 } from "./permission-auto-respond"
+import { migratePermissionPreferences } from "./permission-preferences"
 
 const session = (input: { id: string; parentID?: string }) =>
   ({
@@ -45,6 +47,40 @@ describe("autoRespondsPermission", () => {
     expect(approvalMode(directoryDecision(undefined, "ready"))).toBe("ask")
     expect(approvalMode(directoryDecision(false, "ready"))).toBe("ask")
     expect(approvalMode(directoryDecision(true, undefined))).toBe("auto")
+  })
+
+  test("config status never enables approval without an explicit preference", () => {
+    const directory = "/repo"
+    const sessions = [session({ id: "child", parentID: "root" }), session({ id: "root" })]
+    const decide = (preference: boolean | undefined, configStatus: "ready" | "failed" | undefined) => {
+      const autoAccept = preference === undefined ? {} : { [directoryAcceptKey(directory)]: preference }
+      return autoRespondsPermission(
+        autoAccept,
+        sessions,
+        permission("child"),
+        directory,
+        undefined,
+        directoryDecision(preference, configStatus),
+      )
+    }
+
+    expect(decide(undefined, "ready")).toBe(false)
+    expect(decide(undefined, "failed")).toBe(false)
+    expect(decide(undefined, undefined)).toBe(false)
+    expect(decide(true, "ready")).toBe(true)
+    expect(decide(true, undefined)).toBe(true)
+    expect(decide(false, "ready")).toBe(false)
+  })
+
+  test("legacy auto-written directory approval becomes manual after migration", () => {
+    const directory = "/repo"
+    const migrated = migratePermissionPreferences({
+      autoAccept: { [directoryAcceptKey(directory)]: true },
+    }) as { autoAccept: Record<string, boolean> }
+
+    expect(autoRespondsPermission(migrated.autoAccept, [session({ id: "root" })], permission("root"), directory)).toBe(
+      false,
+    )
   })
 
   test("unresolved lineage stays neutral until a preference or root default is known", () => {

@@ -298,9 +298,9 @@ export async function bootstrapDirectory(input: {
     Object.entries(input.store.session_status).map(([sessionID, status]) => [sessionID, JSON.stringify(status)]),
   )
   function settleConfig(status: "ready" | "failed") {
-    const shouldRecheck = !input.store.configStatus
+    const changed = input.store.configStatus !== status
     input.setStore("configStatus", status)
-    if (!shouldRecheck) return
+    if (!changed) return
     const cached = Object.values(input.store.permission).flat()
     if (cached.length) input.onPermissionsLoaded?.(input.directory, cached)
   }
