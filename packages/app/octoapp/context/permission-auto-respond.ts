@@ -175,9 +175,8 @@ export function approvalMode(decision: ReturnType<typeof permissionDecision> | u
 export function directoryDecision(
   preference: boolean | undefined,
   configStatus: "ready" | "failed" | undefined,
-  allow: boolean,
 ) {
   if (preference !== undefined) return preference
   if (!configStatus) return "pending"
-  return configStatus === "ready" && allow
+  return false
 }

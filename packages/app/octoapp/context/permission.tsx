@@ -16,7 +16,11 @@ import {
   permissionDecision,
   sessionAutoAcceptScope,
 } from "./permission-auto-respond"
-import { createPermissionPreferences } from "./permission-preferences"
+import {
+  createPermissionPreferences,
+  migratePermissionPreferences,
+  permissionPreferencesVersion,
+} from "./permission-preferences"
 import { createPermissionRequests } from "./permission-requests"
 
 function isNonAllowRule(rule: unknown) {
@@ -62,23 +66,11 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
       {
         ...Persist.global("permission", ["permission.v3"]),
         onReadError: () => setFailed(true),
-        migrate(value) {
-          if (!value || typeof value !== "object" || Array.isArray(value)) return value
-
-          const data = value as Record<string, unknown>
-          if (data.autoAccept) return value
-
-          return {
-            ...data,
-            autoAccept:
-              typeof data.autoAcceptEdits === "object" && data.autoAcceptEdits && !Array.isArray(data.autoAcceptEdits)
-                ? data.autoAcceptEdits
-                : {},
-          }
-        },
+        migrate: migratePermissionPreferences,
       },
       createStore({
         autoAccept: {} as Record<string, boolean>,
+        autoAcceptVersion: permissionPreferencesVersion,
       }),
     )
 
@@ -124,7 +116,7 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
       const key = directoryAcceptKey(directory)
       if (!ready() || failed()) return preferences.values()[key] ?? (ready() ? false : "pending")
       const child = childFor(directory)[0]
-      return directoryDecision(store.autoAccept[key], child.configStatus, child.config.permission === "allow")
+      return directoryDecision(store.autoAccept[key], child.configStatus)
     }
 
     function decision(sessionID: string, directory: string) {
@@ -287,14 +279,7 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
       const directory = decode64(params.dir)
       if (!directory || !ready()) return
       const [child] = globalSync.child(directory)
-      const key = directoryAcceptKey(directory)
-      if (
-        !failed() &&
-        child.configStatus === "ready" &&
-        child.config.permission === "allow" &&
-        store.autoAccept[key] === undefined
-      )
-        preferences.save(key, true)
+      if (!child.configStatus) return
       untrack(() => processRequests(directory))
     })
 
