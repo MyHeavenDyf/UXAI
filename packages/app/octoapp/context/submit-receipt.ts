@@ -25,6 +25,8 @@ export type PendingSubmit = {
   messageID: string
   status: SubmitReceiptStatus
   messageId?: string
+  /** User-visible draft carried by the queue dock while the submission is in flight. */
+  text?: string
   error?: string
   /**
    * M10-D-1: the reason this receipt is in its state, as an i18n key. A reason
@@ -76,8 +78,13 @@ const upsert = (sessionID: string, messageID: string, patch: Partial<PendingSubm
 }
 
 export const SubmitReceipts = {
-  start(sessionID: string, messageID: string, retry?: () => void) {
-    upsert(sessionID, messageID, { status: "submitting", retry, error: undefined })
+  start(sessionID: string, messageID: string, retry?: () => void, text?: string) {
+    upsert(sessionID, messageID, {
+      status: "submitting",
+      retry,
+      error: undefined,
+      ...(text === undefined ? {} : { text }),
+    })
   },
   submitting(sessionID: string, messageID: string) {
     upsert(sessionID, messageID, { status: "submitting" })

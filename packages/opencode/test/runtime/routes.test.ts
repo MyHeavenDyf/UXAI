@@ -48,6 +48,51 @@ describe("runtime switch routes", () => {
     })
   }
 
+  test("M13 legacy sessions refuse native Goal/Team writes on both stacks", async () => {
+    const previous = process.env.OPENCODE_RUNTIME
+    process.env.OPENCODE_RUNTIME = "dsh"
+    await using tmp = await tmpdir({ git: true })
+    const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
+    RuntimeSessionMap.upsert({
+      dshSessionID: "ses_m13_legacy",
+      octoSessionID: "ses_m13_legacy",
+      directory: tmp.path,
+      engine: "legacy",
+      migrated: false,
+    })
+    try {
+      await WithInstance.provide({
+        directory: tmp.path,
+        fn: async () => {
+          for (const app of [Server.Default().app, Server.Legacy().app]) {
+            const engine = await app.request("/experimental/runtime/session/ses_m13_legacy/engine")
+            expect(engine.status).toBe(200)
+            expect(await engine.json()).toEqual({ engine: "legacy" })
+
+            const create = await app.request("/experimental/runtime/session/ses_m13_legacy/team-tasks", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ subject: "x", description: "y" }),
+            })
+            expect(create.status).toBe(409)
+            expect(await create.json()).toMatchObject({ error: { code: "engine/legacy" } })
+
+            const goal = await app.request("/experimental/runtime/session/ses_m13_legacy/goal", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ action: "create", objective: "x" }),
+            })
+            expect(goal.status).toBe(409)
+            expect(await goal.json()).toMatchObject({ error: { code: "engine/legacy" } })
+          }
+        },
+      })
+    } finally {
+      if (previous === undefined) delete process.env.OPENCODE_RUNTIME
+      else process.env.OPENCODE_RUNTIME = previous
+    }
+  })
+
   test("surfaces a clear error when the switch is on but unconfigured", async () => {
     const previous = process.env.OPENCODE_RUNTIME
     process.env.OPENCODE_RUNTIME = "dsh"

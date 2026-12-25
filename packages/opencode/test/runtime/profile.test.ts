@@ -41,7 +41,8 @@ describe("runtime profile materialization", () => {
     expect(patch).toContain("id: octo-agent-ai-dsh-runtime-plugin")
     // AT-07: the native agent tree allows one nested delegation level.
     expect(patch).toContain("- id: subagent\n  config:\n    maxDepth: 2")
-    // M12-2-1: native team-task tools are hidden; the product plan is the only writer.
+    // 0.2.2 has no `tools.restrict`, so M13 keeps the global team-tool
+    // disable there; 0.3 enables it with per-session masks.
     expect(patch).toContain("- id: tool-agent-team\n  disabled: true")
     // sdk-app disables model-backed titles; the product re-enables the base provider so
     // injected prompt context (`[Workspace]: …`) is not used as the session title.
@@ -117,7 +118,8 @@ describe("runtime profile materialization", () => {
     expect(patch).toContain("- id: tool-fs")
     expect(patch).toContain("applyPatch: false")
     // D-15：sdk-app 默认 insert 的 action-cards / 推荐 / tool-cordis（模型可见 cordis_inspect）。
-    for (const id of ["action-cards", "creation-recommendations", "plugin-recommendations", "tool-cordis", "tool-agent-team"]) {
+    expect(patch).not.toContain("- id: tool-agent-team\n  disabled: true")
+    for (const id of ["action-cards", "creation-recommendations", "plugin-recommendations", "tool-cordis"]) {
       expect(patch).toContain(`- id: ${id}\n  disabled: true`)
     }
     expect(patch).toContain("- id: session-title-llm\n  disabled: false")

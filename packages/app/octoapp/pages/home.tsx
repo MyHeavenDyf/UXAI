@@ -86,6 +86,7 @@ export default function Home() {
       const result = await platform.openDirectoryPickerDialog?.({
         title: language.t("command.project.open"),
         multiple: true,
+        persist: true,
       })
       resolve(result)
     } else {

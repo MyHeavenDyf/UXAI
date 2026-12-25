@@ -20,9 +20,19 @@ export const RuntimePaths = {
   projection: "/experimental/runtime/session/:sessionID/projection",
   logExport: "/experimental/runtime/session/:sessionID/log-export",
   teamTasks: "/experimental/runtime/session/:sessionID/team-tasks",
+  engine: "/experimental/runtime/session/:sessionID/engine",
   goal: "/experimental/runtime/session/:sessionID/goal",
+  goalAction: "/experimental/runtime/session/:sessionID/goal",
+  queueAction: "/experimental/runtime/session/:sessionID/queue",
   jobs: "/experimental/runtime/session/:sessionID/jobs",
+  jobRead: "/experimental/runtime/session/:sessionID/jobs/read",
+  jobGet: "/experimental/runtime/session/:sessionID/jobs/get",
+  jobKill: "/experimental/runtime/session/:sessionID/jobs/kill",
+  teamTaskCreate: "/experimental/runtime/session/:sessionID/team-tasks",
+  teamTaskUpdate: "/experimental/runtime/session/:sessionID/team-tasks/update",
+  teamTaskEnabled: "/experimental/runtime/session/:sessionID/team-tasks/enabled",
   subagentTree: "/experimental/runtime/session/:sessionID/subagent-tree",
+  subagentInterrupt: "/experimental/runtime/session/:sessionID/subagent/interrupt",
   composition: "/experimental/runtime/composition",
   capabilities: "/experimental/runtime/capabilities",
   queuedRoute: "/experimental/runtime/session/:sessionID/queued-route",
@@ -43,6 +53,40 @@ const UnknownRecord = Schema.Record(Schema.String, Schema.Unknown)
 export const RuntimePromptPayload = Schema.Struct({
   parts: Schema.Array(UnknownRecord),
 })
+
+/** M13 native Goal/Team/Jobs writes; DSH owns the authoritative fields. */
+const RuntimeGoalRef = Schema.Struct({ id: Schema.String, revision: Schema.Number })
+const RuntimeGoalActionPayload = Schema.Struct({
+  action: Schema.Literals(["create", "edit", "pause", "resume", "complete", "block", "clear"]),
+  ref: Schema.optional(RuntimeGoalRef),
+  objective: Schema.optional(Schema.String),
+  maxGoalRounds: Schema.optional(Schema.Number),
+  reason: Schema.optional(Schema.Struct({ code: Schema.String, message: Schema.String })),
+})
+const RuntimeTeamTaskCreatePayload = Schema.Struct({
+  subject: Schema.String,
+  description: Schema.String,
+  blockedBy: Schema.optional(Schema.Array(Schema.String)),
+  writeScopes: Schema.optional(Schema.Array(Schema.String)),
+})
+const RuntimeTeamTaskUpdatePayload = Schema.Struct({
+  taskId: Schema.String,
+  expectedRevision: Schema.Number,
+  action: Schema.Literals(["claim", "release", "edit", "set_dependencies", "complete", "reopen", "reassign", "delete"]),
+  subject: Schema.optional(Schema.String),
+  description: Schema.optional(Schema.String),
+  blockedBy: Schema.optional(Schema.Array(Schema.String)),
+  writeScopes: Schema.optional(Schema.Array(Schema.String)),
+  owner: Schema.optional(Schema.String),
+})
+const RuntimeTeamEnabledPayload = Schema.Struct({ enabled: Schema.Boolean })
+const RuntimeQueueActionPayload = Schema.Struct({
+  itemId: Schema.String,
+  action: Schema.Literals(["remove", "steer", "edit"]),
+  text: Schema.optional(Schema.String),
+})
+const RuntimeJobKillPayload = Schema.Struct({ jobId: Schema.String })
+const RuntimeSubagentInterruptPayload = Schema.Struct({ childSessionID: Schema.String })
 
 /**
  * M10-0-4: the experimental surface answers with the same envelope the legacy
@@ -94,7 +138,7 @@ export const RuntimeApi = HttpApi.make("runtime").add(
       HttpApiEndpoint.get("workspaces", RuntimePaths.workspaces, {
         success: described(
           Schema.Struct({ directories: Schema.Array(Schema.String) }),
-          "Workspace directories that own mapped DSH sessions",
+          "Workspace directories that own mapped DSH sessions or product sessions",
         ),
       }),
       HttpApiEndpoint.post("warm", RuntimePaths.warm, {
@@ -167,15 +211,68 @@ export const RuntimeApi = HttpApi.make("runtime").add(
         success: described(UnknownRecord, "DSH native task board (`live: false` for a cold session)"),
         error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeNotMountedError],
       }),
+      HttpApiEndpoint.get("engine", RuntimePaths.engine, {
+        params: { sessionID: Schema.String },
+        success: described(UnknownRecord, "Execution engine bound to one session"),
+        error: [RuntimeDisabledError, RuntimeSessionNotMappedError],
+      }),
       HttpApiEndpoint.get("goal", RuntimePaths.goal, {
         params: { sessionID: Schema.String },
         success: described(UnknownRecord, "DSH native goal of one session (`live: false` for a cold session)"),
         error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeNotMountedError],
       }),
+      HttpApiEndpoint.post("goalAction", RuntimePaths.goalAction, {
+        params: { sessionID: Schema.String },
+        payload: RuntimeGoalActionPayload,
+        success: described(UnknownRecord, "DSH native goal mutation"),
+        error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeNotMountedError, RuntimeSubmitRefusedError],
+      }),
+      HttpApiEndpoint.post("teamTaskCreate", RuntimePaths.teamTaskCreate, {
+        params: { sessionID: Schema.String },
+        payload: RuntimeTeamTaskCreatePayload,
+        success: described(UnknownRecord, "DSH native task board creation"),
+        error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeNotMountedError, RuntimeSubmitRefusedError],
+      }),
+      HttpApiEndpoint.post("teamTaskUpdate", RuntimePaths.teamTaskUpdate, {
+        params: { sessionID: Schema.String },
+        payload: RuntimeTeamTaskUpdatePayload,
+        success: described(UnknownRecord, "DSH native task board CAS mutation"),
+        error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeNotMountedError, RuntimeSubmitRefusedError],
+      }),
+      HttpApiEndpoint.post("teamTaskEnabled", RuntimePaths.teamTaskEnabled, {
+        params: { sessionID: Schema.String },
+        payload: RuntimeTeamEnabledPayload,
+        success: described(UnknownRecord, "DSH native Team mode selection"),
+        error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeNotMountedError, RuntimeSubmitRefusedError],
+      }),
+      HttpApiEndpoint.get("jobRead", RuntimePaths.jobRead, {
+        params: { sessionID: Schema.String },
+        query: { jobId: Schema.String, from: Schema.optional(Schema.String) },
+        success: described(UnknownRecord, "Retained output of one DSH background job"),
+        error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeNotMountedError, RuntimeSubmitRefusedError],
+      }),
+      HttpApiEndpoint.get("jobGet", RuntimePaths.jobGet, {
+        params: { sessionID: Schema.String },
+        query: { jobId: Schema.String },
+        success: described(UnknownRecord, "One DSH background job"),
+        error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeNotMountedError],
+      }),
+      HttpApiEndpoint.post("jobKill", RuntimePaths.jobKill, {
+        params: { sessionID: Schema.String },
+        payload: RuntimeJobKillPayload,
+        success: described(UnknownRecord, "DSH background job stop outcome"),
+        error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeNotMountedError, RuntimeSubmitRefusedError],
+      }),
       HttpApiEndpoint.get("jobs", RuntimePaths.jobs, {
         params: { sessionID: Schema.String },
         success: described(UnknownRecord, "DSH background jobs of one session (`live: false` for a cold session)"),
         error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeNotMountedError],
+      }),
+      HttpApiEndpoint.post("subagentInterrupt", RuntimePaths.subagentInterrupt, {
+        params: { sessionID: Schema.String },
+        payload: RuntimeSubagentInterruptPayload,
+        success: described(UnknownRecord, "DSH subagent interrupt receipt"),
+        error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeNotMountedError, RuntimeSubmitRefusedError],
       }),
       HttpApiEndpoint.get("subagentTree", RuntimePaths.subagentTree, {
         params: { sessionID: Schema.String },
@@ -194,6 +291,12 @@ export const RuntimeApi = HttpApi.make("runtime").add(
         params: { sessionID: Schema.String },
         success: described(UnknownRecord, "Model switch queued for a busy session's next turn"),
         error: [RuntimeDisabledError, RuntimeSessionNotMappedError],
+      }),
+      HttpApiEndpoint.post("queueAction", RuntimePaths.queueAction, {
+        params: { sessionID: Schema.String },
+        payload: RuntimeQueueActionPayload,
+        success: described(UnknownRecord, "Pending queue item mutation"),
+        error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeNotMountedError, RuntimeSubmitRefusedError],
       }),
       HttpApiEndpoint.get("agentInstances", RuntimePaths.agentInstances, {
         params: { sessionID: Schema.String },

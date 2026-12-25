@@ -1,0 +1,348 @@
+import { afterAll, describe, expect, mock, test } from "bun:test"
+import { plugin } from "bun"
+import solid from "vite-plugin-solid"
+import { createComponent, createSignal } from "solid-js"
+import { render } from "solid-js/web"
+
+const transform = solid({ hot: false }).transform
+if (typeof transform !== "function") throw new Error("Solid transform is unavailable")
+plugin({
+  name: "native-collab-panel-test",
+  setup(build) {
+    build.onLoad({ filter: /\.tsx$/ }, async (args) => {
+      const result: unknown = await Reflect.apply(transform, undefined, [await Bun.file(args.path).text(), args.path])
+      if (!result || typeof result !== "object" || !("code" in result) || typeof result.code !== "string")
+        throw new Error("Solid component could not be compiled")
+      return { contents: result.code, loader: "ts" }
+    })
+  },
+})
+
+const jobReadCalls: Array<[string, string, number]> = []
+const jobKillCalls: Array<[string, string]> = []
+const interruptCalls: Array<[string, string]> = []
+const fileCalls: string[] = []
+const openCalls: Array<[string, string]> = []
+const artifactCalls: string[] = []
+let jobStatus: "running" | "killed" = "running"
+let eventsAborted = false
+let eventSubscribeCalls = 0
+let teamTaskCalls = 0
+const eventSignals: AbortSignal[] = []
+const eventSessions: string[] = []
+let eventCallback: (() => void) | undefined
+
+const job = {
+  id: "job-1",
+  kind: "prompt",
+  label: "M13 job",
+  owner: "agent-1",
+  status: "running" as const,
+  startedAt: Date.now() - 1000,
+}
+const childJob = {
+  ...job,
+  id: "job-2",
+  label: "M13 child job",
+  owner: "agent-2",
+}
+
+if (process.env.OCTO_M13_UI_TEST) {
+  mock.module("@/utils/runtime-composition", () => ({
+    downloadArtifact: (name: string) => artifactCalls.push(name),
+    useRuntimeComposition: () => ({
+      teamTasks: async (sessionID: string) => {
+        teamTaskCalls += 1
+        if (sessionID === "ses_root2") {
+          await new Promise((resolve) => setTimeout(resolve, 100))
+          return { live: true, enabled: true, tasks: [] }
+        }
+        if (teamTaskCalls > 1) await new Promise((resolve) => setTimeout(resolve, 150))
+        return {
+          live: true,
+          enabled: true,
+          tasks: [
+            {
+              id: "task-1",
+              revision: 1,
+              subject: "M13 native task",
+              description: "shared task",
+              status: "in_progress",
+              blockedBy: [],
+              writeScopes: ["a.txt"],
+              ownerId: "agent-1",
+              ownerName: "agent-1",
+              ready: true,
+              writeScopeWarnings: ["write scopes overlap with task-2"],
+            },
+          ],
+        }
+      },
+      agentInstances: async (sessionID: string) => {
+        if (sessionID === "ses_root2") {
+          return {
+            rootID: "dsh:root2",
+            requestedID: "dsh:root2",
+            instances: [{ id: "dsh:root2", productSessionID: "ses_root2", status: "idle" }],
+          }
+        }
+        return {
+          rootID: "dsh:root",
+          requestedID: "dsh:root",
+          instances: [
+            { id: "dsh:root", productSessionID: "ses_root", status: "idle" },
+            {
+              id: "dsh:child",
+              productSessionID: "ses_child",
+              parentDSHSessionID: "root",
+              title: "child agent",
+              status: "running",
+              running: true,
+            },
+          ],
+        }
+      },
+      jobs: async (sessionID: string) => ({
+        live: true,
+        jobs:
+          sessionID === "ses_root"
+            ? [{ ...job, status: jobStatus }]
+            : sessionID === "ses_child"
+              ? [childJob]
+              : [],
+      }),
+      jobRead: async (sessionID: string, jobID: string, from: number) => {
+        jobReadCalls.push([sessionID, jobID, from])
+        return {
+          live: true,
+          read: { text: from === 0 ? "job output" : " more", from, next: from + 10 },
+        }
+      },
+      jobKill: async (sessionID: string, jobID: string) => {
+        jobKillCalls.push([sessionID, jobID])
+        jobStatus = "killed"
+        return { outcome: "requested" }
+      },
+      interruptSubagent: async (sessionID: string, target: string) => {
+        interruptCalls.push([sessionID, target])
+      },
+      events: (sessionID: string, onEvent: () => void, signal?: AbortSignal) => {
+        eventSubscribeCalls += 1
+        eventSessions.push(sessionID)
+        eventCallback = onEvent
+        if (signal) eventSignals.push(signal)
+        return new Promise<void>((resolve) => {
+          signal?.addEventListener(
+            "abort",
+            () => {
+              eventsAborted = true
+              resolve()
+            },
+            { once: true },
+          )
+        })
+      },
+    }),
+  }))
+  mock.module("@/context/sync", () => ({
+    useSync: () => ({ session: { get: () => ({ slug: "dsh-root" }) } }),
+  }))
+  mock.module("@/context/language", () => ({
+    useLanguage: () => ({
+      t: (key: string, params?: Record<string, unknown>) =>
+        params === undefined ? key : `${key}:${Object.values(params).join(",")}`,
+    }),
+  }))
+  mock.module("@/context/sdk", () => ({
+    useSDK: () => ({
+      directory: "/tmp/ws",
+      client: {
+        session: {
+          diff: async (input: { sessionID: string }) => ({
+            data:
+              input.sessionID === "ses_root2"
+                ? []
+                : input.sessionID === "ses_root"
+                  ? [
+                    { file: "report.md", patch: "+3", additions: 3, deletions: 0, status: "modified" },
+                    { file: "missing.txt", patch: "-1", additions: 0, deletions: 1, status: "deleted" },
+                  ]
+                : [
+                    { file: "report.md", patch: "+1", additions: 1, deletions: 0, status: "modified" },
+                    { file: "moved-from.txt", patch: "-1", additions: 0, deletions: 1, status: "deleted" },
+                    { file: "moved.txt", patch: "+2", additions: 2, deletions: 0, status: "added" },
+                  ],
+          }),
+        },
+        file: {
+          read: async (input: { path: string }) => {
+            if (input.path === "missing.txt") throw new Error("missing")
+            return {
+              data: {
+                type: "text",
+                content: input.path === "moved.txt" ? "moved content" : "report content",
+              },
+            }
+          },
+        },
+      },
+    }),
+  }))
+}
+
+const { NativeCollabPanel } = await import("./native-agent-panel")
+
+afterAll(() => mock.restore())
+
+const waitFor = async (check: () => boolean, timeout = 3000) => {
+  const deadline = Date.now() + timeout
+  while (!check() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20))
+  return check()
+}
+
+const describeM13 = process.env.OCTO_M13_UI_TEST ? describe : describe.skip
+
+describeM13("M13 native collaboration panel", () => {
+  test("shows team, jobs and deliverables and wires output/stop/preview/interrupt", async () => {
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const [session, setSession] = createSignal("ses_root")
+    const dispose = render(
+      () =>
+        createComponent(NativeCollabPanel, {
+          get sessionID() {
+            return session()
+          },
+          onOpenSession: (id: string, kind: string) => openCalls.push([id, kind]),
+          onOpenFile: (file: string) => fileCalls.push(file),
+        }),
+      root,
+    )
+    try {
+      const toggle = root.querySelector("[data-native-collab-toggle]") as HTMLButtonElement | null
+      expect(toggle).not.toBeNull()
+      toggle?.click()
+      expect(
+        await waitFor(
+          () =>
+            root.querySelector("[data-native-team-task]") !== null &&
+            root.querySelector("[data-native-job]") !== null &&
+            root.querySelector("[data-native-deliverable]") !== null,
+        ),
+      ).toBe(true)
+      expect(root.textContent).toContain("M13 native task")
+      expect(root.textContent).toContain("write scopes overlap with task-2")
+      expect(root.textContent).toContain("child agent")
+      expect(root.textContent).toContain("M13 job")
+      expect(root.textContent).toContain("M13 child job")
+      expect(root.textContent).toContain("report.md")
+      expect(root.textContent).toContain("moved.txt")
+      expect(root.textContent).toContain("moved-from.txt")
+      expect(root.textContent).toContain("missing.txt")
+
+      const output = root.querySelector("[data-native-job-output]") as HTMLButtonElement | null
+      output?.click()
+      expect(
+        await waitFor(() => root.querySelector("[data-native-job-output-text]")?.textContent?.includes("job output") === true),
+      ).toBe(true)
+      expect(jobReadCalls[0]).toEqual(["ses_root", "job-1", 0])
+      expect(
+        await waitFor(() =>
+          jobReadCalls.some(([sessionID, jobID, from]) => sessionID === "ses_root" && jobID === "job-1" && from === 10),
+        ),
+      ).toBe(true)
+      expect(await waitFor(() => root.textContent?.includes("job output more") === true)).toBe(true)
+
+      // A job owned by a child session is read through that child session.
+      const childJobEntry = [...root.querySelectorAll("[data-native-job]")].find((entry) =>
+        entry.textContent?.includes("M13 child job"),
+      )
+      const childOutput = childJobEntry?.querySelector("[data-native-job-output]") as HTMLButtonElement | null
+      childOutput?.click()
+      expect(
+        await waitFor(() => jobReadCalls.some(([sessionID, jobID]) => sessionID === "ses_child" && jobID === "job-2")),
+      ).toBe(true)
+
+      const stop = root.querySelector("[data-native-job-stop]") as HTMLButtonElement | null
+      stop?.click()
+      expect(await waitFor(() => jobKillCalls.length === 1)).toBe(true)
+      expect(jobKillCalls).toEqual([["ses_root", "job-1"]])
+
+      const preview = root.querySelector("[data-native-deliverable-preview]") as HTMLButtonElement | null
+      preview?.click()
+      expect(await waitFor(() => fileCalls.length === 1)).toBe(true)
+      expect(fileCalls).toEqual(["report.md"])
+
+      // A29: duplicate reports collapse to one source; a child-owned moved
+      // file keeps its source and can be previewed; a missing file is called out.
+      const deliverables = [...root.querySelectorAll("[data-native-deliverable]")]
+      expect(deliverables.filter((entry) => entry.textContent?.includes("report.md"))).toHaveLength(1)
+      const movedEntry = deliverables.find((entry) => entry.textContent?.includes("moved.txt"))
+      expect(movedEntry?.textContent).toContain("child agent")
+      const movedPreview = movedEntry?.querySelector("[data-native-deliverable-preview]") as HTMLButtonElement | null
+      movedPreview?.click()
+      expect(await waitFor(() => fileCalls.includes("moved.txt"))).toBe(true)
+      const reportEntry = deliverables.find((entry) => entry.textContent?.includes("report.md"))
+      const reportExport = reportEntry?.querySelector("[data-native-deliverable-export]") as HTMLButtonElement | null
+      reportExport?.click()
+      expect(await waitFor(() => artifactCalls.includes("report.md"))).toBe(true)
+      const missingEntry = deliverables.find((entry) => entry.textContent?.includes("missing.txt"))
+      const missingPreview = missingEntry?.querySelector("[data-native-deliverable-preview]") as HTMLButtonElement | null
+      missingPreview?.click()
+      expect(
+        await waitFor(
+          () => root.querySelector("[data-native-deliverable-error]")?.textContent?.includes("native.deliverables.missing") === true,
+        ),
+      ).toBe(true)
+      expect(fileCalls).not.toContain("missing.txt")
+
+      const share = root.querySelector("[data-native-deliverable-share]") as HTMLButtonElement | null
+      expect(share?.disabled).toBe(true)
+
+      const interrupt = root.querySelector("[data-native-team-interrupt]") as HTMLButtonElement | null
+      interrupt?.click()
+      expect(await waitFor(() => interruptCalls.length === 1)).toBe(true)
+      expect(interruptCalls).toEqual([["ses_root", "ses_child"]])
+
+      // Jumping into the child session is an explicit user action.
+      const enter = root.querySelector("[data-native-team-enter]") as HTMLButtonElement | null
+      expect(enter).not.toBeNull()
+      enter?.click()
+      expect(openCalls).toContainEqual(["ses_child", "child"])
+
+      // Collapsing releases the event subscription; reopening re-subscribes
+      // and refreshes the panel (A27 reconnect path).
+      toggle?.click()
+      expect(await waitFor(() => eventsAborted)).toBe(true)
+      const subscriptions = eventSubscribeCalls
+      toggle?.click()
+      expect(await waitFor(() => eventSubscribeCalls > subscriptions)).toBe(true)
+      expect(await waitFor(() => root.querySelector("[data-native-job]") !== null)).toBe(true)
+
+      // A18: switching sessions clears the old aggregate immediately, drops a
+      // stale in-flight refresh, aborts its listeners and loads the new session.
+      const signalsBeforeSwitch = eventSignals.length
+      const callsBeforeTrigger = teamTaskCalls
+      void eventCallback?.()
+      await new Promise((resolve) => setTimeout(resolve, 350))
+      expect(teamTaskCalls).toBeGreaterThan(callsBeforeTrigger)
+      const callsBeforeSwitch = teamTaskCalls
+      setSession("ses_root2")
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(root.querySelector("[data-native-team-task]")).toBeNull()
+      expect(root.querySelector("[data-native-job]")).toBeNull()
+      expect(root.querySelector("[data-native-deliverable]")).toBeNull()
+      expect(eventSignals.slice(0, signalsBeforeSwitch).every((signal) => signal.aborted)).toBe(true)
+      expect(eventSessions).toContain("ses_root2")
+      expect(await waitFor(() => teamTaskCalls > callsBeforeSwitch)).toBe(true)
+      await new Promise((resolve) => setTimeout(resolve, 180))
+      expect(root.querySelector("[data-native-team-task]")).toBeNull()
+      expect(root.querySelector("[data-native-job]")).toBeNull()
+      expect(root.querySelector("[data-native-deliverable]")).toBeNull()
+      expect(session()).toBe("ses_root2")
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+})

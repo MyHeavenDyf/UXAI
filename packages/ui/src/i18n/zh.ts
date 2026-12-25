@@ -166,4 +166,9 @@ export const dict = {
   "ui.toolErrorCard.copyError": "复制错误",
   "ui.message.duration.seconds": "{{count}}秒",
   "ui.message.duration.minutesSeconds": "{{minutes}}分 {{seconds}}秒",
+  "ui.message.commandInput": "指令输入",
+  "ui.message.commandTitle": "指令",
+  "ui.message.commandRunning": "执行中…",
+  "ui.message.commandDone": "已完成",
+  "ui.message.commandFailed": "指令失败",
 } satisfies Partial<Record<Keys, string>>

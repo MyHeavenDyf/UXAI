@@ -3,6 +3,7 @@ import { streamSSE } from "hono/streaming"
 import z from "zod"
 import { describeRoute, resolver, validator } from "hono-openapi"
 import { SessionID } from "@/session/schema"
+import { Session } from "@/session/session"
 import type { AgentRuntime } from "@/runtime/adapter"
 import {
   getRuntime,
@@ -17,20 +18,31 @@ import {
 import { Instance } from "@/project/instance"
 import { buildMessageViews, readTokenUsage } from "@/runtime/read-model"
 import {
+  createRuntimeTeamTask,
   exportRuntimeSessionLog,
   getRuntimeAgentInstances,
   getRuntimeCapabilities,
   getRuntimeComposition,
   getRuntimeGoal,
+  getRuntimeJob,
   getRuntimeJobs,
   getRuntimeQueuedRoute,
+  getRuntimeSessionEngine,
   getRuntimeSessionProjection,
   getRuntimeSessionTrace,
   getRuntimeSubagentTree,
   getRuntimeTeamTasks,
+  interruptRuntimeSubagent,
+  killRuntimeJob,
   listRuntimeGoals,
+  readRuntimeJob,
+  runtimeGoalAction,
+  setRuntimeTeamTasksEnabled,
+  updateRuntimeQueue,
+  updateRuntimeTeamTask,
 } from "@/runtime/session-view"
 import { RuntimeSessionMap } from "@/runtime/session-map"
+import { engineForSession } from "@/runtime/engine"
 import { fromSessionEvent, type RuntimeEvent } from "@/runtime/events"
 import { SUBMIT_STOPPING, SubmitGate } from "@/runtime/submit-gate"
 
@@ -101,6 +113,47 @@ async function bridged<T>(read: () => Promise<T | undefined>) {
   })
 }
 
+/** M13: one native write; composition gaps and CAS/state errors stay distinct. */
+async function bridgedWrite<T>(write: () => Promise<T | undefined>) {
+  return write().catch((error: { code?: string }) => {
+    if (error.code === "NOT_MOUNTED") return "not-mounted" as const
+    if (error.code === "SESSION_NOT_LIVE") return "not-live" as const
+    if (error.code === "TEAM_TASK_STALE_REVISION") return "conflict" as const
+    if (error.code === "session/queue-item-not-found") return "queue-gone" as const
+    if (error.code === "session/steer-unavailable") return "steer-unavailable" as const
+    if (error.code === "INVALID_REQUEST") return "invalid" as const
+    throw error
+  })
+}
+
+function legacyWriteRefused(c: { json: (body: unknown, status?: number) => Response }, sessionID: string) {
+  if (engineForSession(sessionID) !== "legacy") return undefined
+  return c.json(
+    {
+      error: {
+        name: "EngineLocked",
+        code: "engine/legacy",
+        message: "legacy sessions keep their original TaskPlan write path; native writes are refused",
+      },
+    },
+    409,
+  )
+}
+
+function writeOutcome(c: { json: (body: unknown, status?: number) => Response }, outcome: unknown, label: string) {
+  if (outcome === "not-mounted") return c.json(notMounted(`this composition mounts no ${label}`), 501)
+  if (outcome === "not-live") {
+    return c.json({ error: { name: "SessionNotLive", code: "session/not-live", message: "the session holds no live Agent" } }, 409)
+  }
+  if (outcome === "conflict") {
+    return c.json({ error: { name: "TeamTaskConflict", code: "team-task/stale-revision", message: "the task moved; refresh before retrying" } }, 409)
+  }
+  if (outcome === "invalid") {
+    return c.json({ error: { name: "InvalidRequest", code: "invalid-request", message: "the request is not valid" } }, 400)
+  }
+  return undefined
+}
+
 export const RuntimeRoutes = () =>
   new Hono()
     .get(
@@ -129,7 +182,7 @@ export const RuntimeRoutes = () =>
     .get(
       "/workspaces",
       describeRoute({
-        summary: "Workspace directories that own mapped DSH sessions",
+        summary: "Workspace directories that own mapped DSH sessions or product sessions",
         operationId: "runtime.workspaces",
         responses: {
           200: {
@@ -144,7 +197,12 @@ export const RuntimeRoutes = () =>
       }),
       (c) =>
         c.json({
-          directories: [...new Set(RuntimeSessionMap.list().map((mapping) => mapping.directory))],
+          directories: [
+            ...new Set([
+              ...RuntimeSessionMap.list().map((mapping) => mapping.directory),
+              ...Session.listDirectories(),
+            ]),
+          ],
         }),
     )
     .post(
@@ -295,6 +353,105 @@ export const RuntimeRoutes = () =>
         return c.json(payload)
       },
     )
+    .post(
+      "/session/:sessionID/team-tasks",
+      describeRoute({
+        summary: "Create one native task",
+        operationId: "runtime.teamTaskCreate",
+        responses: { 200: { description: "Created task", content: { "application/json": { schema: resolver(z.record(z.string(), z.unknown())) } } } },
+      }),
+      validator("param", z.object({ sessionID: SessionID.zod })),
+      validator(
+        "json",
+        z.object({
+          subject: z.string(),
+          description: z.string(),
+          blockedBy: z.array(z.string()).optional(),
+          writeScopes: z.array(z.string()).optional(),
+        }),
+      ),
+      async (c) => {
+        if (!runtimeEnabled()) return c.json(disabled(), 503)
+        const { sessionID } = c.req.valid("param")
+        const refused = legacyWriteRefused(c, sessionID)
+        if (refused) return refused
+        const outcome = await bridgedWrite(() => createRuntimeTeamTask(sessionID, c.req.valid("json")))
+        const mapped = writeOutcome(c, outcome, "agent-team service")
+        if (mapped) return mapped
+        if (!outcome) return c.json(notMapped(sessionID), 404)
+        return c.json(outcome)
+      },
+    )
+    .post(
+      "/session/:sessionID/team-tasks/update",
+      describeRoute({
+        summary: "CAS-mutate one native task",
+        operationId: "runtime.teamTaskUpdate",
+        responses: { 200: { description: "Updated task", content: { "application/json": { schema: resolver(z.record(z.string(), z.unknown())) } } } },
+      }),
+      validator("param", z.object({ sessionID: SessionID.zod })),
+      validator(
+        "json",
+        z.object({
+          taskId: z.string(),
+          expectedRevision: z.number().int().nonnegative(),
+          action: z.enum(["claim", "release", "edit", "set_dependencies", "complete", "reopen", "reassign", "delete"]),
+          subject: z.string().optional(),
+          description: z.string().optional(),
+          blockedBy: z.array(z.string()).optional(),
+          writeScopes: z.array(z.string()).optional(),
+          owner: z.string().optional(),
+        }),
+      ),
+      async (c) => {
+        if (!runtimeEnabled()) return c.json(disabled(), 503)
+        const { sessionID } = c.req.valid("param")
+        const refused = legacyWriteRefused(c, sessionID)
+        if (refused) return refused
+        const outcome = await bridgedWrite(() => updateRuntimeTeamTask(sessionID, c.req.valid("json")))
+        const mapped = writeOutcome(c, outcome, "agent-team service")
+        if (mapped) return mapped
+        if (!outcome) return c.json(notMapped(sessionID), 404)
+        return c.json(outcome)
+      },
+    )
+    .post(
+      "/session/:sessionID/team-tasks/enabled",
+      describeRoute({
+        summary: "Enable or disable Agent Teams for the root session",
+        operationId: "runtime.teamTasksEnabled",
+        responses: { 200: { description: "Team mode", content: { "application/json": { schema: resolver(z.record(z.string(), z.unknown())) } } } },
+      }),
+      validator("param", z.object({ sessionID: SessionID.zod })),
+      validator("json", z.object({ enabled: z.boolean() })),
+      async (c) => {
+        if (!runtimeEnabled()) return c.json(disabled(), 503)
+        const { sessionID } = c.req.valid("param")
+        const refused = legacyWriteRefused(c, sessionID)
+        if (refused) return refused
+        const outcome = await bridgedWrite(() => setRuntimeTeamTasksEnabled(sessionID, c.req.valid("json").enabled))
+        const mapped = writeOutcome(c, outcome, "agent-team service")
+        if (mapped) return mapped
+        if (!outcome) return c.json(notMapped(sessionID), 404)
+        return c.json(outcome)
+      },
+    )
+    .get(
+      "/session/:sessionID/engine",
+      describeRoute({
+        summary: "Execution engine bound to one session",
+        operationId: "runtime.sessionEngine",
+        responses: { 200: { description: "Engine", content: { "application/json": { schema: resolver(z.record(z.string(), z.unknown())) } } } },
+      }),
+      validator("param", z.object({ sessionID: SessionID.zod })),
+      async (c) => {
+        if (!runtimeEnabled()) return c.json(disabled(), 503)
+        const { sessionID } = c.req.valid("param")
+        const engine = getRuntimeSessionEngine(sessionID)
+        if (!engine) return c.json(notMapped(sessionID), 404)
+        return c.json({ engine })
+      },
+    )
     .get(
       "/session/:sessionID/goal",
       describeRoute({
@@ -312,6 +469,36 @@ export const RuntimeRoutes = () =>
         return c.json(payload)
       },
     )
+    .post(
+      "/session/:sessionID/goal",
+      describeRoute({
+        summary: "Create, edit, pause, resume, complete, block or clear the native goal",
+        operationId: "runtime.goalAction",
+        responses: { 200: { description: "Goal mutation result", content: { "application/json": { schema: resolver(z.record(z.string(), z.unknown())) } } } },
+      }),
+      validator("param", z.object({ sessionID: SessionID.zod })),
+      validator(
+        "json",
+        z.object({
+          action: z.enum(["create", "edit", "pause", "resume", "complete", "block", "clear"]),
+          ref: z.object({ id: z.string(), revision: z.number().int().positive() }).optional(),
+          objective: z.string().optional(),
+          maxGoalRounds: z.number().int().positive().optional(),
+          reason: z.object({ code: z.string(), message: z.string() }).optional(),
+        }),
+      ),
+      async (c) => {
+        if (!runtimeEnabled()) return c.json(disabled(), 503)
+        const { sessionID } = c.req.valid("param")
+        const refused = legacyWriteRefused(c, sessionID)
+        if (refused) return refused
+        const outcome = await bridgedWrite(() => runtimeGoalAction(sessionID, c.req.valid("json")))
+        const mapped = writeOutcome(c, outcome, "goal service")
+        if (mapped) return mapped
+        if (!outcome) return c.json(notMapped(sessionID), 404)
+        return c.json(outcome)
+      },
+    )
     .get(
       "/session/:sessionID/jobs",
       describeRoute({
@@ -327,6 +514,85 @@ export const RuntimeRoutes = () =>
         if (payload === "not-mounted") return c.json(notMounted("this composition mounts no job registry"), 501)
         if (!payload) return c.json(notMapped(sessionID), 404)
         return c.json(payload)
+      },
+    )
+    .get(
+      "/session/:sessionID/jobs/read",
+      describeRoute({
+        summary: "Read retained output of one background job",
+        operationId: "runtime.jobRead",
+        responses: { 200: { description: "Job output", content: { "application/json": { schema: resolver(z.record(z.string(), z.unknown())) } } } },
+      }),
+      validator("param", z.object({ sessionID: SessionID.zod })),
+      validator("query", z.object({ jobId: z.string(), from: z.string().optional() })),
+      async (c) => {
+        if (!runtimeEnabled()) return c.json(disabled(), 503)
+        const { sessionID } = c.req.valid("param")
+        const query = c.req.valid("query")
+        const from = query.from === undefined || query.from === "" ? 0 : Number(query.from)
+        if (!Number.isInteger(from) || from < 0) return c.json({ error: { name: "InvalidRequest", code: "invalid-request", message: "from must be a non-negative integer" } }, 400)
+        const payload = await bridged(() => readRuntimeJob(sessionID, query.jobId, from))
+        if (payload === "not-mounted") return c.json(notMounted("this composition mounts no job registry"), 501)
+        if (!payload) return c.json(notMapped(sessionID), 404)
+        return c.json(payload)
+      },
+    )
+    .get(
+      "/session/:sessionID/jobs/get",
+      describeRoute({
+        summary: "Read one background job projection",
+        operationId: "runtime.jobGet",
+        responses: { 200: { description: "Job", content: { "application/json": { schema: resolver(z.record(z.string(), z.unknown())) } } } },
+      }),
+      validator("param", z.object({ sessionID: SessionID.zod })),
+      validator("query", z.object({ jobId: z.string() })),
+      async (c) => {
+        if (!runtimeEnabled()) return c.json(disabled(), 503)
+        const { sessionID } = c.req.valid("param")
+        const payload = await bridged(() => getRuntimeJob(sessionID, c.req.valid("query").jobId))
+        if (payload === "not-mounted") return c.json(notMounted("this composition mounts no job registry"), 501)
+        if (!payload) return c.json(notMapped(sessionID), 404)
+        return c.json(payload)
+      },
+    )
+    .post(
+      "/session/:sessionID/jobs/kill",
+      describeRoute({
+        summary: "Stop one background job owned by the session",
+        operationId: "runtime.jobKill",
+        responses: { 200: { description: "Kill outcome", content: { "application/json": { schema: resolver(z.record(z.string(), z.unknown())) } } } },
+      }),
+      validator("param", z.object({ sessionID: SessionID.zod })),
+      validator("json", z.object({ jobId: z.string() })),
+      async (c) => {
+        if (!runtimeEnabled()) return c.json(disabled(), 503)
+        const { sessionID } = c.req.valid("param")
+        const outcome = await bridgedWrite(() => killRuntimeJob(sessionID, c.req.valid("json").jobId))
+        const mapped = writeOutcome(c, outcome, "job registry")
+        if (mapped) return mapped
+        if (!outcome) return c.json(notMapped(sessionID), 404)
+        return c.json(outcome)
+      },
+    )
+    .post(
+      "/session/:sessionID/subagent/interrupt",
+      describeRoute({
+        summary: "Interrupt one descendant's current turn",
+        operationId: "runtime.subagentInterrupt",
+        responses: { 200: { description: "Interrupt receipt", content: { "application/json": { schema: resolver(z.record(z.string(), z.unknown())) } } } },
+      }),
+      validator("param", z.object({ sessionID: SessionID.zod })),
+      validator("json", z.object({ childSessionID: z.string() })),
+      async (c) => {
+        if (!runtimeEnabled()) return c.json(disabled(), 503)
+        const { sessionID } = c.req.valid("param")
+        const outcome = await bridgedWrite(() =>
+          interruptRuntimeSubagent(sessionID, c.req.valid("json").childSessionID),
+        )
+        const mapped = writeOutcome(c, outcome, "subagent runtime")
+        if (mapped) return mapped
+        if (!outcome) return c.json(notMapped(sessionID), 404)
+        return c.json(outcome)
       },
     )
     .get(
@@ -384,6 +650,57 @@ export const RuntimeRoutes = () =>
         const payload = getRuntimeQueuedRoute(sessionID)
         if (!payload) return c.json(notMapped(sessionID), 404)
         return c.json(payload)
+      },
+    )
+    .post(
+      "/session/:sessionID/queue",
+      describeRoute({
+        summary: "Edit, remove, or steer one pending DSH queue item",
+        operationId: "runtime.queueAction",
+        responses: { 200: { description: "Queue mutation receipt", content: { "application/json": { schema: resolver(z.record(z.string(), z.unknown())) } } } },
+      }),
+      validator("param", z.object({ sessionID: SessionID.zod })),
+      validator(
+        "json",
+        z.object({
+          itemId: z.string().min(1),
+          action: z.enum(["remove", "steer", "edit"]),
+          text: z.string().optional(),
+        }),
+      ),
+      async (c) => {
+        if (!runtimeEnabled()) return c.json(disabled(), 503)
+        const { sessionID } = c.req.valid("param")
+        const payload = c.req.valid("json")
+        if (payload.action === "edit" && (payload.text ?? "").trim().length === 0) {
+          return c.json(
+            { error: { name: "InvalidRequest", code: "invalid-request", message: "text is required to edit a queued message" } },
+            400,
+          )
+        }
+        const action =
+          payload.action === "edit"
+            ? { kind: "edit" as const, text: payload.text ?? "" }
+            : payload.action === "steer"
+              ? { kind: "steer" as const }
+              : { kind: "remove" as const }
+        const outcome = await bridgedWrite(() => updateRuntimeQueue(sessionID, payload.itemId, action))
+        if (outcome === "queue-gone") {
+          return c.json(
+            { error: { name: "QueueItemGone", code: "session/queue-item-not-found", message: "the queued item is no longer pending" } },
+            404,
+          )
+        }
+        if (outcome === "steer-unavailable") {
+          return c.json(
+            { error: { name: "SteerUnavailable", code: "session/steer-unavailable", message: "the current turn no longer accepts steering" } },
+            409,
+          )
+        }
+        const mapped = writeOutcome(c, outcome, "session controller queue")
+        if (mapped) return mapped
+        if (!outcome) return c.json(notMapped(sessionID), 404)
+        return c.json(outcome)
       },
     )
     .get(

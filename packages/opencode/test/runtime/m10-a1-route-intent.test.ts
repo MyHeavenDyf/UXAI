@@ -132,7 +132,14 @@ describeA1("M10-A-1 model switch intent vs. the route that really runs", () => {
 
   /** The models the upstream really received for prompts containing `needle`. */
   const modelsFor = (needle: string) =>
-    requests.filter((request) => request.body.includes(needle)).map((request) => request.model)
+    requests
+      .filter(
+        (request) =>
+          request.body.includes(needle) &&
+          !request.body.includes("Generate the session title") &&
+          !request.body.includes("Update the session title"),
+      )
+      .map((request) => request.model)
 
   test("a switch requested while the session is busy is queued, never dropped", async () => {
     const { runtimeForPrompt, queuedPromptRoute } = await import("../../src/runtime/service")

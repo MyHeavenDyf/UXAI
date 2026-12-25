@@ -180,6 +180,8 @@ export function ModelSelectorPopover(props: {
   onClose?: (cause: "escape" | "select") => void
   onModelSelect?: (model: { modelId: string; providerId: string; isExternal: boolean }) => void
   riskDialog?: RiskDialogComponent
+  /** M13: an optional root-session Teams control rendered in the same menu. */
+  teamControl?: JSX.Element
 }) {
   const [store, setStore] = createStore<{
     open: boolean
@@ -369,6 +371,7 @@ export function ModelSelectorPopover(props: {
                 </Kobalte>
               )}
             </For>
+            {props.teamControl}
           </Kobalte.Content>
         </Kobalte.Portal>
       </Kobalte>

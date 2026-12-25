@@ -18,3 +18,43 @@ export function unwrapMetaTool(
     input: typeof params === "object" && params !== null ? (params as Record<string, any>) : {},
   }
 }
+
+/**
+ * M13: DSH `command/run` + `command/done` are folded into one projected user
+ * row. The row's text part is the command input; `metadata.command` carries the
+ * command name and the direct output. A page that starts at `command/done` has
+ * the output as its text and no name. Keep the two apart so the chat bubble
+ * shows only what the user actually sent and the result renders as its own row.
+ */
+export type CommandMetadata = {
+  id?: string
+  name?: string
+  arguments?: string
+  kind?: string
+  result?: string
+  done: boolean
+}
+
+export type CommandState = "running" | "ok" | "error"
+
+export function readCommandMetadata(part: unknown): CommandMetadata | undefined {
+  if (typeof part !== "object" || part === null) return
+  const metadata = (part as { metadata?: unknown }).metadata
+  if (typeof metadata !== "object" || metadata === null) return
+  const raw = (metadata as Record<string, unknown>).command
+  if (typeof raw !== "object" || raw === null) return
+  const command = raw as Record<string, unknown>
+  return {
+    ...(typeof command.id === "string" ? { id: command.id } : {}),
+    ...(typeof command.name === "string" ? { name: command.name } : {}),
+    ...(typeof command.arguments === "string" ? { arguments: command.arguments } : {}),
+    ...(typeof command.kind === "string" ? { kind: command.kind } : {}),
+    ...(typeof command.result === "string" ? { result: command.result } : {}),
+    done: command.done === true,
+  }
+}
+
+export function commandState(command: CommandMetadata): CommandState {
+  if (!command.done) return "running"
+  return command.kind === "error" ? "error" : "ok"
+}

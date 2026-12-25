@@ -110,6 +110,8 @@ import { isBlockedLocalFile, isPreviewableMedia } from "../insight/utils/output-
 import { encodeFilePath } from "@/context/file/path"
 import { InsightTurn, type OutputCard, type OutputCardType, type DeltaLogEntry, type UserAttachment } from "./components/insight-turn"
 import { SessionTaskPlanDock } from "@/components/agent-task-center/session-task-plan"
+import { NativeCollabPanel, NativeGoalBar, NativeTeamToggle, useSessionEngine } from "@/components/native-agent-panel"
+import { NativeQueueDock } from "@/components/native-queue-dock"
 import { SubmitReceiptStatus } from "@/components/submit-receipt-status"
 import { QueuedModelSwitchHint } from "@/components/queued-model-switch-hint"
 import { TurnAnchorNav } from "./components/turn-anchor-nav"
@@ -142,6 +144,7 @@ import { ANNOTATION_EVENT, type AnnotationEventDetail } from "./components/resul
 import { SEND_TEXT_EVENT, type SendTextEventDetail, APPEND_TO_COMPOSER_EVENT, type AppendToComposerEventDetail, SUBMIT_COMPOSER_EVENT } from "./utils/agent-events"
 import { setAssessmentContext, harvestAssessmentReview, pauseAssessment, pendingAssessment } from "./utils/assessment-state"
 import { processMentions } from "./utils/mention-processor"
+import { composerPrimary } from "./utils/composer-submit"
 import { buildRevertDraft, collectRevertedFiles, collectWriteEditFiles, recordWriteEvidence, revertSkillsFromConfig, type RevertDraft, type RevertDraftPart, type WriteEvidence } from "./utils/restore-draft"
 import { autoSaveArtifact, inferArtifactFilePath, sanitizeFilename, extractFileContent } from "./utils/artifact-auto-save"
 import { getFileIcon as getFileKindIcon } from "./icons/file-type-icons"
@@ -238,6 +241,7 @@ function MakeContent() {
   const location = useLocation()
   const command = useCommand()
   const sync = useSync()
+  const nativeEngine = useSessionEngine(() => params.id ?? "")
   const layout = useLayout()
   const ml = useMakeLayout()
   const language = useLanguage()
@@ -1753,6 +1757,15 @@ const sessionMessagesLoaded = createMemo(() => {
   })
 
   const effectiveBusy = createMemo(() => isBusy() || childBusy() || patternBlockMatching() || patternChildBusy())
+  // The composer sends to the active Design/Pattern child when one owns the
+  // input; the queue dock and delivery receipts must address that same session.
+  const composerTargetSessionID = createMemo(() => {
+    const planID = activePlanForCurrentSession()
+    if (planID) return planID
+    const patternID = activePatternSessionId()
+    if (patternID && patternSubParentSessionId() === params.id) return patternID
+    return params.id ?? ""
+  })
   // retry 也是生成中状态：InsightTurn 的 active 需接受 retry，否则重试等待期间
   // 阻塞提示/已执行时间/生成中卡片全部隐藏，模型长时间重试时用户得不到任何反馈
   const sessionActive = (status: SessionStatus | undefined) => status?.type === "busy" || status?.type === "retry"
@@ -2009,8 +2022,8 @@ const sessionMessagesLoaded = createMemo(() => {
   const [slashState, setSlashState] = createSignal<{ query: string; cursor: number } | null>(null)
   const [slashIndex, setSlashIndex] = createSignal(0)
   let textareaRef!: HTMLTextAreaElement
-  let proseMirrorRef1: { getText: () => string; getMentions: () => MentionAttrs[]; getDocJSON: () => any; clear: () => void; insertText: (text: string) => void; replaceSlashCommand: (text: string) => void; insertMention: (selection: MentionSelection) => void; removeMention: (selection: MentionSelection) => void; updateMentionPath: (id: string, path: string) => void; isAlive: () => boolean; replaceDoc: (json: any) => void; appendDoc: (json: any, prefix?: string) => void; closeMention: () => void; focus: () => void } | undefined
-  let proseMirrorRef2: { getText: () => string; getMentions: () => MentionAttrs[]; getDocJSON: () => any; clear: () => void; insertText: (text: string) => void; replaceSlashCommand: (text: string) => void; insertMention: (selection: MentionSelection) => void; removeMention: (selection: MentionSelection) => void; updateMentionPath: (id: string, path: string) => void; isAlive: () => boolean; replaceDoc: (json: any) => void; appendDoc: (json: any, prefix?: string) => void; closeMention: () => void; focus: () => void } | undefined
+  let proseMirrorRef1: { getText: () => string; getMentions: () => MentionAttrs[]; getDocJSON: () => any; clear: () => void; insertText: (text: string) => void; replaceSlashCommand: (text: string) => void; closeSlash: () => void; insertMention: (selection: MentionSelection) => void; removeMention: (selection: MentionSelection) => void; updateMentionPath: (id: string, path: string) => void; isAlive: () => boolean; replaceDoc: (json: any) => void; appendDoc: (json: any, prefix?: string) => void; closeMention: () => void; focus: () => void } | undefined
+  let proseMirrorRef2: { getText: () => string; getMentions: () => MentionAttrs[]; getDocJSON: () => any; clear: () => void; insertText: (text: string) => void; replaceSlashCommand: (text: string) => void; closeSlash: () => void; insertMention: (selection: MentionSelection) => void; removeMention: (selection: MentionSelection) => void; updateMentionPath: (id: string, path: string) => void; isAlive: () => boolean; replaceDoc: (json: any) => void; appendDoc: (json: any, prefix?: string) => void; closeMention: () => void; focus: () => void } | undefined
 
   // ── Mention (@) Popover State ──
   const [mentionState, setMentionState] = createSignal<{ query: string; cursor: number } | null>(null)
@@ -2237,6 +2250,31 @@ const sessionMessagesLoaded = createMemo(() => {
       })
     }
 
+    // DSH slash entries: goal / plan / compact (same trio as the Web GUI menu)
+    list.push(
+      {
+        trigger: "goal",
+        title: language.t("prompt.slash.goal.title"),
+        description: language.t("prompt.slash.goal.description"),
+        id: "builtin.goal",
+        source: "builtin",
+      },
+      {
+        trigger: "plan",
+        title: language.t("prompt.slash.plan.title"),
+        description: language.t("prompt.slash.plan.description"),
+        id: "builtin.plan",
+        source: "builtin",
+      },
+      {
+        trigger: "compact",
+        title: language.t("prompt.slash.compact.title"),
+        description: language.t("prompt.slash.compact.description"),
+        id: "builtin.compact",
+        source: "builtin",
+      },
+    )
+
     // Builtin: /preview command
     list.push({
       trigger: "preview",
@@ -2261,6 +2299,47 @@ const sessionMessagesLoaded = createMemo(() => {
       (cmd.title?.toLowerCase() ?? "").includes(lowerQuery) ||
       (cmd.description?.toLowerCase() ?? "").includes(lowerQuery)
     )
+  })
+
+  // Slash 面板键盘导航：ProseMirror 的 keymap 会把 Enter 当成分段/发送，
+  // 所以在 capture 阶段先接管 ↑↓ / Enter / Tab / Esc（与 Insight 面板一致）。
+  createEffect(() => {
+    if (!slashState()) return
+    const handler = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return
+      const commands = filteredSlash()
+      if (event.key === "Escape") {
+        event.preventDefault()
+        event.stopPropagation()
+        const ref = hasSessionView() ? proseMirrorRef2 : proseMirrorRef1
+        ref?.closeSlash?.()
+        setSlashState(null)
+        return
+      }
+      if (commands.length === 0) return
+      switch (event.key) {
+        case "ArrowDown":
+          event.preventDefault()
+          event.stopPropagation()
+          setSlashIndex((index) => Math.min(index + 1, commands.length - 1))
+          return
+        case "ArrowUp":
+          event.preventDefault()
+          event.stopPropagation()
+          setSlashIndex((index) => Math.max(index - 1, 0))
+          return
+        case "Enter":
+        case "Tab": {
+          event.preventDefault()
+          event.stopPropagation()
+          const command = commands[Math.min(slashIndex(), commands.length - 1)]
+          if (command) pickSlash(command)
+          return
+        }
+      }
+    }
+    document.addEventListener("keydown", handler, true)
+    onCleanup(() => document.removeEventListener("keydown", handler, true))
   })
 
   // Get active skills from panel.octo_make array
@@ -4533,7 +4612,14 @@ const sessionMessagesLoaded = createMemo(() => {
 
       // 命令名可能含空格 (chip 名带空格时,如 skillName="my skill"),
       // 按名字长度降序排,优先匹配最长命令,避免 "foo" 抢前缀于 "foo bar"。
-      const sortedCommands = [...sync.data.command].sort((a, b) => b.name.length - a.name.length)
+      // `/plan` 是 DSH 的 host 命令，不在 in-tree 的 sync.data.command 里；补一个本地描述符，
+      // 让多斜杠检测把它交给 session.command（服务端会转发到 DSH 的 /plan）。
+      const sortedCommands = [
+        ...sync.data.command,
+        ...(sync.data.command.some((command) => command.name === "plan")
+          ? []
+          : [{ name: "plan", description: "Enter or leave plan mode", source: "command" as const }]),
+      ].sort((a, b) => b.name.length - a.name.length)
 
       // 扫描 processedText 中所有合法命令的起始与结束位置
       interface CommandMatch {
@@ -4806,12 +4892,12 @@ const sessionMessagesLoaded = createMemo(() => {
           throw error
         })
       }
-      if (runtimeSession) SubmitReceipts.start(sessionId, messageID, () => void submitQueued().catch(() => {}))
+      if (runtimeSession) SubmitReceipts.start(sessionId, messageID, () => void submitQueued().catch(() => {}), displayText)
 
       // 不 await 整个 stream:session.prompt 是 streaming API,await 在 stream 完成才 resolve。
       // 若 await,sending 会一直 true 到模型回复结束,输入框被全程禁用。
-      // fire-and-forget + .catch:sendMessage 立即返回,handleSubmit 的 finally 把 sending 重置,
-      // 模型回复期间靠 effectiveBusy() (handleSubmit 入口处 early-return) 防重入。
+      // fire-and-forget + .catch:sendMessage 立即返回,handleSubmit 的 finally 把 sending 重置。
+      // 提交期间靠 sending() 防重入；native 会话在模型运行期间允许排队 follow-up（handleSubmit）。
       const request = runtimeSession ? submitQueued() : sdk.client.session.prompt(payload)
       void request.catch(err => {
         console.error("[MakePage] prompt failed", err)
@@ -4893,7 +4979,10 @@ const sessionMessagesLoaded = createMemo(() => {
       }
     }
     
-    if (effectiveBusy() || !activeModelKey()) return
+    if (sending() || !activeModelKey()) return
+    // DSH keeps a running session conversational: a native follow-up is queued
+    // for the next turn. Legacy sessions keep their original busy guard.
+    if (effectiveBusy() && nativeEngine() !== "native") return
 
     if (hasImageAttachments() && !ensureMultimodalModel()) {
       showOctoToast({ title: "当前模型不支持图像输入", description: "请手动切换到支持多模态的模型", variant: "error" })
@@ -5306,6 +5395,20 @@ const sessionMessagesLoaded = createMemo(() => {
     if (!slashState()) return
 
     const ref = hasSessionView() ? proseMirrorRef2 : proseMirrorRef1
+    if (cmd.id === "builtin.compact") {
+      ref?.replaceSlashCommand?.("")
+      setSlashState(null)
+      if (!params.id) {
+        showOctoToast({ title: "请先创建会话" })
+        return
+      }
+      if (contextCompactionDisabled()) {
+        showOctoToast({ title: "暂时无法压缩", description: "请等待当前回复结束后再试。" })
+        return
+      }
+      void compactContext(params.id)
+      return
+    }
     ref?.replaceSlashCommand?.(`/${cmd.trigger} `)
 
     setSlashState(null)
@@ -6746,7 +6849,24 @@ const sessionMessagesLoaded = createMemo(() => {
       })
   }
 
-  const inputDisabled = () => sending() || !activeModelKey() || !!questionRequest() || !!permissionRequest()
+  const composerBlocked = createMemo(() => !activeModelKey() || !!questionRequest() || !!permissionRequest())
+  const inputDisabled = () => sending() || composerBlocked()
+  const primaryAction = createMemo(() =>
+    composerPrimary({
+      busy: effectiveBusy(),
+      sending: sending(),
+      hasText: !!prompt().trim(),
+      blocked: composerBlocked(),
+      native: nativeEngine() === "native",
+    }),
+  )
+  const composerLabel = createMemo(() => {
+    if (sending()) return language.t("make.composer.sending")
+    const state = primaryAction()
+    if (state.action === "stop") return language.t("make.composer.stop")
+    if (state.queueWhileBusy) return language.t("make.composer.sendQueued")
+    return language.t("make.composer.send")
+  })
 
   const voice = createVoiceInput({
     getTarget: () => getAliveEditor(),
@@ -6992,8 +7112,21 @@ const sessionMessagesLoaded = createMemo(() => {
                     {/* 超限图片自动压缩提示(输入框上方) */}
                     <ImageCompressNotice />
 
-                    <SessionTaskPlanDock sessionID={params.id} sessionIDs={[params.id, ...childSessionIDs()].filter(Boolean) as string[]} />
+                    <NativeGoalBar sessionID={params.id ?? ""} />
+                    <Show when={nativeEngine() === "native"}>
+                      <NativeCollabPanel
+                        sessionID={params.id ?? ""}
+                        onOpenSession={(id) => navigate(`/make/${id}`)}
+                        onOpenFile={handleOpenLocalFile}
+                      />
+                    </Show>
+                    <Show when={nativeEngine() === "legacy"}>
+                      <SessionTaskPlanDock sessionID={params.id} sessionIDs={[params.id, ...childSessionIDs()].filter(Boolean) as string[]} />
+                    </Show>
 
+                    <Show when={nativeEngine() === "native"}>
+                      <NativeQueueDock sessionID={composerTargetSessionID()} />
+                    </Show>
                     <div
                       class="rounded-[24px] flex flex-col transition-all duration-300 relative group"
                     style={{
@@ -7062,7 +7195,7 @@ const sessionMessagesLoaded = createMemo(() => {
                       </div>
                     </Show>
 
-                    <SubmitReceiptStatus sessionID={params.id} t={language.t} />
+                    <SubmitReceiptStatus sessionID={composerTargetSessionID()} t={language.t} hideAccepted={nativeEngine() === "native"} />
                     <QueuedModelSwitchHint sessionID={params.id} busy={effectiveBusy()} t={language.t} />
                     <AttachmentBar
                       attachments={attachments()}
@@ -7181,6 +7314,11 @@ onPreview={(url) => {
                            onOpen={() => setLastOpenedPopover("model")}
                            model={local.model}
                            riskDialog={MakeModelRiskDialog}
+                           teamControl={
+                             <Show when={nativeEngine() === "native" && sync.session.get(params.id ?? "")?.parentID === undefined}>
+                               <NativeTeamToggle sessionID={params.id ?? ""} />
+                             </Show>
+                           }
                            triggerAs="button"
                            triggerProps={{
                               class: `${MODEL_TRIGGER_BASE_CLASS} overflow-hidden focus-visible:outline-none`,
@@ -7208,19 +7346,31 @@ onPreview={(url) => {
                          <VoiceWave input={voice} />
                             <div class="flex items-center gap-1 flex-shrink-0 relative">
                            <VoiceInputButton input={voice} disabled={inputDisabled()} />
+                             <Show when={effectiveBusy() && sending()}>
+                               <IconButton
+                                 data-action="prompt-stop"
+                                 type="button"
+                                 icon="stop"
+                                 class="ml-1 size-8"
+                                 onClick={() => void halt()}
+                                 title={language.t("make.composer.stop")}
+                                 aria-label={language.t("make.composer.stop")}
+                               />
+                             </Show>
                              <IconButton
                                data-action="prompt-submit"
-                              type="submit"
-                              icon={effectiveBusy() ? "stop" : "arrow-up"}
-                              class="ml-1 size-8"
-                              onClick={effectiveBusy() ? () => void halt() : () => void handleSubmit()}
-                              disabled={!effectiveBusy() && (!prompt().trim() || inputDisabled())}
-                              aria-label={
-                                effectiveBusy()
-                                  ? "停止生成"
-                                  : undefined
-                              }
-                            />
+                               type="submit"
+                               icon={sending() ? "spinner" : primaryAction().action === "stop" ? "stop" : "arrow-up"}
+                               class="ml-1 size-8"
+                               data-sending={sending() ? "" : undefined}
+                               aria-busy={sending() ? true : undefined}
+                               onClick={() =>
+                                 primaryAction().action === "stop" ? void halt() : void handleSubmit()
+                               }
+                               disabled={primaryAction().disabled}
+                               title={composerLabel()}
+                               aria-label={composerLabel()}
+                             />
                           </div>
                      </div>
                    </div>
@@ -7496,8 +7646,21 @@ onPreview={(url) => {
                 {/* 超限图片自动压缩提示(输入框上方) */}
                 <ImageCompressNotice />
 
-                <SessionTaskPlanDock sessionID={params.id} sessionIDs={[params.id, ...childSessionIDs()].filter(Boolean) as string[]} />
+                <NativeGoalBar sessionID={params.id ?? ""} />
+                <Show when={nativeEngine() === "native"}>
+                  <NativeCollabPanel
+                    sessionID={params.id ?? ""}
+                    onOpenSession={(id) => navigate(`/make/${id}`)}
+                    onOpenFile={handleOpenLocalFile}
+                  />
+                </Show>
+                <Show when={nativeEngine() === "legacy"}>
+                  <SessionTaskPlanDock sessionID={params.id} sessionIDs={[params.id, ...childSessionIDs()].filter(Boolean) as string[]} />
+                </Show>
 
+                <Show when={nativeEngine() === "native"}>
+                  <NativeQueueDock sessionID={composerTargetSessionID()} />
+                </Show>
                 <div
                   class="make-composer rounded-[16px] transition-all duration-300 relative group"
                   style={{
@@ -7557,7 +7720,7 @@ onPreview={(url) => {
                     </div>
                   </Show>
 
-                  <SubmitReceiptStatus sessionID={params.id} t={language.t} />
+                  <SubmitReceiptStatus sessionID={composerTargetSessionID()} t={language.t} hideAccepted={nativeEngine() === "native"} />
                   <QueuedModelSwitchHint sessionID={params.id} busy={effectiveBusy()} t={language.t} />
                   <AttachmentBar
                     attachments={attachments()}
@@ -7673,6 +7836,11 @@ onPreview={(url) => {
                          onOpen={() => setLastOpenedPopover("model")}
                          model={local.model}
                          riskDialog={MakeModelRiskDialog}
+                         teamControl={
+                           <Show when={nativeEngine() === "native" && sync.session.get(params.id ?? "")?.parentID === undefined}>
+                             <NativeTeamToggle sessionID={params.id ?? ""} />
+                           </Show>
+                         }
                          triggerAs="button"
                          triggerProps={{
                            class: `${MODEL_TRIGGER_BASE_CLASS} overflow-hidden`,
@@ -7694,20 +7862,33 @@ onPreview={(url) => {
                          <VoiceWave input={voice} />
                             <div class="flex items-center gap-1 flex-shrink-0 relative">
                            <VoiceInputButton input={voice} disabled={inputDisabled()} />
+                           <Show when={effectiveBusy() && sending()}>
+                             <IconButton
+                               data-action="prompt-stop"
+                               type="button"
+                               icon="stop"
+                               variant="primary"
+                               class="ml-1 size-8"
+                               onClick={() => void halt()}
+                               title={language.t("make.composer.stop")}
+                               aria-label={language.t("make.composer.stop")}
+                             />
+                           </Show>
                            <IconButton
                              data-action="prompt-submit"
-                            type="submit"
-                             icon={effectiveBusy() ? "stop" : "arrow-up"}
+                             type="submit"
+                             icon={sending() ? "spinner" : primaryAction().action === "stop" ? "stop" : "arrow-up"}
                              variant="primary"
                              class="ml-1 size-8"
-                            onClick={effectiveBusy() ? () => void halt() : () => void handleSubmit()}
-                            disabled={!effectiveBusy() && (!prompt().trim() || inputDisabled())}
-                            aria-label={
-                              effectiveBusy()
-                                ? "停止生成"
-                                : undefined
-                            }
-                          />
+                             data-sending={sending() ? "" : undefined}
+                             aria-busy={sending() ? true : undefined}
+                             onClick={() =>
+                               primaryAction().action === "stop" ? void halt() : void handleSubmit()
+                             }
+                             disabled={primaryAction().disabled}
+                             title={composerLabel()}
+                             aria-label={composerLabel()}
+                           />
                         </div>
                    </div>
                 </div>

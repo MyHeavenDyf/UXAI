@@ -24,7 +24,12 @@ export type ModelBridgeOptions = {
   port?: number
 }
 
-export type ModelBridge = { url: string; close: () => Promise<void> }
+export type ModelBridge = {
+  url: string
+  /** A03: abort in-flight provider requests for one DSH session. */
+  cancelSession: (sessionId: string) => number
+  close: () => Promise<void>
+}
 
 type BridgeRequest = {
   provider: string
@@ -323,6 +328,8 @@ export async function startModelBridge(options: ModelBridgeOptions): Promise<Mod
   const host = options.host ?? "127.0.0.1"
   /** In-flight streams, so `close()` can abort what is still running. */
   const controllers = new Set<AbortController>()
+  /** Per-session in-flight streams, so a goal pause can abort its provider fetch. */
+  const sessionControllers = new Map<string, Set<AbortController>>()
 
   const server = createServer((req, res) => {
     const url = requestUrl(req, host)
@@ -369,12 +376,26 @@ export async function startModelBridge(options: ModelBridgeOptions): Promise<Mod
         // `res` closes when the client goes away; the request's own `close`
         // fires as soon as its body is read (ninth review P1-18).
         const abort = new AbortController()
+        let streamSession = ""
+        const removeSession = (sessionId: string) => {
+          const set = sessionControllers.get(sessionId)
+          if (set === undefined) return
+          set.delete(abort)
+          if (set.size === 0) sessionControllers.delete(sessionId)
+        }
         controllers.add(abort)
         res.on("close", () => {
           controllers.delete(abort)
+          if (streamSession) removeSession(streamSession)
           abort.abort()
         })
         const body = await readBody(req)
+        streamSession = typeof body.sessionId === "string" ? body.sessionId : ""
+        if (streamSession) {
+          const set = sessionControllers.get(streamSession) ?? new Set<AbortController>()
+          set.add(abort)
+          sessionControllers.set(streamSession, set)
+        }
         // P0-02: resolve model/context from the session's own workspace.
         const directory = runtimeDirectoryForDSH(String(body.sessionId ?? "")) ?? options.directory
 
@@ -536,9 +557,18 @@ export async function startModelBridge(options: ModelBridgeOptions): Promise<Mod
 
   return {
     url: `http://${host}:${port}`,
+    cancelSession(sessionId: string) {
+      const set = sessionControllers.get(sessionId)
+      if (set === undefined) return 0
+      const count = set.size
+      for (const controller of [...set]) controller.abort()
+      sessionControllers.delete(sessionId)
+      return count
+    },
     async close() {
       for (const controller of controllers) controller.abort()
       controllers.clear()
+      sessionControllers.clear()
       // An open NDJSON stream would otherwise keep `server.close()` pending.
       server.closeAllConnections()
       await new Promise<void>((resolve) => server.close(() => resolve()))

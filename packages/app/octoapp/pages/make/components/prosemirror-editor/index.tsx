@@ -11,7 +11,7 @@ import { editorSchema, getDocTextWithMentions, extractMentionsFromDoc, docFromJS
 import { createMentionTriggerPlugin, mentionTriggerKey, closeMentionTrigger, type MentionTriggerState } from "./plugins/mention-trigger"
 import { createSyncPlugin } from "./plugins/sync"
 import { atomKeymap } from "./plugins/atom-keymap"
-import { createSlashTriggerPlugin, slashTriggerKey, type SlashTriggerState } from "./plugins/slash-trigger"
+import { createSlashTriggerPlugin, slashTriggerKey, type SlashTriggerState } from "@/components/prosemirror/slash-trigger"
 import { MentionPopover, type MentionSelection } from "../mention-popover"
 import type { PanelSkill } from "../skill-config-types"
 import type { ArtifactFile } from "@/pages/make/utils/artifact-file-api"
@@ -25,6 +25,7 @@ interface EditorRef {
   clear: () => void
   insertText: (text: string) => void
   replaceSlashCommand: (text: string) => void
+  closeSlash: () => void
   insertMention: (selection: MentionSelection) => void
   removeMention: (selection: MentionSelection) => void
   updateMentionPath: (id: string, path: string) => void
@@ -309,6 +310,13 @@ export const ProseMirrorEditor = (props: Props) => {
           const tr = v.state.tr.insertText(text, trigger.from - 1, trigger.to)
           v.dispatch(tr)
           setSlashTriggerState(null)
+        },
+        closeSlash: () => {
+          const v = view()
+          if (!v) return
+          v.dispatch(v.state.tr.setMeta(slashTriggerKey, null))
+          setSlashTriggerState(null)
+          props.onSlashClose?.()
         },
         insertMention: (selection: MentionSelection) => {
           const v = view()

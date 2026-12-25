@@ -34,6 +34,7 @@ export async function migrateSessionToDsh(control: ControlPlane, sessionID: Sess
     directory: exported.directory,
     ...(exported.title === undefined ? {} : { title: exported.title }),
     createdAt: exported.createdAt,
+    engine: "legacy",
     migrated: true,
   })
 

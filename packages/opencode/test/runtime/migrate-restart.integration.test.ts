@@ -208,7 +208,7 @@ describeMigration("migrated sessions across runtime restarts", () => {
   const restartAndPrompt = async (dshSessionID: string, text: string) => {
     const { getRuntime, stopRuntime } = await import("../../src/runtime/service")
     await stopRuntime(workspace)
-    const cold = await getRuntime(workspace, { provider: PROVIDER, model: MODEL })
+    const cold = await getRuntime(workspace, { provider: PROVIDER, model: MODEL }, { explicit: true })
     try {
       await cold.submit(dshSessionID, [{ type: "text", text }])
       await cold.wait(dshSessionID)

@@ -228,6 +228,62 @@ describe("M11-B-3: task-board writes go to DSH and never guess", () => {
     expect(result.body).toMatchObject({ error: { code: "TEAM_TASK_STALE_REVISION" } })
   }, 30_000)
 
+  test("an unconfirmed Team task create surfaces the code and does not retry", async () => {
+    const calls: Array<{ method: string; args: unknown[] }> = []
+    const { services } = composition({
+      agentTeams: {
+        isEnabled: () => true,
+        createTask: async (...args: unknown[]) => {
+          calls.push({ method: "createTask", args })
+          throw Object.assign(
+            new Error('task "task-9" revision 1 is visible, but persistence was not confirmed; read the task before retrying'),
+            { code: "TEAM_TASK_PERSISTENCE_UNCONFIRMED" },
+          )
+        },
+        updateTask: async () => TASK,
+        setEnabled: async () => {},
+      },
+    })
+    const url = await start(services)
+    const result = await post(url, "/session/team-tasks", {
+      sessionId: ROOT,
+      subject: "unconfirmed",
+      description: "durability unknown",
+    })
+    expect(result.status).toBe(409)
+    expect(result.body).toMatchObject({
+      error: {
+        code: "TEAM_TASK_PERSISTENCE_UNCONFIRMED",
+        message: expect.stringContaining('task "task-9" revision 1'),
+      },
+    })
+    expect(calls.filter((call) => call.method === "createTask")).toHaveLength(1)
+  }, 30_000)
+
+  test("a timed-out Team task write is reported and not retried", async () => {
+    const calls: Array<{ method: string; args: unknown[] }> = []
+    const { services } = composition({
+      agentTeams: {
+        isEnabled: () => true,
+        createTask: async (...args: unknown[]) => {
+          calls.push({ method: "createTask", args })
+          throw Object.assign(new Error("write timed out after the task became visible"), { code: "ETIMEDOUT" })
+        },
+        updateTask: async () => TASK,
+        setEnabled: async () => {},
+      },
+    })
+    const url = await start(services)
+    const result = await post(url, "/session/team-tasks", {
+      sessionId: ROOT,
+      subject: "timed out",
+      description: "effective but unconfirmed",
+    })
+    expect(result.status).toBe(504)
+    expect(result.body).toMatchObject({ error: { code: "ETIMEDOUT" } })
+    expect(calls.filter((call) => call.method === "createTask")).toHaveLength(1)
+  }, 30_000)
+
   test("a product write enables Agent Teams before its first native mutation", async () => {
     const calls: Array<{ method: string; args: unknown[] }> = []
     const { services } = composition({
@@ -323,7 +379,7 @@ describe("M11-B-3: background jobs read/kill through ctx.jobs", () => {
     const url = await start(services)
     const read = await get(url, `/session/jobs/read?sessionId=${ROOT}&jobId=bash-1&from=5`)
     expect(read.status).toBe(200)
-    expect(read.body).toMatchObject({ live: true, read: { chunks: [], next: 0, lossy: false } })
+    expect(read.body).toMatchObject({ live: true, read: { text: "", next: 0, truncated: false } })
     expect(calls[0]).toMatchObject({ method: "jobs.readAt", args: ["bash-1", 5, ROOT] })
 
     const cold = await get(url, `/session/jobs/read?sessionId=ses_cold&jobId=bash-1`)

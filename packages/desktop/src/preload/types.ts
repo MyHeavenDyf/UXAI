@@ -141,6 +141,8 @@ export type ElectronAPI = {
     multiple?: boolean
     title?: string
     defaultPath?: string
+    /** Persist the picked directory as a trusted workspace root across restarts. */
+    persist?: boolean
   }) => Promise<string | string[] | null>
   openFilePicker: (opts?: {
     multiple?: boolean

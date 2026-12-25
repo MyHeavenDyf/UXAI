@@ -1,0 +1,194 @@
+import { afterAll, afterEach, describe, expect, mock, test } from "bun:test"
+import { plugin } from "bun"
+import solid from "vite-plugin-solid"
+import { createComponent, createSignal } from "solid-js"
+import { render } from "solid-js/web"
+import { SubmitReceipts } from "@/context/submit-receipt"
+
+const transform = solid({ hot: false }).transform
+if (typeof transform !== "function") throw new Error("Solid transform is unavailable")
+plugin({
+  name: "native-queue-dock-test",
+  setup(build) {
+    build.onLoad({ filter: /\.tsx$/ }, async (args) => {
+      const result: unknown = await Reflect.apply(transform, undefined, [await Bun.file(args.path).text(), args.path])
+      if (!result || typeof result !== "object" || !("code" in result) || typeof result.code !== "string")
+        throw new Error("Solid component could not be compiled")
+      return { contents: result.code, loader: "ts" }
+    })
+  },
+})
+
+const [sessionSlug, setSessionSlug] = createSignal<string | undefined>("dsh-test")
+const [running, setRunning] = createSignal(true)
+let queue: Array<{ id: string; source: { kind: string }; content: Array<{ type: string; text: string }> }> = []
+const calls: Array<{ itemId: string; action: string; text?: string }> = []
+const eventSignals: AbortSignal[] = []
+const projectionCalls: string[] = []
+
+const projection = async () => ({
+  live: true,
+  units: ["inbox"],
+  values: {
+    inbox: {
+      "next-turn": queue,
+      "next-step": [],
+    },
+  },
+  asOfSeq: 1,
+})
+
+if (process.env.OCTO_M13_UI_TEST) {
+  mock.module("@/utils/runtime-composition", () => ({
+    downloadArtifact: () => {},
+    useRuntimeComposition: () => ({
+      projection,
+      events: (_id: string, _onEvent: () => void, signal?: AbortSignal) =>
+        new Promise<void>((resolve) => {
+          if (signal) eventSignals.push(signal)
+          signal?.addEventListener("abort", () => resolve(), { once: true })
+        }),
+      queueAction: async (_id: string, input: { itemId: string; action: string; text?: string }) => {
+        calls.push(input)
+        if (input.action === "remove") queue = queue.filter((item) => item.id !== input.itemId)
+        if (input.action === "edit" && input.text !== undefined) {
+          queue = queue.map((item) =>
+            item.id === input.itemId ? { ...item, content: [{ type: "text", text: input.text! }] } : item,
+          )
+        }
+        return { accepted: true }
+      },
+    }),
+  }))
+  mock.module("@/context/sync", () => ({
+    useSync: () => ({
+      session: { get: (id: string) => (id === "ses_q" ? { slug: sessionSlug() } : undefined) },
+      data: {
+        session_status: {
+          ses_q: { type: running() ? "busy" : "idle" },
+        },
+      },
+    }),
+  }))
+  mock.module("@/context/language", () => ({
+    useLanguage: () => ({
+      t: (key: string, params?: Record<string, string | number>) =>
+        params ? `${key}:${Object.values(params).join(",")}` : key,
+    }),
+  }))
+  mock.module("@/pages/make/components/octo-toast", () => ({ showOctoToast: () => 1 }))
+}
+
+const { NativeQueueDock } = await import("./native-queue-dock")
+
+afterEach(() => {
+  queue = []
+  calls.length = 0
+  projectionCalls.length = 0
+  SubmitReceipts.reset()
+})
+
+describe("M13 native queue dock", () => {
+  const skip = process.env.OCTO_M13_UI_TEST ? test : test.skip
+
+  skip("renders DSH queue rows and hides internal goal prompts", async () => {
+    queue = [
+      { id: "user-1", source: { kind: "user" }, content: [{ type: "text", text: "先检查首页" }] },
+      { id: "goal-1", source: { kind: "goal" }, content: [{ type: "text", text: "<goal_round>internal</goal_round>" }] },
+    ]
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(() => createComponent(NativeQueueDock, { sessionID: "ses_q" }), root)
+    try {
+      for (let attempt = 0; attempt < 80 && !root.querySelector("[data-native-queue-dock]"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(root.querySelector("[data-native-queue-dock]")).not.toBeNull()
+      expect(root.textContent).toContain("先检查首页")
+      expect(root.textContent).not.toContain("<goal_round>")
+      expect(root.querySelector('[data-queue-item="user-1"]')).not.toBeNull()
+      expect(root.querySelector('[data-queue-item="goal-1"]')).toBeNull()
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  skip("removes a host queue item through the runtime route", async () => {
+    queue = [
+      { id: "user-1", source: { kind: "user" }, content: [{ type: "text", text: "first" }] },
+      { id: "user-2", source: { kind: "user" }, content: [{ type: "text", text: "second" }] },
+    ]
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(() => createComponent(NativeQueueDock, { sessionID: "ses_q" }), root)
+    try {
+      for (let attempt = 0; attempt < 80 && !root.querySelector("[data-native-queue-dock]"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      // Two rows default to the collapsed DSH header.
+      const header = root.querySelector(".octo-queue-header") as HTMLButtonElement | null
+      expect(header).not.toBeNull()
+      header?.click()
+      const remove = root.querySelector('[data-queue-item="user-1"] .octo-queue-action[aria-label="native.queue.remove"]') as HTMLButtonElement | null
+      expect(remove).not.toBeNull()
+      remove?.click()
+      for (let attempt = 0; attempt < 80 && calls.length === 0; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(calls).toEqual([{ itemId: "user-1", action: "remove" }])
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  skip("renders the local in-flight submission echo and edit action", async () => {
+    queue = [{ id: "user-1", source: { kind: "user" }, content: [{ type: "text", text: "original" }] }]
+    SubmitReceipts.start("ses_q", "msg-pending", undefined, "new in-flight text")
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(() => createComponent(NativeQueueDock, { sessionID: "ses_q" }), root)
+    try {
+      for (let attempt = 0; attempt < 80 && !root.querySelector("[data-submission-echo]"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(root.querySelector("[data-submission-echo]")).not.toBeNull()
+      expect(root.textContent).toContain("new in-flight text")
+      for (let attempt = 0; attempt < 80 && !root.querySelector(".octo-queue-header"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      const header = root.querySelector(".octo-queue-header") as HTMLButtonElement | null
+      header?.click()
+      for (let attempt = 0; attempt < 80 && !root.querySelector('[data-queue-item="user-1"]'); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      const edit = root.querySelector('[data-queue-item="user-1"] .octo-queue-action[aria-label="native.queue.edit"]') as HTMLButtonElement | null
+      expect(edit).not.toBeNull()
+      edit?.click()
+      for (let attempt = 0; attempt < 80 && !root.querySelector(".octo-queue-edit"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      const input = root.querySelector(".octo-queue-edit") as HTMLInputElement | null
+      expect(input).not.toBeNull()
+      input!.value = "edited text"
+      input!.dispatchEvent(new Event("input", { bubbles: true }))
+      const save = root.querySelector('[data-queue-item="user-1"] .octo-queue-action[aria-label="native.queue.save"]') as HTMLButtonElement | null
+      expect(save).not.toBeNull()
+      save?.click()
+      for (let attempt = 0; attempt < 80 && calls.length === 0; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(calls).toEqual([{ itemId: "user-1", action: "edit", text: "edited text" }])
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+})
+
+afterAll(() => {
+  mock.restore()
+  setSessionSlug("dsh-test")
+  setRunning(true)
+})

@@ -52,9 +52,15 @@ const resolve = (template: string, params?: Record<string, string | number>) => 
 export function SubmitReceiptStatus(props: {
   sessionID?: string
   t?: (key: ReceiptTextKey, params?: Record<string, string | number>) => string
+  /** Native sessions show accepted/pending submissions in the queue dock instead. */
+  hideAccepted?: boolean
 }) {
   const items = SubmitReceipts.forSession(props.sessionID)
-  const rows = createMemo(() => items())
+  const rows = createMemo(() => {
+    const current = items()
+    if (!props.hideAccepted) return current
+    return current.filter((item) => item.status !== "submitting" && item.status !== "queued")
+  })
   const [confirming, setConfirming] = createSignal<string | undefined>(undefined)
   const text = (key: ReceiptTextKey, params?: Record<string, string | number>) =>
     props.t?.(key, params) ?? resolve(receiptTextFallback[key], params)

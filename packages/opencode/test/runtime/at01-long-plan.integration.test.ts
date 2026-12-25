@@ -391,6 +391,8 @@ describeAT01("AT01 长程计划验收（真实 DSH，单次 /goal 输入）", ()
   const previousEnv = { ...process.env }
 
   beforeAll(async () => {
+    // M13: this file exercises the legacy TaskPlan path explicitly.
+    process.env.OPENCODE_RUNTIME_NATIVE_AGENT = "0"
     stub = createServer(async (req, res) => {
       const chunks: Buffer[] = []
       for await (const chunk of req) chunks.push(chunk as Buffer)

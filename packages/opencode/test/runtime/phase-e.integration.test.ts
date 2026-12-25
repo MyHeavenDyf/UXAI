@@ -33,8 +33,9 @@ describePhaseE("process-level task acceptance", () => {
       }
       send({ id: "c", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant" } }] })
       if (slow) {
-        for (let index = 0; index < 20; index++) {
+        for (let index = 0; index < 300; index++) {
           await new Promise((resolve) => setTimeout(resolve, 100))
+          if (res.writableEnded || res.destroyed) return
           send({ id: "c", object: "chat.completion.chunk", choices: [{ index: 0, delta: { content: `piece-${index} ` } }] })
         }
         send({ id: "c", object: "chat.completion.chunk", choices: [{ index: 0, delta: { content: "SLOW-END" } }] })
@@ -134,7 +135,7 @@ describePhaseE("process-level task acceptance", () => {
 
     // Starting again runs recoverInterruptedPlans(): safe steps are requeued,
     // side-effect steps stay blocked until an operator forces them.
-    await getRuntime(workspace)
+    await getRuntime(workspace, undefined, { explicit: true })
     const status = TaskPlan.status(plan.planId)
     const safe = status.steps.find((step) => step.stepId === "safe")
     const deploy = status.steps.find((step) => step.stepId === "deploy")
@@ -148,7 +149,7 @@ describePhaseE("process-level task acceptance", () => {
     const { abortRuntimeSession, createRuntimeSession, getRuntimeSessionMessages, promptRuntimeSession } = await import(
       "../../src/runtime/session-view"
     )
-    const runtime = await getRuntime(workspace)
+    const runtime = await getRuntime(workspace, undefined, { explicit: true })
     const session = await createRuntimeSession({ directory: workspace, title: "phase-e cancel" })
     const route = { provider: "phase-e", model: "phase-e-model" }
 
@@ -172,7 +173,7 @@ describePhaseE("process-level task acceptance", () => {
         : ""
     const ended = events.find((event) => event.type === "turn.ended")
     expect(ended?.reason).toMatchObject({ kind: "aborted" })
-    // The abort cut the 2s stream short: the final marker never arrived.
+    // The abort cut the 30s stream short: the final marker never arrived.
     expect(firstText).not.toContain("SLOW-END")
 
     // The DSH session survives cancellation: the next turn answers normally.

@@ -144,13 +144,20 @@ describeRouting("two providers, one workspace: concurrent first turns", () => {
     expect(textOf(answerOne)).toContain("provider-one OK")
     expect(textOf(answerTwo)).toContain("provider-two OK")
 
-    // Each upstream saw exactly its own session's prompt.
-    expect(one.requests.length).toBe(1)
-    expect(two.requests.length).toBe(1)
-    expect(one.requests[0]).toContain("one-probe")
-    expect(one.requests[0]).not.toContain("two-probe")
-    expect(two.requests[0]).toContain("two-probe")
-    expect(two.requests[0]).not.toContain("one-probe")
+    // Each upstream saw exactly its own session's prompt. The auxiliary title
+    // request is not a conversation turn and is excluded.
+    const conversation = (bodies: string[]) =>
+      bodies.filter(
+        (body) => !body.includes("Generate the session title") && !body.includes("Update the session title"),
+      )
+    const oneConversation = conversation(one.requests)
+    const twoConversation = conversation(two.requests)
+    expect(oneConversation.length).toBe(1)
+    expect(twoConversation.length).toBe(1)
+    expect(oneConversation[0]).toContain("one-probe")
+    expect(oneConversation[0]).not.toContain("two-probe")
+    expect(twoConversation[0]).toContain("two-probe")
+    expect(twoConversation[0]).not.toContain("one-probe")
 
     // Cancellation/rename/fork resolve to the process that owns the session.
     const ownerOne = await runtimeForSession(sessionOne.id, workspace)

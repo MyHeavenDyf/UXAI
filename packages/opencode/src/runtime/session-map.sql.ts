@@ -35,6 +35,12 @@ export const RuntimeSessionMapTable = sqliteTable(
      */
     parent_dsh_session_id: text(),
     /**
+     * DSH session origin (`subagent`, `fork`, ...). Kept next to the parent edge
+     * so a cold instance still distinguishes delegation from a fork after the
+     * runtime is stopped.
+     */
+    origin: text(),
+    /**
      * DSH agent preset the session's agent was composed from (M9-15). A
      * delegated child runs under the preset it was delegated to, and the preset
      * id is the OctoAgent agent name, so approvals and the tool bridge resolve
@@ -44,6 +50,13 @@ export const RuntimeSessionMapTable = sqliteTable(
     /** Provider/model route the session's turns really run on (M8-07). */
     provider: text(),
     model: text(),
+    /**
+     * M13 execution engine bound to this root session. `native` uses DSH Goal,
+     * Teams, Subagent and Jobs; `legacy` keeps the product TaskPlan adapter.
+     * Absent rows from before M13 are treated as `legacy` (the migration
+     * backfills them), so an old session never silently changes engine.
+     */
+    engine: text().$type<"native" | "legacy">(),
     created_at: integer().notNull(),
     updated_at: integer().notNull(),
     migrated: integer({ mode: "boolean" }).notNull().default(false),

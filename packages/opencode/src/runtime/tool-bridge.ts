@@ -15,6 +15,7 @@ import * as Tool from "@/tool/tool"
 import { toJsonSchema } from "@/util/effect-zod"
 import { RuntimeSessionMap, governedAgent, type RuntimeSessionMapping } from "./session-map"
 import { deniedByRuleset, presetToolMask } from "./permission-alias"
+import { engineForDshSession } from "./engine"
 
 const log = Log.create({ service: "runtime-tool-bridge" })
 
@@ -243,6 +244,23 @@ export async function startToolBridge(options: ToolBridgeOptions) {
               description: typeof def.description === "string" ? def.description : def.id,
               parameters: toJsonSchema(def.parameters as never),
             })),
+        })
+        return
+      }
+
+      // M13: the DSH plugin asks which engine a session tree is bound to so it
+      // can mask the other path's tools (native Team/Goal vs product plan).
+      if (req.method === "GET" && url.pathname === "/runtime/session-engine") {
+        const sessionId = url.searchParams.get("sessionId") ?? ""
+        const parentId = url.searchParams.get("parentSessionId") ?? ""
+        const mapping = RuntimeSessionMap.get(sessionId)
+        // A just-created child can be prompted before the host's lazy mapping
+        // exists. Its DSH header still names the parent, so inherit the parent's
+        // engine instead of failing closed to legacy and hiding native tools.
+        const parentMapping = mapping === undefined && parentId.length > 0 ? RuntimeSessionMap.get(parentId) : undefined
+        json(res, 200, {
+          known: mapping !== undefined || parentMapping !== undefined,
+          engine: mapping !== undefined ? engineForDshSession(sessionId) : parentMapping !== undefined ? engineForDshSession(parentId) : "legacy",
         })
         return
       }

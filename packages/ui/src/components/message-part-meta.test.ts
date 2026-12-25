@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { unwrapMetaTool } from "./message-part-meta"
+import { commandState, readCommandMetadata, unwrapMetaTool } from "./message-part-meta"
 
 describe("unwrapMetaTool", () => {
   test("unwraps execute_tool envelope to the inner tool and params", () => {
@@ -27,5 +27,56 @@ describe("unwrapMetaTool", () => {
     expect(unwrapMetaTool("execute_tool", { tool_name: "" })).toBeUndefined()
     expect(unwrapMetaTool("execute_tool", { tool_name: 123 })).toBeUndefined()
     expect(unwrapMetaTool("execute_tool", { params: { command: "echo" } })).toBeUndefined()
+  })
+})
+
+
+describe("readCommandMetadata", () => {
+  test("keeps the command input and its direct output apart", () => {
+    expect(
+      readCommandMetadata({
+        type: "text",
+        text: "/goal write a report",
+        metadata: {
+          command: {
+            id: "cmd-1",
+            name: "goal",
+            arguments: " write a report",
+            kind: "success",
+            result: "Goal created",
+            done: true,
+          },
+        },
+      }),
+    ).toEqual({
+      id: "cmd-1",
+      name: "goal",
+      arguments: " write a report",
+      kind: "success",
+      result: "Goal created",
+      done: true,
+    })
+  })
+
+  test("a command/done-only row has output but no input", () => {
+    expect(
+      readCommandMetadata({
+        type: "text",
+        text: "Goal created",
+        metadata: { command: { id: "cmd-1", kind: "success", result: "Goal created", done: true } },
+      }),
+    ).toEqual({ id: "cmd-1", kind: "success", result: "Goal created", done: true })
+  })
+
+  test("ignores parts without a command record", () => {
+    expect(readCommandMetadata({ type: "text", text: "hello" })).toBeUndefined()
+    expect(readCommandMetadata({ type: "text", metadata: { command: "goal" } })).toBeUndefined()
+    expect(readCommandMetadata(undefined)).toBeUndefined()
+  })
+
+  test("maps running, success and failure to the status states", () => {
+    expect(commandState({ done: false })).toBe("running")
+    expect(commandState({ done: true, kind: "success" })).toBe("ok")
+    expect(commandState({ done: true, kind: "error" })).toBe("error")
   })
 })

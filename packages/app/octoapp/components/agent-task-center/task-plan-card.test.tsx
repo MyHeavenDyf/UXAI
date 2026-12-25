@@ -21,7 +21,6 @@ plugin({
   },
 })
 const { TaskPlanCard } = await import("./task-plan-card")
-const { WORKBENCH_INSPECT_STEP_EVENT } = await import("./workbench-link")
 
 const plan = (): AgentTaskPlan => ({
   planId: "plan_1",
@@ -68,20 +67,13 @@ const button = (root: HTMLElement, text: string) =>
   [...root.querySelectorAll("button")].find((item) => item.textContent?.includes(text))
 
 describe("TaskPlanCard", () => {
-  test("requests the linked workbench DAG for a step", () => {
-    const details: unknown[] = []
-    const listener = (event: Event) => details.push((event as CustomEvent).detail)
-    window.addEventListener(WORKBENCH_INSPECT_STEP_EVENT, listener)
+  test("does not render a DAG jump without a reachable workbench", () => {
     const { root, dispose } = mount({})
     try {
-      const button = root.querySelector('[data-agent-task-step-dag="build"]') as HTMLButtonElement | null
-      expect(button).not.toBeNull()
-      button?.click()
-      expect(details).toEqual([{ stepId: "build", planId: "plan_1" }])
+      expect(root.querySelector("[data-agent-task-step-dag]")).toBeNull()
     } finally {
       dispose()
       root.remove()
-      window.removeEventListener(WORKBENCH_INSPECT_STEP_EVENT, listener)
     }
   })
 

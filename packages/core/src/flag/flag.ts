@@ -127,6 +127,12 @@ export const Flag = {
   get OPENCODE_RUNTIME_TASK_BOARD() {
     return process.env["OPENCODE_RUNTIME_TASK_BOARD"]
   },
+  // M13: the unified native-agent rollback switch. `0`/`false` stops binding
+  // new sessions to the native Goal/Team path; already-bound sessions keep
+  // their engine. Unset means the native path is available for new sessions.
+  get OPENCODE_RUNTIME_NATIVE_AGENT() {
+    return process.env["OPENCODE_RUNTIME_NATIVE_AGENT"]
+  },
   // Per-workspace runtimes (D-066 #1): at most N live DSH processes, and idle
   // ones are reclaimed after the given milliseconds.
   get OPENCODE_RUNTIME_MAX_WORKSPACES() {

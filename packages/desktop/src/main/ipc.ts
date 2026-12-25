@@ -612,7 +612,10 @@ export function registerIpcHandlers(deps: Deps) {
 
   ipcMain.handle(
     "open-directory-picker",
-    async (_event: IpcMainInvokeEvent, opts?: { multiple?: boolean; title?: string; defaultPath?: string }) => {
+    async (
+      _event: IpcMainInvokeEvent,
+      opts?: { multiple?: boolean; title?: string; defaultPath?: string; persist?: boolean },
+    ) => {
       const result = await dialog.showOpenDialog({
         properties: ["openDirectory", ...(opts?.multiple ? ["multiSelections" as const] : []), "createDirectory"],
         title: opts?.title ?? "Choose a folder",
@@ -621,6 +624,14 @@ export function registerIpcHandlers(deps: Deps) {
       if (result.canceled) return null
       // D-SEC-6①(6-3):主进程原生对话框选中的目录 = 用户显式授权,记为本次会话允许根。
       for (const dir of result.filePaths) authorizeDialogDirectory(dir)
+      // 工作区目录(用户经原生对话框打开的代码工作区)需要跨重启保留:
+      // 非 git 工作区不会出现在 /project(non-git 落到 global、worktree 为 "/"),
+      // 首个 DSH 会话建立前也没有 runtime_session_map 记录,不持久化就会在重启后
+      // 被 git-command / write-file-buffer / list-directory 的文件 IPC 白名单拒绝。
+      // 只有主进程原生对话框的真实选择结果可以写入,渲染进程无法用任意路径触发。
+      if (opts?.persist) {
+        for (const dir of result.filePaths) await authorizeWorkspaceRoot(dir, authorizedRootsFile())
+      }
       return opts?.multiple ? result.filePaths : result.filePaths[0]
     },
   )

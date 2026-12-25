@@ -14,6 +14,12 @@ export class ControlPlaneError extends Error {
 
 export type ControlFrame = { event: string; data: unknown }
 
+/** A DSH queue mutation the product's queue dock can request (M13). */
+export type RuntimeQueueAction =
+  | { kind: "remove" }
+  | { kind: "steer" }
+  | { kind: "edit"; text: string }
+
 /** One file a `workspace/changes` summary lists (M10-C-1). */
 export type WorkspaceChangedFile = {
   path: string
@@ -292,6 +298,21 @@ export class ControlPlane {
     })
   }
 
+  /**
+   * DSH's queue dock actions. Edit carries plain replacement text; DSH turns
+   * it into a text block and rejects queue edits on attachments.
+   */
+  queueAction(sessionId: string, itemId: string, action: RuntimeQueueAction) {
+    return this.request<{ accepted: true }>("POST", "/session/queue-action", {
+      sessionId,
+      itemId,
+      action:
+        action.kind === "edit"
+          ? { kind: "edit", content: [{ type: "text", text: action.text }] }
+          : { kind: action.kind },
+    })
+  }
+
   events(sessionId: string, fromSeq = 0, limit = 500) {
     return this.request<{ events: unknown[]; eventState: unknown }>(
       "GET",
@@ -492,6 +513,32 @@ export class ControlPlane {
     input: { status?: "completed" | "failed"; detail?: string; result?: string } = {},
   ) {
     return this.request<RuntimeJobComplete>("POST", "/session/jobs/complete", { sessionId, jobId, ...input })
+  }
+
+  /** M13: stop one descendant's current turn (DSH interruptByUser). */
+  subagentInterrupt(childSessionId: string) {
+    return this.request<{ live: boolean; receipt?: unknown }>("POST", "/session/subagent/interrupt", {
+      sessionId: childSessionId,
+      childSessionId,
+    })
+  }
+
+  /** M13: the tools one live Agent can see after its engine mask. */
+  sessionTools(sessionId: string) {
+    return this.request<{ live: boolean; tools?: string[] }>(
+      "GET",
+      `/session/tools?sessionId=${encodeURIComponent(sessionId)}`,
+    )
+  }
+
+  /** M13: execute one DSH slash command in the UI command plane. */
+  command(sessionId: string, line: string) {
+    return this.request<{ live: boolean; execution: unknown }>("POST", "/session/command", { sessionId, line })
+  }
+
+  /** Flush a live session's log after a command the SDK ran outside this route. */
+  flush(sessionId: string) {
+    return this.request<{ live: boolean }>("POST", "/session/flush", { sessionId })
   }
 
   /** The root of the session's subagent tree and the tree's capacity (M10-C-4 S1, read-only). */

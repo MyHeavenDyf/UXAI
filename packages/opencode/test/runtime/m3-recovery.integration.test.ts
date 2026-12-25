@@ -116,7 +116,7 @@ describeM3("M3 repeated executor crashes", () => {
 
     for (let round = 1; round <= 3; round++) {
       // Every round runs on a fresh DSH child: the previous one was killed.
-      const runtime = await getRuntime(workspace, route)
+      const runtime = await getRuntime(workspace, route, { explicit: true })
       expect(runtime.pid).toBeNumber()
 
       // A fresh attempt is claimed by the executor of this round.

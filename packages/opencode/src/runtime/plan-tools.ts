@@ -1,5 +1,6 @@
 import { Effect, Schema } from "effect"
 import * as Tool from "@/tool/tool"
+import { engineForSession } from "./engine"
 import { TaskPlan, authorizePlanAccess, type PlanActor } from "./task-plan"
 import { RuntimeSessionMap } from "./session-map"
 import { RuntimeTurns } from "./runtime-registry"
@@ -134,6 +135,9 @@ export const OctoPlanCreateTool = Tool.define("octo_plan_create", Effect.succeed
     Effect.gen(function* () {
       const actor = actorOf(ctx)
       if (actor.octoSessionID === undefined) return yield* refuse("plan tools refuse a caller without a product session")
+      if (engineForSession(actor.octoSessionID) === "native") {
+        return yield* refuse("this session uses the native Goal path; use create_goal instead")
+      }
       // The plan is owned by the caller's product session (B06).
       const value =
         taskBoardMode() === "write"

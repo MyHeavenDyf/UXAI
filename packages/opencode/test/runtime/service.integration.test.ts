@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { createServer, type Server } from "node:http"
+import { createServer, type Server, type ServerResponse } from "node:http"
 import { mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises"
 import { spawn } from "node:child_process"
 import os from "node:os"
@@ -16,6 +16,12 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
   const stubRequests: Array<Record<string, unknown>> = []
   /** The delegate-probe turn may only request one subagent; later turns answer. */
   let delegated = false
+  /** M13 slow goal: hold one goal round open until the user pauses it. */
+  let slowGoalResponse: ServerResponse | undefined
+  let slowGoalRequests = 0
+  /** M13 slow clear: hold one goal round open until the user clears the goal. */
+  let slowClearResponse: ServerResponse | undefined
+  let slowClearRequests = 0
   /** File the workspace-change probe rewrites while its turn is open. */
   let changeTarget: string | undefined
   /** The workspace-change probe runs once; its follow-up request answers plainly. */
@@ -32,6 +38,33 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
       stubRequests.push(body)
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" })
       const send = (payload: unknown) => res.write(`data: ${JSON.stringify(payload)}\n\n`)
+
+      // The M12 title provider re-sends the first prompt in an auxiliary
+      // request. Answer it without consuming the stateful M13/workspace probes.
+      if (
+        JSON.stringify(body).includes("Generate the session title") ||
+        JSON.stringify(body).includes("Update the session title")
+      ) {
+        send({ id: "c", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant" } }] })
+        send({ id: "c", object: "chat.completion.chunk", choices: [{ index: 0, delta: { content: "session title" } }] })
+        send({ id: "c", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })
+        res.write("data: [DONE]\n\n")
+        res.end()
+        return
+      }
+
+      // M13: hold the goal round open so the test can pause it while the
+      // model request is still in flight. The abort must close this response.
+      if (JSON.stringify(body).includes("M13 slow goal")) {
+        slowGoalRequests += 1
+        slowGoalResponse = res
+        return
+      }
+      if (JSON.stringify(body).includes("M13 slow clear goal")) {
+        slowClearRequests += 1
+        slowClearResponse = res
+        return
+      }
 
       // A prompt marked `workspace-change-probe` changes one file of the git
       // repository while the turn is open and runs one read-only tool call, so
@@ -248,6 +281,281 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     expect(await abortRuntimeSession(created.id)).toBe(true)
   }, 240_000)
 
+  test("M13 binds a native engine and masks the other path's tools", async () => {
+    const { createRuntimeSession, getRuntimeSessionTools, promptRuntimeSession, setRuntimeTeamTasksEnabled } =
+      await import("../../src/runtime/session-view")
+    const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
+
+    const native = await createRuntimeSession({ directory: workspace, title: "native probe" })
+    await promptRuntimeSession(native.id, [{ type: "text", text: "native probe" }])
+    const nativeTools = async () => (await getRuntimeSessionTools(native.id))?.tools ?? []
+    let tools: string[] = []
+    for (let attempt = 0; attempt < 60; attempt++) {
+      tools = await nativeTools()
+      if (tools.includes("get_goal")) break
+      await new Promise((resolve) => setTimeout(resolve, 250))
+    }
+    expect(tools).toContain("get_goal")
+    expect(tools.some((name) => name.startsWith("octo_plan_"))).toBe(false)
+    // DSH's Team mode is off by default, so the team tools are hidden even for
+    // a native session until the user opens Teams.
+    expect(tools).not.toContain("team_task_create")
+
+    await setRuntimeTeamTasksEnabled(native.id, true)
+    for (let attempt = 0; attempt < 60; attempt++) {
+      tools = await nativeTools()
+      if (tools.includes("team_task_create")) break
+      await new Promise((resolve) => setTimeout(resolve, 250))
+    }
+    expect(tools).toContain("team_task_create")
+    await setRuntimeTeamTasksEnabled(native.id, false)
+    for (let attempt = 0; attempt < 60; attempt++) {
+      tools = await nativeTools()
+      if (!tools.includes("team_task_create")) break
+      await new Promise((resolve) => setTimeout(resolve, 250))
+    }
+    expect(tools).not.toContain("team_task_create")
+
+    const legacyID = `ses_legacy_${Date.now().toString(36)}`
+    RuntimeSessionMap.upsert({
+      dshSessionID: legacyID,
+      octoSessionID: legacyID,
+      directory: workspace,
+      engine: "legacy",
+      migrated: false,
+    })
+    await promptRuntimeSession(legacyID, [{ type: "text", text: "legacy probe" }])
+    const legacyTools = async () => (await getRuntimeSessionTools(legacyID))?.tools ?? []
+    let legacy: string[] = []
+    for (let attempt = 0; attempt < 60; attempt++) {
+      legacy = await legacyTools()
+      if (legacy.includes("octo_plan_create")) break
+      await new Promise((resolve) => setTimeout(resolve, 250))
+    }
+    expect(legacy).toContain("octo_plan_create")
+    expect(legacy).not.toContain("team_task_create")
+    expect(legacy).not.toContain("get_goal")
+  }, 240_000)
+
+  test("M13 native /goal uses DSH's command plane and records a command", async () => {
+    const {
+      createRuntimeSession,
+      commandRuntimeNative,
+      getRuntimeGoal,
+      getRuntimeSessionMessages,
+      promptRuntimeSession,
+      runtimeGoalAction,
+    } = await import("../../src/runtime/session-view")
+    const { TaskPlan } = await import("../../src/runtime/task-plan")
+
+    const created = await createRuntimeSession({ directory: workspace, title: "goal probe" })
+    await promptRuntimeSession(created.id, [{ type: "text", text: "goal seed" }])
+
+    // A bare query is direct output: no model request, no goal created.
+    // Auxiliary title/memory requests are background features, not the command.
+    const conversationRequests = () =>
+      stubRequests.filter((body) => {
+        const text = JSON.stringify(body)
+        return (
+          !text.includes("Generate the session title") &&
+          !text.includes("Update the session title") &&
+          !text.includes("按系统提示的规则提取上述对话中的记忆")
+        )
+      })
+    const before = conversationRequests().length
+    const query = await commandRuntimeNative(created.id, "/goal")
+    expect(query?.execution).not.toBeNull()
+    expect(conversationRequests().length).toBe(before)
+    expect((await getRuntimeGoal(created.id))?.goal ?? null).toBeNull()
+
+    const createdGoal = await commandRuntimeNative(created.id, "/goal write the M13 acceptance report")
+    expect(createdGoal?.execution).not.toBeNull()
+    const rows = (await getRuntimeSessionMessages(created.id)) ?? []
+    expect(
+      rows.some((row) =>
+        row.parts.some(
+          (part) =>
+            part.type === "text" &&
+            part.text.includes("/goal write the M13 acceptance report") &&
+            (part as { metadata?: { command?: unknown } }).metadata?.command !== undefined,
+        ),
+      ),
+    ).toBe(true)
+    const goal = await getRuntimeGoal(created.id)
+    expect(goal?.goal?.objective).toBe("write the M13 acceptance report")
+
+    // Pause and clear with the authoritative revision; the old TaskPlan path
+    // must have no record for this native session.
+    const current = (await getRuntimeGoal(created.id))?.goal
+    expect(current).toBeDefined()
+    await runtimeGoalAction(created.id, {
+      action: "pause",
+      ref: { id: current!.id as string, revision: current!.revision as number },
+    })
+    const paused = (await getRuntimeGoal(created.id))?.goal
+    expect(paused?.phase).toBe("paused")
+    await runtimeGoalAction(created.id, {
+      action: "clear",
+      ref: { id: paused!.id as string, revision: paused!.revision as number },
+    })
+    expect((await getRuntimeGoal(created.id))?.goal ?? null).toBeNull()
+    expect(TaskPlan.list({ sessionIDs: [created.id] }).items).toHaveLength(0)
+  }, 240_000)
+
+  test("M13 native /goal creates a brand-new session that was never prompted", async () => {
+    const {
+      createRuntimeSession,
+      commandRuntimeNative,
+      getRuntimeGoal,
+      getRuntimeSessionMessages,
+      runtimeGoalAction,
+    } = await import("../../src/runtime/session-view")
+
+    const created = await createRuntimeSession({ directory: workspace, title: "goal cold start" })
+    const result = await commandRuntimeNative(created.id, "/goal cold start objective")
+    expect(result?.execution).not.toBeNull()
+
+    const rows = (await getRuntimeSessionMessages(created.id)) ?? []
+    expect(
+      rows.some((row) =>
+        row.parts.some(
+          (part) =>
+            part.type === "text" &&
+            part.text.includes("/goal cold start objective") &&
+            (part as { metadata?: { command?: unknown } }).metadata?.command !== undefined,
+        ),
+      ),
+    ).toBe(true)
+
+    const goal = (await getRuntimeGoal(created.id))?.goal
+    expect(goal).toBeDefined()
+    expect(goal?.objective).toBe("cold start objective")
+    await runtimeGoalAction(created.id, {
+      action: "pause",
+      ref: { id: goal!.id as string, revision: goal!.revision as number },
+    })
+    const paused = (await getRuntimeGoal(created.id))?.goal
+    expect(paused?.phase).toBe("paused")
+    await runtimeGoalAction(created.id, {
+      action: "clear",
+      ref: { id: paused!.id as string, revision: paused!.revision as number },
+    })
+  }, 240_000)
+
+  test("M13 native goal auto-continues and stops at the round cap", async () => {
+    const { createRuntimeSession, promptRuntimeSession, getRuntimeGoal, runtimeGoalAction } =
+      await import("../../src/runtime/session-view")
+
+    const created = await createRuntimeSession({ directory: workspace, title: "goal round probe" })
+    await promptRuntimeSession(created.id, [{ type: "text", text: "goal round seed" }])
+    const before = stubRequests.length
+    await runtimeGoalAction(created.id, {
+      action: "create",
+      objective: "M13 auto round probe",
+      maxGoalRounds: 1,
+    })
+    let goal = (await getRuntimeGoal(created.id))?.goal
+    for (let attempt = 0; attempt < 120; attempt++) {
+      goal = (await getRuntimeGoal(created.id))?.goal
+      if (goal?.phase === "blocked") break
+      await new Promise((resolve) => setTimeout(resolve, 250))
+    }
+    expect(stubRequests.length).toBeGreaterThan(before)
+    expect(JSON.stringify(stubRequests.slice(before))).toContain("M13 auto round probe")
+    expect(goal?.phase).toBe("blocked")
+    expect((goal?.blockedReason as { code?: string } | undefined)?.code).toBe("round-limit")
+    const current = (await getRuntimeGoal(created.id))?.goal
+    expect(current).toBeDefined()
+    await runtimeGoalAction(created.id, {
+      action: "clear",
+      ref: { id: current!.id as string, revision: current!.revision as number },
+    })
+  }, 240_000)
+
+  test("M13 pausing a native goal takes effect while a goal round is in flight", async () => {
+    const { createRuntimeSession, promptRuntimeSession, getRuntimeGoal, runtimeGoalAction } =
+      await import("../../src/runtime/session-view")
+
+    const created = await createRuntimeSession({ directory: workspace, title: "slow goal probe" })
+    await promptRuntimeSession(created.id, [{ type: "text", text: "slow goal seed" }])
+    await runtimeGoalAction(created.id, {
+      action: "create",
+      objective: "M13 slow goal",
+      maxGoalRounds: 5,
+    })
+    let goal = (await getRuntimeGoal(created.id))?.goal
+    for (let attempt = 0; attempt < 120 && slowGoalRequests === 0; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    }
+    expect(slowGoalRequests).toBe(1)
+    const before = stubRequests.length
+    const current = (await getRuntimeGoal(created.id))?.goal
+    expect(current).toBeDefined()
+    await runtimeGoalAction(created.id, {
+      action: "pause",
+      ref: { id: current!.id as string, revision: current!.revision as number },
+    })
+    for (let attempt = 0; attempt < 100; attempt++) {
+      goal = (await getRuntimeGoal(created.id))?.goal
+      if (goal?.phase === "paused") break
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    }
+    expect(goal?.phase).toBe("paused")
+    // The host control path takes effect while the long model request is still
+    // open; a paused goal must not dispatch another round.
+    expect(slowGoalResponse?.writableEnded ?? true).toBe(false)
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    expect(stubRequests.length).toBe(before)
+    if (slowGoalResponse !== undefined && !slowGoalResponse.destroyed) slowGoalResponse.end()
+    const paused = (await getRuntimeGoal(created.id))?.goal
+    await runtimeGoalAction(created.id, {
+      action: "clear",
+      ref: { id: paused!.id as string, revision: paused!.revision as number },
+    })
+  }, 240_000)
+
+  test("M13 clearing a native goal stops further auto rounds", async () => {
+    const { createRuntimeSession, promptRuntimeSession, getRuntimeGoal, runtimeGoalAction } = await import(
+      "../../src/runtime/session-view"
+    )
+    const created = await createRuntimeSession({ directory: workspace, title: "slow clear probe" })
+    await promptRuntimeSession(created.id, [{ type: "text", text: "slow clear seed" }])
+    await runtimeGoalAction(created.id, {
+      action: "create",
+      objective: "M13 slow clear goal",
+      maxGoalRounds: 5,
+    })
+    for (let attempt = 0; attempt < 120 && slowClearRequests === 0; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    }
+    expect(slowClearRequests).toBe(1)
+    const current = (await getRuntimeGoal(created.id))?.goal
+    expect(current).toBeDefined()
+    const before = stubRequests.length
+    await runtimeGoalAction(created.id, {
+      action: "clear",
+      ref: { id: current!.id as string, revision: current!.revision as number },
+    })
+    const cleared = (await getRuntimeGoal(created.id))?.goal
+    expect(cleared ?? undefined).toBeUndefined()
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    expect(stubRequests.length).toBe(before)
+    if (slowClearResponse !== undefined && !slowClearResponse.destroyed) slowClearResponse.end()
+  }, 240_000)
+
+  test("M13 normal prompt adds no extra model requests", async () => {
+    const { createRuntimeSession, promptRuntimeSession } = await import("../../src/runtime/session-view")
+    const created = await createRuntimeSession({ directory: workspace, title: "request count probe" })
+    const before = stubRequests.length
+    await promptRuntimeSession(created.id, [{ type: "text", text: "normal count probe" }])
+    const delta = stubRequests.length - before
+    console.log("M13_NORMAL_PROMPT_REQUESTS", delta)
+    // One turn request; the product's title provider is the only possible
+    // additional request and is part of the M12 baseline, not M13.
+    expect(delta).toBeGreaterThanOrEqual(1)
+    expect(delta).toBeLessThanOrEqual(2)
+  }, 240_000)
+
   test("surfaces DSH sessions in the product session list and message view", async () => {
     const { getRuntime } = await import("../../src/runtime/service")
     const { listRuntimeSessionInfos, getRuntimeSessionInfo, getRuntimeSessionMessages, mergeRuntimeSessions } =
@@ -288,22 +596,111 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     expect(merged.length).toBe(infos.length)
   }, 240_000)
 
+  test("M13 native Teams board writes and CAS ownership on a real session", async () => {
+    const {
+      createRuntimeSession,
+      promptRuntimeSession,
+      getRuntimeTeamTasks,
+      createRuntimeTeamTask,
+      updateRuntimeTeamTask,
+      setRuntimeTeamTasksEnabled,
+    } = await import("../../src/runtime/session-view")
+
+    const created = await createRuntimeSession({ directory: workspace, title: "native team board probe" })
+    await promptRuntimeSession(created.id, [{ type: "text", text: "native team seed" }])
+    await setRuntimeTeamTasksEnabled(created.id, true)
+    const made = await createRuntimeTeamTask(created.id, {
+      subject: "native shared task",
+      description: "owned by the native path",
+    })
+    expect(made?.live).toBe(true)
+    expect(made?.task.subject).toBe("native shared task")
+    const claimed = await updateRuntimeTeamTask(created.id, {
+      taskId: made!.task.id,
+      expectedRevision: made!.task.revision,
+      action: "claim",
+    })
+    expect(claimed?.task.status).toBe("in_progress")
+    expect(claimed?.task.ownerName).toBeDefined()
+    const completed = await updateRuntimeTeamTask(created.id, {
+      taskId: claimed!.task.id,
+      expectedRevision: claimed!.task.revision,
+      action: "complete",
+    })
+    expect(completed?.task.status).toBe("completed")
+    const board = await getRuntimeTeamTasks(created.id)
+    expect(board?.live).toBe(true)
+    expect(board?.tasks?.some((task) => task.id === made!.task.id && task.status === "completed")).toBe(true)
+    await setRuntimeTeamTasksEnabled(created.id, false)
+  }, 240_000)
+
+  test("M13 a fork is a new native root and does not copy the legacy board plan", async () => {
+    const {
+      createRuntimeSession,
+      promptRuntimeSession,
+      getRuntimeGoal,
+      runtimeGoalAction,
+      forkRuntimeSession,
+    } = await import("../../src/runtime/session-view")
+    const { TaskPlan } = await import("../../src/runtime/task-plan")
+
+    const source = await createRuntimeSession({ directory: workspace, title: "fork source" })
+    await promptRuntimeSession(source.id, [{ type: "text", text: "fork seed" }])
+    await runtimeGoalAction(source.id, { action: "create", objective: "fork goal", maxGoalRounds: 5 })
+    const current = (await getRuntimeGoal(source.id))?.goal
+    expect(current).toBeDefined()
+    await runtimeGoalAction(source.id, {
+      action: "pause",
+      ref: { id: current!.id as string, revision: current!.revision as number },
+    })
+    // The fork copies the goal from the durable summary. Let the paused phase
+    // settle before forking so this assertion does not race the summary write.
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const sourceGoal = (await getRuntimeGoal(source.id))?.goal
+      if (sourceGoal?.phase === "paused") break
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    const pausedSource = (await getRuntimeGoal(source.id))?.goal
+    expect(pausedSource?.phase).toBe("paused")
+    const fork = await forkRuntimeSession(source.id)
+    expect(fork).toBeDefined()
+    const forkGoal = (await getRuntimeGoal(fork!.id))?.goal
+    expect(forkGoal).toMatchObject({ objective: "fork goal", phase: "paused" })
+    expect((forkGoal as { activation?: string } | undefined)?.activation).toBe("disarmed")
+    expect(TaskPlan.list({ sessionIDs: [fork!.id] }).items).toHaveLength(0)
+    // The source remains paused; the fork did not inherit board write authority.
+    for (const id of [source.id, fork!.id]) {
+      const goal = (await getRuntimeGoal(id))?.goal
+      if (!goal) continue
+      await runtimeGoalAction(id, {
+        action: "clear",
+        ref: { id: goal.id as string, revision: goal.revision as number },
+      })
+    }
+  }, 240_000)
+
   test("exposes the essential DSH tool surface (R-53 measurement)", async () => {
     const { getRuntime } = await import("../../src/runtime/service")
     const runtime = await getRuntime()
     const { tools } = (await runtime.control.tools()) as { tools: Array<{ name: string }> }
     const names = new Set(tools.map((tool) => tool.name))
+    console.log(
+      "M13_TOOL_SURFACE",
+      JSON.stringify({ count: names.size, jsonBytes: JSON.stringify(tools).length }),
+    )
     // Native DSH tools the product agents rely on.
     for (const name of ["bash", "read", "write", "edit", "glob", "grep", "todo_write", "subagent"]) {
       expect(names.has(name)).toBe(true)
     }
-    // M12.1-5-2 / M12-2-1: the product plan is the only writer of task state,
-    // so DSH's native team-task tools must not be model-visible. Goals stay.
+    // M13: the native Goal and Team tools are registered. DSH selects the
+    // Team tools per root mode; the runtime plugin masks them for legacy
+    // engines, so this global probe sees the registration, not every Agent's
+    // effective view.
     for (const name of ["get_goal", "create_goal", "update_goal"]) {
       expect(names.has(name)).toBe(true)
     }
     for (const name of ["team_task_create", "team_task_list", "team_task_get", "team_task_update"]) {
-      expect(names.has(name)).toBe(false)
+      expect(names.has(name)).toBe(true)
     }
     // Bridged OctoAgent tools are registered for the agents that may use them.
     // `websearch` depends on the provider (only opencode/EXA expose it), so a
@@ -354,14 +751,23 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     stubRequests.length = 0
     const design = await createRuntimeSession({ directory: workspace, title: "persona design", agent: "octo_design" })
     await promptRuntimeSession(design.id, [{ type: "text", text: "persona design probe" }])
-    const designBody = stubRequests.map((request) => JSON.stringify(request)).join("\n")
+    const designBody = stubRequests
+      .map((request) => JSON.stringify(request))
+      .filter((body) => body.includes("persona design probe"))
+      .join("\n")
     expect(designBody).toContain("你是一位资深设计师")
 
     // A different session/agent must get a different context (no cross-bleed).
     stubRequests.length = 0
     const insight = await createRuntimeSession({ directory: workspace, title: "persona insight", agent: "octo_insight" })
     await promptRuntimeSession(insight.id, [{ type: "text", text: "persona insight probe" }])
-    const insightBody = stubRequests.map((request) => JSON.stringify(request)).join("\n")
+    // The M12 title provider is an auxiliary request that re-sends the first
+    // prompt. A late title request for the design session must not be counted
+    // as the insight session's model context.
+    const insightBody = stubRequests
+      .map((request) => JSON.stringify(request))
+      .filter((body) => body.includes("persona insight probe"))
+      .join("\n")
     expect(insightBody).toContain("你是专业的用户研究分析师")
     expect(insightBody).not.toContain("你是一位资深设计师")
   }, 240_000)
@@ -991,9 +1397,9 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
       toolResultPruner: true,
       tokenMeter: true,
     })
-    // M10-C-6 / M11-0-11: the eight fields above are probes. The host now
-    // declares the product-open dimension; mounted surfaces with no product
-    // entry (agentTeams, jobs, toolResultPruner) stay undeclared.
+    // M10-C-6 / M11-0-11: the eight fields above are probes. The host declares
+    // the product-open dimension; M13 opens agentTeams and jobs, while
+    // toolResultPruner still has no product entry.
     expect(capabilities.exposedDeclared).toBe(true)
     expect(Object.keys(capabilities.exposed).sort()).toEqual(
       [
@@ -1013,8 +1419,9 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
       mcpManager: true,
       compaction: true,
       tokenMeter: true,
-      agentTeams: false,
-      jobs: false,
+      // M13 opens both native surfaces in the session UI.
+      agentTeams: true,
+      jobs: true,
       toolResultPruner: false,
     })
   }, 120_000)
@@ -1086,7 +1493,7 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
       planId: created.planId,
       stepId: "collect",
       fence: collectClaim.ok ? collectClaim.fence : 0,
-      tool: "test-runner",
+      tool: "bash",
       command: "collect",
       exitCode: 0,
       output: "collected",
@@ -1111,7 +1518,7 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
       planId: created.planId,
       stepId: "apply",
       fence: applyClaim.ok ? applyClaim.fence : 0,
-      tool: "test-runner",
+      tool: "bash",
       command: "apply",
       exitCode: 0,
       output: "applied",
@@ -1663,7 +2070,10 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
     const { startTaskBridge } = await import("../../src/runtime/task-bridge")
     const runtime = await getRuntime()
+    const previousNativeAgent = process.env.OPENCODE_RUNTIME_NATIVE_AGENT
+    process.env.OPENCODE_RUNTIME_NATIVE_AGENT = "0"
     const created = await createRuntimeSession({ directory: workspace, title: "m11 b3 task bridge" })
+    process.env.OPENCODE_RUNTIME_NATIVE_AGENT = previousNativeAgent
     const mapping = RuntimeSessionMap.byOctoSession(created.id)!
     await promptRuntimeSession(created.id, [{ type: "text", text: "task bridge probe" }], {
       route: { provider: "octo-service", model: "service-model" },

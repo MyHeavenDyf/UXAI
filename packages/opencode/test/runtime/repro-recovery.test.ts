@@ -482,7 +482,7 @@ describeDsh("B04/B10 with a real DSH child process", () => {
   // B10 复现：缺陷修复后把 test.failing 改为 test
   test("an idle event without a matching turn does not release another session's busy marker", async () => {
     const { getRuntime, markRuntimeBusy, runtimesForDirectory } = await import("../../src/runtime/service")
-    const runtimeA = await getRuntime(workspaceA)
+    const runtimeA = await getRuntime(workspaceA, undefined, { explicit: true })
     expect(runtimeA.pid).toBeNumber()
 
     // Session A has a turn in flight (the product's async submit path).
@@ -497,7 +497,7 @@ describeDsh("B04/B10 with a real DSH child process", () => {
 
     // LRU pressure: starting the second workspace must not reclaim a runtime
     // that still has an in-flight turn.
-    await getRuntime(workspaceB)
+    await getRuntime(workspaceB, undefined, { explicit: true })
     expect(runtimesForDirectory(workspaceA)).toContain(runtimeA)
   }, 300_000)
 
@@ -506,7 +506,7 @@ describeDsh("B04/B10 with a real DSH child process", () => {
       "../../src/runtime/service"
     )
     await stopRuntime()
-    const runtimeA = await getRuntime(workspaceA)
+    const runtimeA = await getRuntime(workspaceA, undefined, { explicit: true })
     expect(runtimeA.pid).toBeNumber()
 
     // One turn starts and ends, another one is still in flight.
@@ -515,7 +515,7 @@ describeDsh("B04/B10 with a real DSH child process", () => {
     markRuntimeBusy(runtimeA, "ses_repro_b10_control_live")
 
     // The cap is one live runtime: only an idle runtime may be reclaimed.
-    await getRuntime(workspaceB)
+    await getRuntime(workspaceB, undefined, { explicit: true })
     expect(runtimesForDirectory(workspaceA)).toContain(runtimeA)
   }, 300_000)
 })

@@ -65,6 +65,15 @@ export class ListDirectoryDenied extends Error {
 const within = (path: string, root: string) => path === root || path.startsWith(root.endsWith(sep) ? root : root + sep)
 
 /**
+ * 字面根比较的大小写折叠。macOS / Windows 默认是大小写不敏感文件系统，而 `local:` 是
+ * standard scheme：`local:///Users/...` 经 URL 解析后 host 会被小写化成 `users`，
+ * 主进程还原出的路径因此是 `/users/...`。不折叠会把所有首段含大写的路径误拒（403）。
+ * realpath 归属比较保持精确：大小写敏感卷上指向另一个目录的路径仍会被拒。
+ */
+const foldPathCase = (path: string) =>
+  process.platform === "win32" || process.platform === "darwin" ? path.toLowerCase() : path
+
+/**
  * realpath 到「最深的已存在祖先」:请求目录可能尚不存在(既有调用方靠「返回空数组」兜底),
  * 但它上面的软链逃逸仍然必须拦 —— 所以拿存在的祖先做归属判断。
  */
@@ -99,7 +108,7 @@ export async function authorize(dirPath: string, allowedRoots: string[]): Promis
   }
   const lexical = resolve(dirPath)
   const lexicalRoots = allowedRoots.map((root) => resolve(root))
-  if (!lexicalRoots.some((root) => within(lexical, root))) {
+  if (!lexicalRoots.some((root) => within(foldPathCase(lexical), foldPathCase(root)))) {
     throw new ListDirectoryDenied(`不在已授权目录内: ${dirPath}`)
   }
   const realRoots = await realpathRoots(allowedRoots)

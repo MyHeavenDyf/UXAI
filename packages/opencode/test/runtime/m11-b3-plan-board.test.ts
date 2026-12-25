@@ -33,6 +33,8 @@ function stubPort(
   options: {
     failUpdate?: (input: Record<string, unknown>) => boolean
     failCreate?: boolean
+    failCreateUnconfirmed?: boolean
+    failCreateTimeout?: boolean
     boardLive?: boolean
   } = {},
 ) {
@@ -44,6 +46,19 @@ function stubPort(
       calls.push({ kind: "create", sessionID, input: input as Record<string, unknown> })
       if (options.failCreate) return undefined
       const id = `t${next++}`
+      if (options.failCreateUnconfirmed) {
+        const visible = task(id, 1)
+        tasks.set(id, visible)
+        throw Object.assign(
+          new Error(`task "${id}" revision 1 is visible, but persistence was not confirmed; read the task before retrying`),
+          { code: "TEAM_TASK_PERSISTENCE_UNCONFIRMED" },
+        )
+      }
+      if (options.failCreateTimeout) {
+        const visible = task(id, 1)
+        tasks.set(id, visible)
+        throw Object.assign(new Error("write timed out after the task became visible"), { code: "ETIMEDOUT" })
+      }
       const created = task(id, 0)
       tasks.set(id, created)
       return { live: true, task: created }
@@ -407,6 +422,57 @@ describe("M11-B-3 board-backed plan adapter", () => {
     const plan = TaskPlan.list().items.find((candidate) => candidate.title === "cold plan")
     expect(plan).toBeDefined()
     expect(TaskPlan.status(plan!.planId).boardSyncState).toBe("failed")
+  })
+
+  test("an unconfirmed create fails closed, keeps the task visible, and does not retry", async () => {
+    const { port, calls, tasks } = stubPort({ failCreateUnconfirmed: true })
+    await expect(
+      createBoardPlan(
+        {
+          title: "unconfirmed plan",
+          sessionID: "ses_test",
+          steps: [{ id: "deploy", title: "Deploy", verify: false }],
+        },
+        port,
+      ),
+    ).rejects.toThrow('task "t1" revision 1')
+    const plan = TaskPlan.list().items.find((candidate) => candidate.title === "unconfirmed plan")
+    expect(plan).toBeDefined()
+    const status = TaskPlan.status(plan!.planId)
+    expect(status.boardSyncState).toBe("failed")
+    expect(status.boardFailure).toContain('task "t1" revision 1')
+    expect(calls.filter((call) => call.kind === "create")).toHaveLength(1)
+    expect(calls.some((call) => call.kind === "update")).toBe(false)
+    expect(tasks.get("t1")?.revision).toBe(1)
+    const read = await port.readTasks!("ses_test")
+    expect(read?.tasks?.some((task) => task.id === "t1" && task.revision === 1)).toBe(true)
+    const again = await port.readTasks!("ses_test")
+    expect(again?.tasks?.some((task) => task.id === "t1")).toBe(true)
+    expect(calls.filter((call) => call.kind === "create")).toHaveLength(1)
+  })
+
+  test("a timed-out task write fails closed, keeps the task visible, and does not retry", async () => {
+    const { port, calls, tasks } = stubPort({ failCreateTimeout: true })
+    await expect(
+      createBoardPlan(
+        {
+          title: "timed out plan",
+          sessionID: "ses_test",
+          steps: [{ id: "deploy", title: "Deploy", verify: false }],
+        },
+        port,
+      ),
+    ).rejects.toThrow("write timed out")
+    const plan = TaskPlan.list().items.find((candidate) => candidate.title === "timed out plan")
+    expect(plan).toBeDefined()
+    const status = TaskPlan.status(plan!.planId)
+    expect(status.boardSyncState).toBe("failed")
+    expect(status.boardFailure).toContain("write timed out")
+    expect(calls.filter((call) => call.kind === "create")).toHaveLength(1)
+    expect(calls.some((call) => call.kind === "update")).toBe(false)
+    expect(tasks.get("t1")?.revision).toBe(1)
+    const read = await port.readTasks!("ses_test")
+    expect(read?.tasks?.some((task) => task.id === "t1" && task.revision === 1)).toBe(true)
   })
 
   test("a board failure after product completion is visible on the plan", async () => {

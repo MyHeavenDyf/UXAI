@@ -394,7 +394,7 @@ export const SettingsGeneral: Component = () => {
 
     const handlechangeProjectDir = async () => {
       if (!platform.openDirectoryPickerDialog) return
-      const result = await platform.openDirectoryPickerDialog()
+      const result = await platform.openDirectoryPickerDialog({ persist: true })
       if (result && typeof result === "string") {
         server.projects.touch(result)
         layout.projects.open(result)

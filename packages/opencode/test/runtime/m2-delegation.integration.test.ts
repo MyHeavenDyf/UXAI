@@ -308,6 +308,8 @@ describeM2("M2 委派验收（真实 DSH）", () => {
   const previousEnv = { ...process.env }
 
   beforeAll(async () => {
+    // M13: this file exercises the legacy TaskPlan path explicitly.
+    process.env.OPENCODE_RUNTIME_NATIVE_AGENT = "0"
     stub = createServer(async (req, res) => {
       const chunks: Buffer[] = []
       for await (const chunk of req) chunks.push(chunk as Buffer)

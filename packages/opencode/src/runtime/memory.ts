@@ -438,6 +438,8 @@ export function toWithParts(
     checkpointID?: string
   }
   const compactions = new Map<string, CompactionState>()
+  /** DSH command lifecycle rows, keyed by DSH commandId (M13). */
+  const commands = new Map<string, { row: MessageV2.WithParts; part: MessageV2.Part }>()
   let pendingContinue: string | undefined
 
   for (let eventIndex = 0; eventIndex < events.length; eventIndex++) {
@@ -516,6 +518,86 @@ export function toWithParts(
       const config = asRecord(asRecord(data.header).config)
       if (typeof config.provider === "string") providerID = config.provider
       if (typeof config.model === "string") modelID = config.model
+      continue
+    }
+
+    if (event.type === "command/run") {
+      const commandId = typeof data.commandId === "string" ? data.commandId : undefined
+      if (commandId === undefined) continue
+      const name = typeof data.name === "string" ? data.name : ""
+      const args = typeof data.args === "string" ? data.args : ""
+      const userID = messageIDOf(undefined, `command_${commandId}`)
+      // DSH's rawInput includes the separator whitespace; do not add a second
+      // space when displaying the command.
+      const text = `/${name}${args.length > 0 && !/^\s/.test(args) ? " " : ""}${args}`
+      const part = {
+        id: `prt_${userID}_0`,
+        sessionID,
+        messageID: userID,
+        type: "text",
+        text,
+        metadata: { command: { id: commandId, name, arguments: args, kind: "run" } },
+        time: { start: time },
+      } as unknown as MessageV2.Part
+      const row: MessageV2.WithParts = {
+        info: {
+          id: userID,
+          sessionID,
+          role: "user",
+          time: { created: nextCreated(time) },
+          agent,
+          model: { providerID, modelID },
+        } as unknown as MessageV2.Info,
+        parts: [part],
+      }
+      out.push(row)
+      commands.set(commandId, { row, part })
+      parentID = userID
+      continue
+    }
+
+    if (event.type === "command/done") {
+      const commandId = typeof data.commandId === "string" ? data.commandId : undefined
+      if (commandId === undefined) continue
+      const kind = typeof data.kind === "string" ? data.kind : "error"
+      const result = typeof data.text === "string" ? data.text : undefined
+      const existing = commands.get(commandId)
+      if (existing) {
+        const metadata = (existing.part as { metadata?: Record<string, unknown> }).metadata ?? {}
+        const command = (metadata.command ?? {}) as Record<string, unknown>
+        ;(existing.part as { metadata?: Record<string, unknown> }).metadata = {
+          ...metadata,
+          command: { ...command, kind, ...(result === undefined ? {} : { result }), done: true },
+        }
+        const started = (existing.part as { time?: { start?: number } }).time?.start ?? time
+        ;(existing.part as { time?: { start: number; end: number } }).time = { start: started, end: time }
+        continue
+      }
+      // A page can start after `command/run`; keep the result as its own row
+      // instead of silently dropping the direct output.
+      const userID = messageIDOf(undefined, `command_${commandId}`)
+      const part = {
+        id: `prt_${userID}_0`,
+        sessionID,
+        messageID: userID,
+        type: "text",
+        text: result ?? "",
+        metadata: { command: { id: commandId, kind, ...(result === undefined ? {} : { result }), done: true } },
+        time: { start: time, end: time },
+      } as unknown as MessageV2.Part
+      out.push({
+        info: {
+          id: userID,
+          sessionID,
+          role: "user",
+          time: { created: nextCreated(time) },
+          agent,
+          model: { providerID, modelID },
+        } as unknown as MessageV2.Info,
+        parts: [part],
+      })
+      commands.set(commandId, { row: out[out.length - 1]!, part })
+      parentID = userID
       continue
     }
 

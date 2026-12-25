@@ -26,14 +26,22 @@ export function createQueuedModelSwitch(input: {
   busy: () => boolean | undefined
   load: (sessionID: string) => Promise<RuntimeQueuedRoute>
   pollMs?: number
+  /**
+   * Whether the session can have a runtime queue at all. The queued-route
+   * endpoint answers 404 for sessions the runtime never mapped; polling those
+   * turns a normal "nothing queued" answer into a failed-resource console
+   * error. Callers pass the runtime-session check; default is enabled.
+   */
+  enabled?: () => boolean
 }) {
   const [queued, setQueued] = createSignal<QueuedSwitch | null>(null)
   let generation = 0
   let disposed = false
+  const enabled = () => input.enabled?.() ?? true
 
   const refresh = async () => {
     const sessionID = input.sessionID()
-    if (!sessionID) {
+    if (!sessionID || !enabled()) {
       setQueued(null)
       return
     }
@@ -50,13 +58,15 @@ export function createQueuedModelSwitch(input: {
 
   createEffect(() => {
     input.sessionID()
+    enabled()
     generation += 1
     setQueued(null)
+    if (!enabled()) return
     void refresh()
   })
 
   createEffect(() => {
-    const active = Boolean(input.sessionID()) && (input.busy() === true || queued() !== null)
+    const active = Boolean(input.sessionID()) && enabled() && (input.busy() === true || queued() !== null)
     if (!active) return
     const timer = setInterval(() => void refresh(), input.pollMs ?? 1_500)
     onCleanup(() => clearInterval(timer))

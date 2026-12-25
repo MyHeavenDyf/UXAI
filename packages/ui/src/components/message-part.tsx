@@ -562,8 +562,9 @@ export function getToolInfo(tool: string, input: any = {}): ToolInfo {
   }
 }
 
-export { unwrapMetaTool } from "./message-part-meta"
-import { unwrapMetaTool } from "./message-part-meta"
+export { commandState, readCommandMetadata, unwrapMetaTool } from "./message-part-meta"
+export type { CommandMetadata, CommandState } from "./message-part-meta"
+import { commandState, readCommandMetadata, unwrapMetaTool, type CommandMetadata } from "./message-part-meta"
 
 function toolPartDisplay(part: ToolPart): { tool: string; input: any } {
   const raw: unknown = (part.state as { input?: unknown }).input
@@ -1179,6 +1180,49 @@ function ContextToolGroup(props: { parts: ToolPart[]; busy?: boolean }) {
   )
 }
 
+/** M13: the direct output of a DSH slash command, kept out of the user's bubble. */
+export function CommandStatusRow(props: { command: CommandMetadata }) {
+  const i18n = useI18n()
+  const state = createMemo(() => commandState(props.command))
+  const result = createMemo(() => props.command.result ?? "")
+  const summary = createMemo(() => {
+    if (state() === "running") return i18n.t("ui.message.commandRunning")
+    return (
+      result().trim() ||
+      (state() === "error" ? i18n.t("ui.message.commandFailed") : i18n.t("ui.message.commandDone"))
+    )
+  })
+  const body = createMemo(() => (result().includes("\n") ? result() : ""))
+  const line = () => (
+    <>
+      <span data-slot="command-status-title">
+        {props.command.name ? `/${props.command.name}` : i18n.t("ui.message.commandTitle")}
+      </span>
+      <span data-slot="command-status-sep" aria-hidden="true">
+        ·
+      </span>
+      <span data-slot="command-status-summary" data-error={state() === "error" ? "" : undefined}>
+        {summary()}
+      </span>
+    </>
+  )
+  return (
+    <Show
+      when={body()}
+      fallback={
+        <div data-component="command-status" data-state={state()}>
+          {line()}
+        </div>
+      }
+    >
+      <details data-component="command-status" data-state={state()}>
+        <summary>{line()}</summary>
+        <pre data-slot="command-status-body">{body()}</pre>
+      </details>
+    </Show>
+  )
+}
+
 export function UserMessageDisplay(props: { message: UserMessage; parts: PartType[]; actions?: UserActions }) {
   const data = useData()
   const dialog = useDialog()
@@ -1199,6 +1243,16 @@ export function UserMessageDisplay(props: { message: UserMessage; parts: PartTyp
   )
 
   const text = createMemo(() => textPart()?.text || "")
+
+  /** M13: a DSH command row; its direct output is shown outside the user bubble. */
+  const command = createMemo(() => {
+    for (const part of props.parts ?? []) {
+      const command = readCommandMetadata(part)
+      if (command) return command
+    }
+    return undefined
+  })
+  const userText = createMemo(() => (command() && command()?.name === undefined ? "" : text()))
 
   const files = createMemo(() => (props.parts?.filter((p) => p.type === "file") as FilePart[]) ?? [])
 
@@ -1262,7 +1316,12 @@ export function UserMessageDisplay(props: { message: UserMessage; parts: PartTyp
   }
 
   return (
-    <div data-component="user-message" style={{ display: replay() ? "none" : undefined }}>
+    <div
+      data-component="user-message"
+      style={{ display: replay() ? "none" : undefined }}
+      role={command()?.name !== undefined ? "group" : undefined}
+      aria-label={command()?.name !== undefined ? i18n.t("ui.message.commandInput") : undefined}
+    >
       <Show when={attachments().length > 0}>
         <div data-slot="user-message-attachments">
           <For each={attachments()}>
@@ -1297,7 +1356,7 @@ export function UserMessageDisplay(props: { message: UserMessage; parts: PartTyp
           </For>
         </div>
       </Show>
-      <Show when={text()}>
+      <Show when={userText()}>
         <>
           <div data-slot="user-message-body">
             <div data-slot="user-message-text" style={{ position: "relative" }}>
@@ -1361,6 +1420,9 @@ export function UserMessageDisplay(props: { message: UserMessage; parts: PartTyp
             </Tooltip>
           </div>
         </>
+      </Show>
+      <Show when={command()}>
+        {(command) => <CommandStatusRow command={command()} />}
       </Show>
     </div>
   )

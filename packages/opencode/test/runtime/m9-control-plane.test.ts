@@ -168,6 +168,41 @@ describe("M9-39: attachments of a long session are not truncated", () => {
   }, 30_000)
 })
 
+describe("M13: queue dock actions reach the DSH session controller", () => {
+  test("forwards remove, steer, and text-only edit actions", async () => {
+    const seen: unknown[] = []
+    const url = await start({ updateQueue: (request) => seen.push(request) })
+    const headers = { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" }
+    const actions = [
+      { kind: "remove" },
+      { kind: "steer" },
+      { kind: "edit", content: [{ type: "text", text: "new draft" }] },
+    ]
+    for (const action of actions) {
+      const response = await fetch(url + "/session/queue-action", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ sessionId: "session-1", itemId: "msg-1", action }),
+      })
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual({ accepted: true })
+    }
+    expect(seen).toEqual(
+      actions.map((action) => ({ sessionId: "session-1", itemId: "msg-1", action })),
+    )
+  }, 30_000)
+
+  test("refuses an unsupported action", async () => {
+    const url = await start()
+    const response = await fetch(url + "/session/queue-action", {
+      method: "POST",
+      headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" },
+      body: JSON.stringify({ sessionId: "session-1", itemId: "msg-1", action: { kind: "explode" } }),
+    })
+    expect(response.status).toBe(400)
+  }, 30_000)
+})
+
 describe("M9-02: a queued inbox item can be removed", () => {
   test("POST /session/update-queue removes the named item", async () => {
     const seen: unknown[] = []

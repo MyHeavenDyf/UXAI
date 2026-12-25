@@ -20,11 +20,11 @@ plugin({
 })
 const { SubmitReceiptStatus } = await import("../submit-receipt-status")
 
-const mount = (sessionID: string) => {
+const mount = (sessionID: string, hideAccepted = false) => {
   SubmitReceipts.reset()
   const root = document.createElement("div")
   document.body.appendChild(root)
-  const dispose = render(() => createComponent(SubmitReceiptStatus, { sessionID }), root)
+  const dispose = render(() => createComponent(SubmitReceiptStatus, { sessionID, hideAccepted }), root)
   return { root, dispose }
 }
 
@@ -47,6 +47,25 @@ describe("SubmitReceiptStatus", () => {
       SubmitReceipts.queued("ses_1", "msg_1")
       expect(await waitFor(() => root.querySelectorAll('[data-submit-receipt="queued"]').length === 1)).toBe(true)
       expect(root.textContent).toContain("已入队")
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("native sessions hide accepted rows because the queue dock carries them", async () => {
+    const { root, dispose } = mount("ses_1", true)
+    try {
+      SubmitReceipts.start("ses_1", "msg_1")
+      await Bun.sleep(30)
+      expect(root.querySelectorAll("[data-submit-receipt]").length).toBe(0)
+      SubmitReceipts.queued("ses_1", "msg_1")
+      await Bun.sleep(30)
+      expect(root.querySelectorAll("[data-submit-receipt]").length).toBe(0)
+
+      // Only the rows the queue dock cannot carry stay visible.
+      SubmitReceipts.retry("ses_1", "msg_1", "服务端未找到该消息")
+      expect(await waitFor(() => root.querySelectorAll('[data-submit-receipt="retry"]').length === 1)).toBe(true)
     } finally {
       dispose()
       root.remove()

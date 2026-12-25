@@ -1463,6 +1463,7 @@ export default function Layout(props: ParentProps) {
       const result = await platform.openDirectoryPickerDialog?.({
         title: language.t("command.project.open"),
         multiple: true,
+        persist: true,
       })
       resolve(result)
     } else {

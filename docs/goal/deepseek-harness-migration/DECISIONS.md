@@ -1624,6 +1624,8 @@
 
 ---
 
+> **M13 适用性（D-121）**：D-114 的“DSH 会话没有原生 `/goal`、命令路由展开模板”只适用于 **legacy 引擎**会话。M13 起新根会话走 DSH `ctx.commands.execute` 的原生 `/goal`，不展开模板；旧会话保留 D-114 路径。
+
 ### D-115 第十一轮 M6：与 origin/dev 的三方集成（本地集成分支）
 
 - 背景：`exp/harness-base-switch` 与 `origin/dev`（`e0b2600b4`）分叉 132 个提交；试合并 23 个冲突文件 / 57 个冲突块（`TRIAL_MERGE_CONFLICTS.md`）。
@@ -1667,6 +1669,19 @@
 - 证据：`test/runtime/m7-reliability.test.ts`（19 例）、`task-plan-card.test.tsx`（2 例）、
   `test/runtime` 259 pass / 134 skip / 0 fail（55 文件）、`bun typecheck`（opencode + app）、
   `TEST_MATRIX.md` §27、`RISK_REGISTER.md` R-95…R-100 + R-127（原误编为 R-94，2026-12-18 去重；R-94 为 M6 长历史内存）。
+
+### D-121 M13：原生 Goal/Teams/Jobs 与旧 TaskPlan 的双路径边界
+
+- 背景：M13 要求同一根会话及其协作子树只有一条任务执行路径；新路径由 DSH 管理 Goal、自动续轮、Agent 通信和共享任务板，Octo 负责交互、授权、观测和交付件。
+- 结论：
+  - **引擎绑定**：`runtime_session_map.engine` 在第一次写入前绑定 `native` 或 `legacy`。迁移把升级前的全部映射回填为 `legacy`；新根默认 `native`，独立 fork 是新根（不继承父 Board 写权限），子会话继承根。`OPENCODE_RUNTIME_NATIVE_AGENT=0` 是统一回退开关，只影响新根，不切换已绑定任务。
+  - **原生路径**：`/goal` 走 DSH `ctx.commands.execute`，由 `command-goal` 写入 `command/run`/`command/done`，不展开成模型提示词；产品经 SDK `session/query` 进入该入口，执行前 `ensureLive`（新会话由 SDK 懒创建，重启后的冷会话先 resume），执行后 flush 命令事件。Goal/Team/Subagent/Jobs 共用 DSH 状态。native 会话通过 `tools.restrict` 隐藏 `octo_plan_*`，旧计划恢复扫描不接管无 TaskPlan 的原生会话。
+  - **旧路径**：M12.2 的 TaskPlan、Board 适配器、补偿 outbox、签收和恢复扫描全部保留；legacy 会话通过 `tools.restrict` 隐藏 `team_task_*` 与 Goal 工具，产品 native 写路由返回 `409 engine/legacy`。旧计划不自动转换为 Goal，不默认提供逐步骤签收。
+  - **Team 工具**：M12-2-1 的“全局禁用 tool-agent-team”被本决策取代：DSH Team 模式按根会话保存、默认关闭，原生工具由 DSH 按模式动态收回；旧路径的隔离由引擎掩码保证，而不是全局关闭。
+  - **交付件/Jobs**：产品面板只读展示共享任务板，按根会话聚合子会话产物；Jobs 输出按需读取、限长并脱敏；停止操作由 DSH job registry 校验会话归属和当前状态。
+- 影响：新增 `runtime_session_map.engine` 迁移；`octo-runtime` 新增 `/session/command`、`/session/tools`、`/session/subagent/interrupt` 与引擎掩码；Hono/HttpApi 两个 runtime 栈新增 native 写路由；`PRODUCT_EXPOSED_CAPABILITIES` 增加 `agentTeams`、`jobs`。
+- 验证：真实 DSH 0.3.0-rc.2 下 native/legacy 工具掩码、`/goal` 查询不产生模型请求、命令历史、自动续轮与轮次上限、长请求在途暂停、暂停中编辑/resume、模型完成目标与重启后 `activation=disarmed`、两个真实子 Agent 通过 `team_task_*` 认领并完成共享任务、回退开关不影响已绑定会话均已跑；旧计划/读写桥/profile 回归通过。全量结果见 `m13/README.md`。A01–A32 全矩阵中其余项、性能 UI P95、完整回退演练仍属未完成项；A32 端到端（含暂停/重启/编辑/恢复）已通过。
+- 残余：模型请求底层 abort 传播未确认；桌面 `.app` 已用 DSH 0.3.0-rc.2 + Node 24.23.0 重建并通过 packaged runtime/Electron smoke，DMG 生成受当前宿主 `hdiutil` 限制；分享能力按宿主限制禁用。
 
 ## 待决策
 

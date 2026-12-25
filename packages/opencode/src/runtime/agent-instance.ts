@@ -275,6 +275,7 @@ export function agentInstanceFacts(input: {
     agent?: string
     title?: string
     parentDSHSessionID?: string
+    origin?: string
     agentPreset?: string
     provider?: string
     model?: string
@@ -314,7 +315,7 @@ export function agentInstanceFacts(input: {
               ...(goalObjective === undefined ? {} : { objective: goalObjective }),
               ...(goalPhase === undefined ? {} : { phase: goalPhase }),
             }
-      const origin = stringOf(header?.origin) ?? stringOf(summary?.origin)
+      const origin = stringOf(header?.origin) ?? stringOf(summary?.origin) ?? mapping?.origin
       const headerParent = stringOf(header?.parentSession)
       const summaryParent = stringOf(summary?.parentSessionId)
       const parent =

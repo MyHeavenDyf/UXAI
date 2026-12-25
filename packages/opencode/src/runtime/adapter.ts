@@ -213,13 +213,39 @@ export class AgentRuntime {
    * `already exists` otherwise. The decision is taken from the control plane
    * (`agentAvailable`), not from an error string (review §2.5).
    */
-  private async ensureLive(sessionId: string) {
+  /** Host controls (goal actions after a restart) need the same live-agent decision. */
+  async ensureLiveSession(sessionId: string) {
+    await this.ensureLive(sessionId)
+  }
+
+  /**
+   * Whether this runtime currently owns a live Agent for one session.
+   *
+   * The SDK's `session/prompt` only attaches to Agents its own server created.
+   * A session resumed through the DSH control plane (`session/select-model`,
+   * `session/rename`, ...) has an Agent in the shared registry but no record in
+   * the SDK server, so a later SDK prompt answers `already exists` and its
+   * resume fallback fails with `already owned by an active write handle`. A
+   * caller that is about to open a session must therefore not do it through
+   * the control plane while the session is cold.
+   */
+  async hasLiveAgent(sessionId: string) {
     const items = await this.control.listAllSessions()
     const item = (items as Array<{ sessionId?: string; agentAvailable?: boolean }>).find(
       (entry) => entry.sessionId === sessionId,
     )
-    // An unknown id is created lazily by the SDK prompt itself.
-    if (item === undefined || item.agentAvailable === true) return
+    return item?.agentAvailable === true
+  }
+
+  private async ensureLive(sessionId: string) {
+    const items = await this.control.listAllSessions()
+    const item = (
+      items as Array<{ sessionId?: string; agentAvailable?: boolean; blank?: boolean }>
+    ).find((entry) => entry.sessionId === sessionId)
+    // An unknown id is created lazily by the SDK prompt itself. A blank
+    // never-prompted session must also take that lazy path: resuming it has no
+    // persisted Agent to attach to and fails with SESSION_NOT_LIVE.
+    if (item === undefined || item.agentAvailable === true || item.blank === true) return
     await this.resume(sessionId)
   }
 
@@ -396,17 +422,25 @@ export class AgentRuntime {
    * Submit content through the SDK's ordinary-input and slash-command entry
    * (`session/query`). Native commands such as `/compact` settle with a
    * `session.query.completed` notification.
+   *
+   * A slash command needs a live Agent. The SDK creates a brand-new session
+   * lazily, but it cannot attach to a persisted session that has no live Agent
+   * after a runtime restart, so the same ensure-live step as a prompt runs
+   * first. Concurrent commands and prompts on one session stay serialized.
    */
   async query(sessionId: string, contentBlocks: unknown[]) {
     this.sessions.add(sessionId)
-    try {
-      return await this.process.transport.request<{ kind: string } & Record<string, unknown>>("session/query", {
-        sessionId,
-        contentBlocks,
-      })
-    } catch (error) {
-      throw classify(error)
-    }
+    return this.withSessionLock(sessionId, async () => {
+      try {
+        await this.ensureLive(sessionId)
+        return await this.process.transport.request<{ kind: string } & Record<string, unknown>>("session/query", {
+          sessionId,
+          contentBlocks,
+        })
+      } catch (error) {
+        throw classify(error)
+      }
+    })
   }
 
   async wait(sessionId: string) {

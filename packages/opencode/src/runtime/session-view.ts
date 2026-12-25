@@ -52,6 +52,7 @@ import { Approvals } from "./approval"
 import { Questions } from "./question"
 import { SubmitReceiptStore, reconcilePendingReceipt, type LogEvent, type PendingPlaceholder } from "./submit-receipt"
 import { RuntimeSessionMap, type RuntimeSessionMapping } from "./session-map"
+import { engineForNewChild, engineForNewRoot, engineForSession, nativeAgentEnabled } from "./engine"
 import { SUBMIT_STOPPING, SubmitGate } from "./submit-gate"
 import * as Log from "@opencode-ai/core/util/log"
 
@@ -64,9 +65,11 @@ const log = Log.create({ service: "runtime-session-view" })
  */
 const LIST_REFRESH_WINDOW_MS = 5_000
 import { ControlPlaneError } from "./control"
+import type { RuntimeQueueAction, RuntimeTeamTask, RuntimeTeamTasks } from "./control"
 import { RUNTIME_SUPPORTED_OPERATIONS } from "./capability"
 import type { AgentRuntime } from "./adapter"
 import {
+  cancelModelRequests,
   forgetSessionOwner,
   getRuntime,
   markRuntimeBusy,
@@ -154,20 +157,29 @@ async function ensureMapping(item: DshListItem, directory: string) {
   // on every pass instead of only on creation: plan authorization walks it.
   if (existing) {
     const parent = typeof item.parentSessionId === "string" && item.parentSessionId.length > 0 ? item.parentSessionId : undefined
-    if (parent !== undefined && existing.parentDSHSessionID !== parent) {
-      RuntimeSessionMap.upsert({ ...existing, parentDSHSessionID: parent })
+    const origin = typeof item.origin === "string" && item.origin.length > 0 ? item.origin : undefined
+    const parentChanged = parent !== undefined && existing.parentDSHSessionID !== parent
+    const originChanged = origin !== undefined && existing.origin !== origin
+    if (parentChanged || originChanged) {
+      RuntimeSessionMap.upsert({
+        ...existing,
+        ...(parentChanged ? { parentDSHSessionID: parent } : {}),
+        ...(originChanged ? { origin } : {}),
+      })
       return RuntimeSessionMap.get(dshSessionID)!
     }
     return existing
   }
+  const parentDSHSessionID =
+    typeof item.parentSessionId === "string" && item.parentSessionId.length > 0 ? item.parentSessionId : undefined
   RuntimeSessionMap.upsert({
     dshSessionID,
     octoSessionID: SessionID.descending(),
     directory: item.cwd ?? directory,
+    engine: engineForNewChild(parentDSHSessionID),
     migrated: false,
-    ...(typeof item.parentSessionId === "string" && item.parentSessionId.length > 0
-      ? { parentDSHSessionID: item.parentSessionId }
-      : {}),
+    ...(parentDSHSessionID === undefined ? {} : { parentDSHSessionID }),
+    ...(typeof item.origin === "string" && item.origin.length > 0 ? { origin: item.origin } : {}),
   })
   // `upsert` writes and returns nothing; read the row back so the caller always
   // works on the persisted mapping.
@@ -280,6 +292,7 @@ export async function createRuntimeSession(input: {
     ...(studioMode === undefined ? {} : { studioMode }),
     ...(input.workspace === undefined ? {} : { workspaceID: input.workspace }),
     ...(input.title === undefined ? {} : { title: input.title }),
+    engine: engineForNewRoot(sessionID),
     migrated: false,
   })
   const mapping = RuntimeSessionMap.get(sessionID)!
@@ -818,7 +831,7 @@ export async function promptRuntimeSession(
     markRuntimeIdle(runtime, mapping.dshSessionID)
   }
 
-  const rows =
+  const readRows = async () =>
     since === undefined
       ? ((await getRuntimeSessionMessages(octoSessionID)) ?? [])
       : MessageOverlay.apply(
@@ -829,6 +842,14 @@ export async function promptRuntimeSession(
             projectionOptions(mapping.directory, mapping.agent),
           ),
         )
+  let rows = await readRows()
+  // DSH's turn-end notification can arrive a moment before the assistant event
+  // is visible through the projection. Wait briefly rather than failing the
+  // whole prompt on that race (M10-A-1 first-prompt flake).
+  for (let attempt = 0; attempt < 20 && !rows.some((row) => row.info.role === "assistant"); attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    rows = await readRows()
+  }
   const assistant = rows.filter((row) => row.info.role === "assistant").at(-1)
   if (!assistant) throw new Error("the DSH turn produced no assistant message")
   return { info: assistant.info, parts: assistant.parts }
@@ -1494,7 +1515,26 @@ export async function getRuntimeTeamTasks(sessionID: string) {
   const mapping = mappingFor(sessionID)
   if (!mapping) return undefined
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
-  return runtime.control.teamTasks(mapping.dshSessionID)
+  const live = await runtime.control.teamTasks(mapping.dshSessionID)
+  if (live?.live === true) return live
+  // A cold session has no live Agent for the Team route; read the durable
+  // agentTeam projection from the DSH summary so the historical board remains
+  // readable (the UI treats live=false as read-only).
+  const summaries = await runtime.control.listAllSessions().catch(() => [])
+  const summary = (summaries as Array<Record<string, unknown>>).find(
+    (item) => item.sessionId === mapping.dshSessionID || item.id === mapping.dshSessionID,
+  )
+  if (summary === undefined) return live
+  const raw = asRecord(asRecord(asRecord(summary.projections).values).agentTeam)
+  const projection = asRecord(raw.agentTeam ?? raw)
+  if (!Array.isArray(projection.tasks) && typeof projection.enabled !== "boolean") return live
+  return {
+    live: false,
+    source: "projection",
+    enabled: projection.enabled === true,
+    tasks: Array.isArray(projection.tasks) ? (projection.tasks as RuntimeTeamTask[]) : [],
+    ...(typeof projection.failure === "string" ? { failure: projection.failure } : {}),
+  } satisfies RuntimeTeamTasks
 }
 
 /**
@@ -1506,10 +1546,96 @@ export async function getRuntimeTeamTasks(sessionID: string) {
  * status is `unknown` — never `idle`. `undefined` means the id is not a mapped
  * runtime session and the routes answer 404.
  */
+/**
+ * Persist the durable identity facts the live DSH headers just proved. A later
+ * cold read (the runtime stopped by the operator) can then still show the
+ * preset and parent edge without starting a process or inventing a value.
+ */
+function syncAgentInstanceMappingFacts(facts: readonly AgentInstanceFacts[], requested: RuntimeSessionMapping) {
+  const family = agentInstanceFamily(facts, requested.dshSessionID)
+  const familyIDs = new Set(family.ids)
+  for (const fact of facts) {
+    if (!familyIDs.has(fact.dshSessionID)) continue
+    const mapping = RuntimeSessionMap.get(fact.dshSessionID)
+    if (mapping === undefined) {
+      const parent = fact.parentDSHSessionID
+      const parentMapping = parent === undefined ? undefined : RuntimeSessionMap.get(parent)
+      RuntimeSessionMap.upsert({
+        dshSessionID: fact.dshSessionID,
+        octoSessionID: SessionID.descending(),
+        directory: parentMapping?.directory ?? fact.cwd ?? requested.directory,
+        engine: engineForNewChild(parent),
+        migrated: false,
+        ...(parent === undefined ? {} : { parentDSHSessionID: parent }),
+        ...(fact.origin === undefined ? {} : { origin: fact.origin }),
+        ...(fact.preset === undefined ? {} : { agentPreset: fact.preset }),
+        ...(fact.agent === undefined ? {} : { agent: fact.agent }),
+        ...(fact.title === undefined ? {} : { title: fact.title }),
+      })
+      continue
+    }
+    const agentPreset = fact.preset ?? mapping.agentPreset
+    const parentDSHSessionID = fact.parentDSHSessionID ?? mapping.parentDSHSessionID
+    const origin = fact.origin ?? mapping.origin
+    if (
+      agentPreset === mapping.agentPreset &&
+      parentDSHSessionID === mapping.parentDSHSessionID &&
+      origin === mapping.origin
+    ) {
+      continue
+    }
+    RuntimeSessionMap.upsert({
+      ...mapping,
+      ...(agentPreset === undefined ? {} : { agentPreset }),
+      ...(parentDSHSessionID === undefined ? {} : { parentDSHSessionID }),
+      ...(origin === undefined ? {} : { origin }),
+    })
+  }
+}
+
+/**
+ * The cold family view: mappings alone, never a runtime start and never a
+ * fabricated live status. M12.1-3-2 keeps a stopped workspace stopped; the
+ * collaboration panel still needs to show who exists while it waits to
+ * reconnect.
+ */
+function coldAgentInstances(mapping: RuntimeSessionMapping) {
+  const facts = agentInstanceFacts({ headers: [], summaries: [], mappings: RuntimeSessionMap.list() })
+  const family = agentInstanceFamily(facts, mapping.dshSessionID)
+  const byID = new Map(facts.map((fact) => [fact.dshSessionID, fact]))
+  const productSessionIDs = new Set(
+    facts.flatMap((fact) => (fact.productSessionID === undefined ? [] : [fact.productSessionID])),
+  )
+  const planFlags = agentInstancePlanFlags(
+    TaskRegistry.list()
+      .filter((task) => task.kind === "plan" && task.sessionID !== undefined && productSessionIDs.has(task.sessionID))
+      .map((task) => TaskPlan.status(task.id)),
+    productSessionIDs,
+  )
+  return {
+    rootID: family.rootID === undefined ? undefined : agentInstanceID(family.rootID),
+    requestedID: agentInstanceID(mapping.dshSessionID),
+    instances: family.ids.map((id) => {
+      const fact = byID.get(id)
+      if (fact === undefined) throw new Error(`agent instance fact ${id} disappeared`)
+      const plan = fact.productSessionID === undefined ? undefined : planFlags.get(fact.productSessionID)
+      return buildAgentInstance({ ...fact, ...(plan ?? {}) })
+    }),
+  }
+}
+
 export async function getRuntimeAgentInstances(sessionID: string) {
   const mapping = mappingFor(sessionID)
   if (!mapping) return undefined
-  const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  let runtime: Awaited<ReturnType<typeof runtimeForSession>>
+  try {
+    runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("was stopped by the operator")) {
+      return coldAgentInstances(mapping)
+    }
+    throw error
+  }
   const [persistence, summaries] = await Promise.all([
     runtime.control.persistence(),
     runtime.control.listAllSessions(),
@@ -1519,6 +1645,7 @@ export async function getRuntimeAgentInstances(sessionID: string) {
     summaries,
     mappings: RuntimeSessionMap.list(),
   })
+  syncAgentInstanceMappingFacts(facts, mapping)
   const family = agentInstanceFamily(facts, mapping.dshSessionID)
   if (family.ids.length === 0) {
     return {
@@ -1654,6 +1781,7 @@ export async function createRuntimeTeamTask(
   const mapping = mappingFor(sessionID)
   if (!mapping) return undefined
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  await runtime.ensureLiveSession(mapping.dshSessionID)
   return runtime.control.createTeamTask(mapping.dshSessionID, input)
 }
 
@@ -1665,6 +1793,7 @@ export async function updateRuntimeTeamTask(
   const mapping = mappingFor(sessionID)
   if (!mapping) return undefined
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  await runtime.ensureLiveSession(mapping.dshSessionID)
   return runtime.control.updateTeamTask(mapping.dshSessionID, input)
 }
 
@@ -1673,6 +1802,7 @@ export async function setRuntimeTeamTasksEnabled(sessionID: string, enabled: boo
   const mapping = mappingFor(sessionID)
   if (!mapping) return undefined
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  await runtime.ensureLiveSession(mapping.dshSessionID)
   return runtime.control.setTeamTasksEnabled(mapping.dshSessionID, enabled)
 }
 
@@ -1684,7 +1814,18 @@ export async function runtimeGoalAction(
   const mapping = mappingFor(sessionID)
   if (!mapping) return undefined
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
-  return runtime.control.goalAction(mapping.dshSessionID, input)
+  // A paused goal may be edited/resumed after a restart: resume a persisted
+  // session's Agent first, while a blank session keeps the lazy path.
+  await runtime.ensureLiveSession(mapping.dshSessionID)
+  const result = await runtime.control.goalAction(mapping.dshSessionID, input)
+  // A03: pause must also stop the in-flight provider request. DSH's goal
+  // pause disarms future rounds; cancelling the session's current turn aborts
+  // the model fetch and leaves running child tasks alone.
+  if (input.action === "pause") {
+    cancelModelRequests(runtime, mapping.dshSessionID)
+    await abortDshSession(runtime, mapping.dshSessionID).catch(() => {})
+  }
+  return result
 }
 
 /**
@@ -1697,12 +1838,63 @@ export function getRuntimeQueuedRoute(sessionID: string) {
   return { queued: queuedPromptRoute(mapping.dshSessionID) ?? null }
 }
 
+/** Mutate one pending DSH next-turn item (edit, remove, or steer). */
+export async function updateRuntimeQueue(
+  sessionID: string,
+  itemId: string,
+  action: RuntimeQueueAction,
+) {
+  const mapping = mappingFor(sessionID)
+  if (!mapping) return undefined
+  const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  return runtime.control.queueAction(mapping.dshSessionID, itemId, action)
+}
+
 /** The session's own DSH goal (M10-C-4 S1). */
+/**
+ * M13: the durable goal in a DSH session summary, without starting an Agent.
+ * The projection carries the goal snapshot (id/revision/phase) but deliberately
+ * no process-local activation; a cold session's continuation is disarmed.
+ */
+function goalFromSummary(summary: Record<string, unknown> | undefined) {
+  if (summary === undefined) return undefined
+  const raw = asRecord(asRecord(asRecord(summary.projections).values).goal ?? summary.goal)
+  const goal = asRecord(raw.goal ?? raw)
+  if (
+    typeof goal.id !== "string" ||
+    typeof goal.revision !== "number" ||
+    typeof goal.objective !== "string" ||
+    typeof goal.phase !== "string"
+  ) {
+    return undefined
+  }
+  return {
+    id: goal.id,
+    revision: goal.revision,
+    objective: goal.objective,
+    phase: goal.phase,
+    ...(typeof goal.maxGoalRounds === "number" ? { maxGoalRounds: goal.maxGoalRounds } : {}),
+    ...(typeof raw.roundsStarted === "number" ? { roundsStarted: raw.roundsStarted } : {}),
+    ...(typeof goal.blockedReason === "object" && goal.blockedReason !== null
+      ? { blockedReason: goal.blockedReason }
+      : {}),
+  }
+}
+
 export async function getRuntimeGoal(sessionID: string) {
   const mapping = mappingFor(sessionID)
   if (!mapping) return undefined
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
-  return runtime.control.goal(mapping.dshSessionID)
+  const live = await runtime.control.goal(mapping.dshSessionID)
+  if (live?.live === true) return live
+  // A cold session has no live Agent for `/session/goal`; read the durable
+  // projection from the DSH summary instead of pretending there is no goal.
+  const summaries = await runtime.control.listAllSessions().catch(() => [])
+  const summary = (summaries as Array<Record<string, unknown>>).find(
+    (item) => item.sessionId === mapping.dshSessionID || item.id === mapping.dshSessionID,
+  )
+  const goal = goalFromSummary(summary)
+  return goal === undefined ? live : { live: false, goal: { ...goal, activation: "disarmed" } }
 }
 
 /** The process-local background jobs of one DSH session (M10-C-4 S1). */
@@ -1804,15 +1996,22 @@ export async function renameRuntimeSession(octoSessionID: string, title: string)
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
-  try {
-    await runtime.control.sessionRename(mapping.dshSessionID, title)
-  } catch (error) {
-    const missing =
-      error instanceof ControlPlaneError && (error.status === 404 || error.code === "session/not-found")
-    // A session created through the product has no DSH log until its first
-    // prompt. Its title still has to survive, so an absent DSH row is expected
-    // only while the mapping says nothing was materialized.
-    if (!missing || mapping.materialized) throw error
+  // `session/rename` resolves its Agent through the DSH session controller,
+  // which resumes a cold persisted session outside the SDK server and would
+  // make the next prompt fail with "already owned by an active write handle".
+  // A cold session keeps the product projection/mapping title; the DSH log
+  // title follows the next prompt that actually creates its Agent.
+  if (await runtime.hasLiveAgent(mapping.dshSessionID)) {
+    try {
+      await runtime.control.sessionRename(mapping.dshSessionID, title)
+    } catch (error) {
+      const missing =
+        error instanceof ControlPlaneError && (error.status === 404 || error.code === "session/not-found")
+      // A session created through the product has no DSH log until its first
+      // prompt. Its title still has to survive, so an absent DSH row is expected
+      // only while the mapping says nothing was materialized.
+      if (!missing || mapping.materialized) throw error
+    }
   }
   // The list prefers the projection title, so a rename must update it too —
   // and lock it, or DSH's own title generation overwrites the explicit rename.
@@ -1873,6 +2072,8 @@ export async function forkRuntimeSession(octoSessionID: string, input: { atSeq?:
       ...(mapping.agent === undefined ? {} : { agent: mapping.agent }),
       ...(mapping.workspaceID === undefined ? {} : { workspaceID: mapping.workspaceID }),
       ...(mapping.title === undefined ? {} : { title: mapping.title }),
+      engine: nativeAgentEnabled() ? "native" : "legacy",
+      origin: "fork",
       migrated: false,
     })
     const created = RuntimeSessionMap.get(sessionID)!
@@ -1914,6 +2115,8 @@ export async function forkRuntimeSession(octoSessionID: string, input: { atSeq?:
     directory: mapping.directory,
     ...(mapping.agent === undefined ? {} : { agent: mapping.agent }),
     ...(mapping.workspaceID === undefined ? {} : { workspaceID: mapping.workspaceID }),
+    engine: nativeAgentEnabled() ? "native" : "legacy",
+    origin: "fork",
     migrated: false,
   })
   const created = RuntimeSessionMap.get(dshSessionID)!
@@ -1943,6 +2146,95 @@ export async function commandRuntimeSession(octoSessionID: string, command: stri
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
   const text = `/${command}${args ? ` ${args}` : ""}`
   return runtime.query(mapping.dshSessionID, [{ type: "text", text }])
+}
+
+/**
+ * M13: interrupt one descendant's current turn. The host verifies the target
+ * is a mapped descendant in the same directory before asking DSH; a stale or
+ * foreign id is refused, never forwarded.
+ */
+export async function interruptRuntimeSubagent(octoSessionID: string, childSessionID: string) {
+  const root = RuntimeSessionMap.byOctoSession(octoSessionID)
+  if (!root) return undefined
+  const childID = childSessionID.startsWith("dsh:") ? childSessionID.slice(4) : childSessionID
+  const child = RuntimeSessionMap.resolve(childID)
+  if (!child) throw Object.assign(new Error("unknown child session"), { code: "INVALID_REQUEST" })
+  const descendant =
+    child.dshSessionID === root.dshSessionID ||
+    RuntimeSessionMap.ancestry(child.dshSessionID).includes(root.dshSessionID)
+  if (!descendant || child.directory !== root.directory) {
+    throw Object.assign(new Error("the target is not a descendant of this session"), { code: "INVALID_REQUEST" })
+  }
+  const runtime = await runtimeForSession(root.dshSessionID, root.directory)
+  return runtime.control.subagentInterrupt(child.dshSessionID)
+}
+
+/** M13: the engine bound to one mapped session (native or legacy). */
+export function getRuntimeSessionEngine(sessionID: string) {
+  return engineForSession(sessionID)
+}
+
+/** M13: tools visible to one live session's Agent after its engine mask. */
+export async function getRuntimeSessionTools(sessionID: string) {
+  const mapping = mappingFor(sessionID)
+  if (!mapping) return undefined
+  const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  return runtime.control.sessionTools(mapping.dshSessionID)
+}
+
+/**
+ * M13: run a DSH slash command through the SDK's `session/query` entry, which
+ * executes `ctx.commands.execute`. The command and its direct output are
+ * logged as DSH `command/run` / `command/done` events, not as model messages;
+ * this is the native `/goal` entry.
+ *
+ * The SDK entry (not the host command route) is used because a brand-new
+ * session has no live Agent yet: `session/query` creates it lazily, and the
+ * adapter resumes a persisted session that lost its Agent on restart. A bare
+ * command never falls through to a prompt: the SDK only returns
+ * `kind: "command"` when the registry admitted the line.
+ */
+export async function commandRuntimeNative(octoSessionID: string, line: string) {
+  const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
+  if (!mapping) return undefined
+  const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  const result = await runtime.query(mapping.dshSessionID, [{ type: "text", text: line }])
+  if (result.kind !== "command") throw new Error("the DSH command registry did not accept /goal")
+  // The command events are log-only; flush so an immediate history read sees them.
+  await runtime.control.flush(mapping.dshSessionID).catch(() => {})
+  RuntimeSessionMap.markMaterialized(mapping.dshSessionID)
+  return result
+}
+
+/**
+ * A valid `MessageV2.WithParts` carrier for the command endpoint response.
+ * The durable command record lives in the DSH log; this row only satisfies the
+ * existing SDK response shape and is never persisted by the product.
+ */
+export function nativeCommandMessage(octoSessionID: string, execution: unknown) {
+  const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
+  if (!mapping) return undefined
+  const result = (execution as { result?: { text?: string; kind?: string } } | null)?.result
+  const text = typeof result?.text === "string" ? result.text : ""
+  const [row] = toWithParts(
+    [
+      {
+        type: "assistant/message",
+        seq: 0,
+        time: Date.now(),
+        data: {
+          message: {
+            id: `cmd_result_${Date.now()}`,
+            source: { kind: "model", provider: "dsh", model: "command" },
+            content: text.length === 0 ? [] : [{ type: "text", text }],
+          },
+        },
+      },
+    ],
+    octoSessionID,
+    { directory: mapping.directory },
+  )
+  return row
 }
 
 /** One projected message by id, or undefined when the session/message is not a runtime one. */
@@ -2108,6 +2400,18 @@ export async function selectRuntimeModel(
     })
   )
     return true
+  // session/select-model resolves its Agent through the DSH session controller,
+  // which resumes a cold persisted session outside the SDK server. The SDK
+  // prompt can then no longer attach to that Agent (`already exists`, then
+  // `already owned by an active write handle`). Only a session that is already
+  // live in this runtime may be re-selected; a cold one takes the start-time
+  // route of the dedicated runtime, and an effort is applied from the next turn.
+  if (!(await routed.hasLiveAgent(mapping.dshSessionID))) {
+    if (payload.variant !== undefined) {
+      log.warn("runtime.reasoning_effort_deferred", { sessionID: mapping.dshSessionID, variant: payload.variant })
+    }
+    return true
+  }
   try {
     await routed.control.sessionSelectModel({
       sessionId: mapping.dshSessionID,

@@ -45,4 +45,15 @@ describe("i18n parity", () => {
       }
     }
   })
+  test("M13 native placeholders use the double-brace template syntax", () => {
+    const singleBrace = /(^|[^{])\{[a-zA-Z][a-zA-Z0-9_.]*\}/
+    for (const [locale, dict] of [["en", en], ["zh", zh]] as const) {
+      for (const [key, value] of Object.entries(dict)) {
+        if (!key.startsWith("native.")) continue
+        expect(typeof value).toBe("string")
+        expect(value, `${locale} ${key}`).not.toMatch(singleBrace)
+      }
+    }
+  })
+
 })

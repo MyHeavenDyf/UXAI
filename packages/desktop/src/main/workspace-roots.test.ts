@@ -69,7 +69,7 @@ describe("currentWorkspaceRoots", () => {
     expect(server.captured.every((call) => call.authorization === expected)).toBe(true)
   })
 
-  test("非 git 的 DSH 会话工作区目录也作为当前工作区根", async () => {
+  test("非 git 的会话工作区目录(产品会话与 DSH 映射)也作为当前工作区根", async () => {
     const server = fakeServer([], { sessionDirectories: [projectA, projectB] })
     stopServer = server.stop
     WorkspaceRoots.setWorkspaceRootsServerInfo({ url: server.url, username: "opencode", password: "pw" })

@@ -8,7 +8,9 @@
  * 这里补上「当前工作区根」这一类允许根，**来源由主进程自己推导**：
  *
  *   主进程 → 本机 sidecar `GET /project`（Basic 鉴权，server 端 DB 里「已打开项目」的 `worktree`）
- *   + `GET /experimental/runtime/workspaces`（DSH 会话映射的工作区目录，覆盖非 git 工作区）
+ *   + `GET /experimental/runtime/workspaces`（DSH 会话映射 + 产品会话记录的工作区目录，覆盖非 git 工作区）
+ *     —— 后者包括还没有 DSH 映射的旧会话：non-git 目录在 `/project` 里只落到 global 的 `worktree="/"`，
+ *     仅靠 git 项目行和 DSH 映射会把这类已打开工作区拒在文件 IPC 白名单之外。
  *
  * 也就是 instance/workspace 状态本身，**不是渲染进程在每次调用时传进来的路径**；渲染进程无法
  * 用一次 IPC 调用把任意目录变成允许根。sidecar 未就绪 / 不可达 / 非 2xx 一律返回空表

@@ -24,6 +24,7 @@ const { QueuedModelSwitchStatus } = await import("../components/queued-model-swi
 const { createQueuedModelSwitch, queuedRouteLabel } = await import("./queued-model-switch")
 const make = await Bun.file(new URL("../pages/make/index.tsx", import.meta.url)).text()
 const insight = await Bun.file(new URL("../pages/insight/index.tsx", import.meta.url)).text()
+const hint = await Bun.file(new URL("../components/queued-model-switch-hint.tsx", import.meta.url)).text()
 const composition = await Bun.file(new URL("./runtime-composition.ts", import.meta.url)).text()
 const en = await Bun.file(new URL("../i18n/en.ts", import.meta.url)).text()
 const zh = await Bun.file(new URL("../i18n/zh.ts", import.meta.url)).text()
@@ -100,6 +101,42 @@ describe("M11-0-13 / R-120 queued model switch hint", () => {
     }
   })
 
+  test("a non-runtime session never asks the runtime for a queued route", async () => {
+    const calls: string[] = []
+    let setEnabled: (value: boolean) => void = () => undefined
+    let queued: () => RuntimeQueuedRoute["queued"] | null = () => null
+    let dispose = () => {}
+    createRoot((d) => {
+      dispose = d
+      const [session] = createSignal("ses_legacy")
+      const [enabled, set] = createSignal(false)
+      setEnabled = set
+      queued = createQueuedModelSwitch({
+        sessionID: session,
+        busy: () => true,
+        enabled,
+        load: async (sessionID) => {
+          calls.push(sessionID)
+          return { queued: { provider: "octo", model: "m-next" } }
+        },
+        pollMs: 10,
+      }).queued
+    })
+    try {
+      await Bun.sleep(40)
+      // The in-tree session has no runtime mapping: no queued-route 404.
+      expect(calls).toEqual([])
+      expect(queued()).toBeNull()
+
+      // Once the session is known to be runtime-backed, polling starts.
+      setEnabled(true)
+      expect(await waitFor(() => queued()?.model === "m-next")).toBe(true)
+      expect(calls.length).toBeGreaterThan(0)
+    } finally {
+      dispose()
+    }
+  })
+
   test("renders the pending switch instead of hiding it", async () => {
     const root = document.createElement("div")
     document.body.appendChild(root)
@@ -141,6 +178,9 @@ describe("M11-0-13 wiring", () => {
 
   test("the hint reads the runtime queued-route endpoint and translates both locales", () => {
     expect(composition).toContain("/experimental/runtime/session/${encodeURIComponent(sessionID)}/queued-route")
+    // Only runtime sessions have a queued route; polling an in-tree session
+    // makes the endpoint answer 404 and the browser log a failed resource.
+    expect(hint).toContain("isRuntimeSession")
     expect(en).toContain('"session.modelSwitchQueued"')
     expect(zh).toContain('"session.modelSwitchQueued"')
   })

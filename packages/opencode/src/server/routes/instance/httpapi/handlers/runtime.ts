@@ -5,6 +5,7 @@ import { HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
 import * as Sse from "effect/unstable/encoding/Sse"
 import * as InstanceState from "@/effect/instance-state"
+import { Session } from "@/session/session"
 import type { AgentRuntime } from "@/runtime/adapter"
 import { buildMessageViews, readTokenUsage } from "@/runtime/read-model"
 import {
@@ -17,21 +18,32 @@ import {
   runtimeStatus,
   warmRuntime,
 } from "@/runtime/service"
+import { engineForSession } from "@/runtime/engine"
 import { RuntimeSessionMap } from "@/runtime/session-map"
 import { fromSessionEvent } from "@/runtime/events"
 import {
+  createRuntimeTeamTask,
   exportRuntimeSessionLog,
   getRuntimeCapabilities,
   getRuntimeComposition,
   getRuntimeAgentInstances,
   getRuntimeGoal,
+  getRuntimeJob,
   getRuntimeJobs,
   getRuntimeQueuedRoute,
+  getRuntimeSessionEngine,
   getRuntimeSessionProjection,
   getRuntimeSessionTrace,
   getRuntimeSubagentTree,
   getRuntimeTeamTasks,
+  interruptRuntimeSubagent,
+  killRuntimeJob,
   listRuntimeGoals,
+  readRuntimeJob,
+  runtimeGoalAction,
+  setRuntimeTeamTasksEnabled,
+  updateRuntimeQueue,
+  updateRuntimeTeamTask,
 } from "@/runtime/session-view"
 import { SUBMIT_STOPPING, SubmitGate } from "@/runtime/submit-gate"
 import { InstanceHttpApi } from "../api"
@@ -101,6 +113,32 @@ const bridged = <T>(read: () => Promise<T | undefined>) =>
     }),
   )
 
+const bridgedWrite = <T>(write: () => Promise<T | undefined>) =>
+  Effect.promise(() =>
+    write().catch((error: { code?: string }) => {
+      if (error.code === "NOT_MOUNTED") return "not-mounted" as const
+      if (error.code === "SESSION_NOT_LIVE") return "not-live" as const
+      if (error.code === "TEAM_TASK_STALE_REVISION") return "conflict" as const
+      if (error.code === "session/queue-item-not-found") return "queue-gone" as const
+      if (error.code === "session/steer-unavailable") return "steer-unavailable" as const
+      if (error.code === "INVALID_REQUEST") return "invalid" as const
+      throw error
+    }),
+  )
+
+const writeFailure = (outcome: unknown, sessionID: string, label: string) =>
+  outcome === "not-mounted"
+    ? notMounted(`this composition mounts no ${label}`)
+    : outcome === "not-live"
+      ? refused("SessionNotLive", "session/not-live", "the session holds no live Agent")
+      : outcome === "conflict"
+        ? refused("TeamTaskConflict", "team-task/stale-revision", "the task moved; refresh before retrying")
+        : outcome === "invalid"
+          ? refused("InvalidRequest", "invalid-request", "the request is not valid")
+          : outcome === undefined
+            ? notMapped(sessionID)
+            : undefined
+
 export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", (handlers) =>
   Effect.gen(function* () {
     // The runtime belongs to the routed workspace, not to the server's cwd
@@ -119,7 +157,12 @@ export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", 
       )
       .handle("workspaces", () =>
         Effect.succeed({
-          directories: [...new Set(RuntimeSessionMap.list().map((mapping) => mapping.directory))],
+          directories: [
+            ...new Set([
+              ...RuntimeSessionMap.list().map((mapping) => mapping.directory),
+              ...Session.listDirectories(),
+            ]),
+          ],
         }),
       )
       .handle("warm", (ctx) =>
@@ -237,6 +280,146 @@ export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", 
           return payload as unknown as Record<string, unknown>
         }),
       )
+      .handle("teamTaskCreate", (ctx) =>
+        Effect.gen(function* () {
+          if (!runtimeEnabled()) return yield* Effect.fail(disabled())
+          const sessionID = ctx.params.sessionID
+          if (engineForSession(sessionID) === "legacy") {
+            return yield* Effect.fail(refused("EngineLocked", "engine/legacy", "legacy sessions keep their original TaskPlan write path"))
+          }
+          const outcome = yield* bridgedWrite(() =>
+            createRuntimeTeamTask(sessionID, {
+              subject: ctx.payload.subject,
+              description: ctx.payload.description,
+              ...(ctx.payload.blockedBy === undefined ? {} : { blockedBy: [...ctx.payload.blockedBy] }),
+              ...(ctx.payload.writeScopes === undefined ? {} : { writeScopes: [...ctx.payload.writeScopes] }),
+            }),
+          )
+          const failure = writeFailure(outcome, sessionID, "agent-team service")
+          if (failure) return yield* Effect.fail(failure)
+          return outcome as unknown as Record<string, unknown>
+        }),
+      )
+      .handle("teamTaskUpdate", (ctx) =>
+        Effect.gen(function* () {
+          if (!runtimeEnabled()) return yield* Effect.fail(disabled())
+          const sessionID = ctx.params.sessionID
+          if (engineForSession(sessionID) === "legacy") {
+            return yield* Effect.fail(refused("EngineLocked", "engine/legacy", "legacy sessions keep their original TaskPlan write path"))
+          }
+          const outcome = yield* bridgedWrite(() =>
+            updateRuntimeTeamTask(sessionID, {
+              taskId: ctx.payload.taskId,
+              expectedRevision: ctx.payload.expectedRevision,
+              action: ctx.payload.action,
+              ...(ctx.payload.subject === undefined ? {} : { subject: ctx.payload.subject }),
+              ...(ctx.payload.description === undefined ? {} : { description: ctx.payload.description }),
+              ...(ctx.payload.blockedBy === undefined ? {} : { blockedBy: [...ctx.payload.blockedBy] }),
+              ...(ctx.payload.writeScopes === undefined ? {} : { writeScopes: [...ctx.payload.writeScopes] }),
+              ...(ctx.payload.owner === undefined ? {} : { owner: ctx.payload.owner }),
+            }),
+          )
+          const failure = writeFailure(outcome, sessionID, "agent-team service")
+          if (failure) return yield* Effect.fail(failure)
+          return outcome as unknown as Record<string, unknown>
+        }),
+      )
+      .handle("teamTaskEnabled", (ctx) =>
+        Effect.gen(function* () {
+          if (!runtimeEnabled()) return yield* Effect.fail(disabled())
+          const sessionID = ctx.params.sessionID
+          if (engineForSession(sessionID) === "legacy") {
+            return yield* Effect.fail(refused("EngineLocked", "engine/legacy", "legacy sessions keep their original TaskPlan write path"))
+          }
+          const outcome = yield* bridgedWrite(() => setRuntimeTeamTasksEnabled(sessionID, ctx.payload.enabled))
+          const failure = writeFailure(outcome, sessionID, "agent-team service")
+          if (failure) return yield* Effect.fail(failure)
+          return outcome as unknown as Record<string, unknown>
+        }),
+      )
+      .handle("queueAction", (ctx) =>
+        Effect.gen(function* () {
+          if (!runtimeEnabled()) return yield* Effect.fail(disabled())
+          const sessionID = ctx.params.sessionID
+          const text = ctx.payload.text ?? ""
+          if (ctx.payload.action === "edit" && text.trim().length === 0) {
+            return yield* Effect.fail(refused("InvalidRequest", "invalid-request", "text is required to edit a queued message"))
+          }
+          const action =
+            ctx.payload.action === "edit"
+              ? { kind: "edit" as const, text }
+              : ctx.payload.action === "steer"
+                ? { kind: "steer" as const }
+                : { kind: "remove" as const }
+          const outcome = yield* bridgedWrite(() => updateRuntimeQueue(sessionID, ctx.payload.itemId, action))
+          if (outcome === "queue-gone") {
+            return yield* Effect.fail(refused("QueueItemGone", "session/queue-item-not-found", "the queued item is no longer pending"))
+          }
+          if (outcome === "steer-unavailable") {
+            return yield* Effect.fail(refused("SteerUnavailable", "session/steer-unavailable", "the current turn no longer accepts steering"))
+          }
+          const failure = writeFailure(outcome, sessionID, "session controller queue")
+          if (failure) return yield* Effect.fail(failure)
+          return outcome as unknown as Record<string, unknown>
+        }),
+      )
+      .handle("goalAction", (ctx) =>
+        Effect.gen(function* () {
+          if (!runtimeEnabled()) return yield* Effect.fail(disabled())
+          const sessionID = ctx.params.sessionID
+          if (engineForSession(sessionID) === "legacy") {
+            return yield* Effect.fail(refused("EngineLocked", "engine/legacy", "legacy sessions keep their original TaskPlan write path"))
+          }
+          const outcome = yield* bridgedWrite(() => runtimeGoalAction(sessionID, ctx.payload))
+          const failure = writeFailure(outcome, sessionID, "goal service")
+          if (failure) return yield* Effect.fail(failure)
+          return outcome as unknown as Record<string, unknown>
+        }),
+      )
+      .handle("jobRead", (ctx) =>
+        Effect.gen(function* () {
+          if (!runtimeEnabled()) return yield* Effect.fail(disabled())
+          const sessionID = ctx.params.sessionID
+          const from = ctx.query.from === undefined || ctx.query.from === "" ? 0 : Number(ctx.query.from)
+          if (!Number.isInteger(from) || from < 0) return yield* Effect.fail(refused("InvalidRequest", "invalid-request", "from must be a non-negative integer"))
+          const payload = yield* bridged(() => readRuntimeJob(sessionID, ctx.query.jobId, from))
+          if (payload === "not-mounted") return yield* Effect.fail(notMounted("this composition mounts no job registry"))
+          if (!payload) return yield* Effect.fail(notMapped(sessionID))
+          return payload as unknown as Record<string, unknown>
+        }),
+      )
+      .handle("jobGet", (ctx) =>
+        Effect.gen(function* () {
+          if (!runtimeEnabled()) return yield* Effect.fail(disabled())
+          const sessionID = ctx.params.sessionID
+          const payload = yield* bridged(() => getRuntimeJob(sessionID, ctx.query.jobId))
+          if (payload === "not-mounted") return yield* Effect.fail(notMounted("this composition mounts no job registry"))
+          if (!payload) return yield* Effect.fail(notMapped(sessionID))
+          return payload as unknown as Record<string, unknown>
+        }),
+      )
+      .handle("jobKill", (ctx) =>
+        Effect.gen(function* () {
+          if (!runtimeEnabled()) return yield* Effect.fail(disabled())
+          const sessionID = ctx.params.sessionID
+          const outcome = yield* bridgedWrite(() => killRuntimeJob(sessionID, ctx.payload.jobId))
+          const failure = writeFailure(outcome, sessionID, "job registry")
+          if (failure) return yield* Effect.fail(failure)
+          return outcome as unknown as Record<string, unknown>
+        }),
+      )
+      .handle("subagentInterrupt", (ctx) =>
+        Effect.gen(function* () {
+          if (!runtimeEnabled()) return yield* Effect.fail(disabled())
+          const sessionID = ctx.params.sessionID
+          const outcome = yield* bridgedWrite(() =>
+            interruptRuntimeSubagent(sessionID, ctx.payload.childSessionID),
+          )
+          const failure = writeFailure(outcome, sessionID, "subagent runtime")
+          if (failure) return yield* Effect.fail(failure)
+          return outcome as unknown as Record<string, unknown>
+        }),
+      )
       .handle("teamTasks", (ctx) =>
         Effect.gen(function* () {
           if (!runtimeEnabled()) return yield* Effect.fail(disabled())
@@ -245,6 +428,14 @@ export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", 
           if (payload === "not-mounted") return yield* Effect.fail(notMounted("this composition mounts no agent-team service"))
           if (!payload) return yield* Effect.fail(notMapped(sessionID))
           return payload as unknown as Record<string, unknown>
+        }),
+      )
+      .handle("engine", (ctx) =>
+        Effect.gen(function* () {
+          if (!runtimeEnabled()) return yield* Effect.fail(disabled())
+          const engine = getRuntimeSessionEngine(ctx.params.sessionID)
+          if (!engine) return yield* Effect.fail(notMapped(ctx.params.sessionID))
+          return { engine }
         }),
       )
       .handle("goal", (ctx) =>

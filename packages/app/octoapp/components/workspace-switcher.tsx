@@ -69,6 +69,7 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
         title: language.t("command.project.open"),
         multiple: false,
         defaultPath: props.value || undefined,
+        persist: true,
       })
       if (typeof result === "string" && result) props.onChange(result)
     } finally {

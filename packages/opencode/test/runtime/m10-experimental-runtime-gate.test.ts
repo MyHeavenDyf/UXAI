@@ -322,8 +322,8 @@ describeM10("M10-0-4 experimental runtime routes", () => {
       mcpManager: true,
       compaction: true,
       tokenMeter: true,
-      agentTeams: false,
-      jobs: false,
+      agentTeams: true,
+      jobs: true,
       toolResultPruner: false,
     })
   }, 120_000)
@@ -465,6 +465,32 @@ describeM10("M10-0-4 experimental runtime routes", () => {
 })
 
 describe("M10-0-4 experimental runtime routes with the switch off", () => {
+  for (const backend of BACKENDS) {
+    test(`${backend}: queue actions refuse without starting anything`, async () => {
+      const previous = process.env.OPENCODE_RUNTIME
+      process.env.OPENCODE_RUNTIME = "in-tree"
+      try {
+        await using tmp = await tmpdir({ git: true })
+        await WithInstance.provide({
+          directory: tmp.path,
+          fn: async () => {
+            const app = await appFor(backend)
+            const sessionID = SessionID.descending()
+            const response = await app.request(
+              `/experimental/runtime/session/${sessionID}/queue`,
+              json({ itemId: "msg-1", action: "steer" }),
+            )
+            expect(response.status).toBe(503)
+            expect(await response.json()).toMatchObject({ error: { code: "runtime/disabled" } })
+          },
+        })
+      } finally {
+        if (previous === undefined) delete process.env.OPENCODE_RUNTIME
+        else process.env.OPENCODE_RUNTIME = previous
+      }
+    })
+  }
+
   for (const backend of BACKENDS) {
     test(`${backend}: prompt, cancel and events refuse without starting anything`, async () => {
       const previous = process.env.OPENCODE_RUNTIME

@@ -105,6 +105,12 @@ describeM10("M10-0-3b: a selected reasoning effort reaches DSH through the sessi
     await new Promise<void>((resolve) => stub.close(() => resolve()))
   })
 
+  const conversationRequests = () =>
+    requests.filter((request) => {
+      const body = JSON.stringify(request)
+      return !body.includes("Generate the session title") && !body.includes("Update the session title")
+    })
+
   const idle = async (dshSessionID: string) => {
     const { getRuntime } = await import("../../src/runtime/service")
     const runtime = await getRuntime(workspace)
@@ -131,7 +137,7 @@ describeM10("M10-0-3b: a selected reasoning effort reaches DSH through the sessi
       route: { provider: PROVIDER, model: MODEL },
     })).toBe(true)
     await idle(mapping.dshSessionID)
-    expect(requests.at(-1)?.reasoning_effort).toBeUndefined()
+    expect(conversationRequests().at(-1)?.reasoning_effort).toBeUndefined()
 
     // The composer switches only the reasoning effort; the model is unchanged.
     await selectRuntimeModel(created.id, { model: { providerID: PROVIDER, modelID: MODEL }, variant: "high" })
@@ -142,7 +148,7 @@ describeM10("M10-0-3b: a selected reasoning effort reaches DSH through the sessi
     await idle(mapping.dshSessionID)
     // Gap 1: the host never issued session/select-model for the effort.
     // Gap 3: the prompt path re-selected the model without the effort and wiped it.
-    expect(requests.at(-1)?.reasoning_effort).toBe("high")
+    expect(conversationRequests().at(-1)?.reasoning_effort).toBe("high")
   }, 300_000)
 
   test("an effort DSH refuses is a diagnosable error, never a silent drop", async () => {

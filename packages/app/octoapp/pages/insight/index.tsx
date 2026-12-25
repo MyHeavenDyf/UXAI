@@ -80,12 +80,13 @@ import { IllustrationInsightEmpty, IconSendBlue, IconStopBlue } from "./icons/il
 import { NewSessionView } from "@/components/session"
 import { SessionLoadErrorGate, SessionLoadErrorPanel } from "@/components/session-load-error"
 import { SessionTaskPlanDock } from "@/components/agent-task-center/session-task-plan"
+import { NativeCollabPanel, NativeGoalBar, NativeTeamToggle, useSessionEngine } from "@/components/native-agent-panel"
 import { SubmitReceiptStatus } from "@/components/submit-receipt-status"
 import { QueuedModelSwitchHint } from "@/components/queued-model-switch-hint"
 import { TerminalPanel } from "@/pages/session/terminal-panel"
 import { useTerminalCommands } from "@/pages/session/use-terminal-commands"
 import { TerminalToggleButton } from "@/components/terminal-toggle-button"
-import { reasoningEffortRefusalOf } from "@/utils/runtime-capability"
+import { isRuntimeSession, reasoningEffortRefusalOf } from "@/utils/runtime-capability"
 import { validateInsightFile, validateFileForExternal, externalUploadErrorMessage, insightUploadErrorMessage, formatUploadsForPrompt, formatMentionedFilesForPrompt, formatDispatchNote, parseUploadedFiles, isImageFile, imageMimeFor, getExt, MENTION_BLOCK_HEADER } from "./lib/upload"
 import { importFileToWorktree } from "./utils/worktree-import"
 import { installInsightDebug, type SendRecord } from "./lib/debug-observer"
@@ -112,6 +113,7 @@ import type { InsightFile, InsightFileEntry } from "./utils/insight-file-api"
 import { mimeForName, pathToLocalUrl, fetchInsightFiles, fetchInsightContent } from "./utils/insight-file-api"
 import { type FileReference, type MentionSelection, type MentionSkill } from "./components/mention-popover"
 import { ProseMirrorEditor, type InsightEditorRef, type MentionAttrs } from "./components/prosemirror-editor"
+import type { InsightSlashCommand } from "./components/prosemirror-editor/slash-popover"
 import { loadSkillsFromPanel } from "@/utils/skill-config"
 import { lookupDisplayName, type SkillConfig } from "../make/components/skill-config-types"
 import { isContextEstimateForMessage, isContextEstimateForModel, resolveContextEstimateModel, getSessionContextMetrics } from "@/components/session/session-context-metrics"
@@ -125,6 +127,7 @@ import {
   isMessageAbortedError,
   isSuccessfulCompaction,
 } from "./utils/context-usage"
+import { parseInsightSlashCommand } from "./utils/slash-command"
 
 // 稳定空数组:作为 userMessages memo 的初值与无 id 时的返回,配合 equals:same 避免每帧吐新空数组
 const EMPTY_MESSAGES: Message[] = []
@@ -279,6 +282,7 @@ function InsightContent() {
       return activeSessionID()
     },
   }
+  const nativeEngine = useSessionEngine(() => params.id ?? "")
   const local = useLocal()
   useTabModel("insight")
   const language = useLanguage()
@@ -690,6 +694,7 @@ function InsightContent() {
     if (sessionID !== params.id || contextCompactionDisabled()) return
 
     const finish = beginInsightOperation("context-compact", { sessionId: sessionID, command })
+    const runtimeSession = isRuntimeSession(sync.session.get(sessionID))
     setContextCommandPending(true)
     try {
       const result = await sdk.client.session.command({
@@ -706,6 +711,13 @@ function InsightContent() {
         return
       }
       const error = info?.error ?? result.error
+      // DSH 的 /compact 由 session/query 受理并返回 { kind: "command" }，
+      // 不会像 in-tree 那样带回 info.summary；请求被受理即算提交成功。
+      if (runtimeSession && !error && info === undefined) {
+        finish("success")
+        showOctoToast({ title: language.t("toast.insight.compact.submitted") })
+        return
+      }
       finish(isMessageAbortedError(error) ? "cancelled" : "failure", { reason: "command-result" })
       showOctoToast({
         title: language.t("toast.insight.compact.failed"),
@@ -742,6 +754,77 @@ function InsightContent() {
         </div>
       </Dialog>
     ))
+  }
+
+  const insightSlashCommands = createMemo<InsightSlashCommand[]>(() => [
+    {
+      trigger: "goal",
+      title: language.t("prompt.slash.goal.title"),
+      description: language.t("prompt.slash.goal.description"),
+    },
+    {
+      trigger: "plan",
+      title: language.t("prompt.slash.plan.title"),
+      description: language.t("prompt.slash.plan.description"),
+    },
+    {
+      trigger: "compact",
+      title: language.t("prompt.slash.compact.title"),
+      description: language.t("prompt.slash.compact.description"),
+      execute: true,
+    },
+  ])
+
+  function handleSlashExecute(trigger: string) {
+    if (trigger !== "compact") return
+    const sessionID = params.id
+    if (!sessionID) {
+      showToast({ title: language.t("toast.insight.noCompactSession") })
+      return
+    }
+    if (contextCompactionDisabled()) {
+      showOctoToast({
+        title: language.t("toast.insight.compactUnavailable.title"),
+        description: language.t("toast.insight.compactUnavailable.description"),
+      })
+      return
+    }
+    void compactContext(sessionID)
+  }
+
+  async function executeInsightCommand(sessionID: string, command: "goal" | "plan", args: string) {
+    const model = local.model.current()
+    setContextCommandPending(true)
+    try {
+      const result = await sdk.client.session.command({
+        sessionID,
+        command,
+        arguments: args,
+        agent: sync.session.get(sessionID)?.agent ?? INSIGHT_AGENT,
+        model: model ? `${model.provider.id}/${model.id}` : undefined,
+      })
+      const data = result.data as { info?: { error?: unknown } } | undefined
+      const error = result.error ?? data?.info?.error
+      if (error) {
+        showOctoToast({
+          title: language.t("toast.insight.command.failed", { command }),
+          description: contextCommandErrorMessage(error) ?? language.t("toast.insight.tryAgain"),
+          variant: "error",
+        })
+        return false
+      }
+      return true
+    } catch (error) {
+      console.error(`[InsightPage] command /${command} failed`, error)
+      showOctoToast({
+        title: language.t("toast.insight.command.failed", { command }),
+        description: sessionErrorMessage(error, language.t("toast.insight.tryAgain")),
+        variant: "error",
+      })
+      return false
+    } finally {
+      setContextCommandPending(false)
+    }
   }
 
   // busy → idle 时:把刚结束的最新 assistant 消息原始内容完整 dump 到 console。
@@ -2115,6 +2198,25 @@ function InsightContent() {
       return
     }
 
+    const slashCommand = parseInsightSlashCommand(text)
+    if (slashCommand) {
+      let sid = params.id
+      if (!sid) {
+        sendingNavigation = true
+        sid = await createAndNavigate()
+        if (!sid) {
+          sendingNavigation = false
+          return
+        }
+      }
+      const ok = await executeInsightCommand(sid, slashCommand.name, slashCommand.args)
+      if (ok) {
+        clearComposers()
+        setMentionSelections([])
+      }
+      return
+    }
+
     // 未选模型时提示并中止,与 chat 一致(prompt-input/submit.ts handleSubmit);输入内容保留不清空
     if (!local.model.current()) {
       tracker.interaction({
@@ -3022,6 +3124,10 @@ function InsightContent() {
                         onMentionOpen={trackMentionOpen}
                         onMentionSelect={handleMentionSelect}
                         onPaste={handlePaste}
+                        slashCommands={insightSlashCommands()}
+                        onSlashExecute={handleSlashExecute}
+                        slashPopoverTitle={language.t("prompt.slash.title")}
+                        slashPopoverHint={language.t("prompt.slash.hint")}
                       />
 
                       <div class="flex items-center gap-2 px-4 pb-4 relative z-10">
@@ -3041,6 +3147,11 @@ function InsightContent() {
                             onOpen={() => setLastOpenedPopover("model")}
                             onModelSelect={(model) => trackInsight("model-select", { sessionId: params.id, ...model })}
                             model={local.model} riskDialog={MakeModelRiskDialog}
+                            teamControl={
+                              <Show when={nativeEngine() === "native" && sync.session.get(params.id ?? "")?.parentID === undefined}>
+                                <NativeTeamToggle sessionID={params.id ?? ""} />
+                              </Show>
+                            }
                             triggerAs="button"
                             triggerProps={{
                               class: `${MODEL_TRIGGER_BASE_CLASS} max-w-[200px]`,
@@ -3233,10 +3344,17 @@ function InsightContent() {
                 {/* 超限图片自动压缩提示(输入框上方) */}
                 <ImageCompressNotice />
 
-                <SessionTaskPlanDock
-                  sessionID={params.id}
-                  sessionIDs={params.id ? [params.id] : []}
-                />
+                <NativeGoalBar sessionID={params.id ?? ""} />
+                <Show when={nativeEngine() === "native"}>
+                  <NativeCollabPanel
+                    sessionID={params.id ?? ""}
+                    onOpenSession={(id, kind) => navigate(kind === "child" ? `/make/${id}` : `/insight/${id}`)}
+                    onOpenFile={handleOpenLocalFile}
+                  />
+                </Show>
+                <Show when={nativeEngine() === "legacy"}>
+                  <SessionTaskPlanDock sessionID={params.id} sessionIDs={params.id ? [params.id] : []} />
+                </Show>
 
                 {/* @ 面板走 Portal + fixed(编辑器内),脱离本胶囊裁剪 → 胶囊可保留 overflow-hidden 圆角 */}
                 <div
@@ -3287,6 +3405,10 @@ function InsightContent() {
                     onMentionOpen={trackMentionOpen}
                     onMentionSelect={handleMentionSelect}
                     onPaste={handlePaste}
+                    slashCommands={insightSlashCommands()}
+                    onSlashExecute={handleSlashExecute}
+                    slashPopoverTitle={language.t("prompt.slash.title")}
+                    slashPopoverHint={language.t("prompt.slash.hint")}
                   />
 
                    <div class="flex items-center gap-2 px-4 pb-4 relative z-10">
@@ -3306,6 +3428,11 @@ function InsightContent() {
                          onOpen={() => setLastOpenedPopover("model")}
                          onModelSelect={(model) => trackInsight("model-select", { sessionId: params.id, ...model })}
                          model={local.model} riskDialog={MakeModelRiskDialog}
+                         teamControl={
+                           <Show when={nativeEngine() === "native" && sync.session.get(params.id ?? "")?.parentID === undefined}>
+                             <NativeTeamToggle sessionID={params.id ?? ""} />
+                           </Show>
+                         }
                          triggerAs="button"
                          triggerProps={{
                            class: `${MODEL_TRIGGER_BASE_CLASS} max-w-[200px]`,

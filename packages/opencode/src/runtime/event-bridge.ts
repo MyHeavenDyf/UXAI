@@ -525,6 +525,8 @@ function readExitCode(
   const turnToolEvents = new Map<string, Array<{ type: string; time: number; data: Record<string, unknown> }>>()
   /** Raw compaction events plus the checkpoint user message, replayed until the continuation commits. */
   const compactionEvents = new Map<string, unknown[]>()
+  /** M13: DSH command/run + command/done events, projected into command bubbles. */
+  const commandEvents = new Map<string, unknown[]>()
   /** Last DSH status seen per session, to avoid duplicate/initial-idle product events. */
   const runtimeStatuses = new Map<string, "running" | "idle">()
   /** DSH approval ids awaiting a decision, per session (approval/asked/decided). */
@@ -568,6 +570,7 @@ function readExitCode(
     lastAssistantHadError,
     turnToolEvents,
     compactionEvents,
+    commandEvents,
     runtimeStatuses,
     pendingApprovals,
     lastTurnEnd,
@@ -691,6 +694,15 @@ function readExitCode(
       if (!mapping) return
       if (event.eventType === "todo/write") {
         publishTodos(mapping.directory, mapping.octoSessionID, asRecord(event.data).todos)
+        return
+      }
+      if (event.eventType === "command/run" || event.eventType === "command/done") {
+        const list = commandEvents.get(event.sessionId) ?? []
+        list.push({ type: event.eventType, seq: event.seq, time: Date.now(), data: asRecord(event.data) })
+        commandEvents.set(event.sessionId, list.slice(-500))
+        const rows = toWithParts(list, mapping.octoSessionID, projectionOptions(mapping))
+        rememberRows(event.sessionId, rows)
+        publishRows(mapping.directory, rows)
         return
       }
       if (event.eventType === "workspace/changes") {

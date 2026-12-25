@@ -2,7 +2,7 @@ import type { AssistantMessage, Message } from "@opencode-ai/sdk/v2/client"
 import type { SessionStatus } from "@opencode-ai/sdk/v2"
 import { useData, useI18n } from "@opencode-ai/ui/context"
 import { Markdown } from "@opencode-ai/ui/markdown"
-import { MessageDivider, unwrapMetaTool } from "@opencode-ai/ui/message-part"
+import { CommandStatusRow, MessageDivider, readCommandMetadata, unwrapMetaTool } from "@opencode-ai/ui/message-part"
 import { Button } from "@opencode-ai/ui/button"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { createEffect, createMemo, createResource, createSignal, on, onCleanup, Show, For, type JSX } from "solid-js"
@@ -605,8 +605,20 @@ export function InsightTurn(props: {
   // Lifted expand state for subtasks (persists across re-renders)
   const [subtaskExpandState, setSubtaskExpandState] = createStore<Record<string, boolean>>({})
 
+  /** M13: a DSH command row keeps its input in text and its direct output in metadata. */
+  const command = createMemo(() => {
+    for (const part of partStore?.[props.messageID] ?? []) {
+      const command = readCommandMetadata(part)
+      if (command) return command
+    }
+    return undefined
+  })
+
   const userText = createMemo(() => {
     const parts = partStore?.[props.messageID] ?? []
+
+    // A command/done row without its run row is output, not user input.
+    if (command() && command()?.name === undefined) return ""
 
     // 自动压缩续跑注入(overflow 回放 / "Continue..." 提示):非用户输入,不渲染气泡
     if (isHiddenCompactionTurn(parts)) return ""
@@ -1672,9 +1684,13 @@ const stateStatus = state.status as string | undefined
         </div>
       </Show>
       {/* 用户消息气泡（右侧对齐）+ hover 回退图标 / 确认面板 — task 子会话的 task prompt 不是用户输入,不显示气泡 */}
-      <Show when={!isReplayTurn() && !props.hideUserBubble && (userText() || userAttachments().length > 0)}>
+      <Show when={!isReplayTurn() && !props.hideUserBubble && (userText() || userAttachments().length > 0 || command())}>
         <div class="octo-revert-zone px-3">
-        <div class="flex flex-col items-end gap-4">
+        <div
+          class="flex flex-col items-end gap-4"
+          role={command()?.name !== undefined ? "group" : undefined}
+          aria-label={command()?.name !== undefined ? language.t("native.command.input") : undefined}
+        >
           <Show when={userAttachments().length > 0}>
             <div class="flex flex-col items-end gap-4">
               <For each={userAttachments()}>
@@ -1737,6 +1753,9 @@ const stateStatus = state.status as string | undefined
             >
               {renderMentionText(userText())}
             </ExpandableBubble>
+          </Show>
+          <Show when={command()}>
+            {(current) => <CommandStatusRow command={current()} />}
           </Show>
         </div>
         <Show when={!props.revertPanelOpen}>

@@ -24,6 +24,24 @@ const HANDSHAKE_PREFIX = '[octo-runtime] control-plane '
 /** Events read per page when scanning a session log for attachments (M9-39). */
 const ATTACHMENT_PAGE = 5_000
 
+/**
+ * M13: tools owned by one execution path. A legacy-engine session must not see
+ * DSH's native Goal/Team write tools; a native-engine session must not see the
+ * product TaskPlan tools. Subagent controls remain available on both paths.
+ */
+const LEGACY_DENY = ['team_task_create', 'team_task_list', 'team_task_get', 'team_task_update', 'get_goal', 'create_goal', 'update_goal']
+const NATIVE_DENY = [
+  'octo_plan_create',
+  'octo_plan_status',
+  'octo_plan_ready',
+  'octo_plan_claim',
+  'octo_plan_complete',
+  'octo_plan_fail',
+  'octo_plan_checkpoint',
+  'octo_plan_milestone',
+  'octo_plan_cancel',
+]
+
 function log(...parts) {
   process.stderr.write('[octo-runtime] ' + parts.join(' ') + '\n')
 }
@@ -58,11 +76,15 @@ function statusForError(error) {
   if (code === 'session/not-found') return 404
   // M9-02: a queue item that already ran (or was removed) is gone, not a fault.
   if (code === 'session/queue-item-not-found') return 404
+  if (code === 'session/steer-unavailable') return 409
+  if (code === 'gateway/bad-request' || code === 'session/attachment-invalid') return 400
   if (code === 'session/busy' || code === 'agent-preset/conflict') return 409
   // M10-A-7: a body over the limit is refused, not buffered.
   if (code === 'PAYLOAD_TOO_LARGE') return 413
   // M10-C-1: a capability whose plugin this composition does not mount.
   if (code === 'NOT_MOUNTED') return 501
+  // A11: a write timeout is not a generic 500; the caller must read before retry.
+  if (code === 'ETIMEDOUT' || code === 'TIMEOUT') return 504
   // M10-C-4 S1: a native multi-agent service this control plane bridges to
   // failed without a class of its own.
   if (code === 'BRIDGE_READ_FAILED') return 502
@@ -80,7 +102,8 @@ function statusForError(error) {
     code === 'TEAM_TASK_ALREADY_CLAIMED' ||
     code === 'TEAM_TASK_INVALID_TRANSITION' ||
     code === 'TEAM_TASK_HAS_DEPENDENTS' ||
-    code === 'TEAM_TASK_DELETED'
+    code === 'TEAM_TASK_DELETED' ||
+    code === 'TEAM_TASK_PERSISTENCE_UNCONFIRMED'
   ) {
     return 409
   }
@@ -688,6 +711,110 @@ export function apply(ctx, config = {}) {
   /** Host-owned dispatch jobs that settle through POST /session/jobs/complete. */
   const pendingDispatchJobs = new Map()
 
+  /** Per-agent path masks; a mask is lifted and replaced when the engine is corrected. */
+  const engineMasks = new WeakMap()
+  /** Retry timers for an engine lookup that failed or has not been bound yet. */
+  const engineRetries = new WeakMap()
+  const engineCache = new Map()
+  const ENGINE_TTL_MS = 30_000
+
+  const hostGet = async (path) => {
+    const base = process.env.OCTO_TOOL_BRIDGE_URL
+    const bridgeToken = process.env.OCTO_TOOL_BRIDGE_TOKEN
+    if (!base || !bridgeToken) return undefined
+    const response = await fetch(base + path, {
+      headers: { authorization: `Bearer ${bridgeToken}` },
+      signal: AbortSignal.timeout(3_000),
+    })
+    if (!response.ok) return undefined
+    return response.json()
+  }
+
+  /**
+   * Resolve the session's engine from the host. Unknown or unreachable answers
+   * fail closed as legacy: an old session never gains native write tools by
+   * accident. A confirmed answer is cached per session.
+   */
+  const engineOf = async (sessionId, parentSessionId) => {
+    const cached = engineCache.get(sessionId)
+    if (cached && Date.now() - cached.at < ENGINE_TTL_MS) return cached
+    try {
+      const parent = typeof parentSessionId === 'string' && parentSessionId.length > 0
+        ? `&parentSessionId=${encodeURIComponent(parentSessionId)}`
+        : ''
+      const payload = await hostGet(`/runtime/session-engine?sessionId=${encodeURIComponent(sessionId)}${parent}`)
+      const engine = payload?.engine === 'native' ? 'native' : 'legacy'
+      const known = payload?.known === true
+      const entry = { engine, known, at: Date.now() }
+      // A negative answer is transient: the host may not have written the lazy
+      // child mapping yet. Do not cache it, so the retry can resolve the tree.
+      if (known) {
+        engineCache.set(sessionId, entry)
+        if (engineCache.size > 5_000) engineCache.delete(engineCache.keys().next().value)
+      }
+      return entry
+    } catch {
+      return { engine: 'legacy', known: false, at: Date.now() }
+    }
+  }
+
+  const applyEngineMask = async (agent, force = false) => {
+    const sessionId = agent?.session?.id
+    if (typeof sessionId !== 'string' || sessionId.length === 0) return
+    const tools = agent.ctx?.tools
+    if (tools === undefined || typeof tools.restrict !== 'function') return
+    const current = engineMasks.get(agent)
+    if (current && !force) return
+    const parentSessionId = agent?.session?.header?.parentSession
+    const resolved = await engineOf(sessionId, parentSessionId)
+    if (current && current.engine === resolved.engine) {
+      current.known = resolved.known
+      return
+    }
+    current?.dispose?.()
+    try {
+      const dispose = tools.restrict({ deny: resolved.engine === 'native' ? NATIVE_DENY : LEGACY_DENY })
+      engineMasks.set(agent, { engine: resolved.engine, known: resolved.known, dispose })
+    } catch (error) {
+      log('engine tool mask failed', sessionId, String(error?.message ?? error))
+    }
+    if (resolved.known !== true) {
+      const pending = engineRetries.get(agent)
+      if (pending === undefined || pending.attempts < 20) {
+        if (pending !== undefined) clearTimeout(pending.timer)
+        const attempts = (pending?.attempts ?? 0) + 1
+        const timer = setTimeout(() => {
+          engineRetries.delete(agent)
+          void applyEngineMask(agent, true).catch(() => {})
+        }, 1_500)
+        timer.unref?.()
+        engineRetries.set(agent, { timer, attempts })
+      }
+    } else {
+      const pending = engineRetries.get(agent)
+      if (pending !== undefined) {
+        clearTimeout(pending.timer)
+        engineRetries.delete(agent)
+      }
+    }
+  }
+
+  // The mask must exist before the first prompt's tool resolution. A host
+  // lookup failure retries before the next step, replacing the conservative mask.
+  ctx.on('agent/created', async ({ agent }) => {
+    await applyEngineMask(agent)
+  })
+  ctx.on('agent/disposed', ({ agent }) => {
+    const pending = engineRetries.get(agent)
+    if (pending !== undefined) clearTimeout(pending.timer)
+    engineRetries.delete(agent)
+  })
+  ctx.on('agent/pre-step', async ({ agent }, next) => {
+    const current = engineMasks.get(agent)
+    if (current === undefined || current.known !== true) await applyEngineMask(agent, true)
+    return next()
+  })
+
   /** @type {Set<{ res: import('node:http').ServerResponse, sessionId?: string }>} */
   const subscribers = new Set()
 
@@ -735,6 +862,26 @@ export function apply(ctx, config = {}) {
         itemId: String(body.itemId ?? ''),
         action: { kind: 'remove' },
       }),
+    // DSH's queue dock can edit, remove, or steer one pending next-turn item.
+    // The legacy remove-only route above stays for the M9 stop/drain path; this
+    // one carries the full DSH action so the product can render the same dock.
+    'POST /session/queue-action': async (_url, body) => {
+      const action = body?.action
+      if (action === null || typeof action !== 'object') {
+        throw Object.assign(new Error('queue action is required'), { code: 'INVALID_REQUEST' })
+      }
+      if (action.kind !== 'edit' && action.kind !== 'remove' && action.kind !== 'steer') {
+        throw Object.assign(new Error('unsupported queue action'), { code: 'INVALID_REQUEST' })
+      }
+      if (action.kind === 'edit' && !Array.isArray(action.content)) {
+        throw Object.assign(new Error('queue edit requires content blocks'), { code: 'INVALID_REQUEST' })
+      }
+      return ctx.sessionController.updateQueue({
+        sessionId: sessionIdOf(body.sessionId),
+        itemId: String(body.itemId ?? ''),
+        action,
+      })
+    },
     'POST /session/fork': async (_url, body) =>
       ctx.sessionController.fork({
         sessionId: sessionIdOf(body.sessionId),
@@ -1123,6 +1270,70 @@ export function apply(ctx, config = {}) {
         throw bridgeError(error)
       }
     },
+    // M13: stop one descendant's current turn on the user's behalf. The
+    // authority check is on the host (target must be a descendant in the same
+    // tree); DSH's interruptByUser keeps queued messages and task ownership.
+    'POST /session/subagent/interrupt': async (_url, body) => {
+      const sessionId = sessionIdOf(body?.sessionId)
+      const childSessionId = sessionIdOf(body?.childSessionId)
+      requireLiveAgent(ctx, sessionId)
+      const subagents = ctx.get('subagents')
+      if (subagents === undefined || typeof subagents.interruptByUser !== 'function') {
+        throw notMountedError('this composition mounts no subagent runtime')
+      }
+      try {
+        return { live: true, receipt: subagents.interruptByUser(childSessionId) }
+      } catch (error) {
+        throw bridgeError(error)
+      }
+    },
+    // M13 capability probe: the tools this exact Agent can see after the
+    // per-session engine mask. Used by the isolation tests and the capability
+    // report; it never mutates the board.
+    'GET /session/tools': async (url) => {
+      const sessionId = sessionIdOf(url.searchParams.get('sessionId'))
+      const agent = liveAgentOf(ctx, sessionId)
+      if (agent === undefined) return { live: false }
+      const tools = ctx.get('tools')
+      if (tools === undefined) return { live: true, tools: [], mounted: false }
+      const list = typeof tools.getAll === 'function' ? tools.getAll(agent) : tools.definitions?.(agent)
+      if (typeof list !== 'function' && !Array.isArray(list)) return { live: true, tools: [], mounted: false }
+      const definitions = typeof list === 'function' ? list() : list
+      return { live: true, mounted: true, tools: (definitions ?? []).map((definition) => definition.name) }
+    },
+    // M13: execute a DSH slash command in the UI command plane. The command
+    // and its direct result are recorded as `command/run` / `command/done`
+    // events, never as a model message. The host only routes commands it has
+    // already admitted (currently `/goal`).
+    'POST /session/command': async (_url, body, signal) => {
+      const sessionId = sessionIdOf(body?.sessionId)
+      const line = typeof body?.line === 'string' ? body.line.trim() : ''
+      if (!line.startsWith('/')) throw invalidRequest('line must be a slash command')
+      const commands = ctx.get('commands')
+      if (commands === undefined || typeof commands.execute !== 'function') {
+        throw notMountedError('this composition mounts no command registry')
+      }
+      const agent = requireLiveAgent(ctx, sessionId)
+      try {
+        const execution = await commands.execute(agent, line, [], signal)
+        // Command lifecycle events are log-only appends; flush so a history
+        // read immediately after the command sees its real record.
+        await ctx.sessions.flush(agent.session)
+        return { live: true, execution: execution ?? null }
+      } catch (error) {
+        throw bridgeError(error)
+      }
+    },
+    // M13: commands executed through the SDK's `session/query` entry append the
+    // same log-only lifecycle events. Flush them so the product's history read
+    // (which opens the persisted log) sees the command immediately.
+    'POST /session/flush': async (_url, body) => {
+      const sessionId = sessionIdOf(body?.sessionId)
+      const agent = liveAgentOf(ctx, sessionId)
+      if (agent === undefined) return { live: false }
+      await ctx.sessions.flush(agent.session)
+      return { live: true }
+    },
     // M10-C-4 S1: the session's own goal (`goals.get` is Agent-scoped, one
     // goal per session — D11). A live session without a goal answers `null`.
     'GET /session/goal': async (url) => {
@@ -1229,7 +1440,17 @@ export function apply(ctx, config = {}) {
       const agent = liveAgentOf(ctx, sessionId)
       if (agent === undefined) return { live: false }
       try {
-        return { live: true, read: jobs.readAt(jobId, from, sessionId) }
+        const raw = jobs.readAt(jobId, from, sessionId)
+        // DSH returns {chunks, next, lossy}; the product contract is a text
+        // window. Keep accepting a text window from older stubs/tests.
+        if (raw && typeof raw.text === 'string') return { live: true, read: raw }
+        const chunks = Array.isArray(raw?.chunks) ? raw.chunks : []
+        const text = chunks.map((chunk) => (typeof chunk?.text === 'string' ? chunk.text : '')).join('')
+        const next = typeof raw?.next === 'number' ? raw.next : from + text.length
+        return {
+          live: true,
+          read: { text, from, next, total: next, truncated: raw?.lossy === true },
+        }
       } catch (error) {
         throw bridgeError(error)
       }

@@ -32,6 +32,16 @@ describeM11B5("M11-B-5 agent instance family (real DSH)", () => {
       const body = chunks.length ? Buffer.concat(chunks).toString("utf8") : ""
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" })
       const send = (payload: unknown) => res.write(`data: ${JSON.stringify(payload)}\n\n`)
+      // The M12 title provider sends the first prompt to an auxiliary request;
+      // answer it without consuming the delegation flags below.
+      if (body.includes("Generate the session title") || body.includes("Update the session title")) {
+        send({ id: "c", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant" } }] })
+        send({ id: "c", object: "chat.completion.chunk", choices: [{ index: 0, delta: { content: "M11-B-5 instance probe" } }] })
+        send({ id: "c", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })
+        res.write("data: [DONE]\n\n")
+        res.end()
+        return
+      }
       if (!delegated && body.includes("instance-delegate-probe")) {
         delegated = true
         send({
@@ -322,7 +332,7 @@ describeM11B5("M11-B-5 agent instance family (real DSH)", () => {
       "../../src/runtime/session-view"
     )
     const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
-    const runtime = await getRuntime()
+    const runtime = await getRuntime(workspace, undefined, { explicit: true })
 
     const created = await createRuntimeSession({ directory: workspace, title: "m11 at07 family" })
     const rootMapping = RuntimeSessionMap.byOctoSession(created.id)!

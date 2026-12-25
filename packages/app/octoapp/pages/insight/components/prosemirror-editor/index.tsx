@@ -1,4 +1,4 @@
-import { createSignal, onMount, onCleanup, Show, createEffect } from "solid-js"
+import { createSignal, createMemo, onMount, onCleanup, Show, createEffect } from "solid-js"
 import { Portal } from "solid-js/web"
 import { EditorState, Transaction, TextSelection } from "prosemirror-state"
 import { EditorView } from "prosemirror-view"
@@ -13,10 +13,13 @@ import { createMentionTriggerPlugin, mentionTriggerKey, type MentionTriggerState
 import { createSyncPlugin } from "./plugins/sync"
 import { atomKeymap } from "./plugins/atom-keymap"
 import { MentionPopover, type MentionSelection, type MentionSkill, type MentionFiles } from "../mention-popover"
+import { createSlashTriggerPlugin, slashTriggerKey, type SlashTriggerState } from "@/components/prosemirror/slash-trigger"
+import { InsightSlashPopover, filterInsightSlashCommands, type InsightSlashCommand } from "./slash-popover"
 import "./styles.css"
+import "./slash-popover.css"
 
 // SPEC-INS-023 方案 B:insight 输入框换成 ProseMirror,拿到行内灰胶囊(@提及原子节点)。
-// 本地化自 Design/make 的 prosemirror-editor:去掉 slash-trigger（/ 不做）与 /preview；
+// 本地化自 Design/make 的 prosemirror-editor:保留 slash-trigger（goal / plan / compact）与 /preview；
 // 接 insight 的 MentionPopover（octo_insight 技能 + insight 会话文件）。
 // 3b 注入不变：编辑器只负责「文本 + 提及」的采集,发送时的 SKILL.md / [引用文件] synthetic 注入在 index.tsx。
 
@@ -63,6 +66,11 @@ interface Props {
   onMentionSelect?: (selection: MentionSelection) => void
   /** 粘贴事件透传(insight 用于拦截图片/文件粘贴进附件;文本粘贴不拦,交给编辑器) */
   onPaste?: (e: ClipboardEvent) => void
+  /** `/` 命令入口：goal / plan 插入后继续补参数，compact 直接执行 */
+  slashCommands?: InsightSlashCommand[]
+  onSlashExecute?: (trigger: string) => void
+  slashPopoverTitle?: string
+  slashPopoverHint?: string
   ref?: (el: InsightEditorRef) => void
 }
 
@@ -74,6 +82,8 @@ export function ProseMirrorEditor(props: Props) {
   // 弹层用 Portal 挂到 body + fixed 定位(对齐 Design a919045a2):脱离胶囊 overflow/堆叠上下文,
   // 永不被裁切/遮挡 → 胶囊可保留 overflow-hidden(圆角)。坐标从编辑器容器实时算。
   const [popoverPos, setPopoverPos] = createSignal<{ left: number; bottom: number } | null>(null)
+  const [slashTriggerState, setSlashTriggerState] = createSignal<SlashTriggerState | null>(null)
+  const [slashPopoverPos, setSlashPopoverPos] = createSignal<{ left: number; bottom: number } | null>(null)
 
   // 打点去重:一次 @ 输入过程只报一次 open。
   // 不能拿 triggerState 的 active 当判据 —— 点面板外关闭只置空了本地 state,文本里的 @query 还在,
@@ -110,6 +120,27 @@ export function ProseMirrorEditor(props: Props) {
       props.onMentionOpen?.()
     }
   }, props.onTriggerMention)
+
+  const slashTriggerPlugin = createSlashTriggerPlugin((state) => {
+    setSlashTriggerState(state)
+    if (state?.active && containerRef) {
+      const rect = containerRef.getBoundingClientRect()
+      setSlashPopoverPos({ left: rect.left, bottom: window.innerHeight - rect.top })
+    } else {
+      setSlashPopoverPos(null)
+    }
+  })
+
+  const filteredSlash = createMemo(() =>
+    filterInsightSlashCommands(props.slashCommands ?? [], slashTriggerState()?.query ?? ""),
+  )
+
+  const closeSlash = () => {
+    const v = view()
+    if (v) v.dispatch(v.state.tr.setMeta(slashTriggerKey, null))
+    setSlashTriggerState(null)
+    setSlashPopoverPos(null)
+  }
 
   const syncPlugin = createSyncPlugin((mentions: MentionAttrs[], empty: boolean) => {
     const selections: MentionSelection[] = mentions.map((m) =>
@@ -150,6 +181,13 @@ export function ProseMirrorEditor(props: Props) {
             if (props.disabled) return false
             // @ 面板打开时 Enter 用于确认选中项,不发送消息(与 Slack / Notion / GitHub 一致)
             if (mentionTriggerKey.getState(state)?.active) return false
+            if (slashTriggerKey.getState(state)?.active) {
+              // 有匹配项时由 slash 面板的 capture 监听处理；没有匹配项则按普通文本发送。
+              if (filteredSlash().length > 0) return false
+              closeSlash()
+              props.onSubmit?.()
+              return true
+            }
             props.onSubmit?.()
             return true
           },
@@ -163,6 +201,7 @@ export function ProseMirrorEditor(props: Props) {
         keymap(baseKeymap),
         atomKeymap,
         mentionTriggerPlugin,
+        slashTriggerPlugin,
         syncPlugin,
       ],
     })
@@ -323,6 +362,18 @@ export function ProseMirrorEditor(props: Props) {
     onCleanup(() => document.removeEventListener("mousedown", handler))
   })
 
+  createEffect(() => {
+    if (!slashTriggerState()?.active) return
+    const handler = (e: MouseEvent) => {
+      const target = e.target as HTMLElement
+      if (target.closest(".ins-pm-editor")) return
+      if (target.closest(".ins-slash-container")) return
+      closeSlash()
+    }
+    document.addEventListener("mousedown", handler)
+    onCleanup(() => document.removeEventListener("mousedown", handler))
+  })
+
   // 选中:把触发区间的 @query 替换成 mention 原子节点(灰胶囊);selections 由 syncPlugin 从 doc 派生
   const handleMentionSelect = (selection: MentionSelection) => {
     const v = view()
@@ -416,6 +467,30 @@ export function ProseMirrorEditor(props: Props) {
     resetRound()
   }
 
+  const handleSlashSelect = (command: InsightSlashCommand) => {
+    const v = view()
+    const trigger = slashTriggerState()
+    if (!v || !trigger) return
+
+    const start = trigger.from - 1
+    if (command.execute) {
+      v.dispatch(v.state.tr.delete(start, trigger.to))
+      setSlashTriggerState(null)
+      setSlashPopoverPos(null)
+      props.onSlashExecute?.(command.trigger)
+      v.focus()
+      return
+    }
+
+    const text = `/${command.trigger} `
+    const tr = v.state.tr.insertText(text, start, trigger.to)
+    tr.setSelection(TextSelection.create(tr.doc, start + text.length))
+    v.dispatch(tr)
+    setSlashTriggerState(null)
+    setSlashPopoverPos(null)
+    v.focus()
+  }
+
   return (
     <div class="ins-pm-editor-wrapper">
       <Show when={isEmpty() && !props.disabled && props.placeholder}>
@@ -449,6 +524,28 @@ export function ProseMirrorEditor(props: Props) {
               onSelect={handleMentionSelect}
               onDeselect={handleMentionDeselect}
               onClose={closeMention}
+            />
+          </div>
+        </Portal>
+      </Show>
+
+      <Show when={slashTriggerState()?.active && slashPopoverPos() && filteredSlash().length > 0}>
+        <Portal>
+          <div
+            style={{
+              position: "fixed",
+              left: `${slashPopoverPos()!.left}px`,
+              bottom: `${slashPopoverPos()!.bottom + 12}px`,
+              "z-index": 1000,
+            }}
+          >
+            <InsightSlashPopover
+              commands={filteredSlash()}
+              query={slashTriggerState()!.query}
+              title={props.slashPopoverTitle ?? ""}
+              hint={props.slashPopoverHint ?? ""}
+              onSelect={handleSlashSelect}
+              onClose={closeSlash}
             />
           </div>
         </Portal>

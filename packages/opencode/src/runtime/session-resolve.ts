@@ -1,6 +1,7 @@
 import { SessionID } from "@/session/schema"
 import { RuntimeSessionMap, type RuntimeSessionMapping } from "./session-map"
 import type { AgentRuntime } from "./adapter"
+import { engineForNewChild } from "./engine"
 
 /** Sessions already probed for a preset that the control plane does not expose. */
 const presetProbed = new Set<string>()
@@ -108,6 +109,7 @@ export async function ensureSessionMapping(
     octoSessionID: SessionID.descending(),
     directory,
     migrated: false,
+    engine: engineForNewChild(parent),
     ...(parent === undefined ? {} : { parentDSHSessionID: parent }),
     ...(preset === undefined ? {} : { agentPreset: preset }),
   })

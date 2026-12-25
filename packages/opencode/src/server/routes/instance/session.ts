@@ -53,6 +53,8 @@ import {
   unrevertRuntimeSession,
   promptRuntimeSession,
   commandRuntimeSession,
+  commandRuntimeNative,
+  nativeCommandMessage,
   RUNTIME_SUPPORTED_OPERATIONS,
   readRuntimeMessages,
   selectRuntimeModel,
@@ -68,6 +70,7 @@ import {
   pinRuntimeSession,
   setRuntimeSessionSortOrder,
 } from "@/runtime/session-view"
+import { engineForSession } from "@/runtime/engine"
 
 const log = Log.create({ service: "server" })
 
@@ -1584,7 +1587,31 @@ export const SessionRoutes = lazy(() =>
           // through to the in-tree service would look up the product database
           // and 404 (ninth review P1-23).
           if (runtimeEnabled() && isRuntimeSession(sessionID)) {
-            if (body.command === Command.Default.GOAL) {
+            // M13: the native path runs `/goal` in DSH's command plane before
+            // any legacy template expansion. Legacy-engine sessions keep the
+            // durable-plan prompt.
+            const engine = engineForSession(sessionID)
+            if (body.command === Command.Default.GOAL && engine === "native") {
+              const line = `/goal${body.arguments ? ` ${body.arguments}` : ""}`
+              const execution = yield* Effect.promise(() => commandRuntimeNative(sessionID, line))
+              if (!execution || execution.execution === null) {
+                c.header(RUNTIME_HEADER, "dsh")
+                return c.json(
+                  {
+                    error: {
+                      name: "CommandUnavailable",
+                      code: "runtime/command-unavailable",
+                      message: "the DSH command registry did not accept /goal",
+                    },
+                  },
+                  400,
+                )
+              }
+              const message = nativeCommandMessage(sessionID, execution.execution)
+              c.header(RUNTIME_HEADER, "dsh")
+              return c.json(message)
+            }
+            if (body.command === Command.Default.GOAL && engine !== "native") {
               const commands = yield* Command.Service
               const cmd = yield* commands.get(Command.Default.GOAL)
               const template = cmd?.template

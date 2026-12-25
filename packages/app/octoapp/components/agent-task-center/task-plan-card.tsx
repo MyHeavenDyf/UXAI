@@ -15,7 +15,6 @@ import {
 import type { RuntimePlan, RuntimeStep } from "./plan-runtime"
 import { useTaskText, type TaskPendingKey, type TaskTextKey, type TaskTranslate } from "./text"
 import { STEP_ROW_ESTIMATE, VIRTUAL_STEP_THRESHOLD, virtualStepRange } from "./virtual-steps"
-import { openWorkbenchStep } from "./workbench-link"
 
 /** The CSS ceiling of the step list; the viewport of a list that reports no height. */
 const STEPS_VIEWPORT = 260
@@ -687,19 +686,6 @@ export function TaskPlanCard(props: {
                   <span style={{ "font-size": "12px", color: statusColor[step.status], "flex-shrink": 0 }}>
                     {t(statusKey[step.status])}
                   </span>
-                  <button
-                    type="button"
-                    data-agent-task-step-dag={step.stepId}
-                    aria-label={t("task.step.openDag")}
-                    title={t("task.step.openDag")}
-                    onClick={(event) => {
-                      event.stopPropagation()
-                      openWorkbenchStep(props.plan.planId, step.stepId)
-                    }}
-                    style={{ "font-size": "10px", cursor: "pointer", "flex-shrink": 0 }}
-                  >
-                    DAG
-                  </button>
                   <Show when={step.attempts > 1}>
                     <span style={{ "font-size": "12px", color: "var(--octo-text-tertiary, #999)", "flex-shrink": 0 }}>
                       {t("task.step.attempt", { count: step.attempts })}

@@ -162,6 +162,33 @@
   }
 }
 
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-component="icon-button"][data-icon="spinner"] [data-slot="icon-svg"] {
+    animation: octo-icon-spin 0.8s linear infinite;
+  }
+}
+
+@keyframes octo-icon-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* DSH keeps the filled primary while a submission is in flight. */
+[data-component="icon-button"][data-variant="primary"][data-sending]:disabled {
+  background-color: var(--icon-strong-base);
+  cursor: progress;
+
+  [data-slot="icon-svg"] {
+    color: var(--icon-invert-base);
+  }
+}
+
+[data-component="icon-button"][data-sending]:disabled {
+  cursor: progress;
+}
+
 [data-component="icon-button"].titlebar-icon {
   width: 32px;
   height: 24px;

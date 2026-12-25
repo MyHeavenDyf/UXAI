@@ -144,6 +144,7 @@ const createPlatform = (): Platform => {
         multiple: opts?.multiple ?? false,
         title: opts?.title ?? t("desktop.dialog.chooseFolder"),
         defaultPath,
+        persist: opts?.persist,
       })
       return await handleWslPicker(result)
     },

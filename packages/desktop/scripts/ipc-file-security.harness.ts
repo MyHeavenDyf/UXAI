@@ -469,6 +469,21 @@ await scenario("R1 8 个处理器传白名单外 baseDir → 全部拒绝,登记
   assert(!existsSync(join(outside, ".octo")), "白名单外目录被创建")
 })
 
+await scenario("R1b 只有原生对话框 persist 才把选中的工作区目录跨重启保留", async () => {
+  const selected = join(root, "dialog-workspace")
+  mkdirSync(selected, { recursive: true })
+  dialogState.open = { canceled: false, filePaths: [selected] }
+
+  const transient = await invoke("open-directory-picker", { persist: false })
+  assert(transient === selected, `未返回对话框选中的目录: ${String(transient)}`)
+  assert(!readRootsFile().includes(selected), "persist=false 仍写入登记表")
+
+  const persisted = await invoke("open-directory-picker", { persist: true })
+  assert(persisted === selected, `未返回对话框选中的目录: ${String(persisted)}`)
+  assert(readRootsFile().includes(selected), "persist=true 未保留工作区根")
+  dialogState.open = undefined
+})
+
 await scenario("R2 当前工作区根仍可用(会话落点写入成功,仍不写登记表)", async () => {
   const before = readRootsFile()
   const target = await invoke(

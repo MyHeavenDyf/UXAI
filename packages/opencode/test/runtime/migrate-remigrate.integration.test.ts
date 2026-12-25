@@ -126,7 +126,7 @@ describeRemigrate("re-migrating sessions an older migrator imported", () => {
   const restartAndPrompt = async (dshSessionID: string, text: string) => {
     const { getRuntime, stopRuntime } = await import("../../src/runtime/service")
     await stopRuntime(workspace)
-    const cold = await getRuntime(workspace, { provider: PROVIDER, model: MODEL })
+    const cold = await getRuntime(workspace, { provider: PROVIDER, model: MODEL }, { explicit: true })
     try {
       await cold.submit(dshSessionID, [{ type: "text", text }])
       await cold.wait(dshSessionID)
@@ -296,7 +296,7 @@ describeRemigrate("re-migrating sessions an older migrator imported", () => {
     // system prompt, and every later read fails. Nothing in the product heals
     // it — the next test is the entry that does.
     const { getRuntime } = await import("../../src/runtime/service")
-    const runtime = await getRuntime(workspace, { provider: PROVIDER, model: MODEL })
+    const runtime = await getRuntime(workspace, { provider: PROVIDER, model: MODEL }, { explicit: true })
     const page = await runtime.control.events(affectedId, 0, 200)
     const surface = (page.events as Array<{ type: string }>)
       .map((event) => event.type)
@@ -335,7 +335,7 @@ describeRemigrate("re-migrating sessions an older migrator imported", () => {
 
     // The new log opens its surface with the protected head.
     const { getRuntime } = await import("../../src/runtime/service")
-    const runtime = await getRuntime(workspace, { provider: PROVIDER, model: MODEL })
+    const runtime = await getRuntime(workspace, { provider: PROVIDER, model: MODEL }, { explicit: true })
     const page = await runtime.control.events(affectedId, 0, 200)
     const surface = (page.events as Array<{ type: string }>)
       .map((event) => event.type)

@@ -1010,4 +1010,17 @@ export function* listGlobal(input?: {
   yield* CategoryQuery.listGlobalWithCategory(input)
 }
 
+/**
+ * Distinct directories of every product session. The desktop derives its
+ * trusted workspace roots from the server (never from renderer-supplied
+ * paths); non-git code workspaces have no git project row and legacy sessions
+ * have no DSH runtime mapping, so their session directories are the only
+ * server-side record that the user opened them.
+ */
+export function listDirectories() {
+  return Database.use((db) =>
+    db.selectDistinct({ directory: SessionTable.directory }).from(SessionTable).all(),
+  ).map((row) => row.directory)
+}
+
 export * as Session from "./session"

@@ -74,6 +74,13 @@ export type RuntimeLogExport = {
   base64?: string
 }
 
+/** One pending queue mutation the DSH queue dock can send. */
+export type RuntimeQueueAction = {
+  itemId: string
+  action: "remove" | "steer" | "edit"
+  text?: string
+}
+
 /** A model switch the runtime queued for a busy session's next turn (R-120). */
 export type RuntimeQueuedRoute = {
   queued: { provider: string; model: string; reasoningEffort?: string } | null
@@ -119,6 +126,82 @@ export type RuntimeGoalEntry = {
   title?: string
   agent?: string
   goal: { objective?: string; phase?: string }
+}
+
+/** M13: the session's own DSH goal (`live: false` for a cold session). */
+export type RuntimeGoal = {
+  live: boolean
+  goal?: {
+    id: string
+    revision: number
+    objective: string
+    phase: "active" | "paused" | "blocked" | "complete"
+    maxGoalRounds?: number
+    roundsStarted?: number
+    activation?: "armed" | "disarmed"
+    blockedReason?: { code: string; message: string }
+  } | null
+}
+
+/** M13: one task of DSH's shared team board. */
+export type RuntimeTeamTask = {
+  id: string
+  revision: number
+  subject: string
+  description: string
+  status: "pending" | "in_progress" | "completed" | "deleted"
+  blockedBy: string[]
+  writeScopes: string[]
+  ownerId?: string
+  ownerName?: string
+  ready: boolean
+  writeScopeWarnings: string[]
+}
+
+export type RuntimeTeamTasks = {
+  live: boolean
+  source?: "projection" | "service"
+  enabled?: boolean
+  tasks?: RuntimeTeamTask[]
+  failure?: string
+}
+
+/** M13: one process-local DSH background job. */
+export type RuntimeJob = {
+  id: string
+  kind: string
+  label: string
+  owner?: string
+  status: "running" | "stopping" | "completed" | "killed" | "failed"
+  detail?: string
+  exitCode?: number
+  progress?: string
+  startedAt: number
+  finishedAt?: number
+  output?: { total: number; earliest: number; spillPaths?: string[] }
+}
+
+export type RuntimeJobs = {
+  live: boolean
+  jobs?: RuntimeJob[]
+}
+
+export type RuntimeJobRead = {
+  live: boolean
+  read?: {
+    text?: string
+    from?: number
+    next?: number
+    total?: number
+    truncated?: boolean
+  }
+}
+
+export type RuntimeSubagentTree = {
+  live: boolean
+  root?: string
+  capacity?: { maxDepth?: number; maxConcurrent?: number; running?: number }
+  children?: Array<{ id: string; name?: string; status?: string }>
 }
 
 /** One step of the backend-built Inspector trace. */
@@ -322,6 +405,12 @@ export function useRuntimeComposition() {
         `/experimental/runtime/session/${encodeURIComponent(sessionID)}/queued-route`,
       )
     },
+    queueAction(sessionID: string, input: RuntimeQueueAction) {
+      return request<{ accepted: true }>(
+        `/experimental/runtime/session/${encodeURIComponent(sessionID)}/queue`,
+        { method: "POST", body: input },
+      )
+    },
     agentInstances(sessionID: string) {
       return request<RuntimeAgentInstances>(
         `/experimental/runtime/session/${encodeURIComponent(sessionID)}/agent-instances`,
@@ -340,8 +429,11 @@ export function useRuntimeComposition() {
         headers.authorization = `Basic ${authTokenFromCredentials({ username: current.http.username, password: current.http.password })}`
       }
       const aborted = () => signal?.aborted === true
+      const retry = (failures: number) =>
+        new Promise((resolve) => setTimeout(resolve, Math.min(1_000 * 2 ** Math.min(failures, 4), 15_000)))
       const connect = async () => {
         let lastEventId: string | undefined
+        let failures = 0
         while (!aborted()) {
           let response: Response
           try {
@@ -357,9 +449,17 @@ export function useRuntimeComposition() {
             )
           } catch (error) {
             if (aborted()) return
-            throw error
+            failures += 1
+            await retry(failures)
+            continue
           }
-          if (!response.ok) throw new Error(`event stream failed (${response.status})`)
+          if (!response.ok) {
+            if (aborted()) return
+            failures += 1
+            await retry(failures)
+            continue
+          }
+          failures = 0
           const reader = response.body?.getReader()
           if (reader === undefined) return
           const decoder = new TextDecoder()
@@ -386,6 +486,94 @@ export function useRuntimeComposition() {
     },
     goals() {
       return request<{ items: RuntimeGoalEntry[] }>("/experimental/runtime/goals")
+    },
+    /** M13: the engine bound to this session. */
+    engine(sessionID: string) {
+      return request<{ engine: "native" | "legacy" }>(
+        `/experimental/runtime/session/${encodeURIComponent(sessionID)}/engine`,
+      )
+    },
+    /** M13 native Goal surface. */
+    goal(sessionID: string) {
+      return request<RuntimeGoal>(`/experimental/runtime/session/${encodeURIComponent(sessionID)}/goal`)
+    },
+    goalAction(
+      sessionID: string,
+      input: {
+        action: "create" | "edit" | "pause" | "resume" | "complete" | "block" | "clear"
+        ref?: { id: string; revision: number }
+        objective?: string
+        maxGoalRounds?: number
+        reason?: { code: string; message: string }
+      },
+    ) {
+      return request<{ live: boolean; goal?: RuntimeGoal["goal"]; ref?: { id: string; revision: number } }>(
+        `/experimental/runtime/session/${encodeURIComponent(sessionID)}/goal`,
+        { method: "POST", body: input },
+      )
+    },
+    /** M13 native shared task board and Team mode. */
+    teamTasks(sessionID: string) {
+      return request<RuntimeTeamTasks>(`/experimental/runtime/session/${encodeURIComponent(sessionID)}/team-tasks`)
+    },
+    teamTaskCreate(
+      sessionID: string,
+      input: { subject: string; description: string; blockedBy?: string[]; writeScopes?: string[] },
+    ) {
+      return request<{ live: boolean; task: RuntimeTeamTask }>(
+        `/experimental/runtime/session/${encodeURIComponent(sessionID)}/team-tasks`,
+        { method: "POST", body: input },
+      )
+    },
+    teamTaskUpdate(
+      sessionID: string,
+      input: {
+        taskId: string
+        expectedRevision: number
+        action: "claim" | "release" | "edit" | "set_dependencies" | "complete" | "reopen" | "reassign" | "delete"
+        subject?: string
+        description?: string
+        blockedBy?: string[]
+        writeScopes?: string[]
+        owner?: string
+      },
+    ) {
+      return request<{ live: boolean; task: RuntimeTeamTask }>(
+        `/experimental/runtime/session/${encodeURIComponent(sessionID)}/team-tasks/update`,
+        { method: "POST", body: input },
+      )
+    },
+    teamTaskEnabled(sessionID: string, enabled: boolean) {
+      return request<{ live: boolean; enabled: boolean }>(
+        `/experimental/runtime/session/${encodeURIComponent(sessionID)}/team-tasks/enabled`,
+        { method: "POST", body: { enabled } },
+      )
+    },
+    /** M13 background jobs: read on demand, stop one, release on panel close. */
+    jobs(sessionID: string) {
+      return request<RuntimeJobs>(`/experimental/runtime/session/${encodeURIComponent(sessionID)}/jobs`)
+    },
+    jobRead(sessionID: string, jobId: string, from = 0) {
+      return request<RuntimeJobRead>(
+        `/experimental/runtime/session/${encodeURIComponent(sessionID)}/jobs/read?jobId=${encodeURIComponent(jobId)}&from=${from}`,
+      )
+    },
+    jobKill(sessionID: string, jobId: string) {
+      return request<{ live: boolean; outcome: string }>(
+        `/experimental/runtime/session/${encodeURIComponent(sessionID)}/jobs/kill`,
+        { method: "POST", body: { jobId } },
+      )
+    },
+    subagentTree(sessionID: string) {
+      return request<RuntimeSubagentTree>(
+        `/experimental/runtime/session/${encodeURIComponent(sessionID)}/subagent-tree`,
+      )
+    },
+    interruptSubagent(sessionID: string, childSessionID: string) {
+      return request<{ live: boolean; receipt?: unknown }>(
+        `/experimental/runtime/session/${encodeURIComponent(sessionID)}/subagent/interrupt`,
+        { method: "POST", body: { childSessionID } },
+      )
     },
     usage(sessionID: string) {
       return request<{ usage: RuntimeTokenUsage | null }>(

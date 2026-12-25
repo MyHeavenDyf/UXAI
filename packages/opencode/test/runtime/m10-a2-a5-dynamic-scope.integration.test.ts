@@ -214,6 +214,8 @@ describeM10("M10-A-2 / M10-A-5：per-preset MCP 作用域与动态工具掩码�
   })
 
   beforeAll(async () => {
+    // M13: this file exercises the legacy TaskPlan path explicitly.
+    process.env.OPENCODE_RUNTIME_NATIVE_AGENT = "0"
     stub = createServer(async (req, res) => {
       const chunks: Buffer[] = []
       for await (const chunk of req) chunks.push(chunk as Buffer)

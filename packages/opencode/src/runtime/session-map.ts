@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm"
+import { and, eq, isNull } from "drizzle-orm"
 import { Database } from "@/storage/db"
 import { RuntimeSessionMapTable } from "./session-map.sql"
 
@@ -12,6 +12,8 @@ export type RuntimeSessionMapping = {
   title?: string
   /** DSH session that delegated to this one, when it is a child session. */
   parentDSHSessionID?: string
+  /** DSH session origin (`subagent`, `fork`, ...), kept for cold identity reads. */
+  origin?: string
   /**
    * DSH agent preset the session's agent was composed from (M9-15). The preset
    * id is the OctoAgent agent name the session was delegated to.
@@ -20,6 +22,8 @@ export type RuntimeSessionMapping = {
   /** Provider/model route the session's turns really run on (M8-07). */
   provider?: string
   model?: string
+  /** M13 execution engine bound to this root session. */
+  engine?: "native" | "legacy"
   createdAt: number
   updatedAt: number
   migrated: boolean
@@ -38,9 +42,11 @@ const toMapping = (row: typeof RuntimeSessionMapTable.$inferSelect): RuntimeSess
   ...(row.parent_dsh_session_id === null || row.parent_dsh_session_id === undefined
     ? {}
     : { parentDSHSessionID: row.parent_dsh_session_id }),
+  ...(row.origin === null || row.origin === undefined ? {} : { origin: row.origin }),
   ...(row.agent_preset === null || row.agent_preset === undefined ? {} : { agentPreset: row.agent_preset }),
   ...(row.provider === null || row.provider === undefined ? {} : { provider: row.provider }),
   ...(row.model === null || row.model === undefined ? {} : { model: row.model }),
+  ...(row.engine === null || row.engine === undefined ? {} : { engine: row.engine }),
   createdAt: row.created_at,
   updatedAt: row.updated_at,
   migrated: row.migrated,
@@ -68,9 +74,11 @@ export const RuntimeSessionMap = {
           workspace_id: input.workspaceID ?? null,
           title: input.title ?? null,
           parent_dsh_session_id: input.parentDSHSessionID ?? null,
+          origin: input.origin ?? null,
           agent_preset: input.agentPreset ?? null,
           provider: input.provider ?? null,
           model: input.model ?? null,
+          engine: input.engine ?? null,
           created_at: input.createdAt ?? now,
           updated_at: now,
           migrated: input.migrated,
@@ -89,9 +97,11 @@ export const RuntimeSessionMap = {
             ...(input.workspaceID === undefined ? {} : { workspace_id: input.workspaceID }),
             ...(input.title === undefined ? {} : { title: input.title }),
             ...(input.parentDSHSessionID === undefined ? {} : { parent_dsh_session_id: input.parentDSHSessionID }),
+            ...(input.origin === undefined ? {} : { origin: input.origin }),
             ...(input.agentPreset === undefined ? {} : { agent_preset: input.agentPreset }),
             ...(input.provider === undefined ? {} : { provider: input.provider }),
             ...(input.model === undefined ? {} : { model: input.model }),
+            ...(input.engine === undefined ? {} : { engine: input.engine }),
             updated_at: now,
             migrated: input.migrated,
           },
@@ -142,6 +152,22 @@ export const RuntimeSessionMap = {
       current = RuntimeSessionMap.get(current)?.parentDSHSessionID
     }
     return chain
+  },
+
+  /**
+   * Bind the execution engine once. An existing binding is never replaced:
+   * restart, reload, model switches and feature-flag changes must not move an
+   * already-bound root to the other engine (M13 3.1). Returns the stored value.
+   */
+  bindEngine(dshSessionID: string, engine: "native" | "legacy") {
+    Database.use((db) =>
+      db
+        .update(RuntimeSessionMapTable)
+        .set({ engine, updated_at: Date.now() })
+        .where(and(eq(RuntimeSessionMapTable.dsh_session_id, dshSessionID), isNull(RuntimeSessionMapTable.engine)))
+        .run(),
+    )
+    return RuntimeSessionMap.get(dshSessionID)?.engine
   },
 
   /** Record that the session has a durable event log (B12). */

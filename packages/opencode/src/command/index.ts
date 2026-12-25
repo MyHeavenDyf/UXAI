@@ -97,7 +97,7 @@ export const layer = Layer.effect(
       }
       commands[Default.GOAL] = {
         name: Default.GOAL,
-        description: "run a long-horizon goal through a durable plan [goal]",
+        description: "start or control a long-horizon goal [goal]",
         source: "command",
         get template() {
           return PROMPT_GOAL

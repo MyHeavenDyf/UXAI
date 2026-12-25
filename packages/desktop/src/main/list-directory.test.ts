@@ -10,7 +10,7 @@
  * 真实 fs + 临时目录,不打桩:路径边界这件事只有真实 realpath/软链才测得准。
  */
 import { afterAll, beforeEach, describe, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -65,6 +65,18 @@ describe("越权拒绝", () => {
     const result = await listDirectory(join(allowed, "missing"), [allowed])
     expect(result.entries).toEqual([])
     expect(result.truncated).toBe(false)
+  })
+
+  test("大小写不敏感文件系统: 根路径大小写不同仍按真实根授权", async () => {
+    // local:///Users/... 的 host 会被 URL 解析器小写化成 users；这里复现同一形状。
+    const caseRoot = join(root, `CaseRoot-${Math.random().toString(36).slice(2)}`)
+    mkdirSync(caseRoot, { recursive: true })
+    file(caseRoot, "a.txt")
+    const lowerRoot = join(root, caseRoot.slice(root.length + 1).toLowerCase())
+    // 大小写敏感文件系统上 lowerRoot 不存在(路径本身不同)，跳过该平台专属断言。
+    if (!existsSync(lowerRoot)) return
+    const result = await listDirectory(lowerRoot, [caseRoot])
+    expect(result.entries.map((e) => e.path)).toEqual(["a.txt"])
   })
 })
 

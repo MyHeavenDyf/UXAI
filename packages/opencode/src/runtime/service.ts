@@ -47,12 +47,22 @@ const log = Log.create({ service: "runtime" })
 /**
  * DSH capabilities the product UI actually opens (M10-C-6 / M11-0-11).
  *
- * `agentTeams`, `jobs` and `toolResultPruner` are mounted but have no product
- * surface yet (C-4 S1 is read-only, no UI), so they stay undeclared and
- * `exposed` answers false. The list must change in the same batch as the
- * product entry that opens a capability.
+ * `toolResultPruner` is mounted but has no product surface, so it stays
+ * undeclared and `exposed` answers false. M13 opens the session Goal/Team
+ * surface and the Jobs panel, so `agentTeams` and `jobs` are declared here in
+ * the same batch. The list must change with the product entry that opens a
+ * capability.
  */
-const PRODUCT_EXPOSED_CAPABILITIES = ["subagents", "agentPresets", "mcpManager", "compaction", "tokenMeter"] as const
+const PRODUCT_EXPOSED_CAPABILITIES = [
+  "subagents",
+  "agentPresets",
+  "mcpManager",
+  "compaction",
+  "tokenMeter",
+  // M13: the session surface opens Goal/Team and the Jobs panel.
+  "agentTeams",
+  "jobs",
+] as const
 
 export type RuntimeStatus = {
   enabled: boolean
@@ -1343,9 +1353,20 @@ export async function runtimeForPrompt(
   route?: PromptRoute,
 ): Promise<AgentRuntime> {
   const owner = ownerEntry(dshSessionID)
+  let busy = owner !== undefined && (owner.turns.get(dshSessionID)?.count ?? 0) > 0
+  // A queued switch with no explicit route is the user's next prompt. The DSH
+  // state can be idle before the host idle event releases the local marker
+  // under load; in that case apply the queue instead of keeping the old model.
+  if (busy && route === undefined && queuedPromptRoute(dshSessionID) !== undefined) {
+    const state = await owner!.runtime.control.state(dshSessionID).catch(() => undefined)
+    if ((state as { running?: boolean } | undefined)?.running === false) {
+      markRuntimeIdle(owner!.runtime, dshSessionID)
+      busy = false
+    }
+  }
   // Only *this* session's in-flight turn pins it to its runtime: another
   // session being busy must not silently swallow a model change (B07).
-  if (owner && (owner.turns.get(dshSessionID)?.count ?? 0) > 0) {
+  if (owner && busy) {
     owner.lastUsed = Date.now()
     bindRuntimeSession(dshSessionID, owner.runtime)
     const running = effectiveRoute(dshSessionID, owner.runtime)
@@ -1395,29 +1416,52 @@ export async function runtimeForPrompt(
   // "already owned by an active write handle" for as long as the old runtime
   // keeps serving another session of the workspace.
   if (owner && owner.runtime.alive) {
-    // M10-0-3b: DSH replaces the whole selection, so an omitted effort resets a
-    // previously selected one. The caller's effort travels with the route.
-    const outcome = await owner.runtime
-      .selectModel(dshSessionID, wanted.provider, wanted.model, wanted.reasoningEffort)
-      .then(
-        () => ({ ok: true as const }),
-        (error: unknown) => ({ ok: false as const, error }),
-      )
-    if (outcome.ok) {
+    const current = effectiveRoute(dshSessionID, owner.runtime)
+    // The prompt asks for the process's own route and for the route the
+    // session already ran on. Issuing session/select-model is not only
+    // redundant: on a cold persisted session the control plane resumes it with
+    // its own Agent (not the SDK server's), and the SDK prompt that follows can
+    // no longer attach to it.
+    const sameRoute =
+      wanted.provider === owner.provider &&
+      wanted.model === owner.model &&
+      (current === undefined || (current.provider === wanted.provider && current.model === wanted.model))
+    if (sameRoute && wanted.reasoningEffort === undefined) {
       owner.lastUsed = Date.now()
       bindRuntimeSession(dshSessionID, owner.runtime)
       recordSessionRoute(dshSessionID, owner.runtime, wanted)
       queuedRoutes.delete(dshSessionID)
       return owner.runtime
     }
-    const code = (outcome.error as { code?: string } | undefined)?.code
-    // The session is not materialized in that runtime, or the model is not
-    // available there: fall back to a dedicated runtime.
-    if (code !== "session/not-found" && code !== "session/model-unavailable") throw outcome.error
-    // M10-0-3b: an explicitly requested reasoning effort the owner refuses must
-    // not be answered with that silent fallback — it would drop the effort and
-    // run the turn on the model default.
-    if (wanted.reasoningEffort !== undefined && code === "session/model-unavailable") throw outcome.error
+    // Switching models/effort through the control plane is only safe for a
+    // session this runtime already has live. A cold session must take the
+    // dedicated-route path below instead: there the SDK creates the Agent and
+    // owns its write handle.
+    if (await owner.runtime.hasLiveAgent(dshSessionID)) {
+      // M10-0-3b: DSH replaces the whole selection, so an omitted effort resets a
+      // previously selected one. The caller's effort travels with the route.
+      const outcome = await owner.runtime
+        .selectModel(dshSessionID, wanted.provider, wanted.model, wanted.reasoningEffort)
+        .then(
+          () => ({ ok: true as const }),
+          (error: unknown) => ({ ok: false as const, error }),
+        )
+      if (outcome.ok) {
+        owner.lastUsed = Date.now()
+        bindRuntimeSession(dshSessionID, owner.runtime)
+        recordSessionRoute(dshSessionID, owner.runtime, wanted)
+        queuedRoutes.delete(dshSessionID)
+        return owner.runtime
+      }
+      const code = (outcome.error as { code?: string } | undefined)?.code
+      // The session is not materialized in that runtime, or the model is not
+      // available there: fall back to a dedicated runtime.
+      if (code !== "session/not-found" && code !== "session/model-unavailable") throw outcome.error
+      // M10-0-3b: an explicitly requested reasoning effort the owner refuses must
+      // not be answered with that silent fallback — it would drop the effort and
+      // run the turn on the model default.
+      if (wanted.reasoningEffort !== undefined && code === "session/model-unavailable") throw outcome.error
+    }
   }
   const next = await startRuntime(path.resolve(directory), wanted, { explicit: true })
   if (owner && owner.runtime !== next.runtime) {
@@ -1462,6 +1506,15 @@ export async function runtimeForSession(dshSessionID: string, directory: string)
       ? { provider: mapping.provider, model: mapping.model }
       : undefined
   return getRuntime(directory, route)
+}
+
+/** A03: abort the in-flight provider requests for one DSH session. */
+export function cancelModelRequests(runtime: AgentRuntime, dshSessionID: string) {
+  for (const entry of runtimes.values()) {
+    if (entry.runtime !== runtime) continue
+    return entry.bridges.model.cancelSession(dshSessionID)
+  }
+  return 0
 }
 
 /** The profile's default agent preset for a workspace (undefined when unknown). */

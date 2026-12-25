@@ -110,9 +110,14 @@ describeDual("dual-workspace parallel prompts", () => {
     ])
     expect(text(answerA)).toContain("ws OK")
     expect(text(answerB)).toContain("ws OK")
-    expect(requests).toHaveLength(2)
-    expect(requests.some((body) => body.includes("probe-A") && !body.includes("probe-B"))).toBe(true)
-    expect(requests.some((body) => body.includes("probe-B") && !body.includes("probe-A"))).toBe(true)
+    // The M12 title provider makes one auxiliary request per session; the
+    // conversation path itself must send exactly one request per prompt.
+    const conversation = requests.filter(
+      (body) => !body.includes("Generate the session title") && !body.includes("Update the session title"),
+    )
+    expect(conversation).toHaveLength(2)
+    expect(conversation.some((body) => body.includes("probe-A") && !body.includes("probe-B"))).toBe(true)
+    expect(conversation.some((body) => body.includes("probe-B") && !body.includes("probe-A"))).toBe(true)
 
     expect(RuntimeSessionMap.byOctoSession(sessionA.id)?.directory).toBe(workspaceA)
     expect(RuntimeSessionMap.byOctoSession(sessionB.id)?.directory).toBe(workspaceB)

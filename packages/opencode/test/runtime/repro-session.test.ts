@@ -288,7 +288,7 @@ describeDsh("B12 a materialized session whose event log is gone must not read as
 
   // B12 复现：缺陷修复后把 test.failing 改为 test
   test("reading the history of a materialized session with a lost log surfaces a diagnosable error", async () => {
-    const { stopRuntime } = await import("../../src/runtime/service")
+    const { getRuntime, stopRuntime } = await import("../../src/runtime/service")
     const { createRuntimeSession, promptRuntimeSession, getRuntimeSessionMessages } = await import(
       "../../src/runtime/session-view"
     )
@@ -303,13 +303,18 @@ describeDsh("B12 a materialized session whose event log is gone must not read as
     // gone (disk loss, a wiped DSH home, a half-restored backup).
     await stopRuntime()
     removeSessionLog(RuntimeSessionMap.byOctoSession(session.id)!.dshSessionID)
+    // The workspace was explicitly stopped by the test; an implicit read must
+    // not start it again. Start it explicitly before checking the lost log.
+    await getRuntime(workspace, undefined, { explicit: true })
 
     // A diagnosable failure, not a silently empty conversation.
     await expect(getRuntimeSessionMessages(session.id)).rejects.toThrow()
   }, 240_000)
 
   test("a session that was never materialized still reads as an empty history", async () => {
+    const { getRuntime } = await import("../../src/runtime/service")
     const { createRuntimeSession, getRuntimeSessionMessages } = await import("../../src/runtime/session-view")
+    await getRuntime(workspace, undefined, { explicit: true })
     // Guard for the fix: the empty page is correct for a session the runtime
     // never materialized (the product maps it before the first prompt).
     const session = await createRuntimeSession({ directory: workspace, title: "b12 empty" })

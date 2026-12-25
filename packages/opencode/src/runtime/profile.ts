@@ -203,15 +203,14 @@ export async function ensureProfile(options: EnsureProfileOptions): Promise<{ pr
   }
   for (const row of options.extraPatchRows ?? []) rows.push(row)
 
-  // M12-2-1 (D2 option a): the product plan is the only writer of task state.
-  // DSH's native team-task tools would let the model move a board task past the
-  // product's verification/fence/evidence rules, so they are not exposed.
-  rows.push(
-    "- id: tool-agent-team",
-    "  disabled: true",
-    "",
-  )
-
+  // M13: native team tools are available on DSH 0.3, where the runtime plugin
+  // can mask them per engine with `tools.restrict` (and DSH selects them per
+  // root `team/mode`, default off). On 0.2.2 the mask API is absent, so keep
+  // the M12-2-1 global disable rather than exposing team writes without
+  // isolation.
+  if (!dsh03) {
+    rows.push("- id: tool-agent-team", "  disabled: true", "")
+  }
   // sdk-app disables the base profile's model-backed title provider, which
   // leaves `session/title` on the deterministic fallback: the leading words of
   // the first prompt. Product prompts start with injected context such as

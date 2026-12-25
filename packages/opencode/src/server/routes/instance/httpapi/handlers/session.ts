@@ -54,8 +54,11 @@ import {
 } from "../groups/session"
 import { inspectMessages, invalidMessagesHeaders } from "../../message-inspect"
 import { runtimeEnabled } from "@/runtime/service"
+import { engineForSession } from "@/runtime/engine"
 import {
   commandRuntimeSession,
+  commandRuntimeNative,
+  nativeCommandMessage,
   forkRuntimeSession,
   getRuntimeMessage,
   renameRuntimeSession,
@@ -685,9 +688,23 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       payload: typeof CommandPayload.Type
     }) {
       if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) {
-        // `/goal` is a product command that expands into a long-horizon task
+        // M13: the native path runs `/goal` in DSH's command plane before any
+        // legacy template expansion. Legacy-engine sessions keep the old path.
+        const engine = engineForSession(ctx.params.sessionID)
+        if (ctx.payload.command === Command.Default.GOAL && engine === "native") {
+          const line = `/goal${ctx.payload.arguments ? ` ${ctx.payload.arguments}` : ""}`
+          const execution = yield* Effect.promise(() =>
+            commandRuntimeNative(ctx.params.sessionID, line),
+          )
+          if (!execution || execution.execution === null) {
+            return yield* new HttpApiError.BadRequest({})
+          }
+          const message = nativeCommandMessage(ctx.params.sessionID, execution.execution)
+          return HttpServerResponse.jsonUnsafe(message, { headers: { [RUNTIME_HEADER]: "dsh" } })
+        }
+        // `/goal` on a legacy-engine DSH session expands into the durable-plan
         // instruction; DSH has no such command, so send the expanded prompt.
-        if (ctx.payload.command === Command.Default.GOAL) {
+        if (ctx.payload.command === Command.Default.GOAL && engine !== "native") {
           const commands = yield* Command.Service
           const cmd = yield* commands.get(Command.Default.GOAL)
           const template = cmd?.template

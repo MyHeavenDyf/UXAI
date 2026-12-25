@@ -13,6 +13,7 @@ import {
 import { taskBoardMode } from "./task-board"
 import { TaskRegistry, type TaskStatus } from "./task-registry"
 import { RuntimeSessionMap } from "./session-map"
+import { engineForSession } from "./engine"
 
 const log = Log.create({ service: "runtime-task-bridge" })
 
@@ -158,6 +159,9 @@ export async function startTaskBridge(options: TaskBridgeOptions): Promise<TaskB
       }
       if (route === "POST /runtime/task/plan/create") {
         if (!mapping) return refuse("unknown session")
+        if (engineForSession(mapping.octoSessionID) === "native") {
+          return refuse("this session uses the native Goal path; use create_goal instead")
+        }
         const input = body as { title: string; steps: unknown[] }
         // The plan is owned by the caller's product session; the raw DSH id is
         // only used for runtime calls (B06).

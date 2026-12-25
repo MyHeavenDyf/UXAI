@@ -1,0 +1,102 @@
+/* Insight `/` 命令面板，类名前缀 ins-slash-*，与 mention 面板一样走 --octo-* token。 */
+.ins-slash-container {
+  width: min(420px, calc(100vw - 32px));
+  max-height: 280px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--octo-surface-page);
+  border: 1px solid var(--octo-border-default);
+  border-radius: 12px;
+  box-shadow: 0 4px 16px 0 rgba(0, 0, 0, 0.14);
+}
+
+.ins-slash-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px 6px;
+  flex-shrink: 0;
+}
+
+.ins-slash-heading {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--octo-text-secondary);
+  letter-spacing: 0.02em;
+}
+
+.ins-slash-head-hint {
+  font-size: 11px;
+  color: var(--octo-text-disabled);
+}
+
+.ins-slash-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 8px 8px;
+  overflow-y: auto;
+}
+
+.ins-slash-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 40px;
+  padding: 6px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--octo-text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 150ms ease;
+}
+
+.ins-slash-item:hover,
+.ins-slash-item--active {
+  background: var(--octo-surface-hover);
+}
+
+.ins-slash-trigger {
+  min-width: 72px;
+  flex-shrink: 0;
+  font-family: var(--octo-font-mono, monospace);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--octo-brand, #0a59f7);
+}
+
+.ins-slash-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.ins-slash-title {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+}
+
+.ins-slash-desc {
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--octo-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ins-slash-hint {
+  flex-shrink: 0;
+  max-width: 130px;
+  font-size: 11px;
+  color: var(--octo-text-disabled);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
