@@ -59,9 +59,12 @@ async function buildZip(filePath: string) {
   }
   const root = dirname(filePath) + "/"
   return createIndexHtmlZip({
+    displayOnly: true,
     htmlContent: cleanBridgeContent(decodeHtmlBytes(bytes)),
     htmlFilePath: filePath,
-    readFileBuffer: async path => inside(root, path) ? read(path) : null,
+    readFileBuffer: async path => inside(root, path) &&
+      /\.(?:css|js|mjs|png|jpe?g|gif|webp|svg|avif|ico|woff2?|ttf|otf|mp3|mp4|webm|ogg|wav)$/i.test(path)
+      ? read(path) : null,
   })
 }
 

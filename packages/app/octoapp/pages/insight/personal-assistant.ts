@@ -3,6 +3,7 @@ import { INSIGHT_AGENT } from "@/constants/agent"
 import type { useGlobalSDK } from "@/context/global-sdk"
 import type { useGlobalSync } from "@/context/global-sync"
 import { assistantRootSession } from "@/utils/assistant-session"
+import { getAuthGeneration } from "@/utils/auth-generation"
 import { assistantRunningAccount, assistantSend, currentAccount, readAssistantPhase } from "@/utils/personal-assistant"
 import { sessionTitle } from "@/utils/session-title"
 import { isAssetLibraryLoggedIn } from "../make/utils/asset-upload"
@@ -19,11 +20,20 @@ export function createInsightAssistant(sdk: ReturnType<typeof useGlobalSDK>, syn
   const lifetime = createMemo(() => {
     const owner = account()
     if (!owner) return
+    const generation = getAuthGeneration()
     const controller = new AbortController()
-    onCleanup(() => controller.abort())
+    // 首次激活才允许归档，同账号短暂重连时链接由 assistantSend 排队。
+    const ready = Promise.withResolvers<boolean>()
+    createEffect(() => {
+      if (readAssistantPhase() === "ACTIVE") ready.resolve(true)
+    })
+    onCleanup(() => {
+      controller.abort()
+      ready.resolve(false)
+    })
     const active = () => !controller.signal.aborted && owner === assistantRunningAccount()
-      && owner === currentAccount() && isAssetLibraryLoggedIn()
-    return { active, signal: controller.signal }
+      && generation === getAuthGeneration() && owner === currentAccount() && isAssetLibraryLoggedIn()
+    return { active, signal: controller.signal, ready: ready.promise }
   })
 
   createEffect(() => {
@@ -34,7 +44,8 @@ export function createInsightAssistant(sdk: ReturnType<typeof useGlobalSDK>, syn
       if (directory === "global") return
       if (event.type === "message.updated") {
         const info = event.properties.info
-        if (info.agent === INSIGHT_AGENT) turns.set(info.sessionID, info.role === "user" ? info.id : info.parentID)
+        // 仅本次登录期间观察到的用户消息可以建立归属，旧轮次的回复不能认领会话。
+        if (info.role === "user" && info.agent === INSIGHT_AGENT && service.active()) turns.set(info.sessionID, info.id)
         return
       }
       if (event.type !== "session.idle" && event.type !== "question.asked") return
@@ -43,7 +54,7 @@ export function createInsightAssistant(sdk: ReturnType<typeof useGlobalSDK>, syn
       const messageID = turns.get(sessionID)
       if (event.type === "session.idle") {
         turns.delete(sessionID)
-        if (messageID && reported.has(messageID)) return
+        if (!messageID || reported.has(messageID)) return
       }
       const [store] = sync.peek(directory, { bootstrap: false })
       const cached = store.session.find(item => item.id === sessionID)
@@ -64,7 +75,7 @@ export function createInsightAssistant(sdk: ReturnType<typeof useGlobalSDK>, syn
         }
         if (event.type === "question.asked") {
           const request = event.properties
-          if (reported.has(request.id)) return
+          if (!turns.has(session.id) || reported.has(request.id)) return
           const sent = assistantSend({ ...ctx, questionId: request.id }, formatQuestionRequest(request))
           if (sent.accepted) reported.add(request.id)
           return
@@ -73,7 +84,8 @@ export function createInsightAssistant(sdk: ReturnType<typeof useGlobalSDK>, syn
         if (!turn || !service.active() || reported.has(turn.messageID)) return
         if (turn.text && !assistantSend(ctx, turn.text).accepted) return
         reported.add(turn.messageID)
-        const active = () => service.active() && readAssistantPhase() === "ACTIVE"
+        if (!await service.ready) return
+        const active = () => service.active() && ["ACTIVE", "connecting"].includes(readAssistantPhase())
         if (!active()) return
         const [{ resolveAssistantArtifacts }, { archiveAssistantArtifact }] = await Promise.all([
           import("./utils/assistant-artifacts"),

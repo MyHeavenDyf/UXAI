@@ -61,7 +61,12 @@ test("按 Insight 扩展名白名单筛选 HTML 和 Markdown，排除附件、�
 test("HTML 用 Design 上传和解压接口，打包入口和引用资源，忽略目录外文件", async () => {
   const filePath = root + "报告.html"
   const state = setup({
-    [filePath]: '<link href="./styles/main.css"><img src="../uploads/hidden.png">',
+    [filePath]: '<link rel="stylesheet" href="./styles/main.css"><img src="../uploads/hidden.png">' +
+      '<a href="past.pdf">历史</a><a href="old.png">下载</a><p>"archive.xlsx" "old.png"</p><img src="report.pdf">',
+    [root + "past.pdf"]: "private",
+    [root + "report.pdf"]: "private",
+    [root + "old.png"]: "private",
+    [root + "archive.xlsx"]: "private",
     [root + "styles/main.css"]: 'body{background:url("../logo.png")}@import "../../uploads/external.css";',
     [root + "logo.png"]: "image",
     [root + "other.md"]: "unrelated",
@@ -76,6 +81,7 @@ test("HTML 用 Design 上传和解压接口，打包入口和引用资源，忽�
   const zip = await JSZip.loadAsync(await (state.uploads[0]!.get("zipPackage") as Blob).arrayBuffer())
   expect(Object.keys(zip.files).filter(name => !zip.files[name]?.dir).sort()).toEqual(["index.html", "logo.png", "styles/main.css"])
   expect(state.reads.every(path => path.startsWith(root))).toBe(true)
+  expect(state.reads.some(path => /past.pdf|report.pdf|old.png|archive.xlsx/.test(path))).toBe(false)
 })
 
 test("Markdown 以纯文本显示并保留原件，不执行原文中的 HTML", async () => {

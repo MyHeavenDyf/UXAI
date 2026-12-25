@@ -64,17 +64,36 @@ function setup(items = [user, reply]) {
     dispose.push(cleanup)
     return createInsightAssistant(sdk, sync)
   })
-  startAssistantService({
-    account: "demo", mac: "00:11:22:33:44:55", openWebUrl() {}, onFatalError() {},
+  const start = (account: string) => startAssistantService({
+    account, mac: "00:11:22:33:44:55", openWebUrl() {}, onFatalError() {},
     onMessage: (text, ctx) => void handle(text, ctx),
     socketFactory: () => socket as unknown as WebSocket,
   })
-  socket.dispatchEvent(new Event("open"))
-  receive({ type: "init_result", status: "ready" })
+  const ready = () => {
+    socket.dispatchEvent(new Event("open"))
+    receive({ type: "init_result", status: "ready" })
+  }
+  start("demo")
+  ready()
   const emit = (details: SdkEvent) => event.emit(session.directory, details)
+  emit({ type: "message.updated", id: "user", properties: { sessionID: session.id, info: user.info } })
   const idle = (sessionID: string) => emit({ type: "session.idle", id: "idle", properties: { sessionID } })
-  return { frames, emit, idle, answers, prompts, handle, receive }
+  return { frames, emit, idle, answers, prompts, handle, receive, socket, ready, start }
 }
+
+test("切换账号后旧会话迟到的回复、提问和 idle 不向新账号推送", async () => {
+  const h = setup()
+  stopAssistantService()
+  localStorage.setItem("userInfo", JSON.stringify({ account: "other", userId: "u2" }))
+  h.start("other")
+  h.ready()
+  h.emit({ type: "message.updated", id: "old", properties: { sessionID: session.id, info: reply.info } })
+  h.emit({ type: "question.asked", id: "ask", properties: request })
+  await Bun.sleep(0)
+  h.idle(session.id)
+  await Bun.sleep(0)
+  expect(h.frames).toEqual([])
+})
 
 test("仅推送 Insight 主会话的最终回复，重复 idle、切换账号和停服均不重复发送", async () => {
   const h = setup()
@@ -140,8 +159,13 @@ test("本轮正文先发，再发归档成功的链接，失败项和非白名�
     if (String(url).endsWith("/getDecompressStatus?id=2")) return Response.json({ content: { status: 1, path: "https://example.test/report" } })
     throw new Error("unexpected endpoint")
   }) as typeof globalThis.fetch
+  h.socket.dispatchEvent(new Event("close"))
+  await Bun.sleep(1100)
   h.idle(session.id)
   h.idle(session.id)
+  for (let i = 0; i < 200 && uploads.length < 2; i++) await Bun.sleep(5)
+  expect(h.frames).toHaveLength(0)
+  h.ready()
   for (let i = 0; i < 100 && !h.frames.length; i++) await Bun.sleep(5)
   expect(h.frames[0]?.text).toBe("结论")
   h.receive({ type: "send_result", code: "200" })
@@ -160,6 +184,7 @@ test("子代理提问沿主会话推送一次，已答、无效、过期问题�
   expect(question).toMatchObject({ ...ctx, questionId: request.id })
   await h.handle("不存在", question)
   await h.handle("1,2", question)
+  await h.handle("1,9", question)
   await h.handle("2", question)
   await h.handle("1", question)
   expect(h.answers).toEqual([{ requestID: "q1", answers: [["乙"]] }])
@@ -181,4 +206,7 @@ test("多道问题支持多选和自定义答案，缺少答案不提交", () =>
   const questions = [{ ...request.questions[0], multiple: true }, { ...request.questions[0], custom: true }]
   expect(insightQuestionAnswers({ ...request, questions }, "1,2\n其他")).toEqual([["甲", "乙"], ["其他"]])
   expect(insightQuestionAnswers({ ...request, questions }, "1")).toBeUndefined()
+  expect(insightQuestionAnswers({ ...request, questions }, "1,9\n其他")).toBeUndefined()
+  expect(insightQuestionAnswers({ ...request, questions }, "1\n4")).toEqual([["甲"], ["乙"]])
+  expect(insightQuestionAnswers({ ...request, questions: [{ ...questions[0], custom: true }] }, "1,其他")).toEqual([["甲", "其他"]])
 })

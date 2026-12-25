@@ -101,6 +101,20 @@ test("助手与卡片复用同会话的在途下载，不跨会话共用文件",
   expect(materializedLocalPath("other")).toBe(output(resource.name, "s2"))
 })
 
+test("同一目录中不同 URI 的同名文件依次分配落点，不互相覆盖", async () => {
+  const { input, api, output } = await setup()
+  api.downloadResourceToTemp = async uri => {
+    const path = await Bun.file(output("报告.md")).exists() ? output("报告 (2).md") : output("报告.md")
+    await Bun.sleep(5)
+    await Bun.write(path, uri)
+    return path
+  }
+  const parts = ["first", "second"].map(id => ({ ...link("报告.md"), uri: "https://example.test/" + id }))
+  const paths = await resolveAssistantArtifacts({ ...input, parts })
+  expect(paths).toEqual([output("报告.md"), output("报告 (2).md")])
+  expect(await Promise.all(paths.map(path => Bun.file(path).text()))).toEqual(parts.map(part => part.uri))
+})
+
 test("失败下载释放在途记录，后续重试可正常落盘", async () => {
   const { input, api, output } = await setup()
   const parts = [link("重试.md")]

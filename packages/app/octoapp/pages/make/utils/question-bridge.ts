@@ -36,7 +36,7 @@ export function formatQuestionRequest(request: QuestionRequest): string {
 /**
  * 单 token 匹配选项(两级数字匹配 + label)。
  */
-function matchOption(info: QuestionInfo, globalStart: number, token: string): string | undefined {
+export function matchOption(info: QuestionInfo, globalStart: number, token: string): string | undefined {
   const trimmed = token.trim()
   if (!trimmed) return undefined
   const num = Number(trimmed)

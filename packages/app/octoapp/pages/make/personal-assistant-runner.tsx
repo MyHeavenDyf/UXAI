@@ -49,6 +49,7 @@ export function PersonalAssistantRunner() {
   const [loginTick, setLoginTick] = createSignal(0)
   makeEventListener(window, "focus", () => setLoginTick((v) => v + 1))
   makeEventListener(window, "storage", () => setLoginTick((v) => v + 1))
+  makeEventListener(window, "octo:auth-transition", () => setLoginTick((v) => v + 1))
 
   const loggedIn = () => loginTick() >= 0 && isAssetLibraryLoggedIn() && !!currentAccount()
 
@@ -281,13 +282,14 @@ export function PersonalAssistantRunner() {
   })
 
   // 启停 effect：**转换驱动**。enabled（开关 + 登录态）只在真实翻转时动作——
-  let prevEnabled: boolean | undefined
+  let previousOwner: string | undefined
   let generation = 0
   createEffect(() => {
     const enabled = settings.general.cloudSyncPush() && loggedIn()
-    const changed = prevEnabled !== enabled
-    prevEnabled = enabled
-    if (!changed) return
+    const owner = enabled ? currentAccount() : ""
+    if (previousOwner === owner) return
+    previousOwner = owner
+    const gen = ++generation
     if (!enabled) {
       if (isAssistantServiceRunning()) stopAssistantService()
       return
@@ -295,16 +297,16 @@ export function PersonalAssistantRunner() {
     if (isAssistantServiceRunning() && assistantRunningAccount() === currentAccount()) return
     // 代际守卫：快速切开关时旧异步（等 MAC）不得启动过时连接——占代只发生在
     // 真正要启动时（无动作的重估不得取消在途启动）
-    const gen = ++generation
+    if (isAssistantServiceRunning()) stopAssistantService()
     void (async () => {
       const mac = (await getDesktopApi()?.getMacAddress?.()) ?? null
-      if (gen !== generation) return
+      if (gen !== generation || owner !== currentAccount() || !isAssetLibraryLoggedIn()) return
       if (!mac) {
         octoInfo("[assistant] 非 Electron 桌面环境或无法获取网卡 MAC，不启动个人助手服务")
         return
       }
       startAssistantService({
-        account: currentAccount(),
+        account: owner,
         mac,
         openWebUrl,
         onFatalError: handleInitError,

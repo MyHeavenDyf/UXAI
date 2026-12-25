@@ -1,7 +1,7 @@
 import type { Message, OpencodeClient, Part, QuestionRequest, Session } from "@opencode-ai/sdk/v2/client"
 import { INSIGHT_AGENT } from "@/constants/agent"
 import { pathKey } from "@/utils/path-key"
-import { parseQuestionAnswers } from "../../make/utils/question-bridge"
+import { matchOption } from "../../make/utils/question-bridge"
 import { extractReplyText } from "../../make/utils/reply-text"
 
 export function insightAssistantSession(session: Session | undefined, directory: unknown): session is Session {
@@ -40,12 +40,34 @@ export async function loadAssistantTurn(client: OpencodeClient, sessionID: strin
 }
 
 export function insightQuestionAnswers(request: QuestionRequest, text: string) {
-  if (text.trim().split(/\r?\n/).length !== request.questions.length) return
-  const answers = parseQuestionAnswers(request.questions, text.trim())
-  const valid = request.questions.every((question, index) => {
-    const selected = answers[index]
-    if (!selected.length || (!question.multiple && selected.length > 1)) return false
-    return question.custom !== false || selected.every(label => question.options.some(option => option.label === label))
-  })
-  if (valid) return answers
+  const lines = text.trim().split(/\r?\n/)
+  if (lines.length !== request.questions.length) return
+  const answers: string[][] = []
+  let offset = 0
+  for (const [index, question] of request.questions.entries()) {
+    const line = lines[index].trim()
+    if (!line) return
+    const start = offset
+    offset += question.options.length
+    const whole = matchOption(question, start, line)
+    if (whole) {
+      answers.push([whole])
+      continue
+    }
+    const tokens = line.split(/[,，、;；]/).map(token => token.trim())
+    const choices = tokens.map(token => matchOption(question, start, token))
+    // 一整行自由回答可包含标点。混合选择则逐项校验，不能只提交命中的子集。
+    if (question.custom !== false && choices.every(choice => !choice)) {
+      answers.push([line])
+      continue
+    }
+    if (!question.multiple && tokens.length > 1) return
+    const selected: string[] = []
+    for (const [i, token] of tokens.entries()) {
+      if (!token || (!choices[i] && (question.custom === false || /^\d+$/.test(token)))) return
+      selected.push(choices[i] ?? token)
+    }
+    answers.push(selected)
+  }
+  return answers
 }

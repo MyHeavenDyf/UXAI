@@ -100,6 +100,7 @@ test("切页后取原会话最新用户消息的 Auto 候选，上一轮结束�
 test("冷启动、重试和已有队列都不抢发，失效消息在出队时跳过", async () => {
   const h = setup()
   h.store.status = "partial"
+  expect(assistantWaiting(session.id, { ...h.store, sessionStatusReady: true })).toBe(false)
   await h.send(session, "冷启动", active)
   expect(assistantWaiting(session.id, h.store)).toBe(true)
   expect(sessionQueue(session.id)[0].text).toBe("冷启动")
