@@ -317,9 +317,6 @@ function createSidecarEnv(proxyEnv: ResolvedProxyEnv | null): Record<string, str
   if (!env.OCTO_MODEL_USAGE_URL && import.meta.env.OCTO_MODEL_USAGE_URL) {
     env.OCTO_MODEL_USAGE_URL = import.meta.env.OCTO_MODEL_USAGE_URL
   }
-  if (!env.OCTO_MODEL_USAGE_LOG_FILE && import.meta.env.OCTO_MODEL_USAGE_LOG_FILE) {
-    env.OCTO_MODEL_USAGE_LOG_FILE = import.meta.env.OCTO_MODEL_USAGE_LOG_FILE
-  }
   if (!env.OCTO_REPORT_BASE_URL && import.meta.env.OCTO_REPORT_BASE_URL) {
     env.OCTO_REPORT_BASE_URL = import.meta.env.OCTO_REPORT_BASE_URL
   }

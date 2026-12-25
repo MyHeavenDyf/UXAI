@@ -1,24 +1,9 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test"
-import { mkdtemp, readFile, rm } from "node:fs/promises"
-import { tmpdir } from "node:os"
-import path from "node:path"
 import { configureModelsApiHeaders } from "@/plugin/model-headers"
 import { ModelUsageReport } from "@/model-usage/report"
 
 const USAGE_URL = "http://127.0.0.1:3000/pipeline/rest.root/octoAiStatis/token/reportModelUsage"
 const originalUrl = process.env.OCTO_MODEL_USAGE_URL
-const originalLogFile = process.env.OCTO_MODEL_USAGE_LOG_FILE
-
-async function readEventually(file: string) {
-  for (let attempt = 0; attempt < 100; attempt++) {
-    try {
-      return await readFile(file, "utf8")
-    } catch {
-      await new Promise((resolve) => setTimeout(resolve, 10))
-    }
-  }
-  throw new Error(`log file was not written: ${file}`)
-}
 
 function login() {
   configureModelsApiHeaders({
@@ -32,16 +17,11 @@ afterEach(() => {
   configureModelsApiHeaders({})
   if (originalUrl === undefined) delete process.env.OCTO_MODEL_USAGE_URL
   else process.env.OCTO_MODEL_USAGE_URL = originalUrl
-  if (originalLogFile === undefined) delete process.env.OCTO_MODEL_USAGE_LOG_FILE
-  else process.env.OCTO_MODEL_USAGE_LOG_FILE = originalLogFile
 })
 
 describe("model usage reporting", () => {
   test("posts measured usage with the login identity", async () => {
     process.env.OCTO_MODEL_USAGE_URL = USAGE_URL
-    const dir = await mkdtemp(path.join(tmpdir(), "model-usage-log-"))
-    const logFile = path.join(dir, "model-usage.txt")
-    process.env.OCTO_MODEL_USAGE_LOG_FILE = logFile
     login()
     let request: { url: string; method?: string; body: string } | undefined
     const networkFetch = globalThis.fetch
@@ -83,20 +63,8 @@ describe("model usage reporting", () => {
         totalTokens: 129,
         durationMs: 27,
       })
-      const line = (await readEventually(logFile)).trim().split("\n").at(-1) ?? ""
-      expect(line).toContain("chatcmpl-e83f0b9e-d148-4a23-b850-022c3f74bc5a")
-      expect(JSON.parse(line.slice(line.indexOf(" ") + 1))).toMatchObject({
-        requestId: "chatcmpl-e83f0b9e-d148-4a23-b850-022c3f74bc5a",
-        provider: "w3",
-        modelId: "dsv41",
-        totalTokens: 129,
-        durationMs: 27,
-        userAccount: "j60099994",
-        url: USAGE_URL,
-      })
     } finally {
       upload.mockRestore()
-      await rm(dir, { recursive: true, force: true })
     }
   })
 
