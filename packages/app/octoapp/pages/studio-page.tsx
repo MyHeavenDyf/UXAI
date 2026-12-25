@@ -1851,6 +1851,31 @@ function StudioPageContent() {
     })
   }
 
+  function openLayerSeparationDetails(generation: StudioGenerationResult) {
+    const firstImage = generation.images[0]
+    batch(() => {
+      if (!showStudioWorkspace()) setStudioWorkspaceOverlayOpen(true)
+      if (firstImage) {
+        selectStudioImage({ resultID: generation.id, imageID: firstImage.id })
+      } else {
+        setSelectedResultId(generation.id)
+        setSelectedImageId(undefined)
+        setShowStudioCanvas(true)
+        setShowFileManager(false)
+        setStudioViewPref("mode", "canvas")
+        setMode("preview")
+      }
+      setShowStudioDetails(true)
+    })
+  }
+
+  function canShowStudioDetails() {
+    const current = canvasResult()
+    if (!current) return false
+    if (current.images.length > 0) return true
+    return current.capability === "image.layer-separation" && (current.layers?.length ?? 0) > 0
+  }
+
   function selectFileManagerMedia(input: { resultID: string; imageID: string }) {
     fileManagerDetailResultId = input.resultID
     fileManagerDetailImageId = input.imageID
@@ -6083,6 +6108,7 @@ function StudioPageContent() {
                 onRebootGeneration={(generation) => void rebootStudioGeneration(generation)}
                 onRefreshGeneration={(generationID) => void refreshStudioGeneration(generationID)}
                 onSelectImage={selectStudioImage}
+                onOpenLayerSeparationDetails={openLayerSeparationDetails}
                 onOpenEditor={openEditorEntry}
                 onUseInputImage={useConversationInputImage}
               />
@@ -6245,6 +6271,8 @@ function StudioPageContent() {
               result={canvasResult()}
               imageLabel={currentImageLabel()}
               selectedImageId={selectedImageId()}
+              sdkUrl={globalSDK.url}
+              directory={projectDir()}
               tabImages={canvasTabImages()}
               tabLabels={canvasTabLabels()}
               onDownload={() => void downloadCurrentImage()}
@@ -6326,7 +6354,7 @@ function StudioPageContent() {
               onTemplateCreatorClick={activateTemplateWorkspace}
               onTemplateCreatorClose={closeTemplateCreator}
             >
-              <Show when={canvasView() === "canvas" && showStudioCanvas() && canvasResult()?.images.length && (canvasWidth() >= 700 || studioCanvasWidth() >= 700)}>
+              <Show when={canvasView() === "canvas" && showStudioCanvas() && canShowStudioDetails() && (canvasWidth() >= 700 || studioCanvasWidth() >= 700)}>
                 <div class="studio-details-wrapper" classList={{ expanded: showStudioDetails() }}>
                   <button
                     class="studio-details-toggle"

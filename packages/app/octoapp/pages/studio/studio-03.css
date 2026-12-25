@@ -587,14 +587,78 @@
   opacity: 1;
 }
 
-.studio-layer-separation-thumb img,
-.studio-layer-separation-thumb .studio-result-thumb-media {
+.studio-layer-separation-thumb > img,
+.studio-layer-separation-thumb > .studio-result-thumb-media {
   width: auto;
   height: auto;
   max-width: 100%;
   max-height: 100%;
   display: block;
   object-fit: contain;
+}
+
+/* 图层分离完成态：按接口返回的底图与图层坐标把图层拼回原图位置，
+   外层按容器宽高自适应缩放，内层始终保留原图宽高比。 */
+.studio-layer-separation-composite-fit {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  container-type: size;
+}
+
+.studio-layer-separation-composite {
+  position: relative;
+  flex: none;
+  overflow: hidden;
+  background: #fff;
+  line-height: 0;
+  --studio-layer-composite-width-ratio: 1;
+  --studio-layer-composite-height-ratio: 1;
+  width: min(100cqw, calc(100cqh * var(--studio-layer-composite-width-ratio)));
+  height: min(100cqh, calc(100cqw * var(--studio-layer-composite-height-ratio)));
+}
+
+.studio-layer-separation-composite .studio-layer-separation-composite-base,
+.studio-layer-separation-composite .studio-layer-separation-composite-layer {
+  position: absolute;
+  display: block;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  object-fit: fill;
+  user-select: none;
+  -webkit-user-drag: none;
+  pointer-events: none;
+}
+
+.studio-layer-separation-composite .studio-layer-separation-composite-base {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.studio-canvas-image-wrapper .studio-layer-separation-composite {
+  border-radius: 6px;
+}
+
+.studio-fullscreen-layer-separation {
+  width: 92vw;
+  height: 92vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.studio-fullscreen-layer-separation .studio-layer-separation-composite {
+  border-radius: 4px;
 }
 
 .studio-layer-separation-thumb.is-generating,
@@ -650,7 +714,7 @@
   overflow: hidden;
   contain: paint;
   pointer-events: none;
-  opacity: 0;
+  opacity: 1;
   --studio-layer-blur-progress: 0%;
   -webkit-mask-image: linear-gradient(
     90deg,
@@ -662,38 +726,22 @@
     #000 calc(var(--studio-layer-blur-progress) - 20%),
     transparent var(--studio-layer-blur-progress)
   );
-  will-change: mask-image, opacity;
-  animation: studio-layer-separation-blur-sweep 2.8s cubic-bezier(0.45, 0, 0.25, 1) infinite;
+  will-change: mask-image;
+  animation: studio-layer-separation-blur-sweep 2.8s ease-in-out infinite;
 }
 
 .studio-layer-separation-thumb .studio-layer-separation-blurred-image {
-  animation: studio-layer-separation-blur-breathe 2.8s ease-in-out infinite;
   filter: blur(18px);
   transform: scale(1.16);
-  will-change: filter;
+  will-change: filter, transform;
 }
 
 @keyframes studio-layer-separation-blur-sweep {
-  0% {
-    --studio-layer-blur-progress: 0%;
-    opacity: 1;
-  }
-  76% {
-    --studio-layer-blur-progress: 125%;
-    opacity: 1;
-  }
-  90%, 100% {
-    --studio-layer-blur-progress: 125%;
-    opacity: 0;
-  }
-}
-
-@keyframes studio-layer-separation-blur-breathe {
   0%, 100% {
-    filter: blur(16px);
+    --studio-layer-blur-progress: 0%;
   }
   50% {
-    filter: blur(22px);
+    --studio-layer-blur-progress: 125%;
   }
 }
 
@@ -749,9 +797,20 @@
   right: 0;
   bottom: 0;
   z-index: 1;
+  display: block;
   height: 20px;
+  padding: 0;
+  border: 0;
+  appearance: none;
+  -webkit-appearance: none;
   background: linear-gradient(to bottom, rgba(255, 255, 255, 0) 0%, #fff 100%);
-  pointer-events: none;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.studio-layer-separation-fade:focus-visible {
+  outline: 2px solid rgba(25, 25, 25, 0.35);
+  outline-offset: -2px;
 }
 
 .studio-layer-separation-more {

@@ -29,11 +29,18 @@ import { originalMediaSrc, resolveStudioMediaUrl, resolveStudioMentionImages } f
 import { StudioDownloadIcon } from "./studio-download-icon"
 import { StudioPromptExpansionReviewView } from "./studio-prompt-expansion-review-view"
 import { StudioPromptExpansionPreview } from "./studio-prompt-expansion-preview"
+import { StudioLayerSeparationComposite } from "./studio-layer-separation-composite"
 import { studioTurnAnchorID } from "./studio-turn-anchor"
 import aidAreaPng from "./aid_area.png"
+import layerRtPng from "./layer_rt.png"
+import downloadLayerPng from "./download_layer.png"
+import enhanceEyesPng from "./enhance_eyes.png"
 
 const INPUT_IMAGE_PREVIEW_SIZE = 125
 const INPUT_IMAGE_PREVIEW_GAP = 10
+const LAYER_TOOLTIP_WIDTH = 196
+const LAYER_TOOLTIP_GAP = 8
+const LAYER_TOOLTIP_MARGIN = 8
 const LAYER_SEPARATION_DESCRIPTION_PREFIX =
   "对输入图片进行精准的图层识别与分离，自动识别并独立拆分画面中的各类元素，包括"
 const LAYER_SEPARATION_DESCRIPTION_SUFFIX =
@@ -147,6 +154,7 @@ export function StudioConversation(props: {
   onRebootGeneration: (result: StudioGenerationResult) => void
   onRefreshGeneration: (generationID: string) => void
   onSelectImage: (input: { resultID: string; imageID: string }) => void
+  onOpenLayerSeparationDetails?: (result: StudioGenerationResult) => void
   onOpenEditor: (capability: StudioCapability) => void
   onUseInputImage: (url: string) => void
 }): JSX.Element {
@@ -298,6 +306,7 @@ export function StudioConversation(props: {
                   onRebootGeneration={props.onRebootGeneration}
                   onRefreshGeneration={props.onRefreshGeneration}
                   onSelectImage={props.onSelectImage}
+                  onOpenLayerSeparationDetails={props.onOpenLayerSeparationDetails}
                 />
               </Show>
             </div>
@@ -375,6 +384,8 @@ export function StudioResultCanvas(props: {
   result?: StudioGenerationResult
   imageLabel: string
   selectedImageId?: string
+  sdkUrl?: string
+  directory?: string
   tabImages?: StudioImage[]
   tabLabels?: Record<string, string>
   onDownload: () => void
@@ -426,6 +437,14 @@ export function StudioResultCanvas(props: {
   const fileManagerLoading = createMemo(() =>
     props.fileManagerDetailView && props.fileManagerGenPending,
   )
+  const layerSeparationComposite = createMemo(() => {
+    const result = props.result
+    if (fileManagerLoading()) return undefined
+    if (!result || result.capability !== "image.layer-separation" || result.status !== "succeeded") return undefined
+    if (isVideoMedia(props.image)) return undefined
+    if ((result.layers?.length ?? 0) === 0) return undefined
+    return result
+  })
   const showImage = createMemo(() => {
     if (fileManagerLoading()) return undefined
     if (props.status === "creating" || props.status === "running" || props.status === "queued" || props.status === "submitting") return undefined
@@ -435,7 +454,7 @@ export function StudioResultCanvas(props: {
     if (props.canvasView === "template-creator") return true
     // 生成中时优先展示 loading fallback（"生成中..."），而非空 canvas 或文件管理
     if (props.status === "creating" || props.status === "running" || props.status === "queued" || props.status === "submitting") return false
-    return !!showImage() || (props.showFileManager === true && !fileManagerLoading()) || props.templateCreatorTabOpen
+    return !!showImage() || !!layerSeparationComposite() || (props.showFileManager === true && !fileManagerLoading()) || props.templateCreatorTabOpen
   })
   const [canvasStageRef, setCanvasStageRef] = createSignal<HTMLDivElement | null>(null)
   const [floatingActionsRef, setFloatingActionsRef] = createSignal<HTMLDivElement | null>(null)
@@ -689,21 +708,35 @@ export function StudioResultCanvas(props: {
                 </Show>
               <div ref={setCanvasStageRef} class="studio-canvas-stage" classList={{ "has-back-bar": props.showFileManager && props.fileManagerDetailView }}>
                 <div class="studio-canvas-image-wrapper">
-                  <Show when={showImage()} fallback={
-                    <Show when={props.status === "creating" || props.status === "running" || props.status === "queued" || props.status === "submitting"}>
-                      <StudioEmptyState />
+                  <Show when={layerSeparationComposite()} fallback={
+                    <Show when={showImage()} fallback={
+                      <Show when={props.status === "creating" || props.status === "running" || props.status === "queued" || props.status === "submitting"}>
+                        <StudioEmptyState />
+                      </Show>
+                    }>
+                      {(img) => (
+                        <Show
+                          when={isVideoMedia(img())}
+                          fallback={<StudioOriginalMedia image={img()} class={`studio-canvas-image ${getImageOrientation(img())}`} onClick={() => { tracker.interaction({ module: "studio", name: "canvas-fullscreen-open" }); setFullscreenImage(img()) }} />}
+                        >
+                          <StudioVideoPlayer
+                            src={img().remoteUrl ?? img().url}
+                            mount={props.videoPlayerMount}
+                          />
+                        </Show>
+                      )}
                     </Show>
                   }>
-                    {(img) => (
-                      <Show
-                        when={isVideoMedia(img())}
-                        fallback={<StudioOriginalMedia image={img()} class={`studio-canvas-image ${getImageOrientation(img())}`} onClick={() => { tracker.interaction({ module: "studio", name: "canvas-fullscreen-open" }); setFullscreenImage(img()) }} />}
-                      >
-                        <StudioVideoPlayer
-                          src={img().remoteUrl ?? img().url}
-                          mount={props.videoPlayerMount}
-                        />
-                      </Show>
+                    {(result) => (
+                      <StudioLayerSeparationComposite
+                        result={result()}
+                        sdkUrl={props.sdkUrl}
+                        directory={props.directory}
+                        onClick={() => {
+                          tracker.interaction({ module: "studio", name: "canvas-fullscreen-open" })
+                          if (props.image) setFullscreenImage(props.image)
+                        }}
+                      />
                     )}
                   </Show>
                 </div>
@@ -853,7 +886,19 @@ export function StudioResultCanvas(props: {
           src={originalMediaSrc(fullscreenImage()!)}
           mount={props.fullscreenMount}
           onClose={() => { tracker.interaction({ module: "studio", name: "canvas-fullscreen-close" }); setFullscreenImage(null) }}
-        />
+        >
+          <Show when={layerSeparationComposite()} fallback={<img src={originalMediaSrc(fullscreenImage()!)} class="studio-fullscreen-image" alt="" />}>
+            {(result) => (
+              <div class="studio-fullscreen-layer-separation">
+                <StudioLayerSeparationComposite
+                  result={result()}
+                  sdkUrl={props.sdkUrl}
+                  directory={props.directory}
+                />
+              </div>
+            )}
+          </Show>
+        </StudioFullscreenImage>
       )}
       <Show when={props.downloadNotice?.() && noticePos()}>
         <Portal mount={props.videoPlayerMount()}>
@@ -975,6 +1020,43 @@ export function StudioDetails(props: {
     const name = typeof layer.name === "string" ? layer.name.trim() : ""
     return name || "-"
   }
+  const [layerTooltip, setLayerTooltip] = createSignal<{
+    description: string
+    size: string
+    bbox: string
+    left: number
+    anchorY: number
+  } | null>(null)
+  const [layerTooltipLayout, setLayerTooltipLayout] = createSignal<{ top: number; arrowTop: number } | null>(null)
+  let layerTooltipRef: HTMLDivElement | undefined
+  const layerSize = (layer: StudioGenerationLayer) => {
+    const size = typeof layer.size === "string" ? layer.size.trim().replace(/[xX×]/g, "*") : ""
+    return size || "-"
+  }
+  const layerBoundingBox = (layer: StudioGenerationLayer) => {
+    const box = layer.boundingBox?.absolute ?? layer.boundingBox?.normalized
+    return box?.length ? `[${box.join(",")}]` : "-"
+  }
+  const showLayerTooltip = (item: HTMLElement, layer: StudioGenerationLayer) => {
+    const rect = item.getBoundingClientRect()
+    setLayerTooltipLayout(null)
+    setLayerTooltip({
+      description: layerPrompt(layer),
+      size: layerSize(layer),
+      bbox: layerBoundingBox(layer),
+      left: Math.max(LAYER_TOOLTIP_MARGIN, rect.left - LAYER_TOOLTIP_GAP - LAYER_TOOLTIP_WIDTH),
+      anchorY: rect.top + rect.height / 2,
+    })
+  }
+  createEffect(() => {
+    const tooltip = layerTooltip()
+    if (!tooltip) return
+    const height = layerTooltipRef?.offsetHeight ?? 0
+    const maxTop = Math.max(LAYER_TOOLTIP_MARGIN, window.innerHeight - LAYER_TOOLTIP_MARGIN - height)
+    const top = Math.min(Math.max(LAYER_TOOLTIP_MARGIN, tooltip.anchorY - height / 2), maxTop)
+    const arrowTop = Math.min(Math.max(tooltip.anchorY - top, 10), Math.max(10, height - 10))
+    setLayerTooltipLayout({ top, arrowTop })
+  })
   const editorTitle = createMemo(() => {
     if (props.result.capability === "image.upscale") return capabilityLabel(props.result.capability)
     if (props.result.capability === "image.cutout") return capabilityLabel(props.result.capability)
@@ -1019,6 +1101,7 @@ export function StudioDetails(props: {
   })
   const modelLabel = createMemo(() => styleModelLabel(props.result.styleModel || props.result.model))
   return (
+    <>
     <ScrollView class={`studio-detail-panel${isLayerSeparation() ? " studio-detail-panel--layer-separation" : ""}`}>
       <Show when={!props.hideCover && !isLayerSeparation()}>
         <div class="studio-detail-cover">
@@ -1063,11 +1146,26 @@ export function StudioDetails(props: {
           <div class="studio-layer-details-list">
             <For each={layerDetails()}>
               {(layer) => (
-                <div class="studio-layer-details-item">
+                <div
+                  class="studio-layer-details-item"
+                  onMouseEnter={(event) => showLayerTooltip(event.currentTarget, layer)}
+                  onMouseLeave={() => setLayerTooltip(null)}
+                >
                   <div class="studio-layer-details-canvas">
                     <img src={mediaSrc(layer.image)} alt={layer.name ?? ""} loading="lazy" decoding="async" />
                   </div>
-                  <div class="studio-layer-details-prompt" title={layerPrompt(layer)}>{layerPrompt(layer)}</div>
+                  <div class="studio-layer-details-prompt">{layerPrompt(layer)}</div>
+                  <div class="studio-layer-details-actions">
+                    <button type="button" class="studio-layer-details-action" aria-label="图层操作">
+                      <img src={layerRtPng} alt="" aria-hidden="true" />
+                    </button>
+                    <button type="button" class="studio-layer-details-action" aria-label="下载图层">
+                      <img src={downloadLayerPng} alt="" aria-hidden="true" />
+                    </button>
+                    <button type="button" class="studio-layer-details-action" aria-label="查看图层">
+                      <img src={enhanceEyesPng} alt="" aria-hidden="true" />
+                    </button>
+                  </div>
                 </div>
               )}
             </For>
@@ -1102,5 +1200,43 @@ export function StudioDetails(props: {
         </section>
       </Show>
     </ScrollView>
+    <Portal>
+      <Show when={layerTooltip()}>
+        {(tooltip) => (
+          <div
+            ref={(el) => {
+              layerTooltipRef = el
+            }}
+            class="studio-layer-details-tooltip"
+            role="tooltip"
+            style={{
+              left: `${tooltip().left}px`,
+              top: `${(layerTooltipLayout() ?? { top: tooltip().anchorY, arrowTop: 0 }).top}px`,
+            }}
+          >
+            <div class="studio-layer-details-tooltip-title">图层信息</div>
+            <div class="studio-layer-details-tooltip-content">
+              <div class="studio-layer-details-tooltip-row">
+                <span class="studio-layer-details-tooltip-label">描述</span>
+                <span class="studio-layer-details-tooltip-value">{tooltip().description}</span>
+              </div>
+              <div class="studio-layer-details-tooltip-row">
+                <span class="studio-layer-details-tooltip-label">尺寸</span>
+                <span class="studio-layer-details-tooltip-value">{tooltip().size}</span>
+              </div>
+              <div class="studio-layer-details-tooltip-row">
+                <span class="studio-layer-details-tooltip-label">bbox</span>
+                <span class="studio-layer-details-tooltip-value">{tooltip().bbox}</span>
+              </div>
+            </div>
+            <span
+              class="studio-layer-details-tooltip-arrow"
+              style={{ top: `${(layerTooltipLayout() ?? { top: tooltip().anchorY, arrowTop: 0 }).arrowTop}px` }}
+            />
+          </div>
+        )}
+      </Show>
+    </Portal>
+    </>
   )
 }

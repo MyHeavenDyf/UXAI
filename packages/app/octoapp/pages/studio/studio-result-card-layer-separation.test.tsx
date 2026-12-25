@@ -56,7 +56,11 @@ function turn(overrides: Partial<StudioTurnData>): StudioTurnData {
   }
 }
 
-function renderCard(value: StudioTurnData, onSelectImage: (input: { resultID: string; imageID: string }) => void = () => {}) {
+function renderCard(
+  value: StudioTurnData,
+  onSelectImage: (input: { resultID: string; imageID: string }) => void = () => {},
+  onOpenLayerSeparationDetails: (result: StudioGenerationResult) => void = () => {},
+) {
   const container = document.createElement("div")
   document.body.append(container)
   const unmount = render(
@@ -73,6 +77,7 @@ function renderCard(value: StudioTurnData, onSelectImage: (input: { resultID: st
         onRebootGeneration: () => {},
         onRefreshGeneration: () => {},
         onSelectImage,
+        onOpenLayerSeparationDetails,
       }),
     container,
   )
@@ -130,6 +135,7 @@ test("layer separation shows the blurred input preview while generating and no m
 
 test("completed layer separation shows the sharp base image and the visible materials with overflow count", () => {
   const selected: { resultID: string; imageID: string }[] = []
+  const openedDetails: StudioGenerationResult[] = []
   const layers = [
     { image: RESULT_IMAGE, zIndex: 0, name: "底图" },
     ...Array.from({ length: 12 }, (_, index) => ({
@@ -144,6 +150,7 @@ test("completed layer separation shows the sharp base image and the visible mate
       result: result({ images: [{ id: "base", url: RESULT_IMAGE }], layers }),
     }),
     (input) => selected.push(input),
+    (opened) => openedDetails.push(opened),
   )
   try {
     const root = view.container.querySelector<HTMLElement>(".studio-layer-separation-result")
@@ -163,11 +170,50 @@ test("completed layer separation shows the sharp base image and the visible mate
     expect(canvases.map((node) => node.querySelector("img")?.getAttribute("src"))).toEqual(
       layers.slice(1, 4).map((layer) => layer.image),
     )
-    expect(view.container.querySelector(".studio-layer-separation-fade")).not.toBeNull()
+    const fade = view.container.querySelector<HTMLButtonElement>(".studio-layer-separation-fade")
+    expect(fade?.tagName).toBe("BUTTON")
+    expect(fade?.getAttribute("aria-label")).toBe("展开图层分离详情")
     expect(view.container.querySelector(".studio-layer-separation-more")?.textContent).toBe("+9")
     expect(view.container.querySelector(".studio-layer-separation-empty")).toBeNull()
     thumb?.click()
     expect(selected).toEqual([{ resultID: "studio_gen_layer", imageID: "base" }])
+    fade?.click()
+    expect(openedDetails.map((item) => item.id)).toEqual(["studio_gen_layer"])
+  } finally {
+    view.dispose()
+  }
+})
+
+test("completed layer separation thumb renders the restored composite from result layers", () => {
+  const view = renderCard(
+    turn({
+      result: result({
+        images: [{ id: "base", url: RESULT_IMAGE }],
+        layers: [
+          { image: RESULT_IMAGE, zIndex: 0, name: "底图" },
+          {
+            image: LAYER_IMAGE,
+            zIndex: 1,
+            name: "素材 1",
+            description: "左侧主体",
+            boundingBox: { normalized: [100, 200, 400, 600] },
+          },
+        ],
+      }),
+    }),
+  )
+  try {
+    const thumb = view.container.querySelector<HTMLButtonElement>(".studio-layer-separation-thumb")
+    expect(thumb?.querySelector(".studio-layer-separation-composite")).not.toBeNull()
+    expect(thumb?.querySelector(".studio-layer-separation-composite-base")?.getAttribute("src")).toBe(RESULT_IMAGE)
+    const layer = thumb?.querySelector<HTMLImageElement>(".studio-layer-separation-composite-layer")
+    expect(layer?.getAttribute("src")).toBe(LAYER_IMAGE)
+    expect([layer?.style.left, layer?.style.top, layer?.style.width, layer?.style.height]).toEqual([
+      "10%",
+      "20%",
+      "30%",
+      "40%",
+    ])
   } finally {
     view.dispose()
   }

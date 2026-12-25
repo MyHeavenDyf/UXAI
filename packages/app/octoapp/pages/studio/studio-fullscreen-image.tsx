@@ -1,8 +1,8 @@
-import { createEffect, onCleanup } from "solid-js"
+import { createEffect, onCleanup, type JSX } from "solid-js"
 import { Portal } from "solid-js/web"
 import { createStudioDialogFocus } from "./studio-dialog-focus"
 
-export function StudioFullscreenImage(props: { src: string; mount?: () => HTMLElement; onClose: () => void }) {
+export function StudioFullscreenImage(props: { src?: string; children?: JSX.Element; mount?: () => HTMLElement; onClose: () => void }) {
   let dialog!: HTMLDivElement
   createStudioDialogFocus(
     () => dialog,
@@ -49,7 +49,7 @@ export function StudioFullscreenImage(props: { src: string; mount?: () => HTMLEl
             <path d="M18 6L6 18M6 6l12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
           </svg>
         </button>
-        <img src={props.src} class="studio-fullscreen-image" alt="" />
+        {props.children ?? <img src={props.src} class="studio-fullscreen-image" alt="" />}
       </div>
     </Portal>
   )

@@ -11,6 +11,7 @@ import type { StudioCapability, StudioGenerationResult, StudioGenerationStatus }
 import type { StudioTurnData } from "./turns"
 import { originalMediaSrc, resolveStudioMediaUrl } from "./studio-media"
 import { StudioMediaThumbnail } from "./studio-media-thumbnail"
+import { StudioLayerSeparationComposite } from "./studio-layer-separation-composite"
 
 const PORTRAIT_RATIOS: readonly string[] = ["2:3", "3:4", "9:16"]
 const LANDSCAPE_RATIOS: readonly string[] = ["16:9", "3:2", "4:3", "21:9"]
@@ -43,6 +44,7 @@ type StudioResultCardProps = {
   onRebootGeneration: (result: StudioGenerationResult) => void
   onRefreshGeneration: (generationID: string) => void
   onSelectImage: (input: { resultID: string; imageID: string }) => void
+  onOpenLayerSeparationDetails?: (result: StudioGenerationResult) => void
 }
 
 export function StudioResultCard(props: StudioResultCardProps) {
@@ -318,7 +320,20 @@ export function StudioResultCard(props: StudioResultCardProps) {
                 >
                   <Show
                     when={generating()}
-                    fallback={<img class="studio-result-thumb-media" src={src()} alt="" loading="lazy" decoding="async" />}
+                    fallback={
+                      <Show
+                        when={status() === "succeeded" && props.turn.result}
+                        fallback={<img class="studio-result-thumb-media" src={src()} alt="" loading="lazy" decoding="async" />}
+                      >
+                        {(result) => (
+                          <StudioLayerSeparationComposite
+                            result={result()}
+                            sdkUrl={props.sdkUrl}
+                            directory={props.directory}
+                          />
+                        )}
+                      </Show>
+                    }
                   >
                     <div class="studio-layer-separation-preview">
                       <img class="studio-layer-separation-base-image" src={src()} alt="" loading="lazy" decoding="async" />
@@ -342,7 +357,16 @@ export function StudioResultCard(props: StudioResultCardProps) {
                   </For>
                 </div>
                 <Show when={remainingLayerSeparationCount() > 0}>
-                  <div class="studio-layer-separation-fade" aria-hidden="true" />
+                  <button
+                    type="button"
+                    class="studio-layer-separation-fade"
+                    aria-label="展开图层分离详情"
+                    onClick={() => {
+                      const result = props.turn.result
+                      if (!result) return
+                      props.onOpenLayerSeparationDetails?.(result)
+                    }}
+                  />
                   <div class="studio-layer-separation-more">
                     <span class="studio-layer-separation-more-icon" aria-hidden="true" />
                     <span>+{remainingLayerSeparationCount()}</span>

@@ -257,6 +257,10 @@
   padding: 4px;
 }
 
+.studio-layer-details-item:hover {
+  background-color: rgba(25, 25, 25, 0.05);
+}
+
 .studio-layer-details-canvas {
   box-sizing: border-box;
   display: flex;
@@ -289,16 +293,112 @@
 .studio-layer-details-prompt {
   flex: 1;
   min-width: 0;
-  max-height: 80px;
+  max-height: 36px;
   display: -webkit-box;
   overflow: hidden;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 4;
+  -webkit-line-clamp: 2;
   color: #4a5565;
   font-size: 12px;
   line-height: 18px;
   overflow-wrap: anywhere;
   word-break: break-word;
+}
+
+.studio-layer-details-tooltip {
+  position: fixed;
+  z-index: 100;
+  box-sizing: border-box;
+  width: 196px;
+  padding: 8px;
+  border-radius: 4px;
+  background: #ffffff;
+  color: #191919;
+  font-size: 12px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
+  pointer-events: none;
+}
+
+.studio-layer-details-tooltip-arrow {
+  position: absolute;
+  right: -5px;
+  width: 10px;
+  height: 10px;
+  background: #ffffff;
+  transform: translateY(-50%) rotate(45deg);
+}
+
+.studio-layer-details-tooltip-title {
+  margin-bottom: 8px;
+  font-size: 12px;
+  line-height: 20px;
+  color: #191919;
+  font-weight: 600;
+}
+
+.studio-layer-details-tooltip-content {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 20px;
+  color: #191919;
+}
+
+.studio-layer-details-tooltip-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.studio-layer-details-tooltip-label {
+  flex: 0 0 32px;
+  width: 32px;
+  color: #777777;
+}
+
+.studio-layer-details-tooltip-value {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.studio-layer-details-actions {
+  display: none;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 12px;
+}
+
+.studio-layer-details-item:hover .studio-layer-details-prompt {
+  flex: 0 0 80px;
+  width: 80px;
+}
+
+.studio-layer-details-item:hover .studio-layer-details-actions {
+  display: flex;
+}
+
+.studio-layer-details-action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+.studio-layer-details-action img {
+  display: block;
+  width: 16px;
+  height: 16px;
 }
 
 .studio-detail-cover {
