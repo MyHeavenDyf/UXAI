@@ -1,9 +1,30 @@
 import { DatabaseSync } from "node:sqlite"
 import { drizzle } from "drizzle-orm/node-sqlite"
 import { migrate as drizzleMigrate } from "drizzle-orm/node-sqlite/migrator"
+import { MCPDiagnostics } from "../mcp/diagnostics.ts"
+
+class DiagnosticDatabase extends DatabaseSync {
+  override prepare(sql: string) {
+    try {
+      return super.prepare(sql)
+    } catch (error) {
+      MCPDiagnostics.sqliteError("sqlite.prepare.error", error)
+      throw error
+    }
+  }
+
+  override exec(sql: string) {
+    try {
+      return super.exec(sql)
+    } catch (error) {
+      MCPDiagnostics.sqliteError("sqlite.exec.error", error)
+      throw error
+    }
+  }
+}
 
 export function init(path: string) {
-  const sqlite = new DatabaseSync(path)
+  const sqlite = process.env.OCTO_DIAGNOSTICS_DIR?.trim() ? new DiagnosticDatabase(path) : new DatabaseSync(path)
   const db = drizzle({ client: sqlite })
   return db
 }

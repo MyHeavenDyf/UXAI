@@ -29,7 +29,7 @@ import { octoInfo, octoWarn } from "@/utils/octo-log"
 import { parseUploadedFiles } from "../../insight/lib/upload"
 import { ExpandableBubble } from "@/components/expandable-bubble"
 
-import { ToolCallGroupCard, type ToolCallInfo } from "./tool-call-card"
+import { ToolCallGroupCard, toolCallResult, type ToolCallInfo } from "./tool-call-card"
 import { FileOpsSummary } from "./file-ops-summary"
 import { getFileIcon } from "../icons/file-type-icons"
 import { kindFromMime, mimeFromFilename } from "./attachment-bar"
@@ -902,15 +902,6 @@ export function InsightTurn(props: {
           typeof state.input === "object" && state.input !== null ? (state.input as Record<string, unknown>) : undefined
         const input = unwrapped?.input ?? stateInput
         const filePath = toolFilePath(input) ?? ""
-        const stateStatus = state.status as string | undefined
-        const stateError = state.error as string | undefined
-        const hasOutput = typeof state.output === "string" && (state.output as string).length > 0
-        const metadata = state.metadata as Record<string, unknown> | undefined
-        const isCancelled = stateStatus === "error" && (stateError === "Cancelled" || stateError === "Tool execution aborted")
-        const isErrorFromStatus = stateStatus === "error" && !isCancelled
-        const isErrorFromMetadata = metadata?.exit !== undefined && (metadata.exit as number) !== 0
-        const isError = isErrorFromStatus || isErrorFromMetadata
-        const isCompleted = stateStatus === "completed"
 
         const toolName =
           unwrapped?.tool ?? ((raw.tool as string) ?? (raw.name as string) ?? (state.name as string) ?? "unknown")
@@ -923,9 +914,8 @@ export function InsightTurn(props: {
         
         return {
           name: toolName,
-          status: isCompleted ? ("done" as const) : isCancelled ? ("error" as const) : isError ? ("error" as const) : ("running" as const),
+          ...toolCallResult(state, raw.callID),
           input: input ?? undefined,
-          output: hasOutput ? (state.output as string) : undefined,
           filePath: filePath || undefined,
           displayName,
         }

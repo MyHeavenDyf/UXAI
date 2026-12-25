@@ -113,10 +113,9 @@ function modelsApiChannel() {
 }
 
 function modelsApiBaseUrl() {
-  const env = import.meta.env as unknown as Record<string, string | undefined>
   return (
     localStorageValue(MODELS_API_URL_STORAGE_KEY) ||
-    env.VITE_OCTO_MODELS_API_URL ||
+    import.meta.env.VITE_OCTO_MODELS_API_URL ||
     DEFAULT_MODELS_API_URL[modelsApiChannel()]
   )
 }

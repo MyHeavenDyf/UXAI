@@ -13,6 +13,7 @@ import { directoryKey } from "@/context/global-sync/utils"
 import { useProjectDir } from "@/hooks/use-project-dir"
 import { DialogMcpForm } from "./dialog-mcp-form"
 import { SettingsList } from "./settings-list"
+import { ToolDiagnostics } from "./tool-diagnostics"
 
 // 内置 MCP 名单,与 builtin-mcp.ts BUILTIN_MCP_KEYS / desktop ipc.ts 守卫同步(硬编码先例见 mcp-trigger.ts)。
 // 服务端通过 BuiltinMCP 注入,不经设置页的写通道管理,仅展示。
@@ -213,6 +214,7 @@ export const SettingsMcp: Component = () => {
             </div>
 
             <SettingsList>
+              <ToolDiagnostics />
               <Show
                 when={entries().length > 0}
                 fallback={<div class="py-4 text-14-regular text-text-weak">{language.t("dialog.mcp.empty")}</div>}

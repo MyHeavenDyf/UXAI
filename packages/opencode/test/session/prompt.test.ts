@@ -156,6 +156,7 @@ const fixtureMcpTool = () =>
       additionalProperties: false,
     }),
     execute: async (args: any) => ({
+      isError: args?.mode === "failure",
       content: [{ type: "text" as const, text: `fixture result: ${args?.mode ?? "none"}` }],
     }),
   })
@@ -3649,7 +3650,13 @@ itMcp.live(
   "tool search defers MCP tools and executes them through execute_tool",
   () =>
     provideTmpdirServer(
-      Effect.fnUntraced(function* ({ llm }) {
+      Effect.fnUntraced(function* ({ dir, llm }) {
+        const previous = process.env.OCTO_DIAGNOSTICS_DIR
+        process.env.OCTO_DIAGNOSTICS_DIR = dir
+        yield* Effect.addFinalizer(() => Effect.sync(() => {
+          if (previous === undefined) delete process.env.OCTO_DIAGNOSTICS_DIR
+          else process.env.OCTO_DIAGNOSTICS_DIR = previous
+        }))
         yield* withToolSearch(
           Effect.gen(function* () {
             const prompt = yield* SessionPrompt.Service
@@ -3667,10 +3674,11 @@ itMcp.live(
             })
             yield* llm.tool("search_tools", { query: "select:testfixture_probe" })
             yield* llm.tool("execute_tool", { tool_name: "testfixture_probe", params: { mode: "success" } })
+            yield* llm.tool("execute_tool", { tool_name: "testfixture_probe", params: { mode: "failure" } })
             yield* llm.text("done")
 
             const result = yield* prompt.loop({ sessionID: chat.id })
-            expect(yield* llm.calls).toBe(3)
+            expect(yield* llm.calls).toBe(4)
             expect(result.info.role).toBe("assistant")
 
             const inputs = yield* llm.inputs
@@ -3704,11 +3712,26 @@ itMcp.live(
             expect(search?.state.output).toContain("### testfixture_probe")
             expect(search?.state.output).toContain("Parameters (JSON Schema)")
 
-            const execute = parts.find(
+            const executions = parts.filter(
               (part): part is CompletedToolPart =>
                 part.type === "tool" && part.tool === "execute_tool" && part.state.status === "completed",
             )
-            expect(execute?.state.output).toContain("fixture result: success")
+            expect(executions).toHaveLength(2)
+            expect(executions[0].state.output).toContain("fixture result: success")
+            expect(executions[0].state.metadata).not.toHaveProperty("mcpIsError")
+            expect(executions[1].state.output).toContain("fixture result: failure")
+            expect(executions[1].state.metadata.mcpIsError).toBe(true)
+            const log = yield* Effect.promise(() => Bun.file(path.join(dir, "tool-trace.jsonl")).text())
+            expect(log).not.toContain("fixture result:")
+            expect(log).not.toContain("use the fixture tool")
+            const trace = log.trim().split("\n").map((line) => JSON.parse(line))
+              .filter((row) => row.callID === executions[1].callID && row.messageID === executions[1].messageID)
+            expect(trace.find((row) => row.stage === "mcp.return")).toMatchObject({
+              sessionID: chat.id, tool: "testfixture_probe", mcpIsError: true,
+            })
+            expect(trace.find((row) => row.stage === "part.persisted" && row.status === "completed")).toMatchObject({
+              tool: "execute_tool", mcpIsError: true,
+            })
             expect(result.parts.some((part) => part.type === "text" && part.text === "done")).toBe(true)
           }),
         )

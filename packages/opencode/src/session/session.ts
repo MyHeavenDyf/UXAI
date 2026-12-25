@@ -15,6 +15,7 @@ import { PartTable, SessionTable } from "./session.sql"
 import { Storage } from "@/storage/storage"
 import * as Log from "@opencode-ai/core/util/log"
 import { MessageV2 } from "./message-v2"
+import { MCPDiagnostics } from "@/mcp/diagnostics"
 import type { InstanceContext } from "../project/instance"
 import { InstanceState } from "@/effect/instance-state"
 import { Snapshot } from "@/snapshot"
@@ -26,7 +27,7 @@ import { ModelID, ProviderID } from "@/provider/schema"
 import type { Provider } from "@/provider/provider"
 import { Permission } from "@/permission"
 import { Global } from "@opencode-ai/core/global"
-import { Effect, Layer, Option, Context, Schema, Types } from "effect"
+import { Cause, Effect, Layer, Option, Context, Schema, Types } from "effect"
 import { zod } from "@/util/effect-zod"
 import { NonNegativeInt, optionalOmitUndefined, withStatics } from "@/util/schema"
 import * as CategoryQuery from "./session-category-query"
@@ -698,11 +699,17 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
 
     const updatePart = <T extends MessageV2.Part>(part: T): Effect.Effect<T> =>
       Effect.gen(function* () {
-        yield* sync.run(MessageV2.Event.PartUpdated, {
+        const save = sync.run(MessageV2.Event.PartUpdated, {
           sessionID: part.sessionID,
           part: structuredClone(part),
           time: Date.now(),
         })
+        if (part.type === "tool" && process.env.OCTO_DIAGNOSTICS_DIR) {
+          yield* save.pipe(Effect.tapCause((cause) =>
+            Effect.sync(() => MCPDiagnostics.persisted(part, Cause.squash(cause))),
+          ))
+          MCPDiagnostics.persisted(part)
+        } else yield* save
         return part
       }).pipe(Effect.withSpan("Session.updatePart"))
 

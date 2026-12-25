@@ -12,6 +12,20 @@ afterAll(() => rmSync(root, { recursive: true, force: true }))
 
 const Config = await import("./proxy-config")
 
+test("调试版代理设置只访问独立目录", () => {
+  const before = { XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, OCTO_DIAGNOSTICS_DIR: process.env.OCTO_DIAGNOSTICS_DIR }
+  try {
+    process.env.XDG_CONFIG_HOME = join(root, "config")
+    process.env.OCTO_DIAGNOSTICS_DIR = join(root, "diagnostics")
+    expect(Config.proxyConfigFile()).toBe(join(root, "config", "octo", "proxy_config.json"))
+  } finally {
+    for (const [key, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+})
+
 describe("buildProxyUrl", () => {
   test("带凭据:URL 编码后可被 new URL 解析并往返还原", () => {
     const account = "w12345"

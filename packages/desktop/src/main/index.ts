@@ -1,3 +1,4 @@
+import { diagnosticID, diagnosticMode, mark } from "./diagnostic-profile"
 import { randomUUID } from "node:crypto"
 import { EventEmitter } from "node:events"
 import { existsSync, mkdirSync, rmSync } from "node:fs"
@@ -39,9 +40,9 @@ const APP_IDS: Record<string, string> = {
   prod: "ai.octo.desktop",
 }
 const TEST_ONBOARDING = process.env.OCTO_TEST_ONBOARDING === "1"
-const appId = app.isPackaged ? APP_IDS[CHANNEL] : "ai.octo.desktop.dev"
+const appId = diagnosticMode ? diagnosticID : app.isPackaged ? APP_IDS[CHANNEL] : "ai.octo.desktop.dev"
 const onboardingTestRoot = setupOnboardingTestEnv()
-app.setName(app.isPackaged ? APP_NAMES[CHANNEL] : "Octo AI Dev")
+app.setName(diagnosticMode ? "Octo Agent Diagnostics" : app.isPackaged ? APP_NAMES[CHANNEL] : "Octo AI Dev")
 app.setAppUserModelId(appId)
 app.setPath("userData", onboardingTestRoot ? join(onboardingTestRoot, "desktop") : join(app.getPath("appData"), appId))
 if (onboardingTestRoot) app.setPath("sessionData", join(onboardingTestRoot, "session"))
@@ -248,13 +249,13 @@ function setupApp() {
 
   void app.whenReady().then(async () => {
     // v1 明文代理配置迁移为 v2 加密格式;ready 前 useEnvProxy 解不了密,这里补注入
-    migrateProxyConfigToV2()
+    if (!diagnosticMode) migrateProxyConfigToV2()
     useEnvProxy()
     await session.defaultSession.setProxy({
       mode: "system"
     });
     setupDownloadInterceptor()
-    if (!TEST_ONBOARDING) {
+    if (!TEST_ONBOARDING && !diagnosticMode) {
       migrateAppId()
       migrate()
     }
@@ -267,19 +268,23 @@ function setupApp() {
     if (!TEST_ONBOARDING) {
       // 必须在 deploySkillsJson 之前:它的 merge 逻辑要读目标目录现有 skills.json,
       // 先迁移才能保住用户已有的 skill 配置
-      migrateLegacyOctoConfig({ rescueDir: join(userDataPath, "xdg-config", "octo") })
+      if (!diagnosticMode) migrateLegacyOctoConfig({ rescueDir: join(userDataPath, "xdg-config", "octo") })
       deploySkillsJson()
       deployBuiltinSkills()
-      deployProtoTools()
-      await deployResourceLibraryScripts()
+      if (!diagnosticMode) {
+        deployProtoTools()
+        await deployResourceLibraryScripts()
+      }
       deployRipgrep()
     }
-    app.setAsDefaultProtocolClient("opencode")
-    const shareScheme = CHANNEL === "beta" ? "octo-agent-beta" : "octo-agent"
-    if (process.defaultApp && process.argv[1]) {
-      app.setAsDefaultProtocolClient(shareScheme, process.execPath, [resolve(process.argv[1])])
-    } else {
-      app.setAsDefaultProtocolClient(shareScheme)
+    if (!diagnosticMode) {
+      app.setAsDefaultProtocolClient("opencode")
+      const shareScheme = CHANNEL === "beta" ? "octo-agent-beta" : "octo-agent"
+      if (process.defaultApp && process.argv[1]) {
+        app.setAsDefaultProtocolClient(shareScheme, process.execPath, [resolve(process.argv[1])])
+      } else {
+        app.setAsDefaultProtocolClient(shareScheme)
+      }
     }
     registerRendererProtocol()
     registerLocalProtocol()
@@ -293,7 +298,7 @@ function setupApp() {
     void FastuiDevServer.cleanupOrphans()
       .catch((error) => console.warn("[fastui] 清理遗留 dev server 失败", error))
       .finally(() => FastuiDevServer.startRequestWatcher())
-    setupAutoUpdater()
+    if (!diagnosticMode) setupAutoUpdater()
     powerMonitor.on("resume", () => {
       BrowserWindow.getAllWindows().forEach((win) => win.webContents.send("power-resume"))
     })
@@ -408,7 +413,10 @@ async function initialize(storage: DesktopStorage) {
         onSqliteProgress: (progress) => initEmitter.emit("sqlite", progress),
         onStdout: (message) => logger.log("sidecar stdout", { message }),
         onStderr: (message) => logger.warn("sidecar stderr", { message }),
-        onExit: handleSidecarExit,
+        onExit: (code) => {
+          mark("sidecar.exit", code)
+          handleSidecarExit(code)
+        },
       },
     )
   startSidecarFn = startSidecar
@@ -448,13 +456,14 @@ async function initialize(storage: DesktopStorage) {
       // 覆盖激活时,把 ~/.config/octo 的用户内容迁到新配置目录并重新部署内置 skill,
       // 否则 server 扫描目录为空(启动早期 deploy 已落在旧目录)
       if (fallbackStorage.env.XDG_CONFIG_HOME) {
-        migrateLegacyOctoConfig()
+        if (!diagnosticMode) migrateLegacyOctoConfig()
         deploySkillsJson()
         deployBuiltinSkills()
       }
       return startSidecar(fallbackStorage)
     })
     server = listener
+    mark("sidecar.ready")
     // 导出代码包要问 server 要 skill 的实际位置(fastui-export.ts `skillDirFromServer`):
     // 自己算 `<octoConfig>/skill/` 会和 server 实际扫描目录对不上。重启成功后由
     // restartSidecar 重新设置。

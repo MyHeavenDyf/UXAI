@@ -1,14 +1,43 @@
 import { createMemo, createSignal, Show, For, type JSX } from "solid-js"
+import { ToolErrorButton } from "./tool-error-dialog"
 
 export type ToolCallStatus = "running" | "done" | "error"
 
 export type ToolCallInfo = {
   name: string
   status: ToolCallStatus
+  callID?: string
+  error?: string
+  exit?: number
+  endedAt?: number
+  truncated?: boolean
   input?: Record<string, unknown>
   output?: string
   filePath?: string
   displayName?: string
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+export function toolCallResult(state: Record<string, unknown>, callID: unknown): Omit<ToolCallInfo, "name"> {
+  const metadata = isRecord(state.metadata) ? state.metadata : undefined
+  const output = typeof state.output === "string" ? state.output : undefined
+  const exit = typeof metadata?.exit === "number" ? metadata.exit : undefined
+  // MCP 和命令可正常结束，但返回失败标记或非零退出码。
+  if (state.status === "error" || metadata?.mcpIsError === true || (exit !== undefined && exit !== 0)) {
+    return {
+      status: "error",
+      callID: typeof callID === "string" ? callID : undefined,
+      error: typeof state.error === "string" ? state.error : undefined,
+      exit,
+      endedAt: isRecord(state.time) && typeof state.time.end === "number" ? state.time.end : undefined,
+      truncated: metadata?.truncated === true,
+      output,
+    }
+  }
+  return { status: state.status === "completed" ? "done" : "running", output }
 }
 
 type ToolFamily = "write" | "edit" | "read" | "bash" | "glob" | "grep" | "search" | "task" | "skill" | "other"
@@ -43,12 +72,12 @@ const FAMILY_LABEL: Record<ToolFamily, string> = {
 function StatusBadge(props: { status: ToolCallStatus; extraStyle?: JSX.CSSProperties }): JSX.Element {
   const cfg = createMemo(() => {
     switch (props.status) {
-      case "running":
-        return { bg: "rgba(10, 89, 247, 0.08)", color: "#0a59f7", label: "运行中", pulse: true }
       case "done":
         return { bg: "rgba(227, 249, 238, 1)", color: "rgba(0, 205, 94, 1)", label: "完成", pulse: false }
       case "error":
         return { bg: "rgba(0,0,0,0.05)", color: "rgba(0,0,0,0.6)", label: "错误", pulse: false }
+      default:
+        return { bg: "rgba(10, 89, 247, 0.08)", color: "#0a59f7", label: "运行中", pulse: true }
     }
   })
   return (
@@ -104,6 +133,9 @@ function SingleToolCard(props: { call: ToolCallInfo }): JSX.Element {
         </span>
       </Show>
       <StatusBadge status={props.call.status} extraStyle={{ "margin-left": "auto" }} />
+      <Show when={props.call.status === "error"}>
+        <ToolErrorButton calls={[props.call]} />
+      </Show>
     </div>
   )
 }
@@ -149,27 +181,35 @@ function ToolGroupCard(props: { group: GroupedToolCalls }): JSX.Element {
           class="mx-3"
           style={{ "border-radius": "var(--octo-radius-md)" }}
         >
-          <button
-            type="button"
-            onClick={() => setOpen(!open())}
-            class="w-full px-4 py-2 flex items-center gap-2 text-xs text-left"
+          <div
+            class="flex items-center gap-2 pr-4 text-xs"
             style={{
               background: "var(--octo-surface-page)",
               border: "1px solid var(--octo-border-default)",
               "border-radius": "var(--octo-radius-md)",
             }}
           >
-            <span style={{ color: "var(--octo-text-secondary)" }}>{label()}</span>
-            <span style={{ color: "var(--octo-text-primary)" }}>x{props.group.calls.length}</span>
-            <span class="flex-1" />
-            <StatusBadge status={overallStatus()} />
-            <svg
-              width="12" height="12" viewBox="0 0 12 12" fill="none"
-              style={{ transform: open() ? "rotate(90deg)" : "rotate(0deg)", transition: "transform 0.15s", color: "var(--octo-text-disabled)" }}
+            <button
+              type="button"
+              aria-expanded={open()}
+              onClick={() => setOpen(!open())}
+              class="flex flex-1 items-center gap-2 py-2 pl-4 text-left"
             >
-              <path d="M4 2l4 4-4 4" stroke="currentColor" stroke-width="1.5" fill="none" />
-            </svg>
-          </button>
+              <span style={{ color: "var(--octo-text-secondary)" }}>{label()}</span>
+              <span style={{ color: "var(--octo-text-primary)" }}>x{props.group.calls.length}</span>
+              <span class="flex-1" />
+              <StatusBadge status={overallStatus()} />
+              <svg
+                width="12" height="12" viewBox="0 0 12 12" fill="none"
+                style={{ transform: open() ? "rotate(90deg)" : "rotate(0deg)", transition: "transform 0.15s", color: "var(--octo-text-disabled)" }}
+              >
+                <path d="M4 2l4 4-4 4" stroke="currentColor" stroke-width="1.5" fill="none" />
+              </svg>
+            </button>
+            <Show when={hasError()}>
+              <ToolErrorButton calls={props.group.calls} />
+            </Show>
+          </div>
           <Show when={open()}>
             <div class="mt-2 flex flex-col gap-2">
               <For each={props.group.calls}>

@@ -9,12 +9,13 @@ import { readFileSync } from "node:fs"
 
 const OPENCODE_SERVER_DIST = "../opencode/dist/node"
 
-const nodePtyPkg = `@lydell/node-pty-${process.platform}-${process.arch}`
-
 // jk-j60099994-replace-with-electron-vite-config-1-start
 // jk-j60099994-replace-with-electron-vite-config-1-end
 
 export default defineConfig(({ mode, command }) => {
+  const diagnostic = mode === "diagnostic"
+  const nodePtyPkg = diagnostic ? "@lydell/node-pty-win32-x64" : `@lydell/node-pty-${process.platform}-${process.arch}`
+  const debugFlag = { "import.meta.env.OCTO_DIAGNOSTIC": JSON.stringify(diagnostic ? "1" : "0") }
   const env = loadEnv(mode, process.cwd(), "")
   const modelsApiUrl = env.VITE_OCTO_MODELS_API_URL || loadEnv("prod", process.cwd(), "").VITE_OCTO_MODELS_API_URL
   const channel = (() => {
@@ -100,6 +101,7 @@ export default defineConfig(({ mode, command }) => {
   return {
     main: {
       define: {
+        ...debugFlag,
         "import.meta.env.OCTO_CHANNEL": JSON.stringify(channel),
         // 渲染进程需要 VITE_OCTO_BASE_URL 判断是否走 IPC; main 进程 mock.ts/windows.ts 也读此值
         "import.meta.env.VITE_OCTO_BASE_URL": JSON.stringify(env.VITE_OCTO_BASE_URL ?? ""),
@@ -129,12 +131,18 @@ export default defineConfig(({ mode, command }) => {
         ),
         "import.meta.env.OCTO_REPORT_BASE_URL": JSON.stringify(reportBase),
         "import.meta.env.OCTO_ARTIFACT_SUCCESS": JSON.stringify(env.OCTO_ARTIFACT_SUCCESS || "http-2xx"),
+        ...(diagnostic ? Object.fromEntries([
+          "VITE_OCTO_BASE_URL", "VITE_OCTO_MODELS_API_URL", "VITE_OCTO_LOGIN_REQUIRED",
+          "OCTO_AUTH_LOGIN_CODE_URL", "OCTO_AUTH_LOGIN_STATUS_URL", "OCTO_AUTH_LOGIN_PAGE_URL",
+          "OCTO_AUTH_TOKEN_EXPIRATION_URL", "OCTO_AUTH_TOKEN_REFRESH_URL",
+        ].map((key) => ["import.meta.env." + key, "process.env." + key])) : {}),
         // jk-j60099994-replace-with-60062650-electron-vite-config-2-start
         // jk-j60099994-replace-with-60062650-electron-vite-config-2-end
         // jk-j60099994-replace-with-dyf-bridge-vite-define-start
         // jk-j60099994-replace-with-dyf-bridge-vite-define-end
       },
       build: {
+        sourcemap: diagnostic ? "hidden" : false,
         rollupOptions: {
           input: { index: "src/main/index.ts", sidecar: "src/main/sidecar.ts" },
         },
@@ -167,6 +175,7 @@ export default defineConfig(({ mode, command }) => {
       ],
     },
     preload: {
+      define: debugFlag,
       build: {
         rollupOptions: {
           input: { index: "src/preload/index.ts" },
@@ -202,6 +211,11 @@ export default defineConfig(({ mode, command }) => {
         "import.meta.env.VITE_OCTO_MODELS_API_URL": JSON.stringify(modelsApiUrl ?? ""),
         "import.meta.env.VITE_OCTO_AUTH_AVATAR_BASE_URL": JSON.stringify(env.VITE_OCTO_AUTH_AVATAR_BASE_URL ?? ""),
         "import.meta.env.VITE_OCTO_LOGIN_REQUIRED": JSON.stringify(env.VITE_OCTO_LOGIN_REQUIRED ?? "false"),
+        ...(diagnostic ? {
+          "import.meta.env.VITE_OCTO_LOGIN_REQUIRED": "window.api.diagnosticConfig.login",
+          "import.meta.env.VITE_OCTO_MODELS_API_URL": "window.api.diagnosticConfig.models",
+          "import.meta.env.VITE_OCTO_BASE_URL": "window.api.diagnosticConfig.base",
+        } : {}),
         // jk-j60099994-replace-with-electron-vite-config-2-start
         // jk-j60099994-replace-with-electron-vite-config-2-end
         // jk-j60099994-replace-with-60062650-electron-vite-config-1-start

@@ -36,6 +36,7 @@ import { zod as effectZod } from "@/util/effect-zod"
 import { withStatics } from "@/util/schema"
 import * as Reconnect from "./reconnect"
 import { errors as toolErrors } from "./tool-error"
+import { MCPDiagnostics } from "./diagnostics"
 
 const log = Log.create({ service: "mcp" })
 const elog = EffectLogger.create({ service: "mcp" })
@@ -185,6 +186,7 @@ function convertMcpTool(
     execute: async (args: unknown) => {
       const client = clientGetter()
       if (!client) {
+        MCPDiagnostics.clientError("not connected")
         log.warn("tool execute skipped - client removed", { clientName, tool: mcpTool.name })
         return {
           content: [{ type: "text" as const, text: `MCP server "${clientName}" is not connected. Tool "${mcpTool.name}" cannot be executed.` }],
@@ -192,7 +194,8 @@ function convertMcpTool(
         }
       }
       try {
-        return await client.callTool(
+        MCPDiagnostics.send(clientName, mcpTool.name, args || {}, inputSchema)
+        const result = await client.callTool(
           {
             name: mcpTool.name,
             arguments: (args || {}) as Record<string, unknown>,
@@ -203,7 +206,10 @@ function convertMcpTool(
             timeout,
           },
         )
+        MCPDiagnostics.receive(result)
+        return result
       } catch (err) {
+        MCPDiagnostics.clientError(err)
         const msg = err instanceof Error ? err.message : String(err)
         log.error("tool execute failed - client possibly disconnected", {
           clientName,
@@ -241,10 +247,12 @@ function defs(key: string, client: MCPClient, timeout?: number) {
     Effect.tap((tools) =>
       Effect.sync(() => {
         log.info("defs fetched", { key, toolCount: tools.length, tools: tools.map((t) => t.name).join(",") })
+        MCPDiagnostics.tools(key, tools)
       }),
     ),
     Effect.catch((err) => {
       log.error("failed to get tools from client", { key, error: err })
+      MCPDiagnostics.startupError(key, "mcp.tools.error", err)
       return Effect.succeed(undefined)
     }),
   )
@@ -518,6 +526,7 @@ export const layer = Layer.effect(
       mcp: ConfigMCP.Info & { type: "local" },
     ) {
       const [cmd, ...args] = mcp.command
+      MCPDiagnostics.connecting(key, mcp.command, mcp.timeout ?? DEFAULT_TIMEOUT)
       const cwd = yield* InstanceState.directory
       const transport = new StdioClientTransport({
         stderr: "pipe",
@@ -531,11 +540,13 @@ export const layer = Layer.effect(
         },
       })
       transport.stderr?.on("data", (chunk: Buffer) => {
+        MCPDiagnostics.stderr(key, chunk)
         log.info(`mcp stderr: ${chunk.toString()}`, { key })
       })
 
       const connectTimeout = mcp.timeout ?? DEFAULT_TIMEOUT
       return yield* connectTransport(transport, connectTimeout).pipe(
+        Effect.tap((client) => Effect.sync(() => MCPDiagnostics.connected(key, () => client.getServerVersion()?.version))),
         Effect.map((client): { client: MCPClient | undefined; status: Status } => ({
           client,
           status: { status: "connected" },
@@ -543,6 +554,7 @@ export const layer = Layer.effect(
         Effect.catch((error): Effect.Effect<{ client: MCPClient | undefined; status: Status }> => {
           const msg = error instanceof Error ? error.message : String(error)
           log.error("local mcp startup failed", { key, command: mcp.command, cwd, error: msg })
+          MCPDiagnostics.startupError(key, "mcp.connect.error", error)
           return Effect.succeed({ client: undefined, status: { status: "failed", error: msg } })
         }),
       )
@@ -681,6 +693,7 @@ export const layer = Layer.effect(
                   const result = yield* create(key, mcp).pipe(
                     Effect.catchCause((cause) => {
                       const error = Cause.squash(cause)
+                      MCPDiagnostics.startupError(key, "mcp.connect.error", error)
                       const msg = error instanceof Error ? error.message : String(error)
                       return Effect.succeed<CreateResult>({
                         status: {

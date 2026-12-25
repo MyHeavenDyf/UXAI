@@ -16,6 +16,8 @@ import { BrowserWindow, Notification, app, clipboard, dialog, ipcMain, shell, ne
 import type { IpcMainEvent, IpcMainInvokeEvent } from "electron"
 import log from "electron-log/main.js"
 import { registerAsrIpc } from "./asr"
+import { diagnosticMode, started, events } from "./diagnostic-profile"
+import { exportBundle } from "./tool-diagnostics"
 
 // jk-j60099994-replace-with-60062650-main-skills-ipc-1-start
 // jk-j60099994-replace-with-60062650-main-skills-ipc-1-end
@@ -252,6 +254,35 @@ function readZipComment(zipPath: string): string {
 }
 
 export function registerIpcHandlers(deps: Deps) {
+  if (diagnosticMode) {
+    ipcMain.on("tool-diagnostics-config", (event) => {
+      event.returnValue = {
+        base: process.env.VITE_OCTO_BASE_URL ?? "",
+        models: process.env.VITE_OCTO_MODELS_API_URL ?? "",
+        login: process.env.VITE_OCTO_LOGIN_REQUIRED ?? "false",
+      }
+    })
+    ipcMain.handle("export-tool-diagnostics", async (event, options?: { callIDs?: string[] }) => {
+      const win = BrowserWindow.fromWebContents(event.sender)
+      if (!win || event.senderFrame !== event.sender.mainFrame || !event.sender.getURL().startsWith("oc://renderer/")) {
+        throw new Error("Invalid diagnostic export window")
+      }
+      const result = await dialog.showSaveDialog(win, {
+        title: "导出本次运行的工具诊断包",
+        defaultPath: `Octo-Diagnostics-${new Date().toISOString().replace(/[:.]/g, "-")}.zip`,
+        filters: [{ name: "ZIP", extensions: ["zip"] }],
+      })
+      if (result.canceled || !result.filePath) return null
+      await exportBundle(result.filePath, {
+        dir: join(app.getPath("userData"), "diagnostics"),
+        since: started,
+        version: app.getVersion(),
+        callIDs: options?.callIDs,
+        events,
+      })
+      return result.filePath
+    })
+  }
   registerAsrIpc()
   const preparedShares = new Map<
     string,

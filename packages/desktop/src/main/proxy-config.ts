@@ -56,6 +56,9 @@ export function buildProxyUrl(
 // 写读分裂，重启后主进程与 sidecar 都读不到代理（设置页却仍显示已配置）。
 // 所有读写必须统一走本模块。
 export function proxyConfigFile() {
+  if (process.env.OCTO_DIAGNOSTICS_DIR && process.env.XDG_CONFIG_HOME) {
+    return join(process.env.XDG_CONFIG_HOME, "octo", "proxy_config.json")
+  }
   return join(homedir(), ".config", "octo", "proxy_config.json")
 }
 

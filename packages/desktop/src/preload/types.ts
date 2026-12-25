@@ -89,6 +89,9 @@ export type McpConfigWriteInput =
 // jk-j60099994-replace-with-dyf-bridge-types-def-end
 
 export type ElectronAPI = {
+  toolDiagnosticsEnabled?: boolean
+  diagnosticConfig?: { base: string; login: string; models: string }
+  exportToolDiagnostics?: (options?: { callIDs?: string[] }) => Promise<string | null>
   killSidecar: () => Promise<void>
   installCli: () => Promise<string>
   awaitInitialization: (onStep: (step: InitStep) => void) => Promise<ServerReadyData>

@@ -14,6 +14,7 @@ import { InstallationChannel } from "@opencode-ai/core/installation/version"
 import { InstanceState } from "@/effect/instance-state"
 import { iife } from "@/util/iife"
 import { init, migrate } from "#db"
+import { MCPDiagnostics } from "@/mcp/diagnostics"
 
 declare const OCTO_MIGRATIONS: { sql: string; timestamp: number; name: string }[] | undefined
 
@@ -148,6 +149,7 @@ export const Client = lazy(() => {
     applyMigrations(db, entries)
   }
 
+  MCPDiagnostics.schema(db)
   return db
 })
 

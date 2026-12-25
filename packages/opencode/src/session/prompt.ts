@@ -34,6 +34,7 @@ import MAX_STEPS from "../session/prompt/max-steps.txt"
 import { ToolRegistry } from "@/tool/registry"
 import * as ToolSearch from "@/tool/tool-search"
 import { MCP } from "../mcp"
+import { MCPDiagnostics } from "../mcp/diagnostics"
 import { LSP } from "@/lsp/lsp"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { ulid } from "ulid"
@@ -986,11 +987,16 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         const schema = yield* Effect.promise(() => Promise.resolve(asSchema(item.inputSchema).jsonSchema))
         const transformed = ProviderTransform.schema(input.model, schema)
         const wrapped = (requestedArgs: any, opts: ToolExecutionOptions) => {
+          const trace = MCPDiagnostics.start({
+            sessionID: input.session.id, messageID: input.processor.message.id, callID: opts.toolCallId, tool: key,
+            modelID: input.processor.message.modelID, providerID: input.processor.message.providerID,
+          }, requestedArgs)
           const args = artifactTracking ? structuredClone(requestedArgs) : requestedArgs
           return run.promise(
             ToolCalls.observe({ messageID: input.processor.message.id, sessionID: input.session.id,
               callID: opts.toolCallId, tool: key, args: requestedArgs }, Effect.gen(function* () {
               const ctx = context(args, opts)
+              trace?.step("plugin.before")
               yield* plugin.trigger(
                 "tool.execute.before",
                 { tool: key, sessionID: ctx.sessionID, callID: opts.toolCallId },
@@ -998,9 +1004,11 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               )
               yield* ToolCalls.safely(() => ToolCalls.parameters(ctx.messageID, opts.toolCallId, args))
               const result: Awaited<ReturnType<NonNullable<typeof execute>>> = yield* Effect.gen(function* () {
+                trace?.step("permission", args)
                 yield* ctx.ask({ permission: key, metadata: {}, patterns: ["*"], always: ["*"] })
                 yield* ToolCalls.safely(() => ToolCalls.executing(ctx.messageID, opts.toolCallId))
-                return yield* Effect.promise(() => execute(args, opts))
+                trace?.step("execute")
+                return yield* Effect.promise(() => MCPDiagnostics.run(trace, () => execute(args, opts)))
               }).pipe(
                 Effect.withSpan("Tool.execute", {
                   attributes: {
@@ -1011,11 +1019,13 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   },
                 }),
               )
+              trace?.step("plugin.after", result)
               yield* plugin.trigger(
                 "tool.execute.after",
                 { tool: key, sessionID: ctx.sessionID, callID: opts.toolCallId, args },
                 result,
               )
+              trace?.step("postprocess")
               yield* ToolCalls.safely(() => ToolCalls.update(ctx.messageID, opts.toolCallId, {
                 executionStage: "result", mcpResult: resultFacts(key, provider, result),
               }))
@@ -1056,6 +1066,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               const truncated = yield* truncate.output(textParts.join("\n\n"), {}, input.agent)
               const metadata = {
                 ...result.metadata,
+                ...(result.isError === true ? { mcpIsError: true } : {}),
                 ...(artifactDelivery ? { artifactDelivery } : {}),
                 truncated: truncated.truncated,
                 ...(truncated.truncated && { outputPath: truncated.outputPath }),
@@ -1076,8 +1087,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               if (opts.abortSignal?.aborted) {
                 yield* input.processor.completeToolCall(opts.toolCallId, output)
               }
+              trace?.step("mcp.return", output)
               return output
-            }), opts.abortSignal),
+            }).pipe(Effect.tapCause((cause) => Effect.sync(() => trace?.failed(Cause.squash(cause))))), opts.abortSignal),
           )
         }
         // 内置直传白名单(octo-d2c):design 关键链路以真实 API 工具形态进请求,
