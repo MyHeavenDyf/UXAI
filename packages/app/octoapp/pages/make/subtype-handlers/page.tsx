@@ -65,6 +65,13 @@ function applySelectorHint(body: string): string {
 
 const pageAssetConfig = directModelEditConfig.assetConfig!
 
+/** 面板尺寸（px）→ ict-coder 推荐 rem 尺寸（px / 16，如 24 → 1.5rem） */
+function iconSizeRem(size: string | undefined): string {
+  const px = Number(size ?? 16)
+  if (!Number.isFinite(px) || px <= 0) return '1rem'
+  return `${parseFloat((px / 16).toFixed(4))}rem`
+}
+
 /**
  * 图标配置项（IconConfig）—— 提示词替换版本示例
  * 提示词模式：onConfirm 返回完整图标改动 prompt，由模型改源码后重新编译
@@ -113,8 +120,8 @@ const pageIconConfig: IconConfig = {
   },
   onConfirm: async ({ current, dom, filePath }: IconConfirmArgs) => {
     // 不下载 SVG、不替换 DOM——只把图标弹窗面板拿到的数据给 AI，
-    // 由 AI 在源码中定位图标代码并改成目标数据；已有的 icon 组件会根据这些数据
-    // 请求 SVG 并展示，无需前端下载替换。
+    // 由 AI 在源码中定位图标代码并改用对应组件（回显由 bridge 从组件 props 读取）：
+    // icon+ 在线图标 → <IconPlus name variant color size />；本地图标（lucide/自定义）→ <Icon src size />。
     const lines: string[] = []
     lines.push(`[文件路径: ${filePath}]`)
     lines.push('')
@@ -132,12 +139,19 @@ const pageIconConfig: IconConfig = {
     lines.push(`  是否自定义: ${current.isCustom ? '是' : '否'}`)
     if (current.isCustom && current.src) lines.push(`  自定义路径: ${current.src}`)
     lines.push('')
-    // 已是 Icon 组件（有 data-icon-* 元数据）→ 只改数据即可；
-    // CSS mask-image 等实现的"伪图标" → AI 需先定位源码中的图标实现再替换
-    const isIconComponent = !!(dom.attributes['data-icon-name'] || dom.attributes['data-icon-id'])
-    lines.push(isIconComponent
-      ? '请将该元素的图标代码修改为使用上述数据（已有 Icon 组件会根据这些数据请求 SVG 并展示，无需下载 SVG 进行替换）。'
-      : '请先在源码中定位该元素的图标实现（如 CSS mask-image / background-image 等写法），将其替换为上述数据的图标：优先改用页面既有的 Icon 组件写法，尺寸与颜色以上述数据为准。')
+    const remSize = iconSizeRem(current.size)
+    if (current.isCustom && current.src) {
+      lines.push(`请将该元素的图标代码改用 Icon 组件：<Icon src="./${current.src.replace(/^\.\//, '')}" size="${remSize}" />`)
+    } else if (current.url) {
+      lines.push(`请将该元素的图标代码改用 IconPlus 组件：<IconPlus name="${current.name ?? ''}" variant="${current.style ?? 'outline'}" color="${current.color ?? ''}" size="${remSize}" />`)
+    } else {
+      lines.push(`请将该元素的图标代码改用 Icon 组件：<Icon src="./public/uploads/icons/${current.name ?? ''}.svg" size="${remSize}" />`)
+    }
+    const mask = dom.styles.maskImage || dom.styles.webkitMaskImage || ''
+    if (dom.tagName !== 'img' && dom.tagName !== 'svg' && ((mask && mask !== 'none' && /url\(/i.test(mask)) || /mask-image\s*:[^;]*url\(/i.test(dom.outerHTML))) {
+      lines.push('')
+      lines.push('注：该元素当前是 CSS mask-image 等写法实现的图标，请先在源码中定位其实现后替换为上述组件。')
+    }
 
     return lines.join('\n')
   },
