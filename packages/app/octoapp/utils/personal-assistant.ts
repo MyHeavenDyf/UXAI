@@ -304,6 +304,7 @@ type AssistantState = {
   createStatusStartedAt: number
   /** message 帧订阅注册表 */
   messageObservers: Map<string, Set<(message: AssistantMessage) => void>>
+  pushedSessionIds: Set<string>
 }
 
 const state: AssistantState = {
@@ -326,6 +327,7 @@ const state: AssistantState = {
   createStatusTimer: undefined,
   createStatusStartedAt: 0,
   messageObservers: new Map(),
+  pushedSessionIds: new Set(),
 }
 
 // ── §7 连接状态信号（设置页状态区渲染源；模块单例，Solid 响应式） ─────────────
@@ -405,6 +407,7 @@ export function stopAssistantService() {
     state.activeSend = undefined
   }
   state.outbound = []
+  state.pushedSessionIds.clear()
   setAssistantCreateResult(undefined)
   setAssistantPhase("off")
   cleanupSocket()
@@ -438,9 +441,16 @@ export function assistantSend(
     return { accepted: false, reason: "invalid_ctx" }
   }
   if (!state.running) return { accepted: false, reason: "not_running" }
+  
+  if (ctx.sessionId) state.pushedSessionIds.add(ctx.sessionId)
   for (const chunk of splitSendText(text)) state.outbound.push({ ctx, text: chunk, retries: 0, onSendResult })
   if (state.ready) pumpOutbound()
   return { accepted: true }
+}
+
+/** 本服务生命周期内推送过的会话 */
+export function isSessionPushedByService(sessionId: string): boolean {
+  return state.pushedSessionIds.has(sessionId)
 }
 
 /**

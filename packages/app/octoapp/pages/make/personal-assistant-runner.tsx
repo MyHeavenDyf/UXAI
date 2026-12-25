@@ -1,15 +1,19 @@
 import { createEffect, createSignal, onCleanup } from "solid-js"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { useNavigate } from "@solidjs/router"
+import { unwrapMetaTool } from "@opencode-ai/ui/message-part"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { useGlobalSync } from "@/context/global-sync"
 import { useServer } from "@/context/server"
 import { useSettings } from "@/context/settings"
 import { tracker } from "@/utils/tracker"
-import { assistantRunningAccount, assistantSend, currentAccount, isAssistantServiceRunning, isMakeCtxAgent, mapCtxAgent, readAssistantPhase, startAssistantService, stopAssistantService, type AssistantPhaseSignal } from "@/utils/personal-assistant"
+import { kindOf } from "@/components/workspace-switcher"
+import { assistantRunningAccount, assistantSend, currentAccount, isAssistantServiceRunning, isMakeCtxAgent, isSessionPushedByService, mapCtxAgent, readAssistantPhase, startAssistantService, stopAssistantService, type AssistantPhaseSignal } from "@/utils/personal-assistant"
 import { sessionQuestionRequest } from "@/pages/session/composer/session-request-tree"
 import { parseQuestionAnswers } from "./utils/question-bridge"
 import { collectChildConclusions, type TurnMessageLike } from "./utils/turn-children"
+import { archiveCodeHtmlFile, isArchivableHtmlWrite } from "./utils/archive-core"
+import type { AutoArchiveResult } from "./utils/auto-archive"
 import { getSessionModel } from "./utils/make-model-bridge"
 import { isMakeContentMounted, markPendingAddressSession } from "./utils/make-mount-bridge"
 import { extractReplyText, isTurnAborted, type ReplyMessageLike, type ReplyPartLike } from "./utils/reply-text"
@@ -33,8 +37,9 @@ import { showOctoToast } from "./components/octo-toast"
  *     （agent octo_make，参照对话框发送方式；对未查看 session 亦有效——
  *     先例 make/index.tsx sendMessage / insight queue-drain 的 scoped client 模式）
  *
- * 模型回复推送（上行 send）不在此处：触发面在 Make 页全局 SSE 的 session.idle
- * （需要 sync store 提取回复文本），见 make/index.tsx pushReplyToAssistant。
+ * 模型回复文本推送（上行 send）的挂载态触发面在 Make 页全局 SSE 的 session.idle
+ * （需要 sync store 提取回复文本），见 make/index.tsx pushReplyToAssistant；
+ * 跨页文本兜底 + 跨页归档在本文件（见上 createEffect 的 drainCodeArchives）。
  */
 export function PersonalAssistantRunner() {
   const settings = useSettings()
@@ -126,6 +131,20 @@ export function PersonalAssistantRunner() {
     }
   }
 
+  /** 入站 prompt 使用 Make 页选择器当前模型（内存桥）；未命中回落服务端默认 */
+  const promptModel = (model: ModelKey | undefined) =>
+    model
+      ? {
+          model: {
+            providerID: model.providerID,
+            modelID: model.modelID,
+            ...(model.candidates !== undefined ? { candidates: model.candidates } : {}),
+            ...(model.variant ? { variant: model.variant } : {}),
+          },
+          ...(model.autoCandidates !== undefined ? { autoCandidates: model.autoCandidates } : {}),
+        }
+      : {}
+
   /** 下行 message 分发 */
   const handleAssistantMessage = (text: string, ctx: Record<string, unknown>) => {
     if (!text) return
@@ -136,7 +155,7 @@ export function PersonalAssistantRunner() {
       void handleQuestionReply(questionId, sessionId, text)
       return
     }
-  
+
     // 入站分发判定:Make 域 ctx.agent(出站统一映射为 "Design";旧帧兼容 octo_make/octo_design)
     const makeCtxAgent = isMakeCtxAgent(agent)
     const trackDispatch = (branch: "session" | "create" | "dropped", hasModel = false) =>
@@ -153,55 +172,74 @@ export function PersonalAssistantRunner() {
     }
     // scoped client 必须带 directory（不带会跑在 home 实例、事件落错 store，见 queue-drain 注释）
     const client = globalSDK.createClient({ directory })
-    // 入站 prompt 使用 Make 页选择器当前模型（内存桥）；未命中回落服务端默认
-    const promptModel = (model: ModelKey | undefined) =>
-      model
-        ? {
-            model: {
-              providerID: model.providerID,
-              modelID: model.modelID,
-              ...(model.candidates !== undefined ? { candidates: model.candidates } : {}),
-              ...(model.variant ? { variant: model.variant } : {}),
-            },
-            ...(model.autoCandidates !== undefined ? { autoCandidates: model.autoCandidates } : {}),
-          }
-        : {}
     if (makeCtxAgent && sessionId) {
-      const model = getSessionModel(sessionId)
-      trackDispatch("session", !!model)
-      client.session
-        .prompt({
-          sessionID: sessionId,
-          agent: "octo_make",
-          parts: [{ type: "text", text }],
-          ...promptModel(model),
-        })
-        .catch((err: unknown) => console.warn("[assistant] 下行消息发送失败", { sessionId, err }))
+      // 路由目标校验（防幽灵会话）
+      void (async () => {
+        const [store] = globalSync.peek(directory, { bootstrap: true })
+        let target = store.session.find((s) => s.id === sessionId)
+        if (!target) {
+          try {
+            target = (await client.session.get({ sessionID: sessionId })).data
+          } catch {
+            // 会话已删除/不可达：同样落新建分支（prompt 到已删除会话只会静默失败丢消息）
+          }
+        }
+        const ghost =
+          (!target || (target.title ?? "").startsWith("Scheduled:")) && !isSessionPushedByService(sessionId)
+        if (ghost) {
+          await createAndPrompt(text, promptModel(getSessionModel("")))
+          return
+        }
+        const model = getSessionModel(sessionId)
+        trackDispatch("session", !!model)
+        await client.session
+          .prompt({
+            sessionID: sessionId,
+            agent: "octo_make",
+            parts: [{ type: "text", text }],
+            ...promptModel(model),
+          })
+          .catch((err: unknown) => console.warn("[assistant] 下行消息发送失败", { sessionId, err }))
+        // 会话分支补导航：消息落进非当前查看的会话时用户无感知（幽灵感的一半来源）——
+        // 回复推送目标的会话被带到前台，看得见、可继续（跨页不跳转，与新建分支同守卫）
+        if (isMakeContentMounted()) navigate(`/make/${sessionId}`)
+      })()
       return
     }
     if (!agent || !sessionId) {
-      // 新建对话使用草稿态选择器模型（"" key = Make 页无会话时的选择器显示值）
-      const model = getSessionModel("")
-      trackDispatch("create", !!model)
-      void (async () => {
-        try {
-          const created = await client.session.create({ directory, agent: "octo_make" })
-          const newId = created.data?.id
-          if (!newId) {
-            console.warn("[assistant] 新建 session 失败（无 id）")
-            return
-          }
-          await client.session.prompt({ sessionID: newId, agent: "octo_make", parts: [{ type: "text", text }], ...promptModel(model) })
-          // 跨页（MakeContent 卸载期间）只建会话不跳转——不打断用户当前页面
-          if (isMakeContentMounted()) navigate(`/make/${newId}`)
-        } catch (err) {
-          console.warn("[assistant] 新建 session 发送失败", { err })
-        }
-      })()
+      void createAndPrompt(text, promptModel(getSessionModel("")))
       return
     }
     trackDispatch("dropped")
     console.warn("[assistant] 下行消息 agent 非 Make 域（Design/octo_make/octo_design），丢弃", { agent, sessionId })
+  }
+
+  /** 新建可见会话并发送（缺 ctx / 幽灵会话防路由的共同落点）：草稿态选择器模型；
+   *  跨页（MakeContent 卸载期间）只建会话不跳转——不打断用户当前页面。 */
+  const createAndPrompt = async (text: string, promptExtra: ReturnType<typeof promptModel>) => {
+    const directory = server.projects.last()
+    if (!directory) {
+      console.warn("[assistant] 新建 session 失败：无关联本地文件夹")
+      return
+    }
+    tracker.interaction({
+      module: "design",
+      name: "assistant-message",
+      extend: JSON.stringify({ branch: "create", agent: "", hasModel: !!Object.keys(promptExtra).length }),
+    })
+    const client = globalSDK.createClient({ directory })
+    try {
+      const created = await client.session.create({ directory, agent: "octo_make" })
+      const newId = created.data?.id
+      if (!newId) {
+        console.warn("[assistant] 新建 session 失败（无 id）")
+        return
+      }
+      await client.session.prompt({ sessionID: newId, agent: "octo_make", parts: [{ type: "text", text }], ...promptExtra })
+      if (isMakeContentMounted()) navigate(`/make/${newId}`)
+    } catch (err) {
+      console.warn("[assistant] 新建 session 发送失败", { err })
+    }
   }
 
   const pushReplyWhileUnmounted = async (sessionID: string, directory: string) => {
@@ -272,14 +310,123 @@ export function PersonalAssistantRunner() {
     }
   }
 
+
+  // 版本基线（recordArtifactInit/recordToolVersionsAfter）为 MakeContent 专属,此处不做。
   createEffect(() => {
     const directory = server.projects.last()
     if (!directory) return
+    const [store] = globalSync.peek(directory, { bootstrap: true })
+    const projectScope = () => kindOf(server.projects.list().find((p) => p.worktree === directory)) === "code"
+    const archiveRootSid = (sid: string): string => {
+      let current = sid
+      for (let depth = 0; depth < 5; depth++) {
+        const parentID = store.session.find((s) => s.id === current)?.parentID
+        if (!parentID) break
+        current = parentID
+      }
+      return current
+    }
+    const rootSessionTitle = (rootSid: string) => sessionTitle(store.session.find((s) => s.id === rootSid)?.title) ?? "New session"
+    /** 归档终态带 path → 实时推送地址消息（ctx 与兜底文本推送同源——pushedSessionIds
+     *  自动记录,WeLink 回复路由连续；每地址一条独立消息,URL only——需求 §6） */
+    const pushArchiveAddress = (rootSid: string) => (result: AutoArchiveResult) => {
+      if (!result.success || !result.path) return
+      if (!isAssistantServiceRunning()) return
+      const selection = server.projects.lastSelection()
+      assistantSend(
+        {
+          sessionId: rootSid,
+          sessionTitle: rootSessionTitle(rootSid),
+          agent: mapCtxAgent("octo_make"),
+          project: selection?.product?.name ?? "",
+          version: selection?.version?.name ?? "",
+          folder: directory,
+        },
+        result.path,
+      )
+      tracker.interaction({
+        module: "design",
+        name: "assistant-address-push",
+        extend: JSON.stringify({ sessionId: rootSid, crossPage: !isMakeContentMounted() }),
+      })
+    }
+    const toolCallMap = new Map<string, { tool: string; path?: string }>()
+    const doneToolPaths = new Map<string, Set<string>>()
+    const pendingCodePaths = new Map<string, Set<string>>()
+    const accumulateArchivableWrite = (toolName: string, toolPath: string, eventSessionID: string) => {
+      if (!isArchivableHtmlWrite(toolName, toolPath, directory, projectScope())) return
+      const rootSid = archiveRootSid(eventSessionID)
+      const set = pendingCodePaths.get(rootSid) ?? new Set<string>()
+      set.add(toolPath)
+      pendingCodePaths.set(rootSid, set)
+    }
+    // 与 MakeContent 同款「本轮」边界:子会话 idle 时根主会话仍 busy → 继续累积不
+    // drain（防主 turn 内多子会话 idle 分段归档同一文件中间态）;根自身 idle 直接 drain
+    const drainCodeArchives = (eventSessionID: string) => {
+      const rootSid = archiveRootSid(eventSessionID)
+      doneToolPaths.delete(eventSessionID)
+      if (rootSid !== eventSessionID && (store.session_status[rootSid]?.type ?? "idle") === "busy") return
+      const paths = pendingCodePaths.get(rootSid)
+      pendingCodePaths.delete(rootSid)
+      if (!paths || paths.size === 0) return
+      for (const filePath of paths) {
+        archiveCodeHtmlFile({
+          filePath,
+          rootSid,
+          sessionTitle: () => rootSessionTitle(rootSid),
+          enabled: () => settings.general.cloudSyncPush() && readAssistantPhase() === "ACTIVE",
+          onSettled: pushArchiveAddress(rootSid),
+        })
+      }
+    }
     const off = globalSDK.event.on(directory, (event: { type?: string; properties?: unknown }) => {
-      if (event.type !== "session.idle") return
-      const sessionID = (event.properties as { sessionID?: string } | undefined)?.sessionID
-      if (!sessionID) return
-      void pushReplyWhileUnmounted(sessionID, directory)
+      const props = (event.properties ?? {}) as Record<string, unknown>
+      const eventSessionID = props.sessionID as string | undefined
+      if (event.type === "session.idle") {
+        if (!eventSessionID) return
+        void pushReplyWhileUnmounted(eventSessionID, directory)
+        drainCodeArchives(eventSessionID)
+        return
+      }
+      if (!eventSessionID) return
+      // v2 工具事件 + v1 partUpdated 双格式（与 MakeContent 全局 SSE 监听器同构;
+      // execute_tool 渐进式披露按内层工具名/入参解包）
+      if (event.type === "session.next.tool.called") {
+        const callID = props.callID as string | undefined
+        const rawToolName = props.tool as string | undefined
+        const rawInput = (props.input ?? {}) as Record<string, unknown>
+        const unwrapped = rawToolName ? unwrapMetaTool(rawToolName, rawInput) : undefined
+        const toolName = unwrapped?.tool ?? rawToolName
+        const input = (unwrapped?.input ?? rawInput) as Record<string, unknown>
+        const toolPath = ((input.path ?? input.filepath ?? input.filePath ?? "") as string) || undefined
+        if (callID && toolName) toolCallMap.set(callID, { tool: toolName, path: toolPath })
+      } else if (event.type === "session.next.tool.success") {
+        const callID = props.callID as string | undefined
+        if (!callID) return
+        const entry = toolCallMap.get(callID)
+        toolCallMap.delete(callID)
+        if (!entry?.path) return
+        const doneSet = doneToolPaths.get(eventSessionID) ?? new Set<string>()
+        if (doneSet.has(entry.path)) return
+        doneSet.add(entry.path)
+        doneToolPaths.set(eventSessionID, doneSet)
+        accumulateArchivableWrite(entry.tool, entry.path, eventSessionID)
+      } else if (event.type === "message.part.updated") {
+        const part = props.part as Record<string, unknown> | undefined
+        if (part?.type !== "tool") return
+        const state = part.state as Record<string, unknown> | undefined
+        if (state?.status !== "completed") return
+        const unwrapped = typeof part.tool === "string" ? unwrapMetaTool(part.tool, state?.input) : undefined
+        const toolName = (unwrapped?.tool ?? part.tool) as string | undefined
+        const input = (unwrapped?.input ?? (state?.input ?? {})) as Record<string, unknown>
+        const toolPath = ((input.path ?? input.filepath ?? input.filePath ?? "") as string) || undefined
+        if (!toolName || !toolPath) return
+        const doneSet = doneToolPaths.get(eventSessionID) ?? new Set<string>()
+        if (doneSet.has(toolPath)) return
+        doneSet.add(toolPath)
+        doneToolPaths.set(eventSessionID, doneSet)
+        accumulateArchivableWrite(toolName, toolPath, eventSessionID)
+      }
     })
     onCleanup(off)
   })
