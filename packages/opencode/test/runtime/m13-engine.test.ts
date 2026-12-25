@@ -4,6 +4,7 @@ import {
   engineForNewRoot,
   engineForSession,
   hasActiveLegacyPlan,
+  legacyRecoveryEligible,
   nativeAgentEnabled,
 } from "../../src/runtime/engine"
 import { RuntimeSessionMap } from "../../src/runtime/session-map"
@@ -79,6 +80,29 @@ describe("M13 execution engine binding", () => {
     expect(RuntimeSessionMap.get("dsh_old")?.engine).toBeUndefined()
     expect(engineForSession("ses_old")).toBe("legacy")
     expect(engineForNewChild("dsh_old")).toBe("legacy")
+  })
+
+  test("legacy recovery never targets a native session", () => {
+    RuntimeSessionMap.upsert({
+      dshSessionID: "dsh_native_recovery",
+      octoSessionID: "ses_native_recovery",
+      directory: "/tmp/native",
+      engine: "native",
+      migrated: false,
+    })
+    RuntimeSessionMap.upsert({
+      dshSessionID: "dsh_legacy_recovery",
+      octoSessionID: "ses_legacy_recovery",
+      directory: "/tmp/legacy",
+      engine: "legacy",
+      migrated: false,
+    })
+    expect(legacyRecoveryEligible("ses_native_recovery")).toBe(false)
+    expect(legacyRecoveryEligible("dsh_native_recovery")).toBe(false)
+    expect(legacyRecoveryEligible("ses_legacy_recovery")).toBe(true)
+    // Unknown and pre-M13 sessions still recover on the old path.
+    expect(legacyRecoveryEligible("ses_unknown")).toBe(true)
+    expect(legacyRecoveryEligible(undefined)).toBe(true)
   })
 
   test("a command/run + command/done pair projects one command bubble", () => {

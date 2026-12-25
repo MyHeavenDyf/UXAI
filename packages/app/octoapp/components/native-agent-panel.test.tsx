@@ -18,7 +18,7 @@ plugin({
   },
 })
 
-const goal = {
+const initialGoal = {
   id: "goal-1",
   revision: 1,
   objective: "ship the M13 acceptance report",
@@ -27,6 +27,17 @@ const goal = {
   maxGoalRounds: 8,
   roundsStarted: 2,
 }
+let goal: {
+  id: string
+  revision: number
+  objective: string
+  phase: "active" | "paused" | "blocked" | "complete"
+  activation: "armed" | "disarmed"
+  maxGoalRounds: number
+  roundsStarted: number
+} = initialGoal
+let onGoalEvent: (() => void) | undefined
+let goalActionHook: ((input: { action: string; ref?: unknown; objective?: string }) => Promise<unknown>) | undefined
 const calls: Array<{ action: string; ref: unknown }> = []
 const [sessionSlug, setSessionSlug] = createSignal<string | undefined>("dsh-test")
 const eventSignals: AbortSignal[] = []
@@ -38,13 +49,20 @@ if (process.env.OCTO_M13_UI_TEST) {
       goal: async () => ({ live: true, goal }),
       goalAction: async (_id: string, input: { action: string; ref?: unknown }) => {
         calls.push({ action: input.action, ref: input.ref })
+        if (goalActionHook) return goalActionHook(input)
         return { live: true, goal }
       },
       goals: async () => ({ items: [] }),
-      events: (_id: string, _onEvent: () => void, signal?: AbortSignal) =>
+      events: (_id: string, onEvent: () => void, signal?: AbortSignal) =>
         new Promise<void>((resolve) => {
+          onGoalEvent = onEvent
           if (signal) eventSignals.push(signal)
-          signal?.addEventListener("abort", () => resolve(), { once: true })
+          const abort = () => {
+            if (onGoalEvent === onEvent) onGoalEvent = undefined
+            resolve()
+          }
+          if (signal?.aborted) abort()
+          else signal?.addEventListener("abort", abort, { once: true })
         }),
     }),
   }))
@@ -140,6 +158,77 @@ describeM13("M13 native goal bar", () => {
       }
       expect(root.querySelector("[data-native-goal-edit]")).not.toBeNull()
     } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("A20 completion events racing the action response do not hang or overwrite a new goal", async () => {
+    goal = initialGoal
+    calls.length = 0
+    let releaseAction: ((value: unknown) => void) | undefined
+    goalActionHook = () =>
+      new Promise((resolve) => {
+        releaseAction = resolve
+      })
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(() => createComponent(NativeGoalBar, { sessionID: "ses_goal" }), root)
+    try {
+      for (let attempt = 0; attempt < 50 && !root.querySelector("[data-native-goal-bar]"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      const pause = root.querySelector('[data-native-goal-action="pause"]') as HTMLButtonElement | null
+      expect(pause).not.toBeNull()
+      pause?.click()
+      for (let attempt = 0; attempt < 50 && releaseAction === undefined; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(releaseAction).toBeDefined()
+      expect(calls.at(-1)).toEqual({ action: "pause", ref: { id: "goal-1", revision: 1 } })
+
+      // The completion event reaches the UI twice before the action response.
+      const completed = { ...initialGoal, phase: "complete" as const }
+      goal = completed
+      onGoalEvent?.()
+      onGoalEvent?.()
+      for (let attempt = 0; attempt < 50 && root.querySelector("[data-native-goal-bar]") !== null; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(root.querySelector("[data-native-goal-bar]")).toBeNull()
+
+      // A new goal is created while the old pause response is still in flight.
+      goal = {
+        ...initialGoal,
+        id: "goal-2",
+        revision: 1,
+        objective: "the new goal must stay visible",
+        phase: "active",
+        activation: "armed",
+      }
+      onGoalEvent?.()
+      for (let attempt = 0; attempt < 50; attempt++) {
+        if (root.querySelector("[data-native-goal-bar]")?.textContent?.includes("the new goal must stay visible")) break
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(root.querySelectorAll("[data-native-goal-bar]")).toHaveLength(1)
+      expect(root.textContent).toContain("the new goal must stay visible")
+      expect(root.textContent).not.toContain("ship the M13 acceptance report")
+
+      // The delayed response resolves against the old goal; it must not replace
+      // the new one or leave the bar permanently busy.
+      releaseAction?.({ live: true, goal: completed })
+      for (let attempt = 0; attempt < 50; attempt++) {
+        const candidate = root.querySelector('[data-native-goal-action="pause"]') as HTMLButtonElement | null
+        if (candidate && !candidate.disabled) break
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(root.textContent).toContain("the new goal must stay visible")
+      const stillPause = root.querySelector('[data-native-goal-action="pause"]') as HTMLButtonElement | null
+      expect(stillPause?.disabled).toBe(false)
+    } finally {
+      goalActionHook = undefined
+      goal = initialGoal
       dispose()
       root.remove()
     }

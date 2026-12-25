@@ -92,6 +92,38 @@ describe("DshTransport", () => {
     expect(JSON.parse(written.at(-1)!)).toEqual({ jsonrpc: "2.0", id: 7, result: { outcome: "cancelled" } })
   })
 
+  test("A20 a command completion notification before the response neither resolves nor blocks the query", async () => {
+    const { child, stdout } = fakeChild()
+    const transport = new DshTransport(child)
+    const notifications: Array<[string, Record<string, unknown>]> = []
+    transport.onNotification((method, params) => notifications.push([method, params]))
+    const pending = transport.request<{ kind: string; execution: unknown }>("session/query", {
+      sessionId: "s",
+      contentBlocks: [{ type: "text", text: "/goal ship" }],
+    })
+    const completed = {
+      jsonrpc: "2.0",
+      method: "session.query.completed",
+      params: { sessionId: "s", commandId: "cmd-1", finishReason: "completed", finalResponse: "" },
+    }
+    // The completion notice can race ahead of the JSON-RPC response and may be
+    // delivered more than once. Neither occurrence owns the request id.
+    stdout.emit("data", JSON.stringify(completed) + "\n")
+    stdout.emit("data", JSON.stringify(completed) + "\n")
+    let settled = false
+    void pending.then(() => {
+      settled = true
+    })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(settled).toBe(false)
+    expect(notifications).toHaveLength(2)
+    stdout.emit(
+      "data",
+      JSON.stringify({ jsonrpc: "2.0", id: 1, result: { kind: "command", execution: { result: { text: "" } } } }) + "\n",
+    )
+    await expect(pending).resolves.toMatchObject({ kind: "command" })
+  })
+
   test("fails pending requests when the runtime exits", async () => {
     const { child } = fakeChild()
     const transport = new DshTransport(child)

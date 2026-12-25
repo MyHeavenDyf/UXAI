@@ -117,6 +117,9 @@ function statusForError(error) {
   }
   if (code === 'GOAL_NOT_FOUND') return 404
   if (code === 'GOAL_ALREADY_EXISTS' || code === 'GOAL_INVALID_TRANSITION' || code === 'GOAL_AGENT_NOT_LIVE') return 409
+  // A12: a stale goal reference is a CAS conflict. Returning 500 hid the
+  // operator decision and made a retry look like an infrastructure fault.
+  if (code === 'GOAL_STALE_REVISION') return 409
   if (code === 'JOB_NOT_FOUND' || code === 'JOB_FOREIGN_SESSION') return 404
   if (
     code === 'JOB_OWNER_NOT_LIVE' ||

@@ -197,6 +197,13 @@ export type RuntimeJobRead = {
   }
 }
 
+export type RuntimeDeliverableShareReceipt = {
+  live: boolean
+  receiver: "simulated"
+  count: number
+  files: Array<{ sessionID: string; path: string }>
+}
+
 export type RuntimeSubagentTree = {
   live: boolean
   root?: string
@@ -562,6 +569,13 @@ export function useRuntimeComposition() {
       return request<{ live: boolean; outcome: string }>(
         `/experimental/runtime/session/${encodeURIComponent(sessionID)}/jobs/kill`,
         { method: "POST", body: { jobId } },
+      )
+    },
+    /** M13 A30: explicit user-confirmed simulated sharing of selected files. */
+    shareDeliverables(sessionID: string, files: Array<{ sessionID?: string; path: string }>) {
+      return request<RuntimeDeliverableShareReceipt>(
+        `/experimental/runtime/session/${encodeURIComponent(sessionID)}/deliverables/share`,
+        { method: "POST", body: { files } },
       )
     },
     subagentTree(sessionID: string) {

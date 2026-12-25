@@ -715,7 +715,7 @@ export function NativeTeamToggle(props: { sessionID: string }): JSX.Element {
 }
 
 type JobEntry = { job: RuntimeJob; sessionID: string }
-type FileEntry = { file: string; source: string; status?: string }
+type FileEntry = { file: string; source: string; sessionID: string; status?: string }
 
 /**
  * M13: the on-demand collaboration panel. It is collapsed by default, so a
@@ -745,6 +745,9 @@ export function NativeCollabPanel(props: {
   const [stopping, setStopping] = createSignal<string>()
   const [fileError, setFileError] = createSignal<string>()
   const [interrupting, setInterrupting] = createSignal<string>()
+  const [shareQueue, setShareQueue] = createSignal<FileEntry[]>()
+  const [sharing, setSharing] = createSignal(false)
+  const [shareReceipt, setShareReceipt] = createSignal<{ count: number; files: string[] }>()
   const subscribed = new Set<string>()
   let refreshing = false
 
@@ -831,7 +834,12 @@ export function NativeCollabPanel(props: {
         for (const diff of normalizeDiffs(result.value.data)) {
           const existing = byFile.get(diff.file)
           if (existing === undefined) {
-            byFile.set(diff.file, { file: diff.file, source, ...(diff.status === undefined ? {} : { status: diff.status }) })
+            byFile.set(diff.file, {
+              file: diff.file,
+              source,
+              sessionID: sourceSession,
+              ...(diff.status === undefined ? {} : { status: diff.status }),
+            })
           }
         }
       })
@@ -864,6 +872,9 @@ export function NativeCollabPanel(props: {
         setError(undefined)
         setStopping(undefined)
         setInterrupting(undefined)
+        setShareQueue(undefined)
+        setSharing(false)
+        setShareReceipt(undefined)
         if (!id || !open || !onRuntime) return
         const controller = new AbortController()
         const listen = (sessionID: string) => {
@@ -994,6 +1005,44 @@ export function NativeCollabPanel(props: {
       downloadArtifact(name, new Blob([data.content], { type: "text/plain;charset=utf-8" }))
     } catch {
       setFileError(language.t("native.deliverables.missing"))
+    }
+  }
+
+  const openShare = (entry: FileEntry) => {
+    setFileError(undefined)
+    setShareReceipt(undefined)
+    setShareQueue([entry])
+  }
+
+  const cancelShare = () => {
+    if (sharing()) return
+    setFileError(undefined)
+    setShareQueue(undefined)
+  }
+
+  const confirmShare = async () => {
+    const selected = shareQueue()
+    if (selected === undefined || selected.length === 0 || sharing()) return
+    setSharing(true)
+    setFileError(undefined)
+    try {
+      // Re-check access at confirmation time, not only when the list was
+      // rendered. A missing or removed deliverable sends nothing.
+      for (const entry of selected) {
+        const current = files().find((file) => file.file === entry.file && file.sessionID === entry.sessionID)
+        if (current === undefined) throw new Error(language.t("native.deliverables.missing"))
+        await checkFile(current.file)
+      }
+      const receipt = await composition.shareDeliverables(
+        props.sessionID,
+        selected.map((entry) => ({ sessionID: entry.sessionID, path: entry.file })),
+      )
+      setShareReceipt({ count: receipt.count, files: receipt.files.map((file) => file.path) })
+      setShareQueue(undefined)
+    } catch (cause) {
+      setFileError(message(cause))
+    } finally {
+      setSharing(false)
     }
   }
 
@@ -1233,9 +1282,9 @@ export function NativeCollabPanel(props: {
                       </button>
                       <button
                         type="button"
-                        disabled
-                        title={language.t("native.deliverables.shareUnavailable")}
+                        disabled={sharing()}
                         data-native-deliverable-share
+                        onClick={() => openShare(entry)}
                       >
                         {language.t("native.deliverables.share")}
                       </button>
@@ -1243,6 +1292,57 @@ export function NativeCollabPanel(props: {
                   </div>
                 )}
               </For>
+              <Show when={shareQueue()}>
+                <div
+                  data-native-share-confirm
+                  style={{
+                    margin: "6px 0",
+                    padding: "8px",
+                    border: "1px solid var(--octo-border-default, #E5E7EB)",
+                    "border-radius": "8px",
+                    background: "var(--octo-surface-soft, #F8FAFC)",
+                  }}
+                >
+                  <div style={{ "font-weight": 600 }}>{language.t("native.deliverables.shareConfirm")}</div>
+                  <div style={{ color: "var(--octo-text-secondary, #666)" }}>
+                    {language.t("native.deliverables.shareScope")}
+                  </div>
+                  <ul style={{ margin: "4px 0", padding: "0 0 0 18px" }}>
+                    <For each={shareQueue() ?? []}>
+                      {(entry) => (
+                        <li data-native-share-file>
+                          {entry.file}
+                        </li>
+                      )}
+                    </For>
+                  </ul>
+                  <div style={{ display: "flex", gap: "6px" }}>
+                    <button
+                      type="button"
+                      disabled={sharing()}
+                      data-native-share-confirm-action
+                      onClick={() => void confirmShare()}
+                    >
+                      {language.t("native.deliverables.shareConfirmAction")}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={sharing()}
+                      data-native-share-cancel
+                      onClick={cancelShare}
+                    >
+                      {language.t("common.cancel")}
+                    </button>
+                  </div>
+                </div>
+              </Show>
+              <Show when={shareReceipt()}>
+                {(receipt) => (
+                  <div role="status" data-native-share-receipt>
+                    {language.t("native.deliverables.shareSent", { count: receipt().count })}: {receipt().files.join(", ")}
+                  </div>
+                )}
+              </Show>
               <Show when={fileError()}>
                 <div role="alert" data-native-deliverable-error style={{ color: "var(--octo-danger, #d93025)" }}>
                   {fileError()}

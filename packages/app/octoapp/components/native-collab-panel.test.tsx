@@ -24,6 +24,7 @@ const interruptCalls: Array<[string, string]> = []
 const fileCalls: string[] = []
 const openCalls: Array<[string, string]> = []
 const artifactCalls: string[] = []
+const shareCalls: Array<{ sessionID: string; files: Array<{ sessionID?: string; path: string }> }> = []
 let jobStatus: "running" | "killed" = "running"
 let eventsAborted = false
 let eventSubscribeCalls = 0
@@ -125,6 +126,15 @@ if (process.env.OCTO_M13_UI_TEST) {
       },
       interruptSubagent: async (sessionID: string, target: string) => {
         interruptCalls.push([sessionID, target])
+      },
+      shareDeliverables: async (sessionID: string, files: Array<{ sessionID?: string; path: string }>) => {
+        shareCalls.push({ sessionID, files })
+        return {
+          live: true,
+          receiver: "simulated" as const,
+          count: files.length,
+          files: files.map((file) => ({ sessionID: file.sessionID ?? sessionID, path: file.path })),
+        }
       },
       events: (sessionID: string, onEvent: () => void, signal?: AbortSignal) => {
         eventSubscribeCalls += 1
@@ -297,7 +307,28 @@ describeM13("M13 native collaboration panel", () => {
       expect(fileCalls).not.toContain("missing.txt")
 
       const share = root.querySelector("[data-native-deliverable-share]") as HTMLButtonElement | null
-      expect(share?.disabled).toBe(true)
+      expect(share?.disabled).toBe(false)
+      share?.click()
+      expect(await waitFor(() => root.querySelector("[data-native-share-confirm]") !== null)).toBe(true)
+      // A30: cancelling sends nothing, even after a previous generation was
+      // interrupted and the user re-entered the session.
+      const cancel = root.querySelector("[data-native-share-cancel]") as HTMLButtonElement | null
+      cancel?.click()
+      expect(root.querySelector("[data-native-share-confirm]")).toBeNull()
+      expect(shareCalls).toEqual([])
+
+      share?.click()
+      expect(await waitFor(() => root.querySelector("[data-native-share-confirm]") !== null)).toBe(true)
+      const confirm = root.querySelector("[data-native-share-confirm-action]") as HTMLButtonElement | null
+      confirm?.click()
+      expect(await waitFor(() => shareCalls.length === 1)).toBe(true)
+      expect(shareCalls).toEqual([
+        {
+          sessionID: "ses_root",
+          files: [{ sessionID: "ses_root", path: "report.md" }],
+        },
+      ])
+      expect(await waitFor(() => root.querySelector("[data-native-share-receipt]")?.textContent?.includes("1") === true)).toBe(true)
 
       const interrupt = root.querySelector("[data-native-team-interrupt]") as HTMLButtonElement | null
       interrupt?.click()

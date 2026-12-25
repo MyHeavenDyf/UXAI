@@ -365,6 +365,8 @@ describeM13("M13 A32 end-to-end: goal + teams + subagents + validation + deliver
       getRuntimeAgentInstances,
       getRuntimeSessionMessages,
       getRuntimeSessionDiff,
+      shareRuntimeDeliverables,
+      receivedSimulatedDeliverables,
     } = await import("../../src/runtime/session-view")
 
     await getRuntime()
@@ -420,5 +422,22 @@ describeM13("M13 A32 end-to-end: goal + teams + subagents + validation + deliver
     expect(reportDiff).toBeDefined()
     expect(reportDiff?.additions ?? 0).toBeGreaterThan(0)
     expect(reportDiff?.patch).toContain("a.txt")
+
+    // A30: only an explicitly confirmed, currently authorized deliverable is
+    // recorded by the simulated receiver; an injected path sends nothing.
+    const beforeShare = receivedSimulatedDeliverables().length
+    const receipt = await shareRuntimeDeliverables(root.id, {
+      files: [{ sessionID: root.id, path: "report.md" }],
+    })
+    expect(receipt).toMatchObject({ live: true, receiver: "simulated", count: 1 })
+    expect(receipt?.files).toEqual([{ sessionID: root.id, path: "report.md" }])
+    expect(receivedSimulatedDeliverables().slice(beforeShare)).toEqual([
+      expect.objectContaining({ rootSessionID: root.id, sessionID: root.id, path: "report.md" }),
+    ])
+    const afterConfirmed = receivedSimulatedDeliverables().length
+    await expect(
+      shareRuntimeDeliverables(root.id, { files: [{ sessionID: root.id, path: "not-a-deliverable.txt" }] }),
+    ).rejects.toMatchObject({ code: "INVALID_REQUEST" })
+    expect(receivedSimulatedDeliverables().length).toBe(afterConfirmed)
   }, 900_000)
 })

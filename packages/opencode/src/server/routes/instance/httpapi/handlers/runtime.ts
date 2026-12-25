@@ -41,7 +41,9 @@ import {
   listRuntimeGoals,
   readRuntimeJob,
   runtimeGoalAction,
+  runtimeSessionOwnedBy,
   setRuntimeTeamTasksEnabled,
+  shareRuntimeDeliverables,
   updateRuntimeQueue,
   updateRuntimeTeamTask,
 } from "@/runtime/session-view"
@@ -52,6 +54,7 @@ import {
   RuntimeNotMountedError,
   RuntimeSessionNotMappedError,
   RuntimeSubmitRefusedError,
+  RuntimeWriteTimeoutError,
 } from "../groups/runtime"
 
 const sseEvent = (event: string, data: unknown): Sse.Event => {
@@ -119,6 +122,8 @@ const bridgedWrite = <T>(write: () => Promise<T | undefined>) =>
       if (error.code === "NOT_MOUNTED") return "not-mounted" as const
       if (error.code === "SESSION_NOT_LIVE") return "not-live" as const
       if (error.code === "TEAM_TASK_STALE_REVISION") return "conflict" as const
+      if (error.code === "GOAL_STALE_REVISION") return "goal-conflict" as const
+      if (error.code === "ETIMEDOUT" || error.code === "TIMEOUT") return "timeout" as const
       if (error.code === "session/queue-item-not-found") return "queue-gone" as const
       if (error.code === "session/steer-unavailable") return "steer-unavailable" as const
       if (error.code === "INVALID_REQUEST") return "invalid" as const
@@ -133,7 +138,17 @@ const writeFailure = (outcome: unknown, sessionID: string, label: string) =>
       ? refused("SessionNotLive", "session/not-live", "the session holds no live Agent")
       : outcome === "conflict"
         ? refused("TeamTaskConflict", "team-task/stale-revision", "the task moved; refresh before retrying")
-        : outcome === "invalid"
+        : outcome === "goal-conflict"
+          ? refused("GoalConflict", "goal/stale-revision", "the goal moved; refresh before retrying")
+          : outcome === "timeout"
+            ? new RuntimeWriteTimeoutError({
+                error: {
+                  name: "RuntimeWriteTimeout",
+                  code: "ETIMEDOUT",
+                  message: "the native write timed out; read the authoritative state before retrying",
+                },
+              })
+          : outcome === "invalid"
           ? refused("InvalidRequest", "invalid-request", "the request is not valid")
           : outcome === undefined
             ? notMapped(sessionID)
@@ -284,6 +299,8 @@ export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", 
         Effect.gen(function* () {
           if (!runtimeEnabled()) return yield* Effect.fail(disabled())
           const sessionID = ctx.params.sessionID
+          const directory = (yield* InstanceState.context).directory
+          if (!runtimeSessionOwnedBy(sessionID, directory)) return yield* Effect.fail(notMapped(sessionID))
           if (engineForSession(sessionID) === "legacy") {
             return yield* Effect.fail(refused("EngineLocked", "engine/legacy", "legacy sessions keep their original TaskPlan write path"))
           }
@@ -293,7 +310,7 @@ export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", 
               description: ctx.payload.description,
               ...(ctx.payload.blockedBy === undefined ? {} : { blockedBy: [...ctx.payload.blockedBy] }),
               ...(ctx.payload.writeScopes === undefined ? {} : { writeScopes: [...ctx.payload.writeScopes] }),
-            }),
+            }, directory),
           )
           const failure = writeFailure(outcome, sessionID, "agent-team service")
           if (failure) return yield* Effect.fail(failure)
@@ -304,6 +321,8 @@ export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", 
         Effect.gen(function* () {
           if (!runtimeEnabled()) return yield* Effect.fail(disabled())
           const sessionID = ctx.params.sessionID
+          const directory = (yield* InstanceState.context).directory
+          if (!runtimeSessionOwnedBy(sessionID, directory)) return yield* Effect.fail(notMapped(sessionID))
           if (engineForSession(sessionID) === "legacy") {
             return yield* Effect.fail(refused("EngineLocked", "engine/legacy", "legacy sessions keep their original TaskPlan write path"))
           }
@@ -317,7 +336,7 @@ export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", 
               ...(ctx.payload.blockedBy === undefined ? {} : { blockedBy: [...ctx.payload.blockedBy] }),
               ...(ctx.payload.writeScopes === undefined ? {} : { writeScopes: [...ctx.payload.writeScopes] }),
               ...(ctx.payload.owner === undefined ? {} : { owner: ctx.payload.owner }),
-            }),
+            }, directory),
           )
           const failure = writeFailure(outcome, sessionID, "agent-team service")
           if (failure) return yield* Effect.fail(failure)
@@ -328,11 +347,25 @@ export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", 
         Effect.gen(function* () {
           if (!runtimeEnabled()) return yield* Effect.fail(disabled())
           const sessionID = ctx.params.sessionID
+          const directory = (yield* InstanceState.context).directory
+          if (!runtimeSessionOwnedBy(sessionID, directory)) return yield* Effect.fail(notMapped(sessionID))
           if (engineForSession(sessionID) === "legacy") {
             return yield* Effect.fail(refused("EngineLocked", "engine/legacy", "legacy sessions keep their original TaskPlan write path"))
           }
-          const outcome = yield* bridgedWrite(() => setRuntimeTeamTasksEnabled(sessionID, ctx.payload.enabled))
+          const outcome = yield* bridgedWrite(() => setRuntimeTeamTasksEnabled(sessionID, ctx.payload.enabled, directory))
           const failure = writeFailure(outcome, sessionID, "agent-team service")
+          if (failure) return yield* Effect.fail(failure)
+          return outcome as unknown as Record<string, unknown>
+        }),
+      )
+      .handle("deliverableShare", (ctx) =>
+        Effect.gen(function* () {
+          if (!runtimeEnabled()) return yield* Effect.fail(disabled())
+          const sessionID = ctx.params.sessionID
+          const directory = (yield* InstanceState.context).directory
+          if (!runtimeSessionOwnedBy(sessionID, directory)) return yield* Effect.fail(notMapped(sessionID))
+          const outcome = yield* bridgedWrite(() => shareRuntimeDeliverables(sessionID, ctx.payload, directory))
+          const failure = writeFailure(outcome, sessionID, "deliverable share service")
           if (failure) return yield* Effect.fail(failure)
           return outcome as unknown as Record<string, unknown>
         }),
@@ -367,10 +400,12 @@ export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", 
         Effect.gen(function* () {
           if (!runtimeEnabled()) return yield* Effect.fail(disabled())
           const sessionID = ctx.params.sessionID
+          const directory = (yield* InstanceState.context).directory
+          if (!runtimeSessionOwnedBy(sessionID, directory)) return yield* Effect.fail(notMapped(sessionID))
           if (engineForSession(sessionID) === "legacy") {
             return yield* Effect.fail(refused("EngineLocked", "engine/legacy", "legacy sessions keep their original TaskPlan write path"))
           }
-          const outcome = yield* bridgedWrite(() => runtimeGoalAction(sessionID, ctx.payload))
+          const outcome = yield* bridgedWrite(() => runtimeGoalAction(sessionID, ctx.payload, directory))
           const failure = writeFailure(outcome, sessionID, "goal service")
           if (failure) return yield* Effect.fail(failure)
           return outcome as unknown as Record<string, unknown>

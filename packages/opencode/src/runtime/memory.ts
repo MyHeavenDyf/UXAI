@@ -235,8 +235,16 @@ function tokenUsage(raw: unknown) {
 function isConversationUserMessage(data: Record<string, unknown>) {
   const kind = asRecord(data.source).kind
   // Legacy logs have no source. DSH native user input uses `kind: "user"`
-  // (including user-rpc); every other source is model context / control data.
-  return kind === undefined || kind === "user"
+  // (including user-rpc). A07: an Agent message delivered into a child's inbox
+  // (or a historical Team mailbox delivery) is real conversation the child
+  // received and must be visible in its session view. Other kinds remain
+  // model context / control data and stay hidden.
+  return (
+    kind === undefined ||
+    kind === "user" ||
+    kind === "agent-message" ||
+    kind === "team-message"
+  )
 }
 
 /** Whether a raw DSH `user/message` event is a real product-visible user turn. */

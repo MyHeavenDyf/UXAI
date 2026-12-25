@@ -83,6 +83,63 @@ describe("DSH event → MessageV2.WithParts materialization", () => {
     expect((messages[0]!.parts[0] as { text?: string }).text).toBe("hi")
   })
 
+  test("A20 duplicate command completion is idempotent and a new command keeps its own bubble", () => {
+    const rows = toWithParts(
+      [
+        { type: "command/run", seq: 1, time: 1_000, data: { commandId: "cmd-1", name: "goal", args: " first" } },
+        { type: "command/done", seq: 2, time: 1_100, data: { commandId: "cmd-1", kind: "success", text: "created" } },
+        // A duplicate delivery updates the same command record.
+        { type: "command/done", seq: 3, time: 1_150, data: { commandId: "cmd-1", kind: "success", text: "created" } },
+        { type: "command/run", seq: 4, time: 1_200, data: { commandId: "cmd-2", name: "goal", args: " second" } },
+        { type: "command/done", seq: 5, time: 1_300, data: { commandId: "cmd-2", kind: "success", text: "created again" } },
+      ],
+      "ses_commands",
+    )
+    expect(rows).toHaveLength(2)
+    expect(rows.map((row) => (row.parts[0] as { text?: string }).text)).toEqual(["/goal first", "/goal second"])
+    expect(rows.map((row) => (row.parts[0] as { metadata?: { command?: Record<string, unknown> } }).metadata?.command)).toEqual([
+      { id: "cmd-1", name: "goal", arguments: " first", kind: "success", result: "created", done: true },
+      { id: "cmd-2", name: "goal", arguments: " second", kind: "success", result: "created again", done: true },
+    ])
+  })
+
+  test("shows A07 inter-agent inbox messages in the child transcript", () => {
+    const rows = toWithParts(
+      [
+        {
+          type: "user/message",
+          seq: 1,
+          time: 10,
+          data: {
+            id: "agent_msg",
+            source: { kind: "agent-message", form: "relay", senderSessionId: "ses_parent" },
+            content: [{ type: "text", text: "Agent worker-a sent a message: please report status" }],
+          },
+        },
+        {
+          type: "user/message",
+          seq: 2,
+          time: 11,
+          data: {
+            id: "team_msg",
+            source: { kind: "team-message", teamId: "team-1", messageId: "m-1", senderId: "ses_parent", senderName: "lead" },
+            content: [{ type: "text", text: "team inbox note" }],
+          },
+        },
+        {
+          type: "user/message",
+          seq: 3,
+          time: 12,
+          data: { id: "goal_ctx", source: { kind: "goal" }, content: [{ type: "text", text: "internal goal round" }] },
+        },
+      ],
+      "ses_child",
+    )
+    expect(rows.map((row) => row.info.role)).toEqual(["user", "user"])
+    expect((rows[0]!.parts[0] as { text?: string }).text).toContain("please report status")
+    expect((rows[1]!.parts[0] as { text?: string }).text).toBe("team inbox note")
+  })
+
   test("returns an empty list for a log without messages", () => {
     expect(toWithParts([{ type: "turn/start", seq: 0, time: 1, data: { turn: 1 } }], "ses_runtime")).toEqual([])
   })

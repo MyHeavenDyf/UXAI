@@ -1451,6 +1451,30 @@ function mappingFor(sessionID: string) {
   return RuntimeSessionMap.byOctoSession(sessionID) ?? RuntimeSessionMap.get(sessionID)
 }
 
+/** Whether this session's product mapping belongs to the routed workspace. */
+export function runtimeSessionOwnedBy(sessionID: string, directory: string) {
+  const mapping = mappingFor(sessionID)
+  if (!mapping) return false
+  try {
+    return realpathSync(mapping.directory) === realpathSync(directory)
+  } catch {
+    return path.resolve(mapping.directory) === path.resolve(directory)
+  }
+}
+
+/**
+ * A12: native writes are workspace-scoped. A caller in one project cannot
+ * target another project's session id just because this process has its
+ * mapping; no runtime is started and no native method is called.
+ */
+function assertRuntimeSessionOwned(sessionID: string, directory: string | undefined) {
+  if (directory === undefined) return
+  if (runtimeSessionOwnedBy(sessionID, directory)) return
+  throw Object.assign(new Error(`session ${sessionID} does not belong to this workspace`), {
+    code: "SESSION_NOT_MAPPED",
+  })
+}
+
 /**
  * Whole current values of the session-projection units a composition registered
  * (M10-C-1): `sessionStats`, `turnOutline` and whatever else is mounted.
@@ -1511,10 +1535,14 @@ export async function getRuntimeCapabilities(directory?: string) {
  * session answers the control plane's payload verbatim, including `live: false`
  * for a session the child holds no Agent for.
  */
-export async function getRuntimeTeamTasks(sessionID: string) {
+export async function getRuntimeTeamTasks(sessionID: string, options: { ensureLive?: boolean } = {}) {
   const mapping = mappingFor(sessionID)
   if (!mapping) return undefined
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  // Board recovery after a host restart must read the live board before it can
+  // release a lost board step; the ordinary read API stays lazy so opening a
+  // cold session never resumes an Agent by accident.
+  if (options.ensureLive === true) await runtime.ensureLiveSession(mapping.dshSessionID)
   const live = await runtime.control.teamTasks(mapping.dshSessionID)
   if (live?.live === true) return live
   // A cold session has no live Agent for the Team route; read the durable
@@ -1777,7 +1805,9 @@ export async function listRuntimeGoals() {
 export async function createRuntimeTeamTask(
   sessionID: string,
   input: { subject: string; description: string; blockedBy?: string[]; writeScopes?: string[] },
+  expectedDirectory?: string,
 ) {
+  assertRuntimeSessionOwned(sessionID, expectedDirectory)
   const mapping = mappingFor(sessionID)
   if (!mapping) return undefined
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
@@ -1789,7 +1819,9 @@ export async function createRuntimeTeamTask(
 export async function updateRuntimeTeamTask(
   sessionID: string,
   input: Parameters<AgentRuntime["control"]["updateTeamTask"]>[1],
+  expectedDirectory?: string,
 ) {
+  assertRuntimeSessionOwned(sessionID, expectedDirectory)
   const mapping = mappingFor(sessionID)
   if (!mapping) return undefined
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
@@ -1798,7 +1830,8 @@ export async function updateRuntimeTeamTask(
 }
 
 /** Enable/disable Agent Teams for a root session (M11-B-3, C-4 S2). */
-export async function setRuntimeTeamTasksEnabled(sessionID: string, enabled: boolean) {
+export async function setRuntimeTeamTasksEnabled(sessionID: string, enabled: boolean, expectedDirectory?: string) {
+  assertRuntimeSessionOwned(sessionID, expectedDirectory)
   const mapping = mappingFor(sessionID)
   if (!mapping) return undefined
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
@@ -1810,7 +1843,9 @@ export async function setRuntimeTeamTasksEnabled(sessionID: string, enabled: boo
 export async function runtimeGoalAction(
   sessionID: string,
   input: Parameters<AgentRuntime["control"]["goalAction"]>[1],
+  expectedDirectory?: string,
 ) {
+  assertRuntimeSessionOwned(sessionID, expectedDirectory)
   const mapping = mappingFor(sessionID)
   if (!mapping) return undefined
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
@@ -1984,11 +2019,129 @@ export async function exportRuntimeSessionLog(sessionID: string, format: "zip" |
  * in-tree reader); a runtime session whose composition mounts no
  * `workspace-changes` answers with an empty list.
  */
-export async function getRuntimeSessionDiff(sessionID: string): Promise<Snapshot.FileDiff[] | undefined> {
+export async function getRuntimeSessionDiff(
+  sessionID: string,
+  options: { ensureLive?: boolean } = {},
+): Promise<Snapshot.FileDiff[] | undefined> {
   const mapping = mappingFor(sessionID)
   if (!mapping) return undefined
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  // Sharing re-checks access against a cold session too. The DSH workspace
+  // projection is only answered by a live Agent after a host restart.
+  if (options.ensureLive === true) await runtime.ensureLiveSession(mapping.dshSessionID)
   return readSessionDiff(runtime.control, mapping.dshSessionID)
+}
+
+/** A30: one deliverable a user explicitly authorized for the simulated receiver. */
+export type RuntimeDeliverableRef = {
+  /** The root or descendant that produced the file; omitted means the root. */
+  sessionID?: string
+  path: string
+}
+
+type SimulatedShare = { rootSessionID: string; sessionID: string; path: string; at: number }
+const simulatedShares: SimulatedShare[] = []
+
+/**
+ * A30 test receiver: records exactly what the user-confirmed share contained.
+ * The acceptance host has no share service, so verification reads this
+ * in-process record; the ordinary UI path still requires an explicit confirm.
+ */
+export function receivedSimulatedDeliverables() {
+  return [...simulatedShares]
+}
+
+function invalidDeliverable(message: string) {
+  log.warn("deliverable share rejected", { message })
+  return Object.assign(new Error(message), { code: "INVALID_REQUEST" })
+}
+
+function authorizedDeliverablePath(directory: string, file: string) {
+  if (!file || path.isAbsolute(file) || file.split(/[\\/]/).some((part) => part === "..")) return undefined
+  const root = path.resolve(directory)
+  const target = path.resolve(root, file)
+  if (target !== root && !target.startsWith(root + path.sep)) return undefined
+  try {
+    if (!existsSync(target)) return undefined
+    const realRoot = realpathSync(root)
+    const realTarget = realpathSync(target)
+    if (realTarget !== realRoot && !realTarget.startsWith(realRoot + path.sep)) return undefined
+  } catch {
+    return undefined
+  }
+  return target
+}
+
+/**
+ * M13 A30: user-confirmed simulated sharing of deliverables. Every file is
+ * re-authorized against the current session diff, the owning workspace, and
+ * the real filesystem before anything is recorded. An unknown, deleted or
+ * escaped path rejects the whole batch, so an injected file is never sent.
+ */
+export async function shareRuntimeDeliverables(
+  sessionID: string,
+  input: { files: readonly RuntimeDeliverableRef[] },
+  expectedDirectory?: string,
+) {
+  assertRuntimeSessionOwned(sessionID, expectedDirectory)
+  const root = mappingFor(sessionID)
+  if (!root) return undefined
+  const family = [
+    root,
+    ...RuntimeSessionMap.list().filter((entry) =>
+      RuntimeSessionMap.ancestry(entry.dshSessionID).includes(root.dshSessionID),
+    ),
+  ]
+  if (family.some((entry) => !runtimeSessionOwnedBy(entry.octoSessionID, root.directory))) {
+    throw invalidDeliverable("the deliverable family crosses a workspace boundary")
+  }
+  const diffs = new Map<string, Snapshot.FileDiff[]>()
+  for (const entry of family) {
+    // Only the root can be resumed directly; DSH refuses to resume a subagent
+    // session on its own. Ensure the root is live once, then read the family's
+    // current diffs without trying to resurrect children.
+    const diff = await getRuntimeSessionDiff(
+      entry.octoSessionID,
+      entry.octoSessionID === root.octoSessionID ? { ensureLive: true } : {},
+    )
+    diffs.set(entry.octoSessionID, diff ?? [])
+  }
+  const authorized: SimulatedShare[] = []
+  const seen = new Set<string>()
+  for (const requested of input.files) {
+    if (typeof requested?.path !== "string" || requested.path.length === 0) {
+      throw invalidDeliverable("a deliverable path is required")
+    }
+    const sourceID = requested.sessionID ?? root.octoSessionID
+    const source = family.find(
+      (entry) => entry.octoSessionID === sourceID || entry.dshSessionID === sourceID || entry.dshSessionID === `dsh:${sourceID}`,
+    )
+    if (source === undefined) throw invalidDeliverable(`deliverable "${requested.path}" is outside this session family`)
+    const current = (diffs.get(source.octoSessionID) ?? []).find((file) => file.file === requested.path)
+    if (current === undefined || current.status === "deleted") {
+      throw invalidDeliverable(`deliverable "${requested.path}" is not available in this session`)
+    }
+    if (authorizedDeliverablePath(source.directory, requested.path) === undefined) {
+      throw invalidDeliverable(`deliverable "${requested.path}" is missing or outside the workspace`)
+    }
+    const key = `${source.octoSessionID}\0${requested.path}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    authorized.push({
+      rootSessionID: root.octoSessionID,
+      sessionID: source.octoSessionID,
+      path: requested.path,
+      at: Date.now(),
+    })
+  }
+  if (authorized.length === 0) throw invalidDeliverable("select at least one deliverable")
+  simulatedShares.push(...authorized)
+  return {
+    live: true,
+    receiver: "simulated",
+    count: authorized.length,
+    files: authorized.map(({ sessionID: source, path: file }) => ({ sessionID: source, path: file })),
+  }
 }
 
 /** Rename a DSH session (the only update field with a native equivalent). */

@@ -351,6 +351,84 @@ describe("M11-B-3: task-board writes go to DSH and never guess", () => {
     expect(missing.body).toMatchObject({ error: { code: "INVALID_REQUEST" } })
   }, 30_000)
 
+  test("M13 goal writes preserve timeout, post-commit crash and stale CAS evidence", async () => {
+    {
+      const { services, calls } = composition()
+      const goals = services.goals as Record<string, (...args: unknown[]) => unknown>
+      goals.create = async (...args) => {
+        calls.push({ method: "goal.create", args })
+        throw Object.assign(new Error("goal write timed out after it may have persisted"), { code: "ETIMEDOUT" })
+      }
+      const url = await start(services)
+      const timedOut = await post(url, "/session/goal", { sessionId: ROOT, action: "create", objective: "slow" })
+      expect(timedOut.status).toBe(504)
+      expect(timedOut.body).toMatchObject({ error: { code: "ETIMEDOUT" } })
+      expect(calls.filter((call) => call.method === "goal.create")).toHaveLength(1)
+    }
+
+    {
+      const { services, calls } = composition()
+      const goals = services.goals as Record<string, (...args: unknown[]) => unknown>
+      let persisted = false
+      goals.create = async (...args) => {
+        calls.push({ method: "goal.create", args })
+        persisted = true
+        throw new Error("process crashed after the external goal commit")
+      }
+      goals.get = () => (persisted ? GOAL : null)
+      const url = await start(services)
+      const crashed = await post(url, "/session/goal", { sessionId: ROOT, action: "create", objective: "crash" })
+      expect(crashed.status).toBe(502)
+      expect(crashed.body).toMatchObject({
+        error: {
+          code: "BRIDGE_READ_FAILED",
+          message: expect.stringContaining("crashed after the external goal commit"),
+        },
+      })
+      expect(calls.filter((call) => call.method === "goal.create")).toHaveLength(1)
+      // The external effect is readable after the crash; no retry was issued.
+      const read = await get(url, `/session/goal?sessionId=${ROOT}`)
+      expect(read.status).toBe(200)
+      expect(read.body).toMatchObject({ live: true, goal: { id: GOAL.id, objective: GOAL.objective } })
+      expect(calls.filter((call) => call.method === "goal.create")).toHaveLength(1)
+    }
+
+    {
+      const { services, calls } = composition()
+      const goals = services.goals as Record<string, (...args: unknown[]) => unknown>
+      goals.pause = async (...args) => {
+        calls.push({ method: "goal.pause", args })
+        throw Object.assign(new Error("stale goal ref"), { code: "GOAL_STALE_REVISION" })
+      }
+      const url = await start(services)
+      const stale = await post(url, "/session/goal", {
+        sessionId: ROOT,
+        action: "pause",
+        ref: { id: GOAL.id, revision: 1 },
+      })
+      expect(stale.status).toBe(409)
+      expect(stale.body).toMatchObject({ error: { code: "GOAL_STALE_REVISION" } })
+      expect(calls.filter((call) => call.method === "goal.pause")).toHaveLength(1)
+    }
+  }, 30_000)
+
+  test("M13 a goal or Team write for a foreign session has no native execution", async () => {
+    const { services, calls } = composition({
+      agents: { get: (id: string) => (id === ROOT ? rootAgent : undefined) },
+    })
+    const url = await start(services)
+    for (const [route, body] of [
+      ["/session/goal", { sessionId: "ses_other_project", action: "create", objective: "foreign" }],
+      ["/session/team-tasks", { sessionId: "ses_other_project", subject: "foreign", description: "foreign" }],
+      ["/session/team-tasks/update", { sessionId: "ses_other_project", taskId: TASK.id, expectedRevision: TASK.revision, action: "claim" }],
+    ] as const) {
+      const result = await post(url, route, body)
+      expect(result.status).toBe(409)
+      expect(result.body).toMatchObject({ error: { code: "SESSION_NOT_LIVE" } })
+    }
+    expect(calls).toEqual([])
+  }, 30_000)
+
   test("goal writes reach the native service and transitions require a ref", async () => {
     const { services, calls } = composition()
     const url = await start(services)

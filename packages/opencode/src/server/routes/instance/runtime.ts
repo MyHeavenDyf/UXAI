@@ -37,7 +37,9 @@ import {
   listRuntimeGoals,
   readRuntimeJob,
   runtimeGoalAction,
+  runtimeSessionOwnedBy,
   setRuntimeTeamTasksEnabled,
+  shareRuntimeDeliverables,
   updateRuntimeQueue,
   updateRuntimeTeamTask,
 } from "@/runtime/session-view"
@@ -119,6 +121,10 @@ async function bridgedWrite<T>(write: () => Promise<T | undefined>) {
     if (error.code === "NOT_MOUNTED") return "not-mounted" as const
     if (error.code === "SESSION_NOT_LIVE") return "not-live" as const
     if (error.code === "TEAM_TASK_STALE_REVISION") return "conflict" as const
+    if (error.code === "GOAL_STALE_REVISION") return "goal-conflict" as const
+    // A11: the native write may have landed, but the response was lost. Kept
+    // distinct from an infrastructure fault so clients read before retrying.
+    if (error.code === "ETIMEDOUT" || error.code === "TIMEOUT") return "timeout" as const
     if (error.code === "session/queue-item-not-found") return "queue-gone" as const
     if (error.code === "session/steer-unavailable") return "steer-unavailable" as const
     if (error.code === "INVALID_REQUEST") return "invalid" as const
@@ -147,6 +153,12 @@ function writeOutcome(c: { json: (body: unknown, status?: number) => Response },
   }
   if (outcome === "conflict") {
     return c.json({ error: { name: "TeamTaskConflict", code: "team-task/stale-revision", message: "the task moved; refresh before retrying" } }, 409)
+  }
+  if (outcome === "goal-conflict") {
+    return c.json({ error: { name: "GoalConflict", code: "goal/stale-revision", message: "the goal moved; refresh before retrying" } }, 409)
+  }
+  if (outcome === "timeout") {
+    return c.json({ error: { name: "RuntimeWriteTimeout", code: "ETIMEDOUT", message: "the native write timed out; read the authoritative state before retrying" } }, 504)
   }
   if (outcome === "invalid") {
     return c.json({ error: { name: "InvalidRequest", code: "invalid-request", message: "the request is not valid" } }, 400)
@@ -375,7 +387,8 @@ export const RuntimeRoutes = () =>
         const { sessionID } = c.req.valid("param")
         const refused = legacyWriteRefused(c, sessionID)
         if (refused) return refused
-        const outcome = await bridgedWrite(() => createRuntimeTeamTask(sessionID, c.req.valid("json")))
+        if (!runtimeSessionOwnedBy(sessionID, Instance.directory)) return c.json(notMapped(sessionID), 404)
+        const outcome = await bridgedWrite(() => createRuntimeTeamTask(sessionID, c.req.valid("json"), Instance.directory))
         const mapped = writeOutcome(c, outcome, "agent-team service")
         if (mapped) return mapped
         if (!outcome) return c.json(notMapped(sessionID), 404)
@@ -408,7 +421,8 @@ export const RuntimeRoutes = () =>
         const { sessionID } = c.req.valid("param")
         const refused = legacyWriteRefused(c, sessionID)
         if (refused) return refused
-        const outcome = await bridgedWrite(() => updateRuntimeTeamTask(sessionID, c.req.valid("json")))
+        if (!runtimeSessionOwnedBy(sessionID, Instance.directory)) return c.json(notMapped(sessionID), 404)
+        const outcome = await bridgedWrite(() => updateRuntimeTeamTask(sessionID, c.req.valid("json"), Instance.directory))
         const mapped = writeOutcome(c, outcome, "agent-team service")
         if (mapped) return mapped
         if (!outcome) return c.json(notMapped(sessionID), 404)
@@ -429,8 +443,38 @@ export const RuntimeRoutes = () =>
         const { sessionID } = c.req.valid("param")
         const refused = legacyWriteRefused(c, sessionID)
         if (refused) return refused
-        const outcome = await bridgedWrite(() => setRuntimeTeamTasksEnabled(sessionID, c.req.valid("json").enabled))
+        if (!runtimeSessionOwnedBy(sessionID, Instance.directory)) return c.json(notMapped(sessionID), 404)
+        const outcome = await bridgedWrite(() =>
+          setRuntimeTeamTasksEnabled(sessionID, c.req.valid("json").enabled, Instance.directory),
+        )
         const mapped = writeOutcome(c, outcome, "agent-team service")
+        if (mapped) return mapped
+        if (!outcome) return c.json(notMapped(sessionID), 404)
+        return c.json(outcome)
+      },
+    )
+    .post(
+      "/session/:sessionID/deliverables/share",
+      describeRoute({
+        summary: "Share selected deliverables with the simulated receiver",
+        operationId: "runtime.deliverablesShare",
+        responses: { 200: { description: "Simulated share receipt", content: { "application/json": { schema: resolver(z.record(z.string(), z.unknown())) } } } },
+      }),
+      validator("param", z.object({ sessionID: SessionID.zod })),
+      validator(
+        "json",
+        z.object({
+          files: z.array(z.object({ sessionID: z.string().optional(), path: z.string() })),
+        }),
+      ),
+      async (c) => {
+        if (!runtimeEnabled()) return c.json(disabled(), 503)
+        const { sessionID } = c.req.valid("param")
+        if (!runtimeSessionOwnedBy(sessionID, Instance.directory)) return c.json(notMapped(sessionID), 404)
+        const outcome = await bridgedWrite(() =>
+          shareRuntimeDeliverables(sessionID, c.req.valid("json"), Instance.directory),
+        )
+        const mapped = writeOutcome(c, outcome, "deliverable share service")
         if (mapped) return mapped
         if (!outcome) return c.json(notMapped(sessionID), 404)
         return c.json(outcome)
@@ -492,7 +536,8 @@ export const RuntimeRoutes = () =>
         const { sessionID } = c.req.valid("param")
         const refused = legacyWriteRefused(c, sessionID)
         if (refused) return refused
-        const outcome = await bridgedWrite(() => runtimeGoalAction(sessionID, c.req.valid("json")))
+        if (!runtimeSessionOwnedBy(sessionID, Instance.directory)) return c.json(notMapped(sessionID), 404)
+        const outcome = await bridgedWrite(() => runtimeGoalAction(sessionID, c.req.valid("json"), Instance.directory))
         const mapped = writeOutcome(c, outcome, "goal service")
         if (mapped) return mapped
         if (!outcome) return c.json(notMapped(sessionID), 404)

@@ -65,6 +65,16 @@ export function engineForDshSession(dshSessionID: string): SessionEngine {
   return engineOfMapping(RuntimeSessionMap.get(dshSessionID)) ?? "legacy"
 }
 
+/**
+ * Whether old-path compensation may touch a session. A mapping that explicitly
+ * bound `native` is never handed to TaskPlan recovery, even if a stale legacy
+ * row references it. Unknown ids remain eligible so pre-M13 history can recover.
+ */
+export function legacyRecoveryEligible(sessionID: string | undefined) {
+  if (sessionID === undefined) return true
+  return engineForSession(sessionID) !== "native"
+}
+
 /** Engine for a brand-new root: rollback switch, then active legacy work. */
 export function engineForNewRoot(sessionID: string): SessionEngine {
   if (!nativeAgentEnabled()) return "legacy"

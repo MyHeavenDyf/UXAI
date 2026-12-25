@@ -31,6 +31,7 @@ export const RuntimePaths = {
   teamTaskCreate: "/experimental/runtime/session/:sessionID/team-tasks",
   teamTaskUpdate: "/experimental/runtime/session/:sessionID/team-tasks/update",
   teamTaskEnabled: "/experimental/runtime/session/:sessionID/team-tasks/enabled",
+  deliverableShare: "/experimental/runtime/session/:sessionID/deliverables/share",
   subagentTree: "/experimental/runtime/session/:sessionID/subagent-tree",
   subagentInterrupt: "/experimental/runtime/session/:sessionID/subagent/interrupt",
   composition: "/experimental/runtime/composition",
@@ -80,6 +81,14 @@ const RuntimeTeamTaskUpdatePayload = Schema.Struct({
   owner: Schema.optional(Schema.String),
 })
 const RuntimeTeamEnabledPayload = Schema.Struct({ enabled: Schema.Boolean })
+const RuntimeDeliverableSharePayload = Schema.Struct({
+  files: Schema.Array(
+    Schema.Struct({
+      sessionID: Schema.optional(Schema.String),
+      path: Schema.String,
+    }),
+  ),
+})
 const RuntimeQueueActionPayload = Schema.Struct({
   itemId: Schema.String,
   action: Schema.Literals(["remove", "steer", "edit"]),
@@ -118,6 +127,12 @@ export class RuntimeSessionNotMappedError extends Schema.ErrorClass<RuntimeSessi
 export class RuntimeSubmitRefusedError extends Schema.ErrorClass<RuntimeSubmitRefusedError>("RuntimeSubmitRefusedError")(
   RuntimeErrorPayload,
   { httpApiStatus: 409 },
+) {}
+
+/** A11: a native write timed out after it may already have taken effect. */
+export class RuntimeWriteTimeoutError extends Schema.ErrorClass<RuntimeWriteTimeoutError>("RuntimeWriteTimeoutError")(
+  RuntimeErrorPayload,
+  { httpApiStatus: 504 },
 ) {}
 
 /** M10-C-1: the capability's plugin is not mounted by this composition. */
@@ -182,7 +197,7 @@ export const RuntimeApi = HttpApi.make("runtime").add(
           Schema.Struct({ messageId: Schema.String, reused: Schema.optional(Schema.Boolean) }),
           "Durable enqueue receipt",
         ),
-        error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeSubmitRefusedError],
+        error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeSubmitRefusedError, RuntimeWriteTimeoutError],
       }),
       HttpApiEndpoint.post("cancel", RuntimePaths.cancel, {
         params: { sessionID: Schema.String },
@@ -225,31 +240,37 @@ export const RuntimeApi = HttpApi.make("runtime").add(
         params: { sessionID: Schema.String },
         payload: RuntimeGoalActionPayload,
         success: described(UnknownRecord, "DSH native goal mutation"),
-        error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeNotMountedError, RuntimeSubmitRefusedError],
+        error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeNotMountedError, RuntimeSubmitRefusedError, RuntimeWriteTimeoutError],
       }),
       HttpApiEndpoint.post("teamTaskCreate", RuntimePaths.teamTaskCreate, {
         params: { sessionID: Schema.String },
         payload: RuntimeTeamTaskCreatePayload,
         success: described(UnknownRecord, "DSH native task board creation"),
-        error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeNotMountedError, RuntimeSubmitRefusedError],
+        error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeNotMountedError, RuntimeSubmitRefusedError, RuntimeWriteTimeoutError],
       }),
       HttpApiEndpoint.post("teamTaskUpdate", RuntimePaths.teamTaskUpdate, {
         params: { sessionID: Schema.String },
         payload: RuntimeTeamTaskUpdatePayload,
         success: described(UnknownRecord, "DSH native task board CAS mutation"),
-        error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeNotMountedError, RuntimeSubmitRefusedError],
+        error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeNotMountedError, RuntimeSubmitRefusedError, RuntimeWriteTimeoutError],
       }),
       HttpApiEndpoint.post("teamTaskEnabled", RuntimePaths.teamTaskEnabled, {
         params: { sessionID: Schema.String },
         payload: RuntimeTeamEnabledPayload,
         success: described(UnknownRecord, "DSH native Team mode selection"),
-        error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeNotMountedError, RuntimeSubmitRefusedError],
+        error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeNotMountedError, RuntimeSubmitRefusedError, RuntimeWriteTimeoutError],
+      }),
+      HttpApiEndpoint.post("deliverableShare", RuntimePaths.deliverableShare, {
+        params: { sessionID: Schema.String },
+        payload: RuntimeDeliverableSharePayload,
+        success: described(UnknownRecord, "Simulated deliverable share receipt"),
+        error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeSubmitRefusedError],
       }),
       HttpApiEndpoint.get("jobRead", RuntimePaths.jobRead, {
         params: { sessionID: Schema.String },
         query: { jobId: Schema.String, from: Schema.optional(Schema.String) },
         success: described(UnknownRecord, "Retained output of one DSH background job"),
-        error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeNotMountedError, RuntimeSubmitRefusedError],
+        error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeNotMountedError, RuntimeSubmitRefusedError, RuntimeWriteTimeoutError],
       }),
       HttpApiEndpoint.get("jobGet", RuntimePaths.jobGet, {
         params: { sessionID: Schema.String },
@@ -261,7 +282,7 @@ export const RuntimeApi = HttpApi.make("runtime").add(
         params: { sessionID: Schema.String },
         payload: RuntimeJobKillPayload,
         success: described(UnknownRecord, "DSH background job stop outcome"),
-        error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeNotMountedError, RuntimeSubmitRefusedError],
+        error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeNotMountedError, RuntimeSubmitRefusedError, RuntimeWriteTimeoutError],
       }),
       HttpApiEndpoint.get("jobs", RuntimePaths.jobs, {
         params: { sessionID: Schema.String },
@@ -272,7 +293,7 @@ export const RuntimeApi = HttpApi.make("runtime").add(
         params: { sessionID: Schema.String },
         payload: RuntimeSubagentInterruptPayload,
         success: described(UnknownRecord, "DSH subagent interrupt receipt"),
-        error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeNotMountedError, RuntimeSubmitRefusedError],
+        error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeNotMountedError, RuntimeSubmitRefusedError, RuntimeWriteTimeoutError],
       }),
       HttpApiEndpoint.get("subagentTree", RuntimePaths.subagentTree, {
         params: { sessionID: Schema.String },
@@ -296,7 +317,7 @@ export const RuntimeApi = HttpApi.make("runtime").add(
         params: { sessionID: Schema.String },
         payload: RuntimeQueueActionPayload,
         success: described(UnknownRecord, "Pending queue item mutation"),
-        error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeNotMountedError, RuntimeSubmitRefusedError],
+        error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeNotMountedError, RuntimeSubmitRefusedError, RuntimeWriteTimeoutError],
       }),
       HttpApiEndpoint.get("agentInstances", RuntimePaths.agentInstances, {
         params: { sessionID: Schema.String },

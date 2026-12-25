@@ -41,6 +41,7 @@ import { recoverInterruptedBoardPlans } from "./plan-board"
 import { attachRuntimeEventBridge, releaseSessionState, sweepSessionState } from "./event-bridge"
 import { RUNTIME_CAPABILITY_MATRIX } from "./capability"
 import { SubmitGate } from "./submit-gate"
+import { engineForSession, legacyRecoveryEligible } from "./engine"
 
 const log = Log.create({ service: "runtime" })
 
@@ -165,6 +166,15 @@ function workspaceStopped(directory: string | undefined) {
 function planWorkspaceStopped(planId: string) {
   return workspaceStopped(planOwner(planId).directory)
 }
+/**
+ * A09: old TaskPlan sweeps skip a workspace the operator stopped, and any
+ * session explicitly bound to the native engine. Native work is driven by DSH;
+ * a stale legacy row must not get a second continuation from this recovery.
+ */
+function skipLegacyPlanRecovery(planId: string) {
+  if (planWorkspaceStopped(planId)) return true
+  return !legacyRecoveryEligible(TaskPlan.status(planId).sessionID)
+}
 function releaseLeaseSweepIfIdle() {
   if (leaseTimer === undefined || runtimes.size > 0 || starting.size > 0) return
   clearInterval(leaseTimer)
@@ -173,7 +183,7 @@ function releaseLeaseSweepIfIdle() {
 function scheduleLeaseSweep() {
   if (leaseTimer) return
   leaseTimer = setInterval(() => {
-    const recovered = recoverInterruptedPlans({ skip: planWorkspaceStopped })
+    const recovered = recoverInterruptedPlans({ skip: skipLegacyPlanRecovery })
     if (recovered.resumed.length > 0) {
       log.info("recovered expired task claims", { resumed: recovered.resumed })
       // A sweep that only logs leaves the plan waiting for the next restart.
@@ -267,6 +277,10 @@ export async function continueRecoveredPlan(planId: string, directory?: string) 
   try {
     const plan = TaskPlan.status(planId)
     if (!plan.sessionID) return
+    // A09: a native session owns its own Goal driver. Old TaskPlan
+    // compensation must never enqueue an auto-continue prompt for it, or a
+    // stale legacy record could run a second continuation in parallel.
+    if (engineForSession(plan.sessionID) === "native") return
     const dshSessionID = planDshSessionID(planId)
     if (dshSessionID === undefined) return
     // M9-01: a stop that is being confirmed right now must not get a new turn,
@@ -1057,7 +1071,7 @@ async function startRuntime(
       started.onExit(() => {
         // M7-2: only the attempts this instance really executed are recovered;
         // a sibling runtime of the same workspace keeps its own.
-        const recovered = recoverInterruptedPlans({ instanceID: runtimeInstanceID, skip: planWorkspaceStopped })
+        const recovered = recoverInterruptedPlans({ instanceID: runtimeInstanceID, skip: skipLegacyPlanRecovery })
         if (recovered.resumed.length > 0) {
           log.info("recovered task plans after the runtime exited", { resumed: recovered.resumed })
           for (const entry of recovered.resumed) void continueRecoveredPlan(entry.planId)
@@ -1134,10 +1148,13 @@ async function startRuntime(
       // the owning session is asked to continue, so no user "continue" is
       // needed. Plans still owned by a live process are never touched, so this
       // is safe to run on every runtime start.
-      const recovery = recoverInterruptedPlans({ skip: planWorkspaceStopped })
+      const recovery = recoverInterruptedPlans({ skip: skipLegacyPlanRecovery })
       if (recovery.resumed.length > 0) log.info("recovered interrupted task plans", { resumed: recovery.resumed })
+      // A host restart creates a new runtime instance with no old attempts to
+      // its name. Board recovery must therefore scan globally, like the legacy
+      // sweep above; filtering by this new instance would skip every running
+      // board step left by the previous child (A31 four-sample restart).
       const boardRecovery = await recoverInterruptedBoardPlans({
-        instanceID: runtimeInstanceID,
         skip: planWorkspaceStopped,
       })
       if (boardRecovery.resumed.length > 0) {
@@ -1154,6 +1171,9 @@ async function startRuntime(
         // clears the marker so the next restart retries (P0-09/P1-06).
         const candidates = [...recovery.resumed.map((entry) => entry.planId), ...stalledPlans().map((plan) => plan.planId)]
         for (const planId of candidates) {
+          // A09: only the legacy path auto-continues; native goals keep their
+          // own driver and must not receive an old plan prompt on restart.
+          if (!legacyRecoveryEligible(TaskPlan.status(planId).sessionID)) continue
           // Only this workspace's plans are continued from this runtime: another
           // workspace's session would run with the wrong cwd, skills and tools
           // (ninth review P1-05). Its own runtime continues it when it starts.

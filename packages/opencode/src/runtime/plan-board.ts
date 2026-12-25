@@ -22,6 +22,7 @@ import {
 import { TaskRegistry } from "./task-registry"
 import { ControlPlaneError, RuntimeTeamTaskConflict, type RuntimeTeamTask, type RuntimeTeamTasks } from "./control"
 import { Database } from "@/storage/db"
+import { legacyRecoveryEligible } from "./engine"
 
 type CreateTaskInput = Parameters<AgentRuntime["control"]["createTeamTask"]>[1]
 type UpdateTaskInput = Parameters<AgentRuntime["control"]["updateTeamTask"]>[1]
@@ -43,7 +44,7 @@ export type PlanBoardPort = {
 const defaultPort: PlanBoardPort = {
   createTask: (sessionID, input) => createRuntimeTeamTask(sessionID, input),
   updateTask: (sessionID, input) => updateRuntimeTeamTask(sessionID, input),
-  readTasks: (sessionID) => getRuntimeTeamTasks(sessionID),
+  readTasks: (sessionID) => getRuntimeTeamTasks(sessionID, { ensureLive: true }),
 }
 
 export function isBoardPlan(planId: string): boolean {
@@ -747,6 +748,10 @@ export async function recoverInterruptedBoardPlans(
     for (const status of page.items) {
       lastScanned = status.createdAt
       if (options.skip?.(status.planId) === true) continue
+      // A09: old board recovery never reaches a native family. Compensation is
+      // for the legacy plan that owns the record, not for a parallel native
+      // root or its tasks that happen to share the workspace.
+      if (!legacyRecoveryEligible(status.sessionID)) continue
       if (status.source !== "board") continue
       if (activePendingOps(status.planId).length === 0 && !status.steps.some((step) => step.status === "running")) {
         continue
