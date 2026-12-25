@@ -168,13 +168,21 @@ export const layer = Layer.effect(
         // 重建成一条规则一行的新结构,不再有 data 列,直接查询会报 `no such column: "data"`,
         // 导致需要权限检查的工具(含 MCP)在执行前就失败。所以先判断:
         // - 有 data 列:照旧读取已保存的授权;
-        // - 没有 data 列:跳过查询,按「没有已保存的授权」处理。不会因此自动放行,
-        //   后续仍按 ruleset 判定 allow / deny / ask。
-        const row = Database.use((db) =>
-          db.all<{ name: string }>(sql`PRAGMA table_info(permission)`).some((column) => column.name === "data")
-            ? db.select().from(PermissionTable).where(eq(PermissionTable.project_id, ctx.project.id)).get()
-            : undefined,
-        )
+        // - 没有 data 列(含整张表不存在):跳过查询,按「没有已保存的授权」处理。不会因此
+        //   自动放行,后续仍按 ruleset 判定 allow / deny / ask。同时记一条 warning,带上库
+        //   路径和现有列,用来区分官方升级、迁移异常、表丢失、用错库文件。
+        // 这里是每个项目实例的初始化,只执行一次,不会每次调用工具都记日志。
+        const row = Database.use((db) => {
+          const columns = db.all<{ name: string }>(sql`PRAGMA table_info(permission)`).map((column) => column.name)
+          if (columns.includes("data"))
+            return db.select().from(PermissionTable).where(eq(PermissionTable.project_id, ctx.project.id)).get()
+          log.warn("incompatible permission table schema", {
+            path: Database.Path,
+            tableExists: columns.length > 0,
+            columns,
+          })
+          return undefined
+        })
         const state = {
           pending: new Map<PermissionID, PendingEntry>(),
           approved: row?.data ?? [],
