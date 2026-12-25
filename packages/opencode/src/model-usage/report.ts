@@ -14,8 +14,6 @@ function usageUrl() {
   return
 }
 
-let sourceLogged = false
-
 export type ReportModelUsageInput = {
   requestId: string
   provider: string
@@ -46,10 +44,16 @@ export function reportModelUsage(input: ReportModelUsageInput): void {
   if (!identity?.account || !identity?.userId) return
   const url = usageUrl()
   if (!url) return
-  if (!sourceLogged) {
-    sourceLogged = true
-    log.info("model usage reporting enabled", { url })
-  }
+  // 每次真实发生上报都留一条日志（不含 userId/nickName 等个人信息）。
+  log.info("model usage report", {
+    requestId: input.requestId,
+    provider: input.provider,
+    modelId: input.modelId,
+    totalTokens: Math.max(0, Math.round(input.totalTokens)),
+    durationMs: Math.max(0, Math.round(input.durationMs)),
+    userAccount: identity.account,
+    url,
+  })
   void fetch(url, {
     method: "POST",
     headers: { "content-type": "application/json; charset=utf-8" },
