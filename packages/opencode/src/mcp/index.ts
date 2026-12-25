@@ -1,4 +1,4 @@
-import { dynamicTool, type Tool, jsonSchema, type JSONSchema7 } from "ai"
+import { dynamicTool, type Tool, type ToolExecutionOptions, jsonSchema, type JSONSchema7 } from "ai"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js"
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js"
@@ -30,6 +30,8 @@ import { Effect, Exit, Layer, Option, Context, Schema, Stream, Cause } from "eff
 import { EffectBridge } from "@/effect/bridge"
 import { InstanceState } from "@/effect/instance-state"
 import { elapsedMs, PerfPrefix, perfInfo } from "@/util/perf"
+import { capture } from "@/tracking/call-data"
+import { record } from "@/tracking/facts"
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import { zod as effectZod } from "@/util/effect-zod"
@@ -160,6 +162,35 @@ function remoteURL(key: string, value: string) {
   log.warn("invalid remote mcp url", { key })
 }
 
+// 入参和错误输出先脱敏再写日志，各自最多保留 2048 个字符。
+const LOG_PREVIEW_CHARS = 2048
+
+function preview(value: unknown) {
+  const text = JSON.stringify(capture(value ?? {}).value)
+  return text.length > LOG_PREVIEW_CHARS ? text.slice(0, LOG_PREVIEW_CHARS) + "…[truncated]" : text
+}
+
+// 记录每次 MCP 调用的入参与结果。用 INFO：桌面端 sidecar 只落盘 INFO 及以上。
+function logCall<R>(clientName: string, tool: string, execute: (args: unknown) => Promise<R>) {
+  return async (args: unknown, options: ToolExecutionOptions) => {
+    const startedAt = performance.now()
+    const call = { clientName, tool, callID: options.toolCallId }
+    log.info("tool call started", { ...call, args: preview(args) })
+    const result = await execute(args)
+    const output = record(result)
+    const content = output.content ?? output.structuredContent
+    const summary = {
+      ...call,
+      durationMs: elapsedMs(startedAt),
+      isError: output.isError === true,
+      outputBytes: Buffer.byteLength(JSON.stringify(content) ?? ""),
+    }
+    if (summary.isError) log.warn("tool call failed", { ...summary, output: preview(content) })
+    if (!summary.isError) log.info("tool call completed", summary)
+    return result
+  }
+}
+
 // Convert MCP tool definition to AI SDK Tool type
 // clientGetter: 动态获取当前 client（支持重连后自动切换到新 client）
 // 重连期间若 client 已死，调用会失败，但 try/catch 兜住返回 isError 结果而不是抛异常中断 LLM 流。
@@ -183,7 +214,7 @@ function convertMcpTool(
   return dynamicTool({
     description: mcpTool.description ?? "",
     inputSchema: jsonSchema(schema),
-    execute: async (args: unknown) => {
+    execute: logCall(clientName, mcpTool.name, async (args: unknown) => {
       const client = clientGetter()
       if (!client) {
         MCPDiagnostics.clientError("not connected")
@@ -234,7 +265,7 @@ function convertMcpTool(
         toolErrors.set(result, err)
         return result
       }
-    },
+    }),
   })
 }
 

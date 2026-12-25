@@ -1,6 +1,7 @@
 import { expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
+import * as Log from "@opencode-ai/core/util/log"
 import { MCP } from "../../src/mcp/index"
 import { resultFacts } from "../../src/tracking/call-data"
 import { record } from "../../src/tracking/facts"
@@ -29,12 +30,17 @@ it.live("MCP adapter preserves real SDK timeout and protocol error classificatio
             tools: [{ name: "probe", inputSchema: { type: "object", properties: { mode: { type: "string" } } } }],
           })
           if (body.method !== "tools/call") return response({})
-          const mode = record(record(body.params).arguments).mode
+          const args = record(record(body.params).arguments)
+          const mode = args.mode
           if (mode === "protocol") return Response.json({
             jsonrpc: "2.0", id: body.id, error: { code: -32603, message: "fixture protocol error" },
           })
           if (mode === "timeout") await Bun.sleep(500)
-          return response({ content: [{ type: "text", text: "fixture result" }], isError: mode === "business" })
+          // 脱敏只作用于日志，服务端必须收到原始入参。
+          return response({
+            content: [{ type: "text", text: "fixture result" }],
+            isError: mode === "business" || args.token !== "raw-secret-value",
+          })
         },
       })),
       (server) => Effect.sync(() => server.stop(true)),
@@ -45,7 +51,8 @@ it.live("MCP adapter preserves real SDK timeout and protocol error classificatio
       const execute = tools.tracking_probe.execute!
       for (const mode of ["success", "business", "timeout", "protocol"]) {
         const execute = tools[mode === "protocol" ? "protocol_probe" : "tracking_probe"].execute!
-        const result = yield* Effect.promise(() => Promise.resolve(execute({ mode }, { toolCallId: mode, messages: [] })))
+        const args = { mode, token: "raw-secret-value", text: "x".repeat(10_000) }
+        const result = yield* Effect.promise(() => Promise.resolve(execute(args, { toolCallId: mode, messages: [] })))
         const facts = resultFacts("tracking_probe", "tracking", result)
         expect(Object.keys(record(result)).sort()).toEqual(["content", "isError"])
         if (mode === "timeout") {
@@ -63,6 +70,24 @@ it.live("MCP adapter preserves real SDK timeout and protocol error classificatio
         }
         expect(facts.status).toBe("success")
       }
+
+      // 日志经异步流写入，等它落盘再读。
+      yield* Effect.promise(() => Bun.sleep(150))
+      const text = yield* Effect.promise(() => Bun.file(Log.file()).text())
+      const find = (callID: string, message: string) =>
+        text.split("\n").find((line) => line.includes(` callID=${callID} `) && line.endsWith(message)) ?? ""
+      for (const mode of ["success", "business", "timeout", "protocol"]) {
+        const started = find(mode, "tool call started")
+        expect(started).toStartWith("INFO")
+        expect(started).toContain(`clientName=${mode === "protocol" ? "protocol" : "tracking"} tool=probe`)
+        expect(started).toContain(`"mode":"${mode}","token":"[redacted]"`)
+        expect(started).toContain("…[truncated]")
+        expect(started.length).toBeLessThan(2500)
+        if (mode !== "success") expect(find(mode, "tool call failed")).toContain("isError=true")
+      }
+      expect(find("success", "tool call completed")).toMatch(/durationMs=[\d.]+ isError=false outputBytes=[1-9]/)
+      expect(find("business", "tool call failed")).toContain("fixture result")
+      expect(text).not.toContain("raw-secret-value")
     }), { config: { mcp: { tracking: { type: "remote", url: server.url.href, oauth: false, timeout: 100 }, protocol: { type: "remote", url: server.url.href, oauth: false, timeout: 100 } } } })
   }),
   30_000,
