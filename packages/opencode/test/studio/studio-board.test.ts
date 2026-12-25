@@ -295,6 +295,26 @@ test("failed reboot reconciliation requires evidence of a new execution", () => 
   ).toBe(true)
 })
 
+test.each(["firstFrame", "lastFrame"] as const)("saving rejects duplicate card connections across a %s and another frame port", async (role) => {
+  await using dir = await tmpdir()
+  await provideTestInstance({ directory: dir.path, fn: async () => {
+    const id = session("board")
+    const source = newBoardCard("source", "image")
+    const other = newBoardCard("other", "image")
+    const target = newBoardCard("target", "video")
+    target.draft.settings.videoInputMode = "first-last-frame"
+    const saved = saveBoard(id, 0, { ...emptyBoard(), cards: [source, other, target],
+      draftEdges: [{ id: "existing", sourceID: source.id, targetID: target.id, role }] })
+    const next = role === "firstFrame" ? "lastFrame" : "firstFrame"
+    const changed = structuredClone(saved.document)
+    changed.draftEdges.push({ id: "duplicate", sourceID: source.id, targetID: target.id, role: next })
+    expect(() => saveBoard(id, saved.revision, changed)).toThrow("参考连接已存在")
+    expect(getBoard(id).revision).toBe(saved.revision)
+    changed.draftEdges[1].sourceID = other.id
+    expect(saveBoard(id, saved.revision, changed).document.draftEdges).toHaveLength(2)
+  } })
+})
+
 test("board revision, immutable card types, ownership and duplicate IDs", async () => {
   await using dir = await tmpdir()
   await provideTestInstance({

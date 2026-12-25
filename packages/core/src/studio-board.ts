@@ -453,6 +453,28 @@ export function boardDraftReferences(
   return references
 }
 
+export function boardReferenceSlots(document: BoardDocument, targetID: string, references: BoardReference[]) {
+  const target = document.cards.find((card) => card.id === targetID)
+  if (!target) return references
+  return [
+    ...references,
+    ...document.draftEdges
+      .filter((edge) => edge.targetID === targetID && edge.purpose !== "derivation")
+      .map((edge) => ({
+        edgeID: edge.id,
+        sourceID: edge.sourceID,
+        title: document.cards.find((card) => card.id === edge.sourceID)?.title || "上游图片",
+        role: boardEdgeRole(target.kind, target.draft.settings, edge),
+        pending: true as const,
+      }))
+      .filter((slot, index, slots) =>
+        boardReferenceActive(target.kind, target.draft.settings, slot.role) &&
+        !references.some((ref) => ref.sourceID === slot.sourceID && ref.role === slot.role) &&
+        slots.findIndex((item) => item.sourceID === slot.sourceID && item.role === slot.role) === index,
+      ),
+  ]
+}
+
 export function boardFrameSourceCount(document: BoardDocument, cardID: string, role: string) {
   return (
     document.draftEdges.filter((edge) => edge.targetID === cardID && edge.role === role).length +
@@ -482,16 +504,19 @@ export function boardEdgeError(
   if (purpose === "derivation" && target.operation?.source.sourceID !== sourceID) return "派生连线与任务来源不一致"
   if (purpose !== "derivation" && target.operation) return "派生卡片不接受参考图连线"
   if (target.kind === "image" && role !== "reference") return "图片卡片仅支持参考图"
+  if (document.draftEdges.some((edge) => edge.sourceID === sourceID && edge.targetID === targetID))
+    return "参考连接已存在"
   if (target.draft.styleTemplate && purpose !== "derivation") {
     const template = target.draft.styleTemplate.definition
     if (template.reference_image_setting === "not_supported") return "该风格模板不支持参考图"
     const limit = Math.min(template.reference_image_count, boardReferenceLimit(target.draft.settings.styleModel) - templateFixedImages(template).length)
-    if (boardDraftReferences(document, targetID, (source) => source?.id).length >= limit) return "参考图数量超过当前模板上限"
+    if (boardReferenceSlots(document, targetID, boardDraftReferences(document, targetID, (source) => source?.id)).length >= limit) return "参考图数量超过当前模板上限"
   }
-  if (
-    document.draftEdges.some((edge) => edge.sourceID === sourceID && edge.targetID === targetID && edge.role === role)
-  )
-    return "参考连接已存在"
+  if (!target.draft.styleTemplate && purpose !== "derivation" && role === "reference") {
+    const limit = target.kind === "video" ? BOARD_VIDEO_REFERENCE_LIMIT : boardReferenceLimit(target.draft.settings.styleModel)
+    if (boardReferenceSlots(document, targetID, boardDraftReferences(document, targetID, (source) => source?.id)).length >= limit)
+      return "参考图数量超过当前模型上限"
+  }
   if (role !== "reference" && boardFrameSourceCount(document, targetID, role)) return "该帧已有引用，请先移除"
   const visited = new Set<string>()
   const reaches = (id: string): boolean => {

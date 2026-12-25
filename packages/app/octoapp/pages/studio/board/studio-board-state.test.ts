@@ -1,9 +1,10 @@
-import { boardFrameSourceCount, recoverBoardDraft } from "@opencode-ai/core/studio-board"
+import { boardFrameSourceCount, boardReferenceSlots, recoverBoardDraft } from "@opencode-ai/core/studio-board"
 import { describe, expect, test } from "bun:test"
 import { createStore } from "solid-js/store"
 import {
   boardConnectionError,
   boardReferences,
+  boardReferencesPending,
   boardMedia,
   boardCover,
   boardDisplayedMedia,
@@ -179,6 +180,32 @@ describe("board task and draft boundaries", () => {
     const { document, results } = fixture()
     expect(boardConnectionError(document, results, "a", "b")).toBeUndefined()
     expect(boardMedia(document.cards[0], results).map((item) => item.mediaID)).toEqual(["m1"])
+  })
+  test.each(["draft", "running", "failed", "create_failed"] as const)("allows a %s source with a pending reference slot", (status) => {
+    const value = fixture()
+    value.a.cover = undefined
+    value.a.taskLinks = status === "draft" ? [] : value.a.taskLinks.filter((link) => link.generationID === "t2")
+    if (status !== "draft") value.results.t2.status = status
+    expect(boardConnectionError(value.document, value.results, "a", "b")).toBeUndefined()
+    value.document.draftEdges.push({ id: "pending", sourceID: "a", targetID: "b", role: "reference" })
+    expect(boardReferenceSlots(value.document, "b", boardReferences(value.document, "b", value.results))).toMatchObject([{ sourceID: "a", pending: true }])
+  })
+  test.each(["running", "failed", "create_failed"] as const)("existing references retain successful media during a later %s task and after serialization", (status) => {
+    const value = fixture()
+    value.a.currentGenerationID = "t1"
+    value.a.preview = value.a.cover
+    value.document.draftEdges.push({ id: "ab", sourceID: "a", targetID: "b", role: "reference" })
+    const references = boardReferences(value.document, "b", value.results)
+    value.a.currentGenerationID = "t2"
+    value.results.t2.status = status
+    expect(boardReferences(value.document, "b", value.results)).toEqual(references)
+    expect(boardReferencesPending(value.document, value.b, value.results)).toBe(false)
+    const restored = boardDocumentSnapshot(JSON.parse(boardDocumentJSON(value.document)))
+    expect(boardReferences(restored, "b", value.results)).toEqual(references)
+    value.results.t2 = { ...value.results.t2, status: "succeeded", images: [{ id: "m2", url: "https://example.test/new.png" }] }
+    value.a.preview = { generationID: "t2", mediaID: "m2" }
+    expect(boardReferences(value.document, "b", value.results)[0]).toMatchObject({ generationID: "t2", mediaID: "m2", image: "https://example.test/new.png" })
+    expect(references[0]).toMatchObject({ generationID: "t1", mediaID: "m1", image: "https://example.test/a.png" })
   })
   test("rejects self, duplicates, cycles, video outputs and active target edits", () => {
     const { document, results, a, b } = fixture()

@@ -1825,13 +1825,13 @@ export function StudioToolbarTooltip(props: { label: string; children: JSX.Eleme
   )
 }
 
-export function VideoFrameButton(props: { label: string; asset?: Pick<StudioAsset, "dataUrl" | "name">; disabled?: boolean; onPick: () => void; onRemove: () => void; onDrop: (event: DragEvent) => void }): JSX.Element {
+export function VideoFrameButton(props: { label: string; asset?: Pick<StudioAsset, "dataUrl" | "name">; pending?: string; disabled?: boolean; pickDisabled?: boolean; onPick: () => void; onRemove: () => void; onDrop: (event: DragEvent) => void }): JSX.Element {
   return (
     <div class="studio-composer-video-frame-wrap">
       <button
         type="button"
         onClick={() => { tracker.interaction({ module: "studio", name: "video-frame-pick", extend: JSON.stringify({ label: props.label }) }); props.onPick() }}
-        disabled={props.disabled}
+        disabled={props.disabled || props.pickDisabled}
         class="studio-composer-video-frame"
         classList={{ filled: Boolean(props.asset) }}
         title={props.asset ? `替换${props.label}` : `上传${props.label}`}
@@ -1843,14 +1843,16 @@ export function VideoFrameButton(props: { label: string; asset?: Pick<StudioAsse
       >
         <Show when={props.asset} fallback={
           <>
-            <img src="/studio/studio_public_plus.svg" class="studio-composer-video-plus" alt="" />
-            <span class="studio-composer-video-label">{props.label}</span>
+            <Show when={!props.pending}>
+              <img src="/studio/studio_public_plus.svg" class="studio-composer-video-plus" alt="" />
+            </Show>
+            <span class="studio-composer-video-label" title={props.pending}>{props.label}{props.pending ? " · 待生成" : ""}</span>
           </>
         }>
           {(asset) => <img src={asset().dataUrl} alt={asset().name} class="studio-composer-video-image" />}
         </Show>
       </button>
-      <Show when={props.asset}>
+      <Show when={props.asset || props.pending}>
         <button
           type="button"
           onClick={(event) => {

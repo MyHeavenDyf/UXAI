@@ -65,6 +65,7 @@ export function StudioReferenceImages<T>(props: {
   assets: T[]
   name: (asset: T) => string
   source: (asset: T) => string | undefined
+  placeholder?: (asset: T) => string | undefined
   assetId?: (asset: T) => string
   canAdd: boolean
   disabled?: boolean
@@ -182,7 +183,9 @@ export function StudioReferenceImages<T>(props: {
                 }}
               >
                 <div class="studio-composer-ref-btn" title={props.name(asset)}>
-                  <img src={props.source(asset)} alt={props.name(asset)} class="studio-composer-ref-image" />
+                  <Show when={props.placeholder?.(asset)} fallback={<img src={props.source(asset)} alt={props.name(asset)} class="studio-composer-ref-image" />}>
+                    {(label) => <span class="studio-composer-ref-placeholder" title={`${props.name(asset)}（${label()}）`}>{label()}</span>}
+                  </Show>
                 </div>
                 <Show when={props.editBadge}>
                   <span

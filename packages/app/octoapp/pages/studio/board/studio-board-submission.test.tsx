@@ -2001,7 +2001,8 @@ test.each([false, true])("exit waits for every reference upload, including when 
       transfer.items.add(new File(["second"], "second.png", { type: "image/png" }))
       input.files = transfer.files
       input.dispatchEvent(new Event("change", { bubbles: true }))
-      await Bun.sleep(30)
+      const deadline = Date.now() + 2000
+      while (value.uploads.length < 2 && Date.now() < deadline) await Bun.sleep(10)
       expect(value.uploads).toHaveLength(2)
       expect(value.container.textContent).toContain("上传中")
       const exit = button(value.container, "退出画布")
@@ -5290,7 +5291,7 @@ test("dragging group whitespace moves its members together without snapping to e
   } finally { value.dispose() }
 })
 
-test("a video last-frame plus keeps its preview edge and creates an upstream last-frame reference", async () => {
+test("a video last-frame plus creates a connected upstream draft with a pending frame", async () => {
   const video = newBoardCard("frame-video", "video", { x: 500, y: 200 })
   video.draft.settings.videoInputMode = "first-last-frame"
   const value = await setup({ document: { ...emptyBoard(), cards: [video] } })
@@ -5308,7 +5309,14 @@ test("a video last-frame plus keeps its preview edge and creates an upstream las
     expect(value.stored.document.cards).toHaveLength(2)
     expect(value.stored.document.draftEdges).toHaveLength(1)
     expect(value.stored.document.draftEdges[0]).toMatchObject({ targetID: video.id, role: "lastFrame" })
-    expect(value.stored.document.draftEdges[0].sourceID).not.toBe(video.id)
+    expect(document.querySelector(".floating-notice-message")).toBeNull()
+    const node = value.container.querySelector(`[data-cell-id="${video.id}"]`)!
+    node.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
+    node.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
+    expect(value.container.querySelector(".studio-composer-video-label")?.textContent).toContain("首帧")
+    expect(value.container.textContent).toContain("尾帧 · 待生成")
+    button(value.container, "删除尾帧").click()
+    expect(value.container.textContent).not.toContain("尾帧 · 待生成")
   } finally { value.dispose() }
 })
 
@@ -5732,12 +5740,235 @@ test.each(["Delete", "Backspace", " ", "c", "v", "z", "Enter"])("NC-030 text edi
   expect(promptText(input)).toBe("输入法测试")
 })
 
+test.each(["click", "drag", "reverse", "x6", "blank-edge"] as const)("empty output allows %s connections without a premature notice", async (action) => {
+  const source = newBoardCard("empty-source", "image", { x: 100, y: 100 })
+  const target = newBoardCard("empty-target", "image", { x: 600, y: 500 })
+  using value = await canvasReview({ document: { ...emptyBoard(), cards: [source, target] } })
+  Object.defineProperty(value.board, "getBoundingClientRect", { value: () => new DOMRect(0, 0, 1600, 2400) })
+  if (action === "x6") {
+    expect(Reflect.apply(value.graph!.options.connecting.validateMagnet!, value.graph, [{
+      cell: value.graph!.getCellById(source.id), magnet: value.node(source.id).querySelector('[port="output"] circle'),
+    }])).toBe(true)
+    const edge = value.graph!.addEdge({ source: { cell: source.id, port: "output" }, target: { cell: target.id, port: "reference" } })
+    value.graph!.trigger("edge:connected", { edge })
+  }
+  if (action === "blank-edge") {
+    const edge = value.graph!.addEdge({ source: { cell: source.id, port: "output" }, target: { x: 500, y: 500 } })
+    value.graph!.trigger("edge:mouseup", { edge })
+    await Bun.sleep(10)
+  }
+  if (action === "click" || action === "drag" || action === "reverse") {
+    const start = action === "reverse" ? target : source
+    const end = action === "reverse" ? source : target
+    const point = value.graph!.localToClient(end.position.x + 150, end.position.y + 150)
+    value.node(start.id).querySelector(`[port="${action === "reverse" ? "reference" : "output"}"] circle`)!
+      .dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, clientX: 20, clientY: 20 }))
+    if (action !== "click") document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: point.x, clientY: point.y }))
+    document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0, clientX: point.x, clientY: point.y }))
+  }
+  expect(document.querySelector(".floating-notice-message")).toBeNull()
+  if (action === "click" || action === "blank-edge") {
+    expect(value.container.querySelector(".studio-board-create-menu")).not.toBeNull()
+    value.key("Escape")
+    expect(value.graph!.getEdges()).toHaveLength(0)
+    return
+  }
+  expect(value.graph!.getEdges()).toHaveLength(1)
+  expect(value.container.querySelector(".studio-composer-ref-placeholder")?.textContent).toBe("待生成")
+  expect(value.container.querySelector(".studio-composer-ref-image")).toBeNull()
+  expect(button(value.container, "发送新任务").disabled).toBe(false)
+  button(value.container, "发送新任务").click()
+  await Bun.sleep(30)
+  expect(document.querySelector(".floating-notice-message")?.textContent).toBe("请完成上游生成")
+  expect(value.requests).toHaveLength(0)
+  await value.save()
+  expect(value.stored.document.draftEdges).toHaveLength(1)
+  button(value.container, "删除参考图 图片").click()
+  expect(value.graph!.getEdges()).toHaveLength(0)
+  expect(value.container.querySelector(".studio-composer-ref-placeholder")).toBeNull()
+})
+
+test.each(["firstFrame", "lastFrame"] as const)("canvas rejects duplicate card connections across %s and the other frame port", async (role) => {
+  const source = newBoardCard("duplicate-source", "image", { x: 100, y: 100 })
+  const target = newBoardCard("duplicate-target", "video", { x: 600, y: 100 })
+  target.draft.settings.videoInputMode = "first-last-frame"
+  using value = await canvasReview({ document: { ...emptyBoard(), cards: [source, target],
+    draftEdges: [{ id: "existing-frame", sourceID: source.id, targetID: target.id, role }] } })
+  const deadline = Date.now() + 2000
+  while (!value.container.querySelector('[data-cell-id="duplicate-target"]') && Date.now() < deadline) await Bun.sleep(10)
+  value.select(target.id)
+  const next = role === "firstFrame" ? "lastFrame" : "firstFrame"
+  expect(Reflect.apply(value.graph!.options.connecting.validateConnection!, value.graph, [{
+    sourceCell: value.graph!.getCellById(source.id), targetCell: value.graph!.getCellById(target.id), sourcePort: "output", targetPort: next,
+  }])).toBe(false)
+  const edge = value.graph!.addEdge({ source: { cell: source.id, port: "output" }, target: { cell: target.id, port: next } })
+  value.graph!.trigger("edge:connected", { edge })
+  expect(value.graph!.getCellById(edge.id)).toBeNull()
+  expect(value.graph!.getEdges()).toHaveLength(1)
+  expect(document.querySelector(".floating-notice-message")?.textContent).toBe("参考连接已存在")
+  await value.save()
+  expect(value.stored.document.draftEdges).toMatchObject([{ id: "existing-frame", role }])
+})
+
+test.each(["missing", "invalid"] as const)("template size inputs recover from %s values when the settings menu closes", async (scenario) => {
+  const card = newBoardCard("template-size-input", "image")
+  card.draft.settings.styleModel = "qwen"
+  card.draft.styleTemplate = { definition: boardStyleTemplate, input: { custom: "主体", mainPrompt: "", extraPrompt: "" } }
+  using value = await canvasReview({ document: { ...emptyBoard(), cards: [card] } })
+  value.select(card.id)
+  button(value.container, "图片设置").click()
+  button(value.container, "自定义").click()
+  const width = value.container.querySelector<HTMLInputElement>('input[placeholder="宽"]')!
+  const height = value.container.querySelector<HTMLInputElement>('input[placeholder="高"]')!
+  width.value = scenario === "missing" ? "1200" : "1"
+  width.dispatchEvent(new Event("input", { bubbles: true }))
+  height.value = scenario === "missing" ? "" : "1"
+  height.dispatchEvent(new Event("input", { bubbles: true }))
+  expect(button(value.container, "发送新任务").disabled).toBe(false)
+  button(value.container, "图片设置").click()
+  expect(button(value.container, "发送新任务").disabled).toBe(false)
+  await value.save()
+  expect(value.stored.document.cards[0].draft.settings.isCustom).toBe(false)
+})
+
+test.each(["image", "video"] as const)("pending %s references occupy upload and connection capacity", async (kind) => {
+  const sources = Array.from({ length: 5 }, (_, index) => {
+    const card = newBoardCard(`pending-${index}`, "image", { x: 100, y: index * 400 })
+    card.title = `上游 ${index}`
+    return card
+  })
+  const target = newBoardCard("pending-capacity", kind, { x: 600, y: 100 })
+  target.draft.settings.styleModel = "seedream-5-pro"
+  target.draft.settings.videoInputMode = "multi-reference"
+  using value = await canvasReview({ document: { ...emptyBoard(), cards: [...sources, target],
+    draftEdges: sources.slice(0, 4).map((source, index) => ({ id: `pending-edge-${index}`, sourceID: source.id, targetID: target.id, role: "reference" })) } })
+  value.select(target.id)
+  expect(value.container.querySelectorAll(".studio-composer-ref-placeholder")).toHaveLength(4)
+  expect(value.container.querySelector('[aria-label="继续上传参考图"]')).toBeNull()
+  const transfer = new DataTransfer()
+  transfer.items.add(new File(["image"], "extra.png", { type: "image/png" }))
+  const drop = new Event("drop", { bubbles: true, cancelable: true })
+  Object.defineProperty(drop, "dataTransfer", { value: transfer })
+  value.container.querySelector(".studio-board-composer")!.dispatchEvent(drop)
+  expect(document.querySelector(".floating-notice-message")?.textContent).toBe("上传失败：最多上传 4 张参考图。")
+  expect(value.uploads).toHaveLength(0)
+  const extra = value.graph!.addEdge({ source: { cell: sources[4].id, port: "output" }, target: { cell: target.id, port: "reference" } })
+  value.graph!.trigger("edge:connected", { edge: extra })
+  expect(value.graph!.getCellById(extra.id)).toBeNull()
+  expect(document.querySelector(".floating-notice-message")?.textContent).toBe("参考图数量超过当前模型上限")
+  button(value.container, "删除参考图 上游 0").click()
+  expect(value.container.querySelectorAll(".studio-composer-ref-placeholder")).toHaveLength(3)
+  expect(value.container.querySelector('[aria-label="继续上传参考图"]')).not.toBeNull()
+  const allowedDrop = new Event("drop", { bubbles: true, cancelable: true })
+  Object.defineProperty(allowedDrop, "dataTransfer", { value: transfer })
+  value.container.querySelector(".studio-board-composer")!.dispatchEvent(allowedDrop)
+  const deadline = Date.now() + 2000
+  while (!value.container.querySelector(".studio-composer-ref-image") && Date.now() < deadline) await Bun.sleep(10)
+  expect(value.uploads).toHaveLength(1)
+  expect(value.container.querySelectorAll(".studio-composer-ref-placeholder")).toHaveLength(3)
+  expect(value.container.querySelectorAll(".studio-composer-ref-image")).toHaveLength(1)
+  expect(value.container.querySelector('[aria-label="继续上传参考图"]')).toBeNull()
+  button(value.container, "发送新任务").click()
+  await Bun.sleep(30)
+  expect(document.querySelector(".floating-notice-message")?.textContent).toBe("请完成上游生成")
+  expect(value.requests).toHaveLength(0)
+  if (kind === "image") {
+    button(value.container, "Seedream 5.0 Pro").click()
+    button(value.container, "千问").click()
+    expect(value.container.querySelectorAll(".studio-composer-ref-placeholder")).toHaveLength(2)
+    expect(value.container.querySelectorAll(".studio-composer-ref-image")).toHaveLength(1)
+  }
+})
+
+test("pending reference thumbnails become real images when the upstream generation succeeds", async () => {
+  const source = newBoardCard("pending-success", "image", { x: 100, y: 100 })
+  source.draft.prompt = "生成上游"
+  const target = newBoardCard("pending-success-target", "image", { x: 600, y: 100 })
+  using value = await canvasReview({ document: { ...emptyBoard(), cards: [source, target],
+    draftEdges: [{ id: "pending-success-edge", sourceID: source.id, targetID: target.id, role: "reference" }] },
+    accepted: true, acceptedResult: { id: "accepted-new", status: "succeeded", capability: "image.generate", provider: "internel", model: "seedream-5-pro",
+      prompt: "生成上游", aspectRatio: "1:1", createdAt: 1, images: [{ id: "new-image", url: "https://example.test/new-image.png" }] } })
+  value.select(target.id)
+  expect(value.container.querySelectorAll(".studio-composer-ref-placeholder")).toHaveLength(1)
+  button(value.container, "引用参考").click()
+  expect(value.container.querySelectorAll(".studio-at-menu-item")).toHaveLength(0)
+  value.select(source.id)
+  button(value.container, "发送新任务").click()
+  const deadline = Date.now() + 2000
+  while (!value.requests.length && Date.now() < deadline) await Bun.sleep(10)
+  await Bun.sleep(100)
+  value.select(target.id)
+  expect(!!value.container.querySelector(".studio-composer-ref-placeholder")).toBe(false)
+  expect(value.container.querySelectorAll(".studio-composer-ref-image")).toHaveLength(1)
+  expect(value.container.querySelector(".studio-composer-ref-image")?.getAttribute("src")).toBe("https://example.test/new-image.png")
+})
+
+test.each((["running", "failed", "succeeded"] as const).flatMap((status) =>
+  (["image", "video"] as const).map((kind) => ({ status, kind })),
+))("connected $kind references survive source regeneration as $status and reopening", async ({ status, kind }) => {
+  const source = newBoardCard("retained-source", "image", { x: 100, y: 100 })
+  source.draft.prompt = "重新生成上游"
+  source.cover = { generationID: "retained-success", mediaID: "retained-image" }
+  source.preview = source.cover
+  source.currentGenerationID = "retained-success"
+  source.taskLinks = [{ generationID: "retained-success", submissionID: "retained-submission", visible: true,
+    snapshot: { prompt: "原成功图片", settings: source.draft.settings, references: [] } }]
+  const target = newBoardCard("retained-target", kind, { x: 600, y: 100 })
+  target.draft.prompt = "使用上游成功图片"
+  const role = kind === "video" ? "firstFrame" : "reference"
+  const thumbnail = kind === "video" ? ".studio-composer-video-image" : ".studio-composer-ref-image"
+  const success: StudioGenerationResult = {
+    id: "retained-success", status: "succeeded", capability: "image.generate", provider: "internel", model: "seedream-5-pro",
+    prompt: "原成功图片", aspectRatio: "1:1", createdAt: 1,
+    images: [{ id: "retained-image", url: "https://example.test/retained.png" }],
+  }
+  const latest: StudioGenerationResult = {
+    ...success, id: "accepted-new", status, createdAt: 2, error: status === "failed" ? "再次生成失败" : undefined,
+    images: status === "succeeded" ? [{ id: "updated-image", url: "https://example.test/updated.png" }] : [],
+  }
+  let value = await canvasReview({ document: { ...emptyBoard(), cards: [source, target],
+    draftEdges: [{ id: "retained-edge", sourceID: source.id, targetID: target.id, role }] },
+    results: { [success.id]: success, [latest.id]: latest }, accepted: true,
+    acceptedResult: status === "succeeded" ? { ...latest, status: "running", images: [] } : latest })
+  try {
+    const readyDeadline = Date.now() + 2000
+    while (!value.container.querySelector('[data-cell-id="retained-source"]') && Date.now() < readyDeadline) await Bun.sleep(10)
+    value.select(source.id)
+    button(value.container, "发送新任务").click()
+    await Bun.sleep(100)
+    expect(value.requests).toHaveLength(1)
+    if (status === "failed") expect(value.node(source.id).querySelector(".studio-board-card-placeholder.failure")).not.toBeNull()
+    value.select(target.id)
+    const expected = status === "succeeded"
+      ? { generationID: latest.id, mediaID: "updated-image", image: "https://example.test/updated.png" }
+      : { generationID: success.id, mediaID: "retained-image", image: "https://example.test/retained.png" }
+    expect(value.container.querySelector(thumbnail)?.getAttribute("src")).toBe(expected.image)
+    expect(button(value.container, "发送新任务").disabled).toBe(false)
+    await value.save()
+    const saved = structuredClone(value.stored.document)
+    value.dispose()
+    value = await canvasReview({ document: saved, results: { [success.id]: success, [latest.id]: latest },
+      accepted: true, acceptedResults: [{ ...latest, id: "downstream-new", status: "succeeded", images: [] }] })
+    const reopenDeadline = Date.now() + 2000
+    while (!value.container.querySelector('[data-cell-id="retained-target"]') && Date.now() < reopenDeadline) await Bun.sleep(10)
+    value.select(target.id)
+    expect(value.container.querySelector(thumbnail)?.getAttribute("src")).toBe(expected.image)
+    expect(button(value.container, "发送新任务").disabled).toBe(false)
+    button(value.container, "发送新任务").click()
+    await Bun.sleep(100)
+    expect(value.requests).toHaveLength(1)
+    expect(value.requests[0].board.snapshot.references).toMatchObject([{ sourceID: source.id, role, ...expected }])
+    expect(value.graph!.getCellById("retained-edge")).not.toBeNull()
+  } finally { value.dispose() }
+})
+
 test.each(
   [100, 450, 800].flatMap((x) => ["output", "reference"].flatMap((port) =>
     (["image", "video"] as const).map((kind) => ({ x, port, kind })),
   )),
 )("dragging $port with source x=$x to $kind preserves endpoint direction", async ({ x, port, kind }) => {
   const source = newBoardCard("direction-source", "image", { x, y: 100 })
+  source.uploadedImage = { id: "direction-image", name: "source.png", mime: "image/png", width: 300, height: 300, url: "https://example.test/source.png" }
   const target = newBoardCard("direction-target", kind, { x: 450, y: 500 })
   if (kind === "video") target.draft.settings.videoInputMode = "multi-reference"
   using value = await canvasReview({ document: { ...emptyBoard(), cards: [source, target] } })
@@ -5767,6 +5998,7 @@ test.each(
 
 test.each([false, true])("right-to-left video connection fills the next frame slot (first occupied: %s)", async (occupied) => {
   const source = newBoardCard("frame-source", "image", { x: 800, y: 100 })
+  source.uploadedImage = { id: "frame-image", name: "source.png", mime: "image/png", width: 300, height: 300, url: "https://example.test/source.png" }
   const target = newBoardCard("frame-target", "video", { x: 100, y: 500 })
   target.draft.settings.videoInputMode = "first-last-frame"
   using value = await canvasReview({ document: {
@@ -5808,7 +6040,11 @@ test("NC-032 moving an upstream card past its target preserves the rendered edge
 })
 
 test.each(["reference", "output"])("NC-033 NC-034 clicking %s creates a preview that Escape removes", async (port) => {
-  using value = await canvasReview()
+  const source = newBoardCard("review-a", "image", { x: 100, y: 100 })
+  source.cover = { generationID: "source-success", mediaID: "source-image" }
+  source.taskLinks = [{ generationID: "source-success", submissionID: "source-submission", visible: true,
+    snapshot: { prompt: "来源图片", settings: source.draft.settings, references: [] } }]
+  using value = await canvasReview({ document: { ...emptyBoard(), cards: [source, newBoardCard("review-b", "image", { x: 450, y: 400 })] } })
   value.board.getBoundingClientRect = () => new DOMRect(0, 0, 1000, 800)
   const circle = value.node("review-a").querySelector(`[port="${port}"] circle`)!
   circle.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, clientX: 200, clientY: 200 }))
@@ -6691,6 +6927,124 @@ function setPrompt(element: HTMLElement, text: string) {
   if (element instanceof HTMLTextAreaElement) { element.value = text; return }
   element.textContent = text
 }
+
+test.each(["image", "video"] as const)("canvas %s multi-reference batches reject overflow before upload and hide the full upload entry", async (kind) => {
+  const card = newBoardCard("reference-batch", kind)
+  card.draft.settings.styleModel = "seedream-5-pro"
+  card.draft.settings.videoInputMode = "multi-reference"
+  card.draft.assets = [0, 1].map((index) => ({
+    id: `existing-${index}`, name: `existing-${index}.png`, url: `https://example.test/${index}.png`, role: "reference",
+  }))
+  using value = await canvasReview({ document: { ...emptyBoard(), cards: [card] } })
+  value.select(card.id)
+  button(value.container, "继续上传参考图").click()
+  const input = value.container.querySelector<HTMLInputElement>('input[type="file"]')!
+  expect(input.multiple).toBe(true)
+  const overflow = new DataTransfer()
+  Array.from({ length: 3 }, (_, index) => overflow.items.add(new File(["image"], `new-${index}.png`, { type: "image/png" })))
+  input.files = overflow.files
+  input.dispatchEvent(new Event("change", { bubbles: true }))
+  await Bun.sleep(30)
+  expect(document.querySelector(".floating-notice-message")?.textContent).toBe("上传失败：最多上传 4 张参考图。")
+  expect(value.uploads).toHaveLength(0)
+  expect(value.container.querySelectorAll(".studio-composer-ref-image")).toHaveLength(2)
+  expect(value.container.querySelector(".studio-board-reference-warning")).toBeNull()
+  const allowed = new DataTransfer()
+  Array.from({ length: 2 }, (_, index) => allowed.items.add(new File(["image"], `new-${index}.png`, { type: "image/png" })))
+  input.files = allowed.files
+  input.dispatchEvent(new Event("change", { bubbles: true }))
+  await Bun.sleep(80)
+  expect(value.uploads).toHaveLength(2)
+  expect(value.container.querySelectorAll(".studio-composer-ref-image")).toHaveLength(4)
+  expect(value.container.querySelector('[aria-label="继续上传参考图"]')).toBeNull()
+})
+
+test("canvas model changes trim references to the conversation limit", async () => {
+  const card = newBoardCard("reference-model", "image")
+  card.draft.settings.styleModel = "seedream-5-pro"
+  card.draft.prompt = "保留提示词"
+  card.draft.assets = [0, 1, 2, 3].map((index) => ({
+    id: `reference-${index}`, name: `reference-${index}.png`, url: `https://example.test/${index}.png`, role: "reference",
+  }))
+  using value = await canvasReview({ document: { ...emptyBoard(), cards: [card] } })
+  value.select(card.id)
+  button(value.container, "Seedream 5.0 Pro").click()
+  button(value.container, "千问").click()
+  expect(value.container.querySelectorAll(".studio-composer-ref-image")).toHaveLength(3)
+  expect(button(value.container, "发送新任务").disabled).toBe(false)
+  button(value.container, "千问").click()
+  button(value.container, "BDIcon").click()
+  expect(value.container.querySelectorAll(".studio-composer-ref-image")).toHaveLength(1)
+  expect(value.container.querySelector('[aria-label="继续上传参考图"]')).toBeNull()
+  expect(value.container.querySelector<HTMLTextAreaElement>('[aria-label="生成提示词"]')?.value).toBe("保留提示词")
+})
+
+test("canvas video shortcut rejects overflowing multi-reference batches before upload", async () => {
+  const source = newBoardCard("shortcut-reference-batch", "image")
+  source.uploadedImage = { id: "source", name: "source.png", mime: "image/png", width: 1200, height: 800, url: "/test/source.png" }
+  using value = await canvasReview({ document: { ...emptyBoard(), cards: [source] } })
+  createBoardSettings({ url: "http://board.test", directory: "/test", userIdx: "current-user" })
+    .write("video", { ...source.draft.settings, videoInputMode: "multi-reference" })
+  value.select(source.id)
+  button(value.container, "视频生成").click()
+  button(value.container, "继续上传参考图").click()
+  const input = value.container.querySelector<HTMLInputElement>('input[type="file"]')!
+  expect(input.multiple).toBe(true)
+  const transfer = new DataTransfer()
+  Array.from({ length: 4 }, (_, index) => transfer.items.add(new File(["image"], `new-${index}.png`, { type: "image/png" })))
+  input.files = transfer.files
+  input.dispatchEvent(new Event("change", { bubbles: true }))
+  await Bun.sleep(30)
+  expect(document.querySelector(".floating-notice-message")?.textContent).toBe("上传失败：最多上传 4 张参考图。")
+  expect(value.uploads).toHaveLength(0)
+  expect(value.container.querySelectorAll(".studio-composer-ref-image")).toHaveLength(1)
+})
+
+test("canvas unsupported template uploads use the conversation notice before opening the picker", async () => {
+  const card = newBoardCard("template-upload-disabled", "image")
+  card.draft.settings.styleModel = "seedream-5-pro"
+  card.draft.styleTemplate = {
+    definition: { ...boardStyleTemplate, reference_image_setting: "not_supported", reference_image_count: 0 },
+    input: { custom: "", mainPrompt: "", extraPrompt: "" },
+  }
+  using value = await canvasReview({ document: { ...emptyBoard(), cards: [card] } })
+  value.select(card.id)
+  const input = value.container.querySelector<HTMLInputElement>('input[type="file"]')!
+  const click = spyOn(input, "click")
+  using restore = { [Symbol.dispose]: () => click.mockRestore() }
+  expect(button(value.container, "上传参考图").classList.contains("disabled")).toBe(true)
+  button(value.container, "上传参考图").click()
+  expect(click).not.toHaveBeenCalled()
+  expect(document.querySelector(".floating-notice-message")?.textContent).toBe("该风格模板不支持上传参考图")
+  expect(value.uploads).toHaveLength(0)
+  const transfer = new DataTransfer()
+  transfer.items.add(new File(["image"], "paste.png", { type: "image/png" }))
+  const drop = new Event("drop", { bubbles: true, cancelable: true })
+  Object.defineProperty(drop, "dataTransfer", { value: transfer })
+  value.container.querySelector(".studio-board-composer")!.dispatchEvent(drop)
+  await Bun.sleep(30)
+  expect(value.uploads).toHaveLength(0)
+  expect(value.container.querySelectorAll(".studio-composer-ref-image")).toHaveLength(0)
+})
+
+test.each(["prompt", "reference"] as const)("canvas template missing required %s keeps generation disabled without an inline warning", async (required) => {
+  const card = newBoardCard("template-input-required", "image")
+  card.draft.settings.styleModel = "seedream-5-pro"
+  card.draft.styleTemplate = {
+    definition: {
+      ...boardStyleTemplate,
+      prompt_setting: required === "prompt" ? "required" : "optional",
+      reference_image_setting: required === "reference" ? "fixed" : "optional",
+      reference_image_count: 1,
+    },
+    input: { custom: "", mainPrompt: "", extraPrompt: "" },
+  }
+  using value = await canvasReview({ document: { ...emptyBoard(), cards: [card] } })
+  value.select(card.id)
+  expect(button(value.container, "发送新任务").disabled).toBe(true)
+  expect(value.container.querySelector(".studio-board-reference-warning")).toBeNull()
+  expect(value.requests).toHaveLength(0)
+})
 
 const boardStyleTemplate = {
   idx: 501, title: "水彩测试", usage_instructions: "描述主体", example_images: [],

@@ -36,6 +36,7 @@ import {
   BOARD_CUTOUT_PROMPT,
   boardImageOperationName,
   boardFrameSourceCount,
+  boardReferenceSlots,
   boardGenerationError,
   boardReferenceActive,
   boardEdgeRole,
@@ -318,19 +319,7 @@ export default function StudioBoard(props: {
     selected() ? boardReferences(state.document, selected()!.id, state.results) : [],
   )
   function referenceWarning(card: BoardCard) {
-    if (
-      state.document.draftEdges.some(
-        (edge) =>
-          edge.targetID === card.id &&
-          !edge.reference &&
-          edge.purpose !== "derivation" &&
-          boardReferenceActive(card.kind, card.draft.settings, boardEdgeRole(card.kind, card.draft.settings, edge)) &&
-          !state.document.cards.some(
-            (source) => source.id === edge.sourceID && !!boardDisplayedMedia(source, state.results),
-          ),
-      )
-    )
-      return "上游图片尚未就绪，请先完成上游生成"
+    if (boardReferencesPending(state.document, card, state.results)) return
     if (card.draft.styleTemplate) {
       const error = boardGenerationError(card.kind, { prompt: "", settings: card.draft.settings, references: boardReferences(state.document, card.id, state.results), styleTemplate: card.draft.styleTemplate })
       if (error) return error
@@ -2288,7 +2277,7 @@ export default function StudioBoard(props: {
     const target = state.document.cards.find((card) => card.id === targetID)
     if (error || (target && editingBlocked(target))) {
       if (edge) graph?.removeCell(edge)
-      notify(error ?? "请等待目标操作结束后修改引用")
+      showFloatingNotice("info", error ?? "请等待目标操作结束后修改引用")
       return false
     }
     const connection =
@@ -2347,9 +2336,7 @@ export default function StudioBoard(props: {
       !connect(
         menu.side === "left" ? card.id : menu.sourceID,
         menu.side === "left" ? menu.sourceID : card.id,
-        menu.side === "left"
-          ? (menu.role ?? boardConnectionRole(state.document, menu.sourceID))
-          : boardConnectionRole(state.document, card.id),
+        menu.side === "left" ? (menu.role ?? boardConnectionRole(state.document, menu.sourceID)) : boardConnectionRole(state.document, card.id),
         undefined,
         false,
       )
@@ -3129,6 +3116,15 @@ export default function StudioBoard(props: {
   function pickUpload(role: "reference" | "firstFrame" | "lastFrame") {
     const card = selected()
     if (!card || editingBlocked(card)) return
+    if (card.draft.styleTemplate?.definition.reference_image_setting === "not_supported") {
+      showFloatingNotice("info", "该风格模板不支持上传参考图")
+      return
+    }
+    const limit = card.kind === "video" ? BOARD_VIDEO_REFERENCE_LIMIT : boardTemplateReferenceLimit(card.draft)
+    if (role === "reference" && boardReferenceSlots(state.document, card.id, boardReferences(state.document, card.id, state.results)).length >= limit) {
+      showFloatingNotice("info", `上传失败：最多上传 ${limit} 张参考图。`)
+      return
+    }
     setState("menuTab", "")
     uploadRole = role
     uploadCardID = selected()?.id
@@ -3230,9 +3226,13 @@ export default function StudioBoard(props: {
     if (!card || editingBlocked(card) || !files.length) return
     const role = uploadRole
     const refs = boardReferences(state.document, card.id, state.results)
+    if (card.draft.styleTemplate?.definition.reference_image_setting === "not_supported") {
+      showFloatingNotice("info", "该风格模板不支持上传参考图")
+      return
+    }
     const fileError = files.map((file) => studioImageFileError(file)).find(Boolean)
     if (fileError) {
-      notify(fileError)
+      showFloatingNotice("info", fileError)
       return
     }
     if (!boardReferenceActive(card.kind, card.draft.settings, role)) return
@@ -3241,18 +3241,16 @@ export default function StudioBoard(props: {
       boardFrameSourceCount(state.document, card.id, role) &&
       !refs.some((ref) => ref.role === role)
     ) {
-      notify("该帧引用不可用，请先移除后替换")
+      showFloatingNotice("info", "该帧引用不可用，请先移除后替换")
       return
     }
     if (role !== "reference" && files.length > 1) {
-      notify("每个首尾帧槽位仅支持一张图片")
+      showFloatingNotice("info", "每个首尾帧槽位仅支持一张图片")
       return
     }
-    if (
-      files.length + refs.filter((ref) => role === "reference" || ref.role !== role).length >
-      (card.kind === "video" ? BOARD_VIDEO_REFERENCE_LIMIT : boardTemplateReferenceLimit(card.draft))
-    ) {
-      notify("参考图数量超过当前模型上限")
+    const limit = card.kind === "video" ? BOARD_VIDEO_REFERENCE_LIMIT : boardTemplateReferenceLimit(card.draft)
+    if (files.length + boardReferenceSlots(state.document, card.id, refs).filter((ref) => role === "reference" || ref.role !== role).length > limit) {
+      showFloatingNotice("info", `上传失败：最多上传 ${limit} 张参考图。`)
       return
     }
     operations.start(card.id, "uploading")
@@ -3329,7 +3327,7 @@ export default function StudioBoard(props: {
           const failure = uploads.find((result) => result.status === "rejected")
           if (failure?.status === "rejected") throw failure.reason
         })
-        .catch((error: unknown) => notify(boardErrorMessage(error)))
+        .catch((error: unknown) => showFloatingNotice("error", boardErrorMessage(error)))
       if (!disposed) {
         operations.finish(card.id)
         updateAnchor()
@@ -3351,17 +3349,26 @@ export default function StudioBoard(props: {
       !state.ready ||
       awaitingRecovery() ||
       (state.saveError && !retry) ||
-      (card.kind !== "video" && !card.draft.styleTemplate && !card.draft.prompt.trim())
+      (card.kind !== "video" && !card.draft.styleTemplate && !card.draft.prompt.trim() && !boardReferencesPending(state.document, card, state.results))
     )
       return
     const settings = card.draft.settings
     const unavailableModelMessage = card.kind === "image" && studioModelUnavailableMessage(settings.styleModel)
     if (unavailableModelMessage) {
-      notify(unavailableModelMessage)
+      showFloatingNotice("info", unavailableModelMessage)
       return
     }
     if (!props.demo && !boardCanGenerate(card, studioPermissionState)) {
-      notify("请先加载模型权限或选择有权限的模型")
+      showFloatingNotice("info", "请先加载模型权限或选择有权限的模型")
+      return
+    }
+    if (boardReferencesPending(state.document, card, state.results)) {
+      showFloatingNotice("info", "请完成上游生成")
+      return
+    }
+    const warning = referenceWarning(card)
+    if (warning) {
+      showFloatingNotice("info", warning)
       return
     }
     const refs = boardReferences(state.document, card.id, state.results)
@@ -3372,23 +3379,19 @@ export default function StudioBoard(props: {
       references: refs,
     })
     if (error) {
-      notify(error)
-      return
-    }
-    if (boardReferencesPending(state.document, card, state.results)) {
-      notify("参考图不可用，请重新选择封面")
+      showFloatingNotice("info", error)
       return
     }
     const prompt = (() => {
       try {
         return card.draft.styleTemplate ? boardTemplateContent(card.draft.styleTemplate, refs, true) : card.kind === "image" ? boardPrompt(card.draft, refs, true) : { prompt: card.draft.prompt }
       } catch (error) {
-        notify(boardErrorMessage(error))
+        showFloatingNotice("info", boardErrorMessage(error))
       }
     })()
     if (!prompt) return
     if (card.kind === "image" && !prompt.prompt.trim()) {
-      notify("请输入提示词。")
+      showFloatingNotice("info", "请输入提示词。")
       return
     }
     const snapshot = BoardSnapshot.parse({ prompt: prompt.prompt.trim(), settings, references: refs, styleTemplate: card.draft.styleTemplate })
@@ -3627,11 +3630,11 @@ export default function StudioBoard(props: {
         snap: { radius: 24 },
         connector: edgeStyle.connector,
         createEdge: () => new Shape.Edge(edgeStyle),
-        validateMagnet: ({ cell, magnet }) =>
-          !panning() &&
-          !awaitingRecovery() &&
-          magnet.closest("[port]")?.getAttribute("port") === "output" &&
-          state.document.cards.some((card) => card.id === cell.id && card.kind === "image"),
+        validateMagnet: ({ cell, magnet }) => {
+          if (panning() || awaitingRecovery() || magnet.closest("[port]")?.getAttribute("port") !== "output") return false
+          const card = state.document.cards.find((card) => card.id === cell.id && card.kind === "image")
+          return !!card
+        },
         validateConnection: ({ sourceCell, targetCell, sourcePort, targetPort }) =>
           !awaitingRecovery() &&
           (!targetCell ||
@@ -5023,7 +5026,7 @@ export default function StudioBoard(props: {
             mediaURL={mediaURL}
             onUpload={uploadVideoFiles}
             onGenerate={generateVideo}
-            onError={notify}
+            onError={(message) => showFloatingNotice("info", message)}
             onRetryPermission={props.onRetryPermission}
           />
         )}
@@ -5102,9 +5105,8 @@ export default function StudioBoard(props: {
               !awaitingRecovery() &&
               !state.saveError &&
               !referenceWarning(card) &&
-              boardVideoInputReady(card, references())
+              (boardReferencesPending(state.document, card, state.results) || boardVideoInputReady(card, references()))
             }
-            notice={referenceWarning(card)}
             menusBlocked={awaitingRecovery()}
             menuTab={state.menuTab}
             showMentionEntry={showMentionEntry()}
@@ -5131,6 +5133,7 @@ export default function StudioBoard(props: {
             }}
             onPickUpload={pickUpload}
             onSwapFrames={() => swapVideoFrames(card)}
+            onRemovePendingReference={removeEdge}
             onRemoveReference={(reference) => {
               if (editingBlocked(card)) return
               const edge = state.document.draftEdges.find(
@@ -5173,12 +5176,7 @@ export default function StudioBoard(props: {
             onMenuTab={(tab) => setState("menuTab", tab)}
             onStyleModel={(value) => {
               if (editingBlocked(card)) return
-              if (card.draft.styleTemplate) {
-                applyTemplateChange(changeBoardTemplate(state.document, card.id, references(), undefined, value), card.id)
-                return
-              }
-              setState("document", "cards", (item) => item.id === card.id, "draft", "settings", reconcileStore(normalizeBoardSettings({ ...card.draft.settings, styleModel: value })))
-              setState("menuTab", "")
+              applyTemplateChange(changeBoardTemplate(state.document, card.id, references(), undefined, value), card.id)
             }}
             onSetting={(key, value) => draftSetting(card.id, key, value)}
             onGenerate={() => void generate()}
