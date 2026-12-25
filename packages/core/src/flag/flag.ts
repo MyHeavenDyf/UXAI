@@ -131,6 +131,11 @@ export const Flag = {
   get OCTO_MEMORY_DEBUG_DIR() {
     return process.env["OCTO_MEMORY_DEBUG_DIR"]
   },
+  // Compaction debug dumps: 默认不落盘;需要排查压缩时显式设
+  // OCTO_COMPACT_DEBUG=1/true 打开,写入 ~/.temp/octo-compact-analysis。
+  get OCTO_COMPACT_DEBUG() {
+    return truthy("OCTO_COMPACT_DEBUG")
+  },
   // ModelMessage[] schema diagnostics: off by default. Set
   // OCTO_MODEL_MESSAGE_SCHEMA_DIAG=1/true to record messageID/partID provenance in
   // toModelMessages and emit detailed [OCTO-DIAG][MODEL-MESSAGE-SCHEMA] logs when

@@ -3,12 +3,13 @@ import os from "os"
 import path from "path"
 import { Cause, Effect, Exit } from "effect"
 import { Token } from "@/util/token"
+import { Flag } from "@opencode-ai/core/flag/flag"
 import * as Log from "@opencode-ai/core/util/log"
 import type { SessionID } from "./schema"
 
 const log = Log.create({ service: "session.compaction-debug" })
 
-const ANALYSIS_DIR = path.join(os.homedir(), ".temp", "octo-compact-analysis")
+const analysisDir = () => path.join(os.homedir(), ".temp", "octo-compact-analysis")
 
 const triggers = new Map<SessionID, { index: number; stamp: string }>()
 
@@ -24,8 +25,8 @@ const sessionDirs = new Map<SessionID, string>()
 const sessionDir = (sessionID: SessionID) => {
   const cached = sessionDirs.get(sessionID)
   if (cached) return cached
-  mkdirSync(ANALYSIS_DIR, { recursive: true })
-  const existing = readdirSync(ANALYSIS_DIR).find((entry) => entry.startsWith(`${sessionID}_`))
+  mkdirSync(analysisDir(), { recursive: true })
+  const existing = readdirSync(analysisDir()).find((entry) => entry.startsWith(`${sessionID}_`))
   const dir = existing ?? `${sessionID}_${stamp()}`
   sessionDirs.set(sessionID, dir)
   return dir
@@ -105,15 +106,17 @@ const write = Effect.fn("SessionCompactionDebug.write")(function* (input: DumpIn
     "",
   ].join("\n")
 
-  const dir = path.join(ANALYSIS_DIR, sessionDir(input.sessionID))
+  const dir = path.join(analysisDir(), sessionDir(input.sessionID))
   mkdirSync(dir, { recursive: true })
-  writeFileSync(path.join(dir, `compact_${trigger.stamp}_no${trigger.index}_${input.phase}.txt`), content)
+  const file = path.join(dir, `compact_${trigger.stamp}_no${trigger.index}_${input.phase}.txt`)
+  writeFileSync(file, content)
+  log.info("compact debug dump written", { file, phase: input.phase, trigger: trigger.index })
 })
 
 export const dump = Effect.fn("SessionCompactionDebug.dump")(function* (input: DumpInput) {
-  // 暂时禁用埋点落盘,恢复调试时取消下面两行注释
-  // const exit = yield* write(input).pipe(Effect.exit)
-  // if (Exit.isFailure(exit)) log.warn("compact debug dump failed", { cause: Cause.squash(exit.cause) })
+  if (!Flag.OCTO_COMPACT_DEBUG) return
+  const exit = yield* write(input).pipe(Effect.exit)
+  if (Exit.isFailure(exit)) log.warn("compact debug dump failed", { cause: Cause.squash(exit.cause) })
 })
 
 export * as CompactionDebug from "./compaction-debug"

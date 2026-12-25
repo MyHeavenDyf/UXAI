@@ -86,6 +86,9 @@ process.env["OCTO_DISABLE_MEMORY"] = "1"
 // shared test process so unit tests never write to the real ~/.temp. The
 // memory e2e file re-enables them with its own temp directory.
 process.env["OCTO_MEMORY_DEBUG"] = "0"
+// Compaction debug dumps also default off in the shared test process; tests that
+// need them enable OCTO_COMPACT_DEBUG explicitly.
+process.env["OCTO_COMPACT_DEBUG"] = "0"
 
 // rg 二进制:上面已把 XDG 重定向到空临时目录,ripgrep.ts 解析不到 Global.Path.bin 下的 rg,
 // 会走 GitHub 兜底下载,离线/内网环境直接挂死(表现为一切依赖 skill.files 的测试 timeout)。

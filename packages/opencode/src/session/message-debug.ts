@@ -3,13 +3,14 @@ import os from "os"
 import path from "path"
 import { Cause, Effect, Exit } from "effect"
 import { Token } from "@/util/token"
+import { Flag } from "@opencode-ai/core/flag/flag"
 import * as Log from "@opencode-ai/core/util/log"
 import type { SessionID } from "./schema"
 import type { MessageID } from "./schema"
 
 const log = Log.create({ service: "session.message-debug" })
 
-const DEBUG_DIR = path.join(os.homedir(), ".temp", "octo-compact-analysis")
+const debugDir = () => path.join(os.homedir(), ".temp", "octo-compact-analysis")
 
 const dumpedUsers = new Set<MessageID>()
 
@@ -25,8 +26,8 @@ const sessionDirs = new Map<SessionID, string>()
 const sessionDir = (sessionID: SessionID) => {
   const cached = sessionDirs.get(sessionID)
   if (cached) return cached
-  mkdirSync(DEBUG_DIR, { recursive: true })
-  const existing = readdirSync(DEBUG_DIR).find((entry) => entry.startsWith(`${sessionID}_`))
+  mkdirSync(debugDir(), { recursive: true })
+  const existing = readdirSync(debugDir()).find((entry) => entry.startsWith(`${sessionID}_`))
   const dir = existing ?? `${sessionID}_${stamped()}`
   sessionDirs.set(sessionID, dir)
   return dir
@@ -91,9 +92,11 @@ const write = Effect.fn("SessionMessageDebug.write")(function* (input: {
     "",
   ].join("\n")
 
-  const dir = path.join(DEBUG_DIR, sessionDir(input.sessionID))
+  const dir = path.join(debugDir(), sessionDir(input.sessionID))
   mkdirSync(dir, { recursive: true })
-  writeFileSync(path.join(dir, `message_${stamped()}.txt`), content)
+  const file = path.join(dir, `message_${stamped()}.txt`)
+  writeFileSync(file, content)
+  log.info("message debug dump written", { file })
 })
 
 export const dumpTurn = Effect.fn("SessionMessageDebug.dumpTurn")(function* (input: {
@@ -105,11 +108,11 @@ export const dumpTurn = Effect.fn("SessionMessageDebug.dumpTurn")(function* (inp
   modelMsgs: unknown[]
   activeTools: Record<string, unknown>
 }) {
+  if (!Flag.OCTO_COMPACT_DEBUG) return
   if (dumpedUsers.has(input.userID)) return
   dumpedUsers.add(input.userID)
-  // 暂时禁用埋点落盘,恢复调试时取消下面两行注释
-  // const exit = yield* write(input).pipe(Effect.exit)
-  // if (Exit.isFailure(exit)) log.warn("message debug dump failed", { cause: Cause.squash(exit.cause) })
+  const exit = yield* write(input).pipe(Effect.exit)
+  if (Exit.isFailure(exit)) log.warn("message debug dump failed", { cause: Cause.squash(exit.cause) })
 })
 
 export * as MessageDebug from "./message-debug"

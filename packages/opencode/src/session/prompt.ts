@@ -1336,6 +1336,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       phase: "before" | "after"
       outcome?: "success" | "failed"
     }) {
+      // 开关判断放在请求组装之前,关闭时保持零序列化/组装开销。
+      if (!Flag.OCTO_COMPACT_DEBUG) return
       const exit = yield* Effect.gen(function* () {
         const modelLabel = `${input.model.providerID}/${input.model.id}`
         const messages = yield* MessageV2.filterCompactedEffect(input.sessionID)
