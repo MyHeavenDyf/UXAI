@@ -17,7 +17,9 @@ import {
 } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
 import { MessageID, SessionID } from "../../src/session/schema"
-import { Database } from "../../src/storage/db"
+import { PermissionTable } from "../../src/session/session.sql"
+import { Database, eq } from "../../src/storage/db"
+import { InstanceState } from "../../src/effect/instance-state"
 
 const bus = Bus.layer
 const env = Layer.mergeAll(Permission.layer.pipe(Layer.provide(bus)), bus, CrossSpawnSpawner.defaultLayer)
@@ -1228,34 +1230,98 @@ it.live("reply - normal path publishes exactly one replied", () =>
   ),
 )
 
-// 官方 opencode 升级共用库后的 permission 表:没有 data 列,一条规则一行。
-// 预置一条官方规则,确认 Octo 既不报错,也不会把它当成自己的授权自动放行。
-it.live("ask - still prompts when official opencode upgraded the permission table", () =>
+// permission 表结构兼容。测试共用同一个内存库,所以换表在事务里完成(中途失败会整体回滚),
+// 成功后由 acquireRelease 保证恢复,不影响其他测试。
+const swapPermissionTable = (statements: string[]) => {
+  const run = (items: string[]) =>
+    Effect.sync(() => Database.transaction((db) => items.forEach((item) => void db.run(item))))
+  return Effect.acquireRelease(run(["ALTER TABLE permission RENAME TO permission_octo", ...statements]), () =>
+    run(["DROP TABLE IF EXISTS permission", "ALTER TABLE permission_octo RENAME TO permission"]),
+  )
+}
+
+// 官方 opencode 升级后的结构:没有 data 列,一条规则一行。预置一条官方规则,
+// 确认 Octo 既不报错,也不会把它当成自己的授权。
+const officialPermissionTable = [
+  "CREATE TABLE permission (id text PRIMARY KEY, project_id text NOT NULL, action text NOT NULL, resource text NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL)",
+  "INSERT INTO permission SELECT id, id, 'bash', '*', 0, 0 FROM project",
+]
+
+const askBash = (ruleset: Permission.Ruleset) =>
+  ask({
+    sessionID: SessionID.make("session_permission_schema"),
+    permission: "bash",
+    patterns: ["ls"],
+    metadata: {},
+    always: [],
+    ruleset,
+  })
+
+const expectPrompt = Effect.gen(function* () {
+  const fiber = yield* askBash([]).pipe(Effect.forkScoped)
+  expect(yield* waitForPending(1)).toHaveLength(1)
+  yield* rejectAll()
+  yield* Fiber.await(fiber)
+})
+
+it.live("schema - official permission table still prompts by default", () =>
   withDir({ git: true }, () =>
     Effect.gen(function* () {
-      const run = (statements: string[]) =>
-        Effect.sync(() => Database.use((db) => statements.forEach((item) => db.run(item))))
-      yield* run([
-        "ALTER TABLE permission RENAME TO permission_octo",
-        "CREATE TABLE permission (id text PRIMARY KEY, project_id text NOT NULL, action text NOT NULL, resource text NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL)",
-        "INSERT INTO permission SELECT id, id, 'bash', '*', 0, 0 FROM project",
-      ])
-      yield* Effect.addFinalizer(() =>
-        run(["DROP TABLE permission", "ALTER TABLE permission_octo RENAME TO permission"]),
+      yield* swapPermissionTable(officialPermissionTable)
+      yield* expectPrompt
+    }),
+  ),
+)
+
+it.live("schema - official permission table still honors deny", () =>
+  withDir({ git: true }, () =>
+    Effect.gen(function* () {
+      yield* swapPermissionTable(officialPermissionTable)
+      expect(yield* fail(askBash([{ permission: "bash", pattern: "*", action: "deny" }]))).toBeInstanceOf(
+        Permission.DeniedError,
       )
+    }),
+  ),
+)
 
-      const fiber = yield* ask({
-        sessionID: SessionID.make("session_shared_db"),
-        permission: "bash",
-        patterns: ["ls"],
-        metadata: {},
-        always: [],
-        ruleset: [],
-      }).pipe(Effect.forkScoped)
+it.live("schema - official permission table still honors allow", () =>
+  withDir({ git: true }, () =>
+    Effect.gen(function* () {
+      yield* swapPermissionTable(officialPermissionTable)
+      expect(yield* askBash([{ permission: "bash", pattern: "*", action: "allow" }])).toBeUndefined()
+    }),
+  ),
+)
 
-      expect(yield* waitForPending(1)).toHaveLength(1)
-      yield* rejectAll()
-      yield* Fiber.await(fiber)
+it.live("schema - missing permission table still prompts by default", () =>
+  withDir({ git: true }, () =>
+    Effect.gen(function* () {
+      yield* swapPermissionTable([])
+      yield* expectPrompt
+    }),
+  ),
+)
+
+it.live("schema - octo permission table still loads saved approvals", () =>
+  withDir({ git: true }, () =>
+    Effect.gen(function* () {
+      const project_id = (yield* InstanceState.context).project.id
+      yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          Database.use((db) =>
+            db
+              .insert(PermissionTable)
+              .values({ project_id, data: [{ permission: "bash", pattern: "ls", action: "allow" }] })
+              .run(),
+          ),
+        ),
+        () =>
+          Effect.sync(() =>
+            Database.use((db) => db.delete(PermissionTable).where(eq(PermissionTable.project_id, project_id)).run()),
+          ),
+      )
+      // ruleset 为空时默认会询问;直接通过说明读到了已保存的授权
+      expect(yield* askBash([])).toBeUndefined()
     }),
   ),
 )
