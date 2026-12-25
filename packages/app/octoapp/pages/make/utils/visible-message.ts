@@ -38,6 +38,9 @@ export function isHiddenTaskPromptMessage(message: Message, mainSessionID: strin
  * 无 replay 时的续跑合成消息带 synthetic + metadata.compaction_continue。
  * 这两类消息不显示用户气泡（InsightTurn 渲染分割线提示）,但必须保留在 userMessages 里 ——
  * 续跑的 assistant 回复挂在该轮之下,过滤掉整轮会让续跑内容消失。
+ *
+ * 另覆盖 session.continue 注入的错误恢复合成消息(synthetic + metadata.continue_recovery,
+ * 见 prompt.ts continueSession):同样隐藏气泡、以分割线提示「从中断处继续」。
  */
 export type PartLike = { type: string; synthetic?: boolean; metadata?: unknown; [key: string]: unknown }
 
@@ -50,6 +53,17 @@ export function isHiddenCompactionTurn(parts: readonly PartLike[] | undefined): 
   if (list.some((part) => part.type === "text" && hasMarker(part.metadata, "compaction_replay"))) return true
   if (list.some((part) => part.type === "compaction")) return false
   return list.some(
-    (part) => part.type === "text" && part.synthetic === true && hasMarker(part.metadata, "compaction_continue"),
+    (part) =>
+      part.type === "text" &&
+      part.synthetic === true &&
+      (hasMarker(part.metadata, "compaction_continue") || hasMarker(part.metadata, "continue_recovery")),
+  )
+}
+
+/** session.continue 注入的错误恢复合成轮(用于分割线文案区分)。 */
+export function isContinueRecoveryTurn(parts: readonly PartLike[] | undefined): boolean {
+  const list = parts ?? []
+  return list.some(
+    (part) => part.type === "text" && part.synthetic === true && hasMarker(part.metadata, "continue_recovery"),
   )
 }

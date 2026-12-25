@@ -35,6 +35,7 @@ const stubPrompts: SessionPrompt.Interface = {
       return {} as MessageV2.WithParts
     }),
   loop: () => Effect.succeed({} as MessageV2.WithParts),
+  continue: () => Effect.succeed({} as MessageV2.WithParts),
   shell: () => Effect.succeed({} as MessageV2.WithParts),
   command: () => Effect.succeed({} as MessageV2.WithParts),
   resolvePromptParts: (template) => Effect.succeed([{ type: "text", text: template }]),

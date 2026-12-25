@@ -48,6 +48,7 @@ import * as BuiltinMCP from "@/config/builtin-mcp"
 import { ConfigMarkdown } from "@/config/markdown"
 import { SessionSummary } from "./summary"
 import { NamedError } from "@opencode-ai/core/util/error"
+import { errorMessage } from "@/util/error"
 import { SessionProcessor } from "./processor"
 import { Tool } from "@/tool/tool"
 import { Permission } from "@/permission"
@@ -217,6 +218,11 @@ export interface Interface {
   readonly cancel: (sessionID: SessionID, expectedGeneration?: string) => Effect.Effect<boolean>
   readonly prompt: (input: PromptInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts>
   readonly loop: (input: LoopInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts>
+  /** 「继续生成」:错误中断后续跑前注入错误分析与重做指令的合成 user 消息(见实现注释)。 */
+  readonly continue: (
+    input: { sessionID: SessionID },
+    identity?: SessionRunState.TaskIdentity,
+  ) => Effect.Effect<MessageV2.WithParts>
   readonly shell: (input: ShellInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts>
   readonly command: (input: CommandInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts>
   readonly resolvePromptParts: (
@@ -3119,6 +3125,53 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         )
       })
 
+    const continueSession = Effect.fn("SessionPrompt.continue")(function* (
+      input: { sessionID: SessionID },
+      identity?: SessionRunState.TaskIdentity,
+    ) {
+      // 「继续生成」(session.continue 路由):错误中断后的续跑不能只回放残缺历史——
+      // 失败原因只写在 assistant.info.error 里,模型在下一次请求中看不到;且中断前
+      // 参数残缺的工具调用会以 {} 占位形状回放(见 message-v2.toModelMessages),模型
+      // 容易模仿坏形状(内网事故:继续生成后子代理调用参数错误)。这里在续跑前注入
+      // 一条 synthetic user 提示,镜像自动压缩续跑的消息形态(compaction.ts 的
+      // compaction_continue),携带错误摘要与「分析错误、重新执行、不要沿用残缺参数」
+      // 的指令;metadata.continue_recovery 供前端隐藏用户气泡(make 页 visible-message)。
+      // 无 error 的续跑(如未完成的 tool-calls 轮)保持原语义,直接 loop。
+      const messages = yield* sessions.messages({ sessionID: input.sessionID })
+      const last = messages.at(-1)
+      const error = last?.info.role === "assistant" ? last.info.error : undefined
+      if (error !== undefined) {
+        const lastUser = messages.findLast((message) => message.info.role === "user")
+        if (lastUser?.info.role === "user") {
+          const continueMsg = yield* sessions.updateMessage({
+            id: MessageID.ascending(),
+            role: "user",
+            sessionID: input.sessionID,
+            time: { created: Date.now() },
+            agent: lastUser.info.agent,
+            model: lastUser.info.model,
+          })
+          yield* sessions.updatePart({
+            id: PartID.ascending(),
+            messageID: continueMsg.id,
+            sessionID: input.sessionID,
+            type: "text",
+            metadata: { continue_recovery: true },
+            synthetic: true,
+            text: [
+              "上一轮生成因以下错误中断：",
+              errorMessage(error),
+              "",
+              "请先简要分析该错误的原因，结合上下文中已保留的部分产出与已完成的工具调用，从中断处继续完成原任务。",
+              "重新调用工具或派发子代理时，必须给出完整且结构正确的参数；中断前的残缺调用参数不可参考，不要沿用其形状。",
+            ].join("\n"),
+            time: { start: Date.now(), end: Date.now() },
+          } satisfies MessageV2.TextPart)
+        }
+      }
+      return yield* loop({ sessionID: input.sessionID }, identity)
+    })
+
     const shell: (input: ShellInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts> =
       Effect.fn("SessionPrompt.shell")(function* (input: ShellInput, identity?: SessionRunState.TaskIdentity) {
         const ready = yield* Latch.make()
@@ -3377,6 +3430,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       cancel,
       prompt,
       loop,
+      continue: continueSession,
       shell,
       command,
       resolvePromptParts,

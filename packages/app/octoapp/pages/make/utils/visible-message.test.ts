@@ -7,7 +7,7 @@
  */
 import { describe, expect, test } from "bun:test"
 import type { Message, Part } from "@opencode-ai/sdk/v2/client"
-import { isHiddenCompactionTurn, isHiddenTaskPromptMessage, isVisibleUserMessage } from "./visible-message"
+import { isContinueRecoveryTurn, isHiddenCompactionTurn, isHiddenTaskPromptMessage, isVisibleUserMessage } from "./visible-message"
 
 const sessionID = "ses_1"
 
@@ -114,6 +114,28 @@ describe("isHiddenCompactionTurn", () => {
         { type: "text", text: "Continue if you have next steps", synthetic: true, metadata: { compaction_continue: true } },
       ]),
     ).toBe(true)
+  })
+
+  test("session.continue 错误恢复:synthetic text 带 metadata.continue_recovery 判定为隐藏轮", () => {
+    expect(
+      isHiddenCompactionTurn([
+        { type: "text", text: "上一轮生成因以下错误中断…", synthetic: true, metadata: { continue_recovery: true } },
+      ]),
+    ).toBe(true)
+    // 非 synthetic 或无标记的同文文本不隐藏(用户手打这段话仍是正常轮)
+    expect(isHiddenCompactionTurn([{ type: "text", text: "上一轮生成因以下错误中断…" }])).toBe(false)
+    expect(
+      isHiddenCompactionTurn([{ type: "text", text: "上一轮生成因以下错误中断…", synthetic: true }]),
+    ).toBe(false)
+  })
+
+  test("isContinueRecoveryTurn 只认 continue_recovery 标记", () => {
+    expect(isContinueRecoveryTurn([{ type: "text", text: "x", synthetic: true, metadata: { continue_recovery: true } }])).toBe(true)
+    expect(
+      isContinueRecoveryTurn([{ type: "text", text: "x", synthetic: true, metadata: { compaction_continue: true } }]),
+    ).toBe(false)
+    expect(isContinueRecoveryTurn([{ type: "text", text: "x" }])).toBe(false)
+    expect(isContinueRecoveryTurn(undefined)).toBe(false)
   })
 
   test("普通消息不为隐藏轮", () => {
