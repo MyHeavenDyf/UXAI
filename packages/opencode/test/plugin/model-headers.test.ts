@@ -6,6 +6,7 @@ import {
   modelRequestBody,
   modelsApiCatalog,
   modelsApiGeneration,
+  modelsApiIdentity,
   parseModelsApi,
   parseModelsApiResult,
   redactModelsApiUrl,
@@ -105,6 +106,25 @@ describe("model request body", () => {
 
   test("defaults missing model network type to false", () => {
     expect(modelRequestBody({ model: "mimo-v2.5" })).toMatchObject({ isExternal: false })
+  })
+
+  test("captures login identity for model usage reporting and decodes the nickname", () => {
+    configureModelsApiHeaders({
+      "x-opencode-w3-account": "j60099994",
+      "x-opencode-w3-user-id": "uuid~ajYwMDk5OTk0",
+      "x-opencode-w3-user-name": encodeURIComponent("蒋轲"),
+    })
+    expect(modelsApiIdentity()).toEqual({
+      account: "j60099994",
+      userId: "uuid~ajYwMDk5OTk0",
+      userName: "蒋轲",
+    })
+  })
+
+  test("clears login identity when a request no longer carries it", () => {
+    configureModelsApiHeaders({ "x-opencode-w3-account": "j60099994" })
+    configureModelsApiHeaders({ "x-opencode-models-api-source": "local" })
+    expect(modelsApiIdentity()).toBeUndefined()
   })
 })
 

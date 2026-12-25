@@ -127,6 +127,9 @@ export default defineConfig(({ mode, command }) => {
         "import.meta.env.OCTO_UPLOAD_ENDPOINT": JSON.stringify(
           env.OCTO_UPLOAD_ENDPOINT ?? env.VITE_OCTO_UPLOAD_ENDPOINT ?? "",
         ),
+        // 模型用量上报接口地址(.env[.beta/.prod] 的 OCTO_MODEL_USAGE_URL),经 createSidecarEnv 注入 sidecar;
+        // 留空时 sidecar 不上报。
+        "import.meta.env.OCTO_MODEL_USAGE_URL": JSON.stringify(env.OCTO_MODEL_USAGE_URL ?? ""),
         "import.meta.env.OCTO_REPORT_BASE_URL": JSON.stringify(reportBase),
         "import.meta.env.OCTO_ARTIFACT_SUCCESS": JSON.stringify(env.OCTO_ARTIFACT_SUCCESS || "http-2xx"),
         // jk-j60099994-replace-with-60062650-electron-vite-config-2-start

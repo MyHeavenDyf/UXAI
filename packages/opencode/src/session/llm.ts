@@ -38,6 +38,7 @@ import { classifyBusinessError } from "@opencode-ai/core/error-business"
 import { StreamIncomplete } from "./stream-incomplete"
 import { actualThinkingOff, isOffVariant, resolveAutoVariant } from "./model-variant"
 import { modelsApiGeneration } from "@/plugin/model-headers"
+import { ModelUsageReport } from "@/model-usage/report"
 import { capacity } from "./overflow"
 
 const log = Log.create({ service: "llm" })
@@ -746,6 +747,7 @@ const live: Layer.Layer<
             let failureRecorded = false
             let firstToken = false
             let finishSeen = false
+            let stepStartedAt = startedAt
             const performanceRequirements = ModelRouting.requirements(input)
             const performanceKind = ModelRouting.speedKind(performanceRequirements.modalities)
             const actualVariant =
@@ -875,6 +877,25 @@ const live: Layer.Layer<
                   if (typeof usage?.inputTokens === "number" && Number.isFinite(usage.inputTokens)) inputTokens = usage.inputTokens
                   const tokens = usage?.outputTokens ?? usage?.completionTokens
                   if (typeof tokens === "number" && Number.isFinite(tokens)) outputTokens = tokens
+                  if (type === "start-step") stepStartedAt = Date.now()
+                  // 每个成功的 step 对应一次真实模型请求：response.id 即服务端 completion id。
+                  if (event.type === "finish-step") {
+                    const responseId = event.response.id
+                    const totalTokens =
+                      typeof event.usage.totalTokens === "number" && Number.isFinite(event.usage.totalTokens)
+                        ? event.usage.totalTokens
+                        : (event.usage.inputTokens ?? 0) + (event.usage.outputTokens ?? 0)
+                    if (responseId.trim()) {
+                      ModelUsageReport.reportModelUsage({
+                        requestId: responseId.trim(),
+                        provider: input.model.providerID,
+                        modelId: input.model.id,
+                        totalTokens,
+                        durationMs: Date.now() - stepStartedAt,
+                      })
+                    }
+                    stepStartedAt = Date.now()
+                  }
                   if (firstToken) return
                   // Only non-empty model text establishes real-inference verification.
                   // Tool/network events must not be mistaken for the first model token.
