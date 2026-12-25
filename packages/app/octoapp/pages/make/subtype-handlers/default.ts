@@ -392,7 +392,7 @@ function getMediaExt(tab: ResultTab, fallback: string): string {
   return fallback
 }
 
-async function downloadBlob(content: string | Uint8Array, filename: string, mimeType: string): Promise<boolean> {
+export async function downloadBlob(content: string | Uint8Array, filename: string, mimeType: string): Promise<boolean> {
   const blobPart: BlobPart = typeof content === "string" ? content : new Uint8Array(content.buffer as ArrayBuffer, content.byteOffset, content.byteLength)
   const blob = new Blob([blobPart], { type: mimeType })
   const api = getDesktopApi()
@@ -681,27 +681,39 @@ const defaultHandler: SubtypeHandler = {
   
   async handleCanvasEdit(ctx): Promise<CanvasEditResult> {
     const { tab, showOctoToast, sessionId, observedUrlsGetter } = ctx
-    
-    const isLoggedIn = !!localStorage.getItem('uiplusToken')
-    if (!isLoggedIn) {
-      showOctoToast({ title: "请先登录" })
+
+    // 失败回退 tab.content（打包器内再回退读盘），行为与原实现一致。
+    const { requestLiveHtmlSnapshot, toStaticSnapshot } = await import('../utils/html-snapshot')
+    const { cleanBridgeContent } = await import('../utils/bridge-cleaner')
+    const snapshot = await requestLiveHtmlSnapshot(ctx.iframeElementGetter)
+    if (!snapshot) {
+      console.warn('[canvas-edit] 快照获取失败，回退源文件:', { hasGetter: !!ctx.iframeElementGetter })
+      showOctoToast({ title: "快照获取失败，已使用源文件" })
+    }
+    const htmlContent = snapshot ? toStaticSnapshot(cleanBridgeContent(snapshot)) : ctx.extractCodeBlock(tab.content, "html")
+    const { createC2DZip } = await import('../utils/canvas-to-design')
+    const buildZip = () => createC2DZip({
+      htmlContent,
+      contentIsFinal: !!snapshot,
+      htmlFilePath: tab.filePath || "",
+      tabTitle: tab.title,
+      observedUrls: observedUrlsGetter?.() || [],
+    })
+
+    if (!localStorage.getItem('uiplusToken')) {
+      showOctoToast({ title: "生成ZIP文件..." })
+      const zipBlob = await buildZip()
+      const zipName = tab.title.toLowerCase().endsWith(".html") ? tab.title.slice(0, -5) : tab.title
+      await downloadBlob(new Uint8Array(await zipBlob.arrayBuffer()), `${zipName}.zip`, "application/zip")
       return { handled: true }
     }
 
-    const htmlContent = ctx.extractCodeBlock(tab.content, "html")
-    const { createC2DZip } = await import('../utils/canvas-to-design')
-    
     return {
       handled: true,
       options: {
         getZip: async () => {
           showOctoToast({ title: "生成ZIP文件..." })
-          return await createC2DZip({
-            htmlContent,
-            htmlFilePath: tab.filePath || "",
-            tabTitle: tab.title,
-            observedUrls: observedUrlsGetter?.() || [],
-          })
+          return await buildZip()
         },
         downloadHtml: (data) => saveCanvasDownload(data, ctx),
         config: {

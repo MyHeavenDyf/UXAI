@@ -805,6 +805,7 @@ archiving={featureMutex.state.archiving}
                         workspaceKind={workspaceKind()}
                         skillConfig={props.skillConfig}
                         postMessageToIframe={(data: unknown) => iframePostMessages[tabId]?.(data)}
+                        iframeElementGetter={() => iframeElementGetters[tabId]?.()}
                        onFilesRefresh={props.onFilesRefresh}
                        disabled={props.disabled}
                       />
