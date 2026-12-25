@@ -92,15 +92,29 @@ export function modelsApiThirdToken() {
   }
 }
 
-function w3Account() {
-  if (typeof localStorage === "undefined") return ""
+function w3User() {
+  if (typeof localStorage === "undefined") return {}
   try {
     const user = JSON.parse(localStorage.getItem("userInfo") ?? "") as unknown
-    if (!isRecord(user) || typeof user.account !== "string") return ""
-    return user.account.trim()
+    return isRecord(user) ? user : {}
   } catch {
-    return ""
+    return {}
   }
+}
+
+function w3Account() {
+  const account = w3User().account
+  return typeof account === "string" ? account.trim() : ""
+}
+
+function w3UserId() {
+  const userId = w3User().userId
+  return typeof userId === "string" ? userId.trim() : ""
+}
+
+function w3UserName() {
+  const userName = w3User().nickName
+  return typeof userName === "string" ? userName.trim() : ""
 }
 
 export function hasModelsApiToken() {
@@ -134,6 +148,8 @@ export function modelsApiHeaders() {
   const token = modelsApiToken()
   const thirdToken = modelsApiThirdToken()
   const account = w3Account()
+  const userId = w3UserId()
+  const userName = w3UserName()
   const url = modelsApiUrl()
   const generation = getAuthGeneration()
   return {
@@ -141,6 +157,9 @@ export function modelsApiHeaders() {
     ...(token ? { uiplustoken: token } : {}),
     ...(thirdToken ? { "X-Auth-Token": thirdToken } : {}),
     ...(account ? { "x-opencode-w3-account": account } : {}),
+    ...(userId ? { "x-opencode-w3-user-id": userId } : {}),
+    // 昵称可能是中文，HTTP header 只能放 Latin-1，先 URL 编码，后端读取后解码
+    ...(userName ? { "x-opencode-w3-user-name": encodeURIComponent(userName) } : {}),
     ...(generation > 0 ? { "x-opencode-auth-generation": String(generation) } : {}),
   }
 }

@@ -1,0 +1,57 @@
+{
+  "info": {
+    "_postman_id": "6f4f8a1e-1f1e-4a6e-9e6a-octoaistatis-mock",
+    "name": "octoAiStatis mock",
+    "description": "调用本地 Vite mock 的 reportModelUsage 接口。使用前先启动桌面端 Vite dev server，并确保 mockHost/mockPort 与启动端口一致（默认 localhost:5173）。",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "mockHost",
+      "value": "localhost"
+    },
+    {
+      "key": "mockPort",
+      "value": "5173"
+    }
+  ],
+  "item": [
+    {
+      "name": "reportModelUsage",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"requestId\": \"chatcmpl-e83f0b9e-d148-4a23-b850-022c3f74bc5a\",\n  \"userUuid\": \"uuid-asdasdasd\",\n  \"userAccount\": \"c60012345\",\n  \"userName\": \"张三\",\n  \"provider\": \"octoAi\",\n  \"modelId\": \"dsv41\",\n  \"totalTokens\": 129,\n  \"durationMs\": 27\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "http://{{mockHost}}:{{mockPort}}/pipeline/rest.root/octoAiStatis/token/reportModelUsage",
+          "protocol": "http",
+          "host": [
+            "{{mockHost}}"
+          ],
+          "port": "{{mockPort}}",
+          "path": [
+            "pipeline",
+            "rest.root",
+            "octoAiStatis",
+            "token",
+            "reportModelUsage"
+          ]
+        },
+        "description": "mock 处理器会打印请求体，并返回 { errorCode: 200, errorMessage: \"\", content: null }。"
+      }
+    }
+  ]
+}
