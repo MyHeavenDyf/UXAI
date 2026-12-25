@@ -8190,6 +8190,7 @@ onPreview={(url) => {
                                   active={sessionActive(sync.data.session_status[messageSessionID])}
                                   mainSessionID={params.id}
                                   childSessionIDs={[...childSessionIDs()]}
+                                  mcpServers={Object.keys(sync.data.mcp ?? {})}
                                   hideUserBubble={isHiddenTaskPromptMessage(msg, params.id)}
                                   elapsedText={elapsedText()}
                                   blockTime={blockTime()}

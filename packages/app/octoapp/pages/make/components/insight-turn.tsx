@@ -29,7 +29,7 @@ import { octoInfo, octoWarn } from "@/utils/octo-log"
 import { parseUploadedFiles } from "../../insight/lib/upload"
 import { ExpandableBubble } from "@/components/expandable-bubble"
 
-import { ToolCallGroupCard, toolCallResult, type ToolCallInfo } from "./tool-call-card"
+import { mcpCall, ToolCallGroupCard, toolCallResult, type ToolCallInfo } from "./tool-call-card"
 import { FileOpsSummary } from "./file-ops-summary"
 import { getFileIcon } from "../icons/file-type-icons"
 import { kindFromMime, mimeFromFilename } from "./attachment-bar"
@@ -555,6 +555,8 @@ export function InsightTurn(props: {
   hideUserBubble?: boolean
   /** 主会话下的子任务子会话 id 集合:回退面板的产物清单要预告子任务落盘文件(仅主 turn 使用) */
   childSessionIDs?: string[]
+  /** 已配置的 MCP 服务名，用于识别哪些工具调用来自 MCP */
+  mcpServers?: string[]
   canRevert?: boolean
   showRevert?: boolean
   showRegenerate?: boolean
@@ -889,6 +891,7 @@ export function InsightTurn(props: {
   const toolCalls = createMemo((): ToolCallInfo[] => {
     const parts = assistantParts()
     const skillData = props.skillConfig?.skill
+    const mcpServers = props.mcpServers ?? []
     
     return parts
       .filter((p) => p.type === "tool")
@@ -918,6 +921,7 @@ export function InsightTurn(props: {
           input: input ?? undefined,
           filePath: filePath || undefined,
           displayName,
+          mcp: mcpCall(toolName, mcpServers),
         }
       })
   })
@@ -955,7 +959,7 @@ export function InsightTurn(props: {
   ])
 
   const otherToolCalls = createMemo(() =>
-    toolCalls().filter((c) => c.name !== "skill" && !/task/i.test(c.name))
+    toolCalls().filter((c) => c.mcp || (c.name !== "skill" && !/task/i.test(c.name)))
   )
 
   // 子任务产物去重键：identifier 

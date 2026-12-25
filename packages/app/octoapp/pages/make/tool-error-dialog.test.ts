@@ -141,6 +141,105 @@ it("完成态的 MCP 失败和非零退出码仍有日志，正常完成与运�
   expect(dialog()?.textContent).toContain("已截断")
 })
 
+it("按已配置的服务名识别 MCP 工具，优先匹配更长的服务名", async () => {
+  const { mcpCall } = await import("./components/tool-call-card")
+  const servers = ["octo", "octo-d2c", "内网.tool"]
+  expect(mcpCall("octo-d2c_get_design_data", servers)).toEqual({ server: "octo-d2c", tool: "get_design_data" })
+  expect(mcpCall("octo_read", servers)).toEqual({ server: "octo", tool: "read" })
+  expect(mcpCall("___tool_ping", servers)).toEqual({ server: "内网.tool", tool: "ping" })
+  expect(mcpCall("read", servers)).toBeUndefined()
+  expect(mcpCall("octo-d2c_get_design_data", [])).toBeUndefined()
+})
+
+it("MCP 调用成功也能查看服务名、耗时、入参和返回，凭据已隐藏", async () => {
+  const { toolCallResult } = await import("./components/tool-call-card")
+  await mount([
+    {
+      name: "octo-d2c_read_design",
+      mcp: { server: "octo-d2c", tool: "read_design" },
+      input: { url: "https://design.test/f?token=secret-value&node=1", headers: '{"token":"secret-value"}' },
+      ...toolCallResult(
+        {
+          status: "completed",
+          output: '{"title":"登录页","auth":{"password":"secret-value"}}',
+          time: { start: 1735700000000, end: 1735700001234 },
+        },
+        "call_ok",
+      ),
+    },
+  ])
+  // 工具名含 read，仍按 MCP 展示。
+  expect(document.body.textContent).toContain("MCPocto-d2c · read_design1.2 秒完成")
+  expect(buttons("查看日志")).toHaveLength(0)
+  buttons("查看详情")[0].click()
+  const text = dialog()?.textContent
+  expect(text).toContain("MCP 调用详情")
+  expect(text).toContain("耗时 1.2 秒")
+  expect(text).toContain("call_ok")
+  expect(text).toContain("入参")
+  expect(text).toContain("node=1")
+  expect(text).toContain("返回")
+  expect(text).toContain('"title": "登录页"')
+  expect(text).not.toContain("secret-value")
+})
+
+it("MCP 失败显示错误，运行中可先看入参，同组一次列出全部调用并可导出", async () => {
+  const file = { path: "", text: "" }
+  desktop({
+    saveFilePicker: async (opts) => "/tmp/" + opts?.defaultPath,
+    writeFileBuffer: async (path, bytes) => {
+      file.path = path
+      file.text = new TextDecoder().decode(bytes)
+    },
+  })
+  const { toolCallResult } = await import("./components/tool-call-card")
+  const mcp = { server: "octo-d2c", tool: "probe" }
+  await mount([
+    {
+      name: "octo-d2c_probe",
+      mcp,
+      input: { node: "失败的节点" },
+      ...toolCallResult({ status: "completed", metadata: { mcpIsError: true }, output: "MCP 连接失败" }, "call_1"),
+    },
+    { name: "octo-d2c_probe", mcp, input: { node: "运行中的节点" }, ...toolCallResult({ status: "running" }, "call_2") },
+  ])
+  expect(buttons("查看详情")).toHaveLength(1)
+  buttons("查看详情")[0].click()
+  expect(dialog()?.textContent).toContain("错误")
+  expect(dialog()?.textContent).toContain("调用还没结束")
+  buttons("导出日志")[0].click()
+  await Bun.sleep(0)
+  expect(file.path).toContain("octo-mcp-calls-")
+  for (const text of [file.text, dialog()?.textContent]) {
+    expect(text).toContain("失败的节点")
+    expect(text).toContain("MCP 连接失败")
+    expect(text).toContain("运行中的节点")
+  }
+})
+
+it("较长的返回默认折叠，可展开，也可复制完整内容", async () => {
+  const copied: string[] = []
+  const write = spyOn(navigator.clipboard, "writeText").mockImplementation(async (text) => {
+    copied.push(text)
+  })
+  try {
+    const output = Array.from({ length: 40 }, (_, index) => `第 ${index} 行`).join("\n")
+    await mount([{ name: "octo-d2c_probe", mcp: { server: "octo-d2c", tool: "probe" }, status: "done", output }])
+    buttons("查看详情")[0].click()
+    const block = Array.from(dialog()?.querySelectorAll("pre") ?? [])[1]
+    expect(block.style.maxHeight).toBe("220px")
+    expect(buttons("展开全部")).toHaveLength(1)
+    buttons("展开全部")[0].click()
+    expect(block.style.maxHeight).toBe("")
+    buttons("复制")[1].click()
+    await Bun.sleep(0)
+    expect(copied).toEqual([output])
+    expect(buttons("已复制")).toHaveLength(1)
+  } finally {
+    write.mockRestore()
+  }
+})
+
 it("桌面端导出本组全部失败日志，保留多行错误并隐藏常见凭据和原始入参", async () => {
   const file = { path: "", text: "" }
   desktop({

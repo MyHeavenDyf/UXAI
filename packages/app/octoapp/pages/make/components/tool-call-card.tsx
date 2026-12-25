@@ -1,5 +1,5 @@
 import { createMemo, createSignal, Show, For, type JSX } from "solid-js"
-import { ToolErrorButton } from "./tool-error-dialog"
+import { ToolLogButton, toolDuration } from "./tool-error-dialog"
 
 export type ToolCallStatus = "running" | "done" | "error"
 
@@ -9,12 +9,23 @@ export type ToolCallInfo = {
   callID?: string
   error?: string
   exit?: number
+  startedAt?: number
   endedAt?: number
   truncated?: boolean
   input?: Record<string, unknown>
   output?: string
   filePath?: string
   displayName?: string
+  /** 仅 MCP 工具有值，卡片据此展示服务名并提供调用详情。 */
+  mcp?: { server: string; tool: string }
+}
+
+// 服务端把 MCP 工具注册为「服务名_工具名」，服务名里的特殊字符逐个替换成下划线，长度不变。
+export function mcpCall(name: string, servers: string[]) {
+  const server = servers
+    .filter((item) => name.startsWith(item.replace(/[^a-zA-Z0-9_-]/g, "_") + "_"))
+    .sort((a, b) => b.length - a.length)[0]
+  return server ? { server, tool: name.slice(server.length + 1) } : undefined
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -23,24 +34,23 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 export function toolCallResult(state: Record<string, unknown>, callID: unknown): Omit<ToolCallInfo, "name"> {
   const metadata = isRecord(state.metadata) ? state.metadata : undefined
-  const output = typeof state.output === "string" ? state.output : undefined
+  const time = isRecord(state.time) ? state.time : undefined
   const exit = typeof metadata?.exit === "number" ? metadata.exit : undefined
   // MCP 和命令可正常结束，但返回失败标记或非零退出码。
-  if (state.status === "error" || metadata?.mcpIsError === true || (exit !== undefined && exit !== 0)) {
-    return {
-      status: "error",
-      callID: typeof callID === "string" ? callID : undefined,
-      error: typeof state.error === "string" ? state.error : undefined,
-      exit,
-      endedAt: isRecord(state.time) && typeof state.time.end === "number" ? state.time.end : undefined,
-      truncated: metadata?.truncated === true,
-      output,
-    }
+  const failed = state.status === "error" || metadata?.mcpIsError === true || (exit !== undefined && exit !== 0)
+  return {
+    status: failed ? "error" : state.status === "completed" ? "done" : "running",
+    callID: typeof callID === "string" ? callID : undefined,
+    error: typeof state.error === "string" ? state.error : undefined,
+    exit,
+    startedAt: typeof time?.start === "number" ? time.start : undefined,
+    endedAt: typeof time?.end === "number" ? time.end : undefined,
+    truncated: metadata?.truncated === true,
+    output: typeof state.output === "string" ? state.output : undefined,
   }
-  return { status: state.status === "completed" ? "done" : "running", output }
 }
 
-type ToolFamily = "write" | "edit" | "read" | "bash" | "glob" | "grep" | "search" | "task" | "skill" | "other"
+type ToolFamily = "write" | "edit" | "read" | "bash" | "glob" | "grep" | "search" | "task" | "skill" | "mcp" | "other"
 
 export function toolFamily(name: string): ToolFamily {
   const n = name.toLowerCase()
@@ -56,6 +66,11 @@ export function toolFamily(name: string): ToolFamily {
   return "other"
 }
 
+// MCP 工具名可能含 read、search 等词，先按来源归类，避免显示成「读取」。
+function callFamily(call: ToolCallInfo) {
+  return call.mcp ? "mcp" : toolFamily(call.name)
+}
+
 const FAMILY_LABEL: Record<ToolFamily, string> = {
   write: "写入",
   edit: "编辑",
@@ -66,6 +81,7 @@ const FAMILY_LABEL: Record<ToolFamily, string> = {
   search: "网络搜索",
   task: "子任务",
   skill: "调用技能",
+  mcp: "MCP",
   other: "工具调用",
 }
 
@@ -94,9 +110,10 @@ function StatusBadge(props: { status: ToolCallStatus; extraStyle?: JSX.CSSProper
 }
 
 function SingleToolCard(props: { call: ToolCallInfo }): JSX.Element {
-  const family = createMemo(() => toolFamily(props.call.name))
+  const family = createMemo(() => callFamily(props.call))
   const label = createMemo(() => FAMILY_LABEL[family()])
   const summary = createMemo(() => {
+    if (props.call.mcp) return `${props.call.mcp.server} · ${props.call.mcp.tool}`
     const input = props.call.input
     if (!input) return ""
     if (props.call.filePath) return props.call.filePath.split(/[/\\]/).pop() ?? props.call.filePath
@@ -132,9 +149,16 @@ function SingleToolCard(props: { call: ToolCallInfo }): JSX.Element {
           {summary()}
         </span>
       </Show>
+      <Show when={props.call.mcp && toolDuration(props.call)}>
+        {(duration) => (
+          <span class="shrink-0" style={{ color: "var(--octo-text-secondary)" }}>
+            {duration()}
+          </span>
+        )}
+      </Show>
       <StatusBadge status={props.call.status} extraStyle={{ "margin-left": "auto" }} />
-      <Show when={props.call.status === "error"}>
-        <ToolErrorButton calls={[props.call]} />
+      <Show when={props.call.mcp || props.call.status === "error"}>
+        <ToolLogButton calls={[props.call]} />
       </Show>
     </div>
   )
@@ -148,7 +172,7 @@ type GroupedToolCalls = {
 function groupByFamily(calls: ToolCallInfo[]): GroupedToolCalls[] {
   const groups: GroupedToolCalls[] = []
   for (const call of calls) {
-    const f = toolFamily(call.name)
+    const f = callFamily(call)
     const last = groups[groups.length - 1]
     if (last && last.family === f) {
       last.calls.push(call)
@@ -206,8 +230,8 @@ function ToolGroupCard(props: { group: GroupedToolCalls }): JSX.Element {
                 <path d="M4 2l4 4-4 4" stroke="currentColor" stroke-width="1.5" fill="none" />
               </svg>
             </button>
-            <Show when={hasError()}>
-              <ToolErrorButton calls={props.group.calls} />
+            <Show when={props.group.family === "mcp" || hasError()}>
+              <ToolLogButton calls={props.group.calls} />
             </Show>
           </div>
           <Show when={open()}>
