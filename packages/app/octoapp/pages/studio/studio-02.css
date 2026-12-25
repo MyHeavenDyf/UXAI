@@ -537,6 +537,11 @@
   -webkit-mask: url("./AI_paintbrush.png") center / contain no-repeat;
 }
 
+.studio-canvas-icon-layer {
+  mask: url("./layer.png") center / contain no-repeat;
+  -webkit-mask: url("./layer.png") center / contain no-repeat;
+}
+
 .studio-canvas-icon-upscale {
   mask: url("/studio/imgCreate3.svg") center / contain no-repeat;
   -webkit-mask: url("/studio/imgCreate3.svg") center / contain no-repeat;

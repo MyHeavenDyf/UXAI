@@ -176,15 +176,17 @@ test("completed layer separation shows the sharp base image and the visible mate
     expect(view.container.querySelector(".studio-layer-separation-more")?.textContent).toBe("+9")
     expect(view.container.querySelector(".studio-layer-separation-empty")).toBeNull()
     thumb?.click()
-    expect(selected).toEqual([{ resultID: "studio_gen_layer", imageID: "base" }])
-    fade?.click()
     expect(openedDetails.map((item) => item.id)).toEqual(["studio_gen_layer"])
+    expect(selected).toEqual([])
+    fade?.click()
+    expect(openedDetails.map((item) => item.id)).toEqual(["studio_gen_layer", "studio_gen_layer"])
   } finally {
     view.dispose()
   }
 })
 
 test("completed layer separation thumb renders the restored composite from result layers", () => {
+  const openedDetails: StudioGenerationResult[] = []
   const view = renderCard(
     turn({
       result: result({
@@ -201,6 +203,8 @@ test("completed layer separation thumb renders the restored composite from resul
         ],
       }),
     }),
+    () => {},
+    (opened) => openedDetails.push(opened),
   )
   try {
     const thumb = view.container.querySelector<HTMLButtonElement>(".studio-layer-separation-thumb")
@@ -214,6 +218,8 @@ test("completed layer separation thumb renders the restored composite from resul
       "30%",
       "40%",
     ])
+    thumb?.querySelector<HTMLElement>(".studio-layer-separation-composite")?.click()
+    expect(openedDetails.map((item) => item.id)).toEqual(["studio_gen_layer"])
   } finally {
     view.dispose()
   }

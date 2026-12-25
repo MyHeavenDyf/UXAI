@@ -3,7 +3,7 @@ import { expect, test } from "bun:test"
 import { createComponent } from "solid-js"
 import { render } from "solid-js/web"
 import solid from "vite-plugin-solid"
-import type { StudioGenerationResult } from "./types"
+import type { StudioGenerationLayer, StudioGenerationResult } from "./types"
 
 const transform = solid({ hot: false }).transform
 if (typeof transform !== "function") throw new Error("Solid transform is unavailable")
@@ -23,6 +23,8 @@ plugin({
   },
 })
 const { StudioDetails } = await import("./studio-conversation")
+const { LanguageProvider } = await import("@/context/language")
+const { PlatformProvider } = await import("@/context/platform")
 
 const BASE_IMAGE = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 const LAYER_IMAGE = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4="
@@ -43,26 +45,43 @@ function result(overrides: Partial<StudioGenerationResult>): StudioGenerationRes
   }
 }
 
-function renderDetails(value: StudioGenerationResult, hideCover = true) {
+function renderDetails(
+  value: StudioGenerationResult,
+  hideCover = true,
+  onLayerEdit?: (layer: StudioGenerationLayer) => void,
+) {
   const container = document.createElement("div")
   document.body.append(container)
   const unmount = render(
-    () =>
-      createComponent(StudioDetails, {
-        result: value,
-        image: value.images[0],
-        imageLabel: "",
-        regenerateDisabled: true,
-        showVideoGeneration: false,
-        hideCover,
-        onSelectImage: () => {},
-        onRegenerate: () => {},
-        onGenerateVideo: () => {},
-        onUpscale: () => {},
-        onCutout: () => {},
-        onInpaint: () => {},
-        onOutpaint: () => {},
-      }),
+    () => {
+      const noop = () => {}
+      return createComponent(PlatformProvider, {
+        value: { platform: "web", openLink: noop, restart: async () => {}, back: noop, forward: noop, notify: async () => {} },
+        get children() {
+          return createComponent(LanguageProvider, {
+            locale: "zh",
+            get children() {
+              return createComponent(StudioDetails, {
+                result: value,
+                image: value.images[0],
+                imageLabel: "",
+                regenerateDisabled: true,
+                showVideoGeneration: false,
+                hideCover,
+                onSelectImage: () => {},
+                onRegenerate: () => {},
+                onGenerateVideo: () => {},
+                onUpscale: () => {},
+                onCutout: () => {},
+                onInpaint: () => {},
+                onOutpaint: () => {},
+                onLayerEdit,
+              })
+            },
+          })
+        },
+      })
+    },
     container,
   )
   return {
@@ -124,6 +143,31 @@ test("layer separation without recognized layer names falls back to the template
     expect(view.container.querySelector(".studio-detail-copy")?.textContent?.trim()).toBe(
       "对输入图片进行精准的图层识别与分离，自动识别并独立拆分画面中的各类元素，包括标题文字、辅助文案、主体对象、背景元素及装饰元素等。支持对指定文字图层及各元素的位置进行手动调整，在保留原图整体视觉风格、构图关系、光影效果、色彩及材质质感不变的基础上，实现各图层的独立编辑与灵活调整。",
     )
+  } finally {
+    view.dispose()
+  }
+})
+
+test("layer visibility toggles hidden state and restores layer actions", () => {
+  const layer: StudioGenerationLayer = { image: LAYER_IMAGE, zIndex: 1, name: "素材 1", description: "紫色圈圈" }
+  const edited: StudioGenerationLayer[] = []
+  const view = renderDetails(result({ id: "studio_gen_layer_visibility_toggle", layers: [layer] }), false, (item) => {
+    edited.push(item)
+  })
+  try {
+    const detailsItem = () => view.container.querySelector<HTMLElement>(".studio-layer-details-item")!
+    const visibility = () =>
+      detailsItem().querySelector<HTMLButtonElement>(".studio-layer-details-action--visibility")!
+    visibility().click()
+    expect(detailsItem().classList.contains("studio-layer-details-item--hidden")).toBe(true)
+    expect(visibility().getAttribute("title")).toBe("显示图层")
+    expect(visibility().querySelector("img")?.getAttribute("src")).toContain("eye_slash.png")
+    visibility().click()
+    expect(detailsItem().classList.contains("studio-layer-details-item--hidden")).toBe(false)
+    expect(visibility().getAttribute("title")).toBe("隐藏图层")
+    expect(visibility().querySelector("img")?.getAttribute("src")).toContain("enhance_eyes.png")
+    detailsItem().querySelector<HTMLButtonElement>(".studio-layer-details-action--edit")!.click()
+    expect(edited).toEqual([layer])
   } finally {
     view.dispose()
   }

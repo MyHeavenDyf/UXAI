@@ -6,7 +6,7 @@ import { DropdownMenu } from "@opencode-ai/ui/dropdown-menu"
 import { tracker } from "@/utils/tracker"
 import { buildStudioDisplayPrompt, type StudioTurnData } from "./turns"
 import { StudioResultCard } from "./studio-result-card"
-import { getDefaultDimensions, isStudioEditResult, isVideoMedia, getImageOrientation, STUDIO_VIDEO_RESOLUTION } from "./studio-shared"
+import { getDefaultDimensions, isStudioEditResult, isVideoMedia, getImageOrientation, STUDIO_VIDEO_RESOLUTION, prepareStudioMediaDownload, saveStudioMediaDownload } from "./studio-shared"
 import { capabilityLabel, styleModelLabel } from "./data"
 import { StudioVideoPlayer } from "./studio-video-player"
 import { StudioFullscreenImage } from "./studio-fullscreen-image"
@@ -21,7 +21,7 @@ import {
   type StudioTemplateUserSearchInput,
   type StudioTemplateVisibleUser,
 } from "./studio-template-creator"
-import { FloatingNotice } from "@/components/floating-notice"
+import { FloatingNotice, showFloatingNotice } from "@/components/floating-notice"
 import { useLanguage } from "@/context/language"
 import type { StudioCapability, StudioGenerationLayer, StudioGenerationResult, StudioGenerationStatus, StudioImage } from "./types"
 import { StudioMediaThumbnail } from "./studio-media-thumbnail"
@@ -35,6 +35,8 @@ import aidAreaPng from "./aid_area.png"
 import layerRtPng from "./layer_rt.png"
 import downloadLayerPng from "./download_layer.png"
 import enhanceEyesPng from "./enhance_eyes.png"
+import eyeSlashPng from "./eye_slash.png"
+import { isStudioLayerHidden, setStudioLayerHidden } from "./studio-layer-visibility"
 
 const INPUT_IMAGE_PREVIEW_SIZE = 125
 const INPUT_IMAGE_PREVIEW_GAP = 10
@@ -400,6 +402,8 @@ export function StudioResultCanvas(props: {
   onCutout: () => void
   onInpaint: () => void
   onOutpaint: () => void
+  onOpenLayerSeparationDetails?: (result: StudioGenerationResult) => void
+  onLayerSeparationEdit?: (result: StudioGenerationResult) => void
   onRegenerate: () => void
   onGenerateVideo: () => void
   showVideoGeneration: boolean
@@ -445,6 +449,17 @@ export function StudioResultCanvas(props: {
     if ((result.layers?.length ?? 0) === 0) return undefined
     return result
   })
+  const layerSeparationEditable = createMemo(() => Boolean(layerSeparationComposite()))
+  function openLayerSeparationEditor() {
+    const result = props.result
+    if (!result || !layerSeparationEditable()) return
+    tracker.interaction({ module: "studio", name: "canvas-layer-edit-open", extend: JSON.stringify({ resultID: result.id }) })
+    if (props.onLayerSeparationEdit) {
+      props.onLayerSeparationEdit(result)
+      return
+    }
+    props.onOpenLayerSeparationDetails?.(result)
+  }
   const showImage = createMemo(() => {
     if (fileManagerLoading()) return undefined
     if (props.status === "creating" || props.status === "running" || props.status === "queued" || props.status === "submitting") return undefined
@@ -462,9 +477,10 @@ export function StudioResultCanvas(props: {
   // 操作栏里的按钮全部展开时需要的宽度：展开状态下测量（收起后测不到）。按钮会随功能增减
   // （例如「涂鸦编辑」只在 Seedream 5.0 Pro 下显示），所以按实际测量结果判断是否收起，不写固定的宽度
   let expandedActionsWidth: number | undefined
-  // 按钮增减时（例如切换模型后「涂鸦编辑」出现或消失）重新测量：先展开，再由下面的测量决定是否收起
+  // 按钮增减时（例如切换模型后「涂鸦编辑」出现或消失、切换到图层分离结果后出现「图层编辑」）重新测量：
+  // 先展开，再由下面的测量决定是否收起
   createEffect(
-    on(() => props.doodleEdit, () => {
+    on(() => [props.doodleEdit, layerSeparationEditable()], () => {
       expandedActionsWidth = undefined
       setCompactActions(false)
     }),
@@ -778,6 +794,12 @@ export function StudioResultCanvas(props: {
                                 <DropdownMenu.ItemLabel>涂鸦编辑</DropdownMenu.ItemLabel>
                               </DropdownMenu.Item>
                             </Show>
+                            <Show when={layerSeparationEditable()}>
+                              <DropdownMenu.Item onSelect={openLayerSeparationEditor} disabled={props.actionDisabled}>
+                                <span class="studio-canvas-icon-action-icon studio-canvas-icon-layer" />
+                                <DropdownMenu.ItemLabel>图层编辑</DropdownMenu.ItemLabel>
+                              </DropdownMenu.Item>
+                            </Show>
                             <DropdownMenu.Item onSelect={() => { tracker.interaction({ module: "studio", name: "canvas-upscale-open" }); props.onUpscale() }} disabled={props.actionDisabled}>
                               <span class="studio-canvas-icon-action-icon studio-canvas-icon-upscale" />
                               <DropdownMenu.ItemLabel>变清晰</DropdownMenu.ItemLabel>
@@ -804,6 +826,13 @@ export function StudioResultCanvas(props: {
                             class="studio-canvas-icon-action disabled:opacity-45 disabled:cursor-not-allowed" title="涂鸦编辑">
                             <span class="studio-canvas-icon-action-icon studio-canvas-icon-doodle" />
                             <span>涂鸦编辑</span>
+                          </button>
+                        </Show>
+                        <Show when={layerSeparationEditable()}>
+                          <button type="button" onClick={openLayerSeparationEditor} disabled={props.actionDisabled}
+                            class="studio-canvas-icon-action disabled:opacity-45 disabled:cursor-not-allowed" title="图层编辑">
+                            <span class="studio-canvas-icon-action-icon studio-canvas-icon-layer" />
+                            <span>图层编辑</span>
                           </button>
                         </Show>
                         <button type="button" onClick={() => { tracker.interaction({ module: "studio", name: "canvas-upscale-open" }); props.onUpscale() }} disabled={props.actionDisabled}
@@ -995,7 +1024,9 @@ export function StudioDetails(props: {
   onCutout: () => void
   onInpaint: () => void
   onOutpaint: () => void
+  onLayerEdit?: (layer: StudioGenerationLayer) => void
 }): JSX.Element {
+  const language = useLanguage()
   const isEditResult = createMemo(() => isStudioEditResult(props.result))
   const isVideoResult = createMemo(() => props.result.capability === "video.generate" || isVideoMedia(props.image))
   const isLayerSeparation = createMemo(() => props.result.capability === "image.layer-separation")
@@ -1036,6 +1067,28 @@ export function StudioDetails(props: {
   const layerBoundingBox = (layer: StudioGenerationLayer) => {
     const box = layer.boundingBox?.absolute ?? layer.boundingBox?.normalized
     return box?.length ? `[${box.join(",")}]` : "-"
+  }
+  const layerHidden = (layer: StudioGenerationLayer) => isStudioLayerHidden(props.result.id, layer.zIndex)
+  const toggleLayerVisibility = (layer: StudioGenerationLayer) => {
+    setStudioLayerHidden(props.result.id, layer.zIndex, !layerHidden(layer))
+  }
+  const downloadLayer = async (layer: StudioGenerationLayer) => {
+    const source = mediaSrc(layer.image)
+    if (!source) return
+    try {
+      const prepared = await prepareStudioMediaDownload({ source, fallbackMime: "image/png" })
+      tracker.interaction({
+        module: "studio",
+        name: "layer-download",
+        extend: JSON.stringify({ name: prepared.label, url: source }),
+      })
+      const result = await saveStudioMediaDownload({ source, ...prepared })
+      if (result.saved) showFloatingNotice("success", language.t("studio.download.success"))
+      else if (result.fallback) showFloatingNotice("error", language.t("studio.download.fallback"))
+    } catch (error) {
+      console.error("[studio] layer download failed", error)
+      showFloatingNotice("error", language.t("common.requestFailed"))
+    }
   }
   const showLayerTooltip = (item: HTMLElement, layer: StudioGenerationLayer) => {
     const rect = item.getBoundingClientRect()
@@ -1148,6 +1201,7 @@ export function StudioDetails(props: {
               {(layer) => (
                 <div
                   class="studio-layer-details-item"
+                  classList={{ "studio-layer-details-item--hidden": layerHidden(layer) }}
                   onMouseEnter={(event) => showLayerTooltip(event.currentTarget, layer)}
                   onMouseLeave={() => setLayerTooltip(null)}
                 >
@@ -1156,14 +1210,32 @@ export function StudioDetails(props: {
                   </div>
                   <div class="studio-layer-details-prompt">{layerPrompt(layer)}</div>
                   <div class="studio-layer-details-actions">
-                    <button type="button" class="studio-layer-details-action" aria-label="图层操作">
+                    <button
+                      type="button"
+                      class="studio-layer-details-action studio-layer-details-action--edit"
+                      aria-label="图层编辑"
+                      title="图层编辑"
+                      onClick={() => props.onLayerEdit?.(layer)}
+                    >
                       <img src={layerRtPng} alt="" aria-hidden="true" />
                     </button>
-                    <button type="button" class="studio-layer-details-action" aria-label="下载图层">
+                    <button
+                      type="button"
+                      class="studio-layer-details-action studio-layer-details-action--download"
+                      aria-label="下载图层"
+                      title="下载图层"
+                      onClick={() => void downloadLayer(layer)}
+                    >
                       <img src={downloadLayerPng} alt="" aria-hidden="true" />
                     </button>
-                    <button type="button" class="studio-layer-details-action" aria-label="查看图层">
-                      <img src={enhanceEyesPng} alt="" aria-hidden="true" />
+                    <button
+                      type="button"
+                      class="studio-layer-details-action studio-layer-details-action--visibility"
+                      aria-label={layerHidden(layer) ? "显示图层" : "隐藏图层"}
+                      title={layerHidden(layer) ? "显示图层" : "隐藏图层"}
+                      onClick={() => toggleLayerVisibility(layer)}
+                    >
+                      <img src={layerHidden(layer) ? eyeSlashPng : enhanceEyesPng} alt="" aria-hidden="true" />
                     </button>
                   </div>
                 </div>

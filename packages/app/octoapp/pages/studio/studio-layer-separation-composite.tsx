@@ -1,6 +1,7 @@
 import { createMemo, createSignal, For, Show, type JSX } from "solid-js"
 import type { StudioGenerationLayer, StudioGenerationResult } from "./types"
 import { originalMediaSrc, resolveStudioMediaUrl } from "./studio-media"
+import { isStudioLayerHidden } from "./studio-layer-visibility"
 
 type CompositeSize = { width: number; height: number }
 
@@ -209,21 +210,23 @@ export function StudioLayerSeparationComposite(props: {
         </Show>
         <For each={model().layers}>
           {(layer) => (
-            <img
-              class="studio-layer-separation-composite-layer"
-              src={layer.src}
-              alt={layer.name ?? ""}
-              title={layer.description ?? layer.name ?? ""}
-              loading="lazy"
-              decoding="async"
-              draggable={false}
-              style={{
-                left: `${layer.left}%`,
-                top: `${layer.top}%`,
-                width: `${layer.width}%`,
-                height: `${layer.height}%`,
-              }}
-            />
+            <Show when={!isStudioLayerHidden(props.result.id, layer.zIndex)}>
+              <img
+                class="studio-layer-separation-composite-layer"
+                src={layer.src}
+                alt={layer.name ?? ""}
+                title={layer.description ?? layer.name ?? ""}
+                loading="lazy"
+                decoding="async"
+                draggable={false}
+                style={{
+                  left: `${layer.left}%`,
+                  top: `${layer.top}%`,
+                  width: `${layer.width}%`,
+                  height: `${layer.height}%`,
+                }}
+              />
+            </Show>
           )}
         </For>
       </div>

@@ -68,6 +68,7 @@ import type {
   StudioAsset,
   StudioAspectRatio,
   StudioCapability,
+  StudioGenerationLayer,
   StudioGenerationResult,
   StudioGenerationStatus,
   StudioImage,
@@ -98,6 +99,7 @@ import { StudioOutpaintEditor } from "./studio/studio-outpaint-editor"
 import { StudioVideoRiskDialog } from "./studio/studio-video-risk-dialog"
 import { StudioStyleTemplateDeleteDialog } from "./studio/studio-style-template-delete-dialog"
 import { StudioDoodleEditDialog } from "./studio/studio-doodle-edit-dialog"
+import { StudioLayerEditDialog, createStudioLayerEditAsset } from "./studio/studio-layer-edit-dialog"
 import { DOODLE_EDIT_STYLE_MODEL, doodleEditOutputSize, parseDoodleEditState, resolveDoodleEditStateImages, type DoodleEditState, type DoodleLayer } from "./studio/studio-doodle-edit-model"
 import type { StudioStyleTemplateListInput, StudioStyleTemplateListItem, StudioStyleTemplateListResult } from "./studio/studio-style-template-menu"
 import {
@@ -669,6 +671,7 @@ function StudioPageContent() {
   const canCreateStyleTemplate = () => studioPermissionState.createStyleTemplate
   const [videoRiskDialogOpen, setVideoRiskDialogOpen] = createSignal(false)
   const [doodleEditAsset, setDoodleEditAsset] = createSignal<StudioAsset>()
+  const [layerEditAsset, setLayerEditAsset] = createSignal<StudioAsset>()
   // 点击「重新编辑」重新打开涂鸦编辑弹框时，用它恢复成发送前的状态；从其他入口打开时为空
   const [doodleEditRestore, setDoodleEditRestore] = createSignal<DoodleEditState>()
   const [videoRiskConfirmedSessionID, setVideoRiskConfirmedSessionID] = createSignal<string>()
@@ -5372,6 +5375,35 @@ function StudioPageContent() {
     setDoodleEditAsset(asset)
   }
 
+  async function openLayerEditAsset(input: { id?: string; name?: string; url?: string }) {
+    if (recommendationMode.taskBlocked() || !input.url) return
+    const asset = await createStudioLayerEditAsset({
+      id: input.id,
+      name: input.name,
+      url: input.url,
+      sdkUrl: globalSDK.url,
+      directory: projectDir(),
+    }).catch((error: unknown) => {
+      showFloatingNotice("error", sessionErrorMessage(error, "无法打开图层编辑"))
+      return undefined
+    })
+    if (asset) setLayerEditAsset(asset)
+  }
+
+  async function openLayerSeparationLayerEdit(layer: StudioGenerationLayer) {
+    await openLayerEditAsset({
+      id: crypto.randomUUID(),
+      name: layer.name?.trim() || `layer-${layer.zIndex}`,
+      url: layer.image,
+    })
+  }
+
+  async function openLayerSeparationResultEdit(result: StudioGenerationResult) {
+    const image = selectedImage() ?? result.images[0]
+    if (!image) return
+    await openLayerEditAsset({ id: image.id, name: image.id, url: image.remoteUrl ?? image.url })
+  }
+
   // 图片详情里的入口：详情里显示的是生成结果的图片地址，弹框要在这张图上绘制并导出，所以先把图片读成数据，
   // 再按与上传图片相同的方式打开弹框
   async function openDoodleEditFromResult() {
@@ -6294,6 +6326,8 @@ function StudioPageContent() {
               // 「涂鸦编辑」的显示条件与上传图片上的编辑角标相同：当前模型是 Seedream 5.0 Pro
               doodleEdit={styleModelId(styleModel()) === DOODLE_EDIT_STYLE_MODEL}
               onDoodleEdit={() => void openDoodleEditFromResult()}
+              onOpenLayerSeparationDetails={openLayerSeparationDetails}
+              onLayerSeparationEdit={openLayerSeparationResultEdit}
               onUpscale={openHD}
               onCutout={openCutout}
               onInpaint={openInpaint}
@@ -6418,6 +6452,7 @@ function StudioPageContent() {
                         onCutout={openCutout}
                         onInpaint={openInpaint}
                         onOutpaint={openOutpaint}
+                        onLayerEdit={openLayerSeparationLayerEdit}
                       />
                     </aside>
                   </Show>
@@ -6498,6 +6533,15 @@ function StudioPageContent() {
             deleting={templateDeleting()}
             onCancel={cancelStyleTemplateDelete}
             onConfirm={() => void confirmStyleTemplateDelete()}
+          />
+        )}
+      </Show>
+      <Show when={layerEditAsset()}>
+        {(asset) => (
+          <StudioLayerEditDialog
+            image={asset()}
+            busy={isBusy()}
+            onClose={() => setLayerEditAsset(undefined)}
           />
         )}
       </Show>

@@ -26,10 +26,11 @@ import { tracker } from "@/utils/tracker"
 import { StudioDetails, StudioEmptyState } from "./studio-conversation"
 import { StudioVideoPlayer } from "./studio-video-player"
 import { StudioLayerSeparationComposite } from "./studio-layer-separation-composite"
+import { StudioLayerEditDialog, createStudioLayerEditAsset } from "./studio-layer-edit-dialog"
 import { getImageOrientation, isVideoMedia } from "./studio-shared"
 import { resolveStudioMediaUrl, resolveStudioThumbnailUrl } from "./studio-media"
 import { useServer } from "@/context/server"
-import type { StudioGenerationResult, StudioImage } from "./types"
+import type { StudioAsset, StudioGenerationLayer, StudioGenerationResult, StudioImage } from "./types"
 
 type GlobalSDK = ReturnType<typeof import("@/context/global-sdk").useGlobalSDK>
 type HistoryTab = "all" | "image" | "video"
@@ -208,6 +209,7 @@ export function StudioHistoryGallery(props: {
   })
   const [showDetailPanel, setShowDetailPanel] = createSignal(true)
   const [fullscreenItem, setFullscreenItem] = createSignal<HistoryMedia | undefined>()
+  const [layerEditAsset, setLayerEditAsset] = createSignal<StudioAsset>()
   let noticeTimer: ReturnType<typeof setTimeout> | undefined
   let requestSeq = 0
   // 详情请求序号：快速连续切换条目时丢弃旧响应，避免慢请求覆盖新条目的数据。
@@ -248,6 +250,21 @@ export function StudioHistoryGallery(props: {
 
   function mediaUrl(item: HistoryMedia) {
     return resolveStudioMediaUrl({ value: item.url, sdkUrl: props.globalSDK.url, directory: props.directory }) ?? item.url
+  }
+
+  async function openLayerEdit(layer: StudioGenerationLayer) {
+    const asset = await createStudioLayerEditAsset({
+      id: crypto.randomUUID(),
+      name: layer.name?.trim() || `layer-${layer.zIndex}`,
+      url: layer.image,
+      sdkUrl: props.globalSDK.url,
+      directory: props.directory,
+    }).catch((error: unknown) => {
+      console.error("[studio.history] failed to open layer edit", error)
+      showNotice("error", language.t("common.requestFailed"))
+      return undefined
+    })
+    if (asset) setLayerEditAsset(asset)
   }
 
   async function downloadDetailMedia() {
@@ -980,6 +997,7 @@ export function StudioHistoryGallery(props: {
                         onCutout={() => {}}
                         onInpaint={() => {}}
                         onOutpaint={() => {}}
+                        onLayerEdit={openLayerEdit}
                       />
                     </aside>
                   )
@@ -1019,6 +1037,14 @@ export function StudioHistoryGallery(props: {
             })
           }}
         />
+      </Show>
+      <Show when={layerEditAsset()}>
+        {(asset) => (
+          <StudioLayerEditDialog
+            image={asset()}
+            onClose={() => setLayerEditAsset(undefined)}
+          />
+        )}
       </Show>
       <Show when={fullscreenItem()}>
         {(item) => (

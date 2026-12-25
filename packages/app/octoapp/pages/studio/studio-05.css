@@ -261,6 +261,22 @@
   background-color: rgba(25, 25, 25, 0.05);
 }
 
+.studio-layer-details-item--hidden .studio-layer-details-canvas {
+  filter: grayscale(1);
+  opacity: 0.4;
+}
+
+.studio-layer-details-item--hidden .studio-layer-details-prompt {
+  color: #191919;
+  opacity: 0.4;
+}
+
+.studio-layer-details-item--hidden .studio-layer-details-action--edit,
+.studio-layer-details-item--hidden .studio-layer-details-action--download {
+  visibility: hidden;
+  pointer-events: none;
+}
+
 .studio-layer-details-canvas {
   box-sizing: border-box;
   display: flex;
@@ -485,7 +501,7 @@
 
 .studio-detail-copy--layer-separation {
   color: #777777;
-  font-size: 14px;
+  font-size: 12px;
   line-height: 22px;
 }
 

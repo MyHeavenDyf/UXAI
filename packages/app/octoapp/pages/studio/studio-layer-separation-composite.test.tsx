@@ -23,6 +23,7 @@ plugin({
   },
 })
 const { buildStudioLayerSeparationComposite, StudioLayerSeparationComposite } = await import("./studio-layer-separation-composite")
+const { setStudioLayerHidden } = await import("./studio-layer-visibility")
 
 const BASE_IMAGE = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 const LAYER_IMAGE = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4="
@@ -102,6 +103,32 @@ test("layer separation composite falls back to absolute coordinates and base siz
     model.layers[0]!.width,
     model.layers[0]!.height,
   ]).toEqual([10, 10, 20, 30])
+})
+
+test("layer separation composite hides and restores layer visibility", () => {
+  const id = "studio_gen_layer_visibility_composite"
+  const container = document.createElement("div")
+  document.body.append(container)
+  const unmount = render(
+    () =>
+      createComponent(StudioLayerSeparationComposite, {
+        result: result({
+          id,
+          layers: [{ image: `${LAYER_IMAGE}1`, zIndex: 1, name: "素材 1", boundingBox: { normalized: [100, 200, 400, 600] } }],
+        }),
+      }),
+    container,
+  )
+  try {
+    expect(container.querySelectorAll(".studio-layer-separation-composite-layer")).toHaveLength(1)
+    setStudioLayerHidden(id, 1, true)
+    expect(container.querySelectorAll(".studio-layer-separation-composite-layer")).toHaveLength(0)
+    setStudioLayerHidden(id, 1, false)
+    expect(container.querySelectorAll(".studio-layer-separation-composite-layer")).toHaveLength(1)
+  } finally {
+    unmount()
+    container.remove()
+  }
 })
 
 test("layer separation composite renders base, layer images and responsive aspect ratio variables", () => {

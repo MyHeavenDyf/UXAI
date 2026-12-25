@@ -139,6 +139,19 @@ export function StudioResultCard(props: StudioResultCardProps) {
   const remainingLayerSeparationCount = createMemo(() =>
     Math.max(0, layerSeparationLayers().length - visibleLayerSeparationCount()),
   )
+  function openLayerSeparationDetails() {
+    const result = props.turn.result
+    if (!result || status() !== "succeeded") return
+    const image = layerSeparationMainImage()
+    if (image) {
+      tracker.interaction({ module: "studio", name: "result-select-image", extend: JSON.stringify({ resultID: result.id, imageID: image.id }) })
+    }
+    if (props.onOpenLayerSeparationDetails) {
+      props.onOpenLayerSeparationDetails(result)
+      return
+    }
+    if (image) props.onSelectImage({ resultID: result.id, imageID: image.id })
+  }
   createEffect(() => {
     if (!showLayerSeparationMaterials()) {
       setMaterialsHeight(0)
@@ -309,14 +322,8 @@ export function StudioResultCard(props: StudioResultCardProps) {
                     "is-generating": generating(),
                     "is-complete": status() === "succeeded",
                   }}
-                  disabled={status() !== "succeeded" || !layerSeparationMainImage()}
-                  onClick={() => {
-                    const result = props.turn.result
-                    const image = layerSeparationMainImage()
-                    if (!result || !image || status() !== "succeeded") return
-                    tracker.interaction({ module: "studio", name: "result-select-image", extend: JSON.stringify({ resultID: result.id, imageID: image.id }) })
-                    props.onSelectImage({ resultID: result.id, imageID: image.id })
-                  }}
+                  disabled={status() !== "succeeded"}
+                  onClick={openLayerSeparationDetails}
                 >
                   <Show
                     when={generating()}
@@ -330,6 +337,10 @@ export function StudioResultCard(props: StudioResultCardProps) {
                             result={result()}
                             sdkUrl={props.sdkUrl}
                             directory={props.directory}
+                            onClick={(event) => {
+                              event.stopPropagation()
+                              openLayerSeparationDetails()
+                            }}
                           />
                         )}
                       </Show>
@@ -361,11 +372,7 @@ export function StudioResultCard(props: StudioResultCardProps) {
                     type="button"
                     class="studio-layer-separation-fade"
                     aria-label="展开图层分离详情"
-                    onClick={() => {
-                      const result = props.turn.result
-                      if (!result) return
-                      props.onOpenLayerSeparationDetails?.(result)
-                    }}
+                    onClick={openLayerSeparationDetails}
                   />
                   <div class="studio-layer-separation-more">
                     <span class="studio-layer-separation-more-icon" aria-hidden="true" />
