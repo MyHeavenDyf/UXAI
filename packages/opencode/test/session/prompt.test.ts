@@ -3774,6 +3774,207 @@ itMcpUxr.live(
   30_000,
 )
 
+// DMG 评审子代理链路(SPEC-DES-012/013):octo_critic 经 task 派 critic_batch 批次子代理,
+// 子代理读批次文件/截图、把结果写进 deep/deep-N.json。该功能(2026-12 落地)全程生活在
+// defer 全局化(2026-11-27,桌面默认开)之后——批次子代理的工作工具 read/grep/write 曾
+// 全部走 search→execute 两步链路,弱模型信封错位/裸调是「子代理调用工具失败」的高发面。
+// 基础工具回归直传后,critic_batch 可见的全部工作工具均直传,链路应为纯直调形态。
+it.live(
+  "dmg review critic_batch subagent completes a batch with direct tool calls",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm, dir }) {
+        yield* withToolSearch(
+          Effect.gen(function* () {
+            // 评审输出目录结构同 skill 落盘形态:<页面目录>/.critic/<页面名>-<时间>/
+            const reviewDir = path.join(dir, ".critic", "landing-20261226-120000")
+            const batchFile = path.join(reviewDir, "deep-batches", "batch-1.md")
+            yield* Effect.promise(() =>
+              Bun.write(
+                batchFile,
+                [
+                  "# DMG 深评 · 批次 1",
+                  "",
+                  "截图(相对本目录上一级):",
+                  "- deep-shots/shot-1.png",
+                  "",
+                  "结果文件: deep/deep-1.json(JSON 数组,没有问题写 [])",
+                  "",
+                  "## 检查点",
+                  "- 标题层级正确,无溢出",
+                ].join("\n"),
+              ),
+            )
+            yield* Effect.promise(() =>
+              Bun.write(
+                path.join(reviewDir, "deep-shots", "shot-1.png"),
+                Buffer.from(
+                  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+                  "base64",
+                ),
+              ),
+            )
+
+            const prompt = yield* SessionPrompt.Service
+            const sessions = yield* Session.Service
+            const chat = yield* sessions.create({
+              title: "DMG 预审 · landing.html",
+              permission: [{ permission: "*", pattern: "*", action: "allow" }],
+            })
+            yield* prompt.prompt({
+              sessionID: chat.id,
+              agent: "octo_critic",
+              model: ref,
+              noReply: true,
+              parts: [{ type: "text", text: "评审 landing.html" }],
+            })
+            // critic 主循环:派批次 1 子代理(批次文件绝对路径,同 critic_batch.txt 输入约定)
+            yield* llm.tool("task", {
+              description: "深评批次 1",
+              prompt: `完成深评批次 1。批次文件绝对路径: ${batchFile}`,
+              subagent_type: "critic_batch",
+            })
+            // 子代理:读批次 → 读截图 → 写结果 → 回报
+            yield* llm.tool("read", { filePath: batchFile })
+            yield* llm.tool("read", { filePath: path.join(reviewDir, "deep-shots", "shot-1.png") })
+            yield* llm.tool("write", { filePath: path.join(reviewDir, "deep", "deep-1.json"), content: "[]" })
+            yield* llm.text("第 1 批完成，写了 0 条")
+
+            const result = yield* prompt.loop({ sessionID: chat.id })
+            expect(result.info.role).toBe("assistant")
+
+            const taskPart = (yield* MessageV2.filterCompactedEffect(chat.id))
+              .flatMap((msg) => msg.parts)
+              .find(
+                (part): part is CompletedToolPart =>
+                  part.type === "tool" && part.tool === "task" && part.state.status === "completed",
+              )
+            expect(taskPart?.state.output).toContain("第 1 批完成")
+
+            const childID = taskPart?.state.metadata?.sessionId
+            expect(typeof childID).toBe("string")
+            if (typeof childID !== "string") return
+            const child = yield* sessions.get(SessionID.make(childID))
+            expect(child.agent).toBe("critic_batch")
+            expect(child.parentID).toBe(chat.id)
+
+            const childParts = (yield* MessageV2.filterCompactedEffect(child.id)).flatMap((msg) => msg.parts)
+            const completed = childParts.filter(
+              (part): part is CompletedToolPart => part.type === "tool" && part.state.status === "completed",
+            )
+            // 读批次 + 读截图 + 写结果,全部直调完成
+            expect(completed.filter((part) => part.tool === "read").length).toBe(2)
+            expect(completed.filter((part) => part.tool === "write").length).toBe(1)
+            // 直调形态:基础工具直传后,子代理不再产生任何元工具调用
+            expect(
+              childParts.some(
+                (part) =>
+                  part.type === "tool" && (part.tool === "search_tools" || part.tool === "execute_tool"),
+              ),
+            ).toBe(false)
+
+            // 子代理请求的 tools 数组:read/write 直传可见;task/bash/todowrite 被 critic_batch 权限关掉
+            const childRequest = (yield* llm.inputs).find((body) =>
+              JSON.stringify(body).includes("完成深评批次 1"),
+            )
+            const childToolNames = (((childRequest as Record<string, unknown>)?.["tools"] ?? []) as any[]).map(
+              (entry) => String(entry?.function?.name ?? entry?.name ?? ""),
+            )
+            expect(childToolNames).toContain("read")
+            expect(childToolNames).toContain("write")
+            expect(childToolNames).toContain("glob")
+            expect(childToolNames).toContain("grep")
+            expect(childToolNames).not.toContain("bash")
+            expect(childToolNames).not.toContain("task")
+            expect(childToolNames).not.toContain("todowrite")
+            // defer 桶非空(schedule_* 等)→ 元工具仍创建
+            expect(childToolNames).toContain("search_tools")
+
+            // 结果文件真实落盘:edit 权限放行 **/deep/deep-*.json,无询问无拒绝
+            expect(
+              yield* Effect.promise(() => Bun.file(path.join(reviewDir, "deep", "deep-1.json")).text()),
+            ).toBe("[]")
+          }),
+        )
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+// 失败面记录(「子代理调用工具失败」的机制):直呼 defer 桶内工具时,SDK 以 NoSuchTool
+// 触发 experimental_repairToolCall(llm.ts)重映射到 invalid 工具,错误文案带 search 引导
+// 自纠。基础工具 defer 时代,DMG 批次子代理的 read/write 每次直呼都会走这条报错路径,
+// 弱模型常在信封形态上反复失败;直传后仅 schedule_* 等长尾工具保留此行为。
+it.live(
+  "dmg review subagent calling a deferred tool directly is remapped to invalid with guidance",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        yield* withToolSearch(
+          Effect.gen(function* () {
+            const prompt = yield* SessionPrompt.Service
+            const sessions = yield* Session.Service
+            const chat = yield* sessions.create({
+              title: "DMG 预审 · invalid path",
+              permission: [{ permission: "*", pattern: "*", action: "allow" }],
+            })
+            yield* prompt.prompt({
+              sessionID: chat.id,
+              agent: "octo_critic",
+              model: ref,
+              noReply: true,
+              parts: [{ type: "text", text: "评审 landing.html" }],
+            })
+            yield* llm.tool("task", {
+              description: "深评批次 1",
+              prompt: "完成深评批次 1",
+              subagent_type: "critic_batch",
+            })
+            // 弱模型形态:直呼仍在 defer 桶里的 schedule_list(未先 search)
+            yield* llm.tool("schedule_list", {})
+            // 收到 invalid 引导后走两步链路自纠
+            yield* llm.tool("search_tools", { query: "select:schedule_list" })
+            yield* llm.tool("execute_tool", { tool_name: "schedule_list", params: {} })
+            yield* llm.text("done")
+
+            const result = yield* prompt.loop({ sessionID: chat.id })
+            expect(result.info.role).toBe("assistant")
+
+            const taskPart = (yield* MessageV2.filterCompactedEffect(chat.id))
+              .flatMap((msg) => msg.parts)
+              .find(
+                (part): part is CompletedToolPart =>
+                  part.type === "tool" && part.tool === "task" && part.state.status === "completed",
+              )
+            const childID = taskPart?.state.metadata?.sessionId
+            expect(typeof childID).toBe("string")
+            if (typeof childID !== "string") return
+
+            const childParts = (yield* MessageV2.filterCompactedEffect(SessionID.make(childID)))
+              .flatMap((msg) => msg.parts)
+            // 直呼被重映射为 invalid:错误落在 part,引导走 search/execute
+            const invalid = childParts.find(
+              (part): part is CompletedToolPart =>
+                part.type === "tool" && part.tool === "invalid" && part.state.status === "completed",
+            )
+            expect(invalid?.state.output).toContain("schedule_list")
+            expect(invalid?.state.output).toContain("search_tools")
+            // 自纠后的两步链路照常可用
+            const execute = childParts.find(
+              (part): part is CompletedToolPart =>
+                part.type === "tool" && part.tool === "execute_tool" && part.state.status === "completed",
+            )
+            expect(execute?.state.output).toContain("scheduled task")
+            expect(taskPart?.state.output).toContain("done")
+          }),
+        )
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
 it.live(
   "auto slash command executes on a new session with request candidates",
   () =>
