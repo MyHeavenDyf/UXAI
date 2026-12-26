@@ -49,7 +49,11 @@ export const BUILTIN_MCP_KEYS = new Set(Object.keys(BUILTIN_MCP_SERVERS))
 // schema,参数嵌套错位/漏字段会静默变成空参数发给服务端(octo-d2c 的「no such column
 // data」事故形态)。octo-d2c 是 design agent 的关键链路且只有 4 个工具(schema 常驻
 // ~1K token,与 native opencode/Claude 直传同成本),直传消除同提示词下与 native 的
-// 行为分歧。后续内置 MCP 若工具数多,保持 defer 并依赖信封守卫即可。
-export const BUILTIN_DIRECT_MCP = new Set(["octo-d2c"])
+// 行为分歧。uxr-tool(2026-12-26 加入)是 insight 的关键链路,同理直传——它的 5 个
+// 业务工具在非 chip turn 本就由 buildToolGate 按 user.tools=false 关闭(llm.ts
+// resolveTools 在 wire 层过滤,直传/defer 同效),常驻 wire 的只有 get_task_result/
+// stop_task 等查询类工具,chip turn 单次直调语义不变。后续内置 MCP 若工具数多,
+// 保持 defer 并依赖信封守卫即可。
+export const BUILTIN_DIRECT_MCP = new Set(["octo-d2c", "uxr-tool"])
 
 export * as BuiltinMCP from "./builtin-mcp"

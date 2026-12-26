@@ -1112,8 +1112,8 @@ test("SPEC-DES-012: critic_batch reads freely and writes only deep/deep-N.json",
         batch!.permission,
       )
       expect([...off].sort()).toEqual(["bash", "question", "skill", "task", "webfetch"])
-      // 回归锁:llm.ts resolveTools 按权限过滤全部工具名。工具渐进式披露(OCTO_TOOL_SEARCH)下 read/write
-      // 只能经 search_tools/execute_tool 调用;invalid 负责调错工具时兜底纠错 —— 都不能被连带关掉
+      // 回归锁:llm.ts resolveTools 按权限过滤全部工具名。工具渐进式披露(OCTO_TOOL_SEARCH)下业务/MCP
+      // 工具只能经 search_tools/execute_tool 调用,基础工具直传;invalid 负责调错工具时兜底纠错 —— 都不能被连带关掉
       // (曾用 "*": "deny" 白名单,会导致内网子代理一个工具都用不了)
       expect(Permission.disabled(["search_tools", "execute_tool", "invalid"], batch!.permission).size).toBe(0)
       // edit 权限的 pattern 是相对 worktree 的路径;worktree 外/非 git 时为长相对路径,Windows 反斜杠由 Wildcard 归一

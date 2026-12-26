@@ -460,7 +460,7 @@ export const layer = Layer.effect(
               Permission.fromConfig({
                 // 黑名单写法(同 insight_reader):只关不该用的,其余沿用 defaults。不用 "*": "deny" 白名单——
                 // llm.ts resolveTools 按权限过滤全部工具名,白名单会连带关掉基础设施工具:工具渐进式披露
-                // (OCTO_TOOL_SEARCH,内网开启)的 search_tools/execute_tool(read/write 只能经它们调用)、
+                // (OCTO_TOOL_SEARCH,内网开启)的 search_tools/execute_tool(业务/MCP 工具经它们调用)、
                 // 调错工具时兜底纠错的 invalid,以及 external_directory。
                 //
                 // write/edit/apply_patch 共用 "edit" 权限键;pattern 是相对 worktree 的路径
