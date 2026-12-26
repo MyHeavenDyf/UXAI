@@ -320,6 +320,48 @@ class FakeSocket extends EventTarget {
   }
 }
 
+describe("assistantSend ctx.ip 注入（需求 §send ctx：机器属性连接层补齐）", () => {
+  const ctxOf = () => ({ sessionId: "s1", sessionTitle: "t", agent: "octo_make" })
+  const startWith = (ip?: string) => {
+    const socket = new FakeSocket()
+    startAssistantService({
+      account: "user01",
+      mac: "01:23:45:67:89:ab",
+      ...(ip !== undefined ? { ip } : {}),
+      openWebUrl: () => {},
+      onFatalError: () => {},
+      onMessage: () => {},
+      socketFactory: (() => socket) as unknown as (url: string) => WebSocket,
+    })
+    socket.open()
+    socket.receive({ type: "init_result", status: "ready" })
+    return socket
+  }
+  const sentCtxs = (socket: FakeSocket) =>
+    socket.sentFrames.filter((f) => f.action === "send").map((f) => f.ctx)
+
+  test("opts.ip → 帧 ctx 自动带 ip（域侧 ctx 零改动）", () => {
+    const socket = startWith("10.1.2.3")
+    expect(assistantSend(ctxOf(), "hi")).toEqual({ accepted: true })
+    expect(sentCtxs(socket)).toEqual([{ ...ctxOf(), ip: "10.1.2.3" }])
+    stopAssistantService()
+  })
+
+  test("opts 无 ip → 注入空串兜底（字段恒在）", () => {
+    const socket = startWith(undefined)
+    expect(assistantSend(ctxOf(), "hi")).toEqual({ accepted: true })
+    expect(sentCtxs(socket)).toEqual([{ ...ctxOf(), ip: "" }])
+    stopAssistantService()
+  })
+
+  test("发送方显式 ctx.ip → 尊重不覆盖", () => {
+    const socket = startWith("10.1.2.3")
+    expect(assistantSend({ ...ctxOf(), ip: "192.168.0.9" }, "hi")).toEqual({ accepted: true })
+    expect(sentCtxs(socket)).toEqual([{ ...ctxOf(), ip: "192.168.0.9" }])
+    stopAssistantService()
+  })
+})
+
 describe("assistantSubscribe / send 回执（集成用例）", () => {
   const start = (socket: FakeSocket) =>
     startAssistantService({

@@ -82,6 +82,8 @@ export type AssistantCtx = {
   project?: string
   version?: string
   folder?: string
+  /** 机器 IPv4（需求 §send ctx）——连接层自动注入（assistantSend 缺失时补 state.ip），发送方无需传 */
+  ip?: string
   [key: string]: unknown
 }
 
@@ -275,6 +277,9 @@ export type AssistantSendResult = { accepted: true } | { accepted: false; reason
 export type AssistantServiceOpts = {
   account: string
   mac: string
+  /** 设备当前网卡 IPv4 地址（send 帧 ctx.ip 连接层注入——机器属性与 mac 同款经 opts 注入，
+   *  模块保持纯净不直接碰 desktop API；拿不到传空串） */
+  ip?: string
   /** init pending（旧流程兼容）时用默认浏览器打开 webUrl（desktop openLink / window.open 由调用方决定） */
   openWebUrl: (url: string) => void
   /** 激活链致命错误（init_result error 帧 / create_status 终态错误 status=3|expired|error）：
@@ -295,6 +300,8 @@ type AssistantState = {
   ready: boolean
   account: string
   mac: string
+  /** 设备 IPv4（send 帧 ctx.ip 注入源；启动时快照——运行期切网不热更） */
+  ip: string
   opts: AssistantServiceOpts | undefined
   socket: WebSocket | undefined
   socketListeners: AbortController | undefined
@@ -321,6 +328,7 @@ const state: AssistantState = {
   ready: false,
   account: "",
   mac: "",
+  ip: "",
   opts: undefined,
   socket: undefined,
   socketListeners: undefined,
@@ -386,6 +394,7 @@ export function startAssistantService(opts: AssistantServiceOpts) {
   state.ready = false
   state.account = opts.account
   state.mac = opts.mac
+  state.ip = opts.ip ?? ""
   state.opts = opts
   state.reconnectDelayMs = RECONNECT_BASE_MS
   state.outbound = []
@@ -442,8 +451,13 @@ export function assistantSend(
     })
     return { accepted: false, reason: "invalid_ctx" }
   }
+  // 机器属性注入（需求 §send ctx：ip = 当前机器 IP 地址——与 account/mac 同类，属
+  // 连接层职责而非域职责，故在 §8 层统一补齐：所有域的 ctx（Make/Insight/greet）自动
+  // 获得、域侧零改动零遗漏）。发送方显式带了 ip 则尊重不覆盖；注入在序列化预校验
+  // 之前——2000 字符预算核算含 ip。
+  const sendCtx = ctx.ip === undefined ? { ...ctx, ip: state.ip } : ctx
   // 服务端 INVALID_PARAMS 口径预校验：ctx 序列化超 2000 字符服务端必拒——本地提前拒绝
-  const serializedCtx = serializeCtx(ctx)
+  const serializedCtx = serializeCtx(sendCtx)
   if (serializedCtx === undefined || serializedCtx.length > ASSISTANT_CTX_MAX_CHARS) {
     console.warn("[assistant] assistantSend ctx 非法（不可序列化或序列化超 2000 字符），已拒绝", {
       size: serializedCtx?.length,
@@ -451,9 +465,9 @@ export function assistantSend(
     return { accepted: false, reason: "invalid_ctx" }
   }
   if (!state.running) return { accepted: false, reason: "not_running" }
-  
-  if (ctx.sessionId) state.pushedSessionIds.add(ctx.sessionId)
-  for (const chunk of splitSendText(text)) state.outbound.push({ ctx, text: chunk, retries: 0, onSendResult })
+
+  if (sendCtx.sessionId) state.pushedSessionIds.add(sendCtx.sessionId)
+  for (const chunk of splitSendText(text)) state.outbound.push({ ctx: sendCtx, text: chunk, retries: 0, onSendResult })
   if (state.ready) pumpOutbound()
   return { accepted: true }
 }

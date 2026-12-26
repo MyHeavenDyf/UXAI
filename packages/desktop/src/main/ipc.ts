@@ -575,6 +575,20 @@ export function registerIpcHandlers(deps: Deps) {
     return (en0 ?? ipv4 ?? entries[0])?.mac ?? null
   })
 
+  // 设备当前网卡 IPv4 地址（需求 §send 帧 ctx.ip）：与 get-mac-address 同款网卡偏好
+  // （en0 IPv4 优先 → en0 → 任一 IPv4 网卡）取该网卡的 IPv4 地址；拿不到返回 null。
+  // 新增独立 IPC 而非改 get-mac-address 返回结构——避免破坏 desktop/renderer 版本
+  // 错配时的 preload 契约。
+  ipcMain.handle("get-ip-address", () => {
+    const entries = Object.entries(networkInterfaces()).flatMap(([name, infos]) =>
+      (infos ?? [])
+        .filter((info) => !info.internal && info.family === "IPv4" && info.address)
+        .map((info) => ({ name, address: info.address })),
+    )
+    const en0 = entries.find((e) => e.name === "en0") ?? entries[0]
+    return en0?.address ?? null
+  })
+
   // shell.showItemInFolder 返回 void,路径不存在时静默 no-op —— 用户从磁盘改名/移走文件后
   // 点「打开所在文件夹」会毫无反应。故这里先探路径再定位,把结果回传给渲染端。
   // 约定为「返回结果对象、永不 throw」(与 open-path 透传 shell.openPath 错误串同源):

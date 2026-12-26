@@ -483,7 +483,9 @@ export function PersonalAssistantRunner() {
     // 真正要启动时（无动作的重估不得取消在途启动）
     if (isAssistantServiceRunning()) stopAssistantService()
     void (async () => {
-      const mac = (await getDesktopApi()?.getMacAddress?.()) ?? null
+      // MAC + IP（send 帧 ctx.ip 连接层注入源）并行取；IP 拿不到空串兜底（非阻塞启动）
+      const api = getDesktopApi()
+      const [mac, ip] = await Promise.all([api?.getMacAddress?.() ?? null, api?.getIpAddress?.() ?? ""])
       if (gen !== generation || owner !== currentAccount() || !isAssetLibraryLoggedIn()) return
       if (!mac) {
         octoInfo("[assistant] 非 Electron 桌面环境或无法获取网卡 MAC，不启动个人助手服务")
@@ -492,6 +494,7 @@ export function PersonalAssistantRunner() {
       startAssistantService({
         account: owner,
         mac,
+        ip: ip || "",
         openWebUrl,
         onFatalError: handleInitError,
         onMessage: handleAssistantMessage,
