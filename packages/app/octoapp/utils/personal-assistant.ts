@@ -258,6 +258,13 @@ export type AssistantSendReceipt = { ok: boolean; error?: string; msg?: string }
 export type AssistantMessage = { text: string; ctx: Record<string, unknown>; timestamp?: string }
 
 /**
+ * agent 级分发 handler（裁决通道）：注册方获得该 agent 全部下行 message 的处置权——
+ * Runner 查表命中即移交、不再干预（进会话/回填/丢弃由 handler 自决）。
+ * 与 subscribe 的差别不在机制在契约：handler 独占裁决、subscribe 多播旁路观察。
+ */
+export type AssistantHandler = (message: AssistantMessage) => void | Promise<void>
+
+/**
  * assistantSend 返回值（可辨识联合，通知调用方拒绝原因）：
  * - accepted: true——已受理入队（连接中/未激活期间同样受理，激活后自动冲刷）
  * - invalid_ctx——ctx 三必填（sessionId/sessionTitle/agent）缺失（伴随 console.warn）
@@ -273,8 +280,8 @@ export type AssistantServiceOpts = {
   /** 激活链致命错误（init_result error 帧 / create_status 终态错误 status=3|expired|error）：
    *  调用方 toast + 关开关 + stopAssistantService（需求方语义：直接关闭开关） */
   onFatalError: (error: string, msg: string) => void
-  /** 个人助手下行 message：text + 原样回传的 ctx */
-  onMessage: (text: string, ctx: Record<string, unknown>) => void
+  /** 个人助手下行 message：text + 原样回传的 ctx + 真实发送时间（服务端 timestamp，可能缺失） */
+  onMessage: (text: string, ctx: Record<string, unknown>, timestamp?: string) => void
   /** unbind_result 回调（「没有收到消息」解绑结果）*/
   onUnbindResult?: (ok: boolean, msg: string) => void
   /** WS 工厂（测试注入）；缺省 new WebSocket(url) */
@@ -302,8 +309,10 @@ type AssistantState = {
   webUrlOpened: boolean
   createStatusTimer: ReturnType<typeof setInterval> | undefined
   createStatusStartedAt: number
-  /** message 帧订阅注册表 */
+  /** message 帧订阅注册表（观察通道，多播旁路） */
   messageObservers: Map<string, Set<(message: AssistantMessage) => void>>
+  /** agent 级分发注册表（裁决通道，独占——见 registerAssistantHandler） */
+  agentHandlers: Map<string, AssistantHandler>
   pushedSessionIds: Set<string>
 }
 
@@ -327,6 +336,7 @@ const state: AssistantState = {
   createStatusTimer: undefined,
   createStatusStartedAt: 0,
   messageObservers: new Map(),
+  agentHandlers: new Map(),
   pushedSessionIds: new Set(),
 }
 
@@ -469,6 +479,39 @@ export function assistantSubscribe(sessionId: string, onMessage: (message: Assis
     observers.delete(onMessage)
     if (observers.size === 0) state.messageObservers.delete(sessionId)
   }
+}
+
+/**
+ * §8 补充：注册 agent 级分发 handler——各域（Make/Insight/…）向分发中枢认领自己
+ * agent 的下行 message 裁决权，**无需改 Runner 源码**。
+ *
+ * - **独占**：任一键已被注册 → console.warn + 返回 false（防同一回复被两域双投递/
+ *   双推送——双投递是运行期静默 bug，注册期报错把它提前暴露）；成功返回 unreg 函数
+ * - 多值键：注册签名接受数组（Make 域的 "Design"/"octo_make"/"octo_design" 历史兼容）
+ * - 生命周期 = 应用运行期：注册表独立于 WS 连接（stopAssistantService 不清空），
+ *   重连后消息继续流入；unreg 供 headless 桥 remount 时 cleanup 旧注册再重注册
+ * - handler 收到完整 message（text/ctx/timestamp），异常由 Runner 捕获不影响通道
+ * - 未注册 agent 由 Runner 默认丢弃（既有语义）
+ */
+export function registerAssistantHandler(agents: string | string[], handler: AssistantHandler): false | (() => void) {
+  if (typeof handler !== "function") return false
+  const keys = Array.isArray(agents) ? agents : [agents]
+  if (keys.some((a) => state.agentHandlers.has(a))) {
+    console.warn("[assistant] registerAssistantHandler 拒绝：agent 已注册（独占，防双投递）", keys)
+    return false
+  }
+  for (const a of keys) state.agentHandlers.set(a, handler)
+  return () => {
+    for (const a of keys) {
+      // 身份校验：只清自己注册的条目（桥 remount 竞态下不误清后注册者的所有权）
+      if (state.agentHandlers.get(a) === handler) state.agentHandlers.delete(a)
+    }
+  }
+}
+
+/** 分发查表（Runner 一级路由用）：命中 = 该 agent 有注册的裁决方。 */
+export function assistantHandlerFor(agent: string): AssistantHandler | undefined {
+  return state.agentHandlers.get(agent)
 }
 
 /**
@@ -623,7 +666,7 @@ function handleMessage(event: MessageEvent) {
     const ctx = frame.ctx && typeof frame.ctx === "object" ? (frame.ctx as Record<string, unknown>) : {}
     const timestamp = typeof frame.timestamp === "string" ? frame.timestamp : undefined
     if (welinkDebugEnabled()) console.info("[welink] ←", JSON.stringify(frame))
-    state.opts?.onMessage(text, ctx)
+    state.opts?.onMessage(text, ctx, timestamp)
     broadcastMessageEvent(text, ctx, timestamp)
   }
   // 其余 type 忽略

@@ -9,10 +9,9 @@ import { useServer } from "@/context/server"
 import { useSettings } from "@/context/settings"
 import { INSIGHT_AGENT } from "@/constants/agent"
 import { assistantRootSession } from "@/utils/assistant-session"
-import { createInsightAssistant } from "@/pages/insight/personal-assistant"
 import { tracker } from "@/utils/tracker"
 import { kindOf } from "@/components/workspace-switcher"
-import { assistantRunningAccount, assistantSend, currentAccount, isAssistantServiceRunning, isMakeCtxAgent, isSessionPushedByService, mapCtxAgent, readAssistantPhase, startAssistantService, stopAssistantService, type AssistantPhaseSignal } from "@/utils/personal-assistant"
+import { assistantHandlerFor, assistantRunningAccount, assistantSend, currentAccount, isAssistantServiceRunning, isMakeCtxAgent, isSessionPushedByService, mapCtxAgent, readAssistantPhase, startAssistantService, stopAssistantService, type AssistantPhaseSignal } from "@/utils/personal-assistant"
 import { sessionQuestionRequest } from "@/pages/session/composer/session-request-tree"
 import { parseQuestionAnswers } from "./utils/question-bridge"
 import { collectChildConclusions, type TurnMessageLike } from "./utils/turn-children"
@@ -50,7 +49,6 @@ export function PersonalAssistantRunner() {
   const server = useServer()
   const globalSDK = useGlobalSDK()
   const globalSync = useGlobalSync()
-  const handleInsightMessage = createInsightAssistant(globalSDK, globalSync)
 
   // 登录态（uiplusToken + userInfo.account）非响应式：focus/storage 时 tick 重估
   const [loginTick, setLoginTick] = createSignal(0)
@@ -151,13 +149,18 @@ export function PersonalAssistantRunner() {
         }
       : {}
 
-  /** 下行 message 分发 */
-  const handleAssistantMessage = (text: string, ctx: Record<string, unknown>) => {
+  /** 下行 message 分发（agent 注册表一级路由 + Make 域逻辑）。 */
+  const handleAssistantMessage = (text: string, ctx: Record<string, unknown>, timestamp?: string) => {
     if (!text) return
     const sessionId = typeof ctx.sessionId === "string" ? ctx.sessionId : ""
     const agent = typeof ctx.agent === "string" ? ctx.agent : ""
-    if (agent === INSIGHT_AGENT) {
-      void handleInsightMessage(text, ctx).catch(err => console.warn("[insight] 个人助手回复处理失败", err))
+    // 一级路由：注册表查表（各域经 registerAssistantHandler 认领自己 agent 的裁决权
+    // ——Insight 等域不再改本文件源码，独占语义防双投递）。异常隔离：handler 挂掉
+    // 不影响连接与观察通道（subscribe 照常多播）。
+    const domainHandler = assistantHandlerFor(agent)
+    if (domainHandler) {
+      void Promise.resolve(domainHandler({ text, ctx, timestamp })).catch((err) =>
+        console.warn("[assistant] 域 handler 执行失败", agent, err))
       return
     }
     const questionId = typeof ctx.questionId === "string" ? ctx.questionId : ""

@@ -1,10 +1,10 @@
 import { createEffect, createMemo, onCleanup } from "solid-js"
 import { INSIGHT_AGENT } from "@/constants/agent"
-import type { useGlobalSDK } from "@/context/global-sdk"
-import type { useGlobalSync } from "@/context/global-sync"
+import { useGlobalSDK } from "@/context/global-sdk"
+import { useGlobalSync } from "@/context/global-sync"
 import { assistantRootSession } from "@/utils/assistant-session"
 import { getAuthGeneration } from "@/utils/auth-generation"
-import { assistantRunningAccount, assistantSend, currentAccount, readAssistantPhase } from "@/utils/personal-assistant"
+import { assistantRunningAccount, assistantSend, currentAccount, readAssistantPhase, registerAssistantHandler } from "@/utils/personal-assistant"
 import { sessionTitle } from "@/utils/session-title"
 import { isAssetLibraryLoggedIn } from "../make/utils/asset-upload"
 import { formatQuestionRequest } from "../make/utils/question-bridge"
@@ -139,4 +139,19 @@ export function createInsightAssistant(sdk: ReturnType<typeof useGlobalSDK>, syn
       if (incoming.get(sessionID) === next) incoming.delete(sessionID)
     }
   }
+}
+
+/**
+ * Insight 个人助手桥（headless，octo.tsx 挂载于 insight headless runner 簇）：
+ * 向个人助手分发中枢注册 INSIGHT_AGENT 的下行 message 裁决权（registerAssistantHandler
+ * ——§8 补充接口），Make 侧 Runner 不再 import 本文件、域接入不再改其源码。
+ * 注册独占（失败 warn 并保留既有注册，防双投递）；remount 时 cleanup 旧注册、
+ * 以新上下文重注册。 */
+export function InsightAssistantBridge() {
+  const handleInsightMessage = createInsightAssistant(useGlobalSDK(), useGlobalSync())
+  const unregister = registerAssistantHandler(INSIGHT_AGENT, (message) => handleInsightMessage(message.text, message.ctx))
+  onCleanup(() => {
+    if (typeof unregister === "function") unregister()
+  })
+  return null
 }

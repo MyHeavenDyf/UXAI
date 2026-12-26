@@ -8,6 +8,7 @@ import {
   ASSISTANT_GREETING_TEXT,
   ASSISTANT_SEND_TEXT_MAX,
   assistantGreet,
+  assistantHandlerFor,
   assistantSend,
   assistantSubscribe,
   assistantUnbind,
@@ -29,6 +30,7 @@ import {
   isMakeCtxAgent,
   mapCtxAgent,
   readAssistantPhase,
+  registerAssistantHandler,
   splitSendText,
   startAssistantService,
   stopAssistantService,
@@ -436,5 +438,59 @@ describe("assistantSubscribe / send 回执（集成用例）", () => {
     expect(assistantSend({ sessionId: "s1", sessionTitle: "t", agent: "octo_make" }, "queued text")).toEqual({ accepted: true })
     expect(socket.sentFrames.filter((f) => f.action === "send").length).toBe(0)
     stopAssistantService()
+  })
+})
+
+describe("registerAssistantHandler（agent 级分发注册表：独占 + 多值 + unreg）", () => {
+  // 注册表是模块级单例——用例间必须 unreg 清场，防泄漏到其他用例
+  const handlerA = () => {}
+  const handlerB = () => {}
+
+  test("注册成功返回 unreg 函数，查表命中", () => {
+    const unreg = registerAssistantHandler("octo_insight", handlerA)
+    expect(typeof unreg).toBe("function")
+    expect(assistantHandlerFor("octo_insight")).toBe(handlerA)
+    if (typeof unreg === "function") unreg()
+    expect(assistantHandlerFor("octo_insight")).toBeUndefined()
+  })
+
+  test("独占：同 agent 二次注册拒绝（返回 false，原 handler 不被覆盖）", () => {
+    const unreg = registerAssistantHandler("octo_insight", handlerA)
+    expect(registerAssistantHandler("octo_insight", handlerB)).toBe(false)
+    expect(assistantHandlerFor("octo_insight")).toBe(handlerA)
+    if (typeof unreg === "function") unreg()
+  })
+
+  test("多值注册（Make 域历史兼容键）；部分键被占 → 整组拒绝、无残留", () => {
+    const keep = registerAssistantHandler("Design", handlerA)
+    expect(registerAssistantHandler(["Design", "octo_make", "octo_design"], handlerB)).toBe(false)
+    expect(assistantHandlerFor("Design")).toBe(handlerA)
+    expect(assistantHandlerFor("octo_make")).toBeUndefined()
+    if (typeof keep === "function") keep()
+
+    const multi = registerAssistantHandler(["Design", "octo_make", "octo_design"], handlerB)
+    expect(typeof multi).toBe("function")
+    expect(assistantHandlerFor("octo_design")).toBe(handlerB)
+    if (typeof multi === "function") multi()
+    expect(assistantHandlerFor("Design")).toBeUndefined()
+  })
+
+  test("unreg 身份校验：只清自己注册的条目（不误清他人的所有权）", () => {
+    const first = registerAssistantHandler("octo_insight", handlerA)
+    const second = registerAssistantHandler("octo_insight", handlerB)
+    expect(second).toBe(false) // 独占拒绝，second 无 unreg 权
+    if (typeof first === "function") first() // 只有注册成功者能清
+    const again = registerAssistantHandler("octo_insight", handlerB)
+    expect(typeof again).toBe("function")
+    if (typeof again === "function") again()
+  })
+
+  test("非函数 handler 拒绝（返回 false）", () => {
+    expect(registerAssistantHandler("x", undefined as unknown as () => void)).toBe(false)
+    expect(assistantHandlerFor("x")).toBeUndefined()
+  })
+
+  test("未注册 agent 查表 miss（Runner 走默认丢弃路径）", () => {
+    expect(assistantHandlerFor("unknown-agent")).toBeUndefined()
   })
 })
