@@ -129,6 +129,15 @@ describe("ProviderError response-processing diagnostics", () => {
       causeCode: "ECONNRESET",
     })
 
+    const timeout = converted(codedError("terminated", "UND_ERR_BODY_TIMEOUT"))
+    if (!MessageV2.APIError.isInstance(timeout)) throw new Error("expected APIError")
+    expect(timeout.data).toMatchObject({
+      message: "terminated",
+      isRetryable: true,
+      metadata: { failureCategory: "timeout", causeCode: "UND_ERR_BODY_TIMEOUT" },
+    })
+    expect(SessionRetry.retryable(timeout, "test")).toBeDefined()
+
     const locked = converted(new TypeError("ReadableStream is locked"))
     if (!MessageV2.APIError.isInstance(locked)) throw new Error("expected APIError")
     expect(locked.data).toMatchObject({
@@ -461,6 +470,28 @@ describe("SSE wrapper resource handling", () => {
     expect(cleaned).toBe(1)
   })
 
+  test("valid slow chunks keep the stream alive past the idle window", async () => {
+    const encoder = new TextEncoder()
+    const chunks = ["a", "b", "c", "d"]
+    let index = 0
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        if (index >= chunks.length) {
+          controller.close()
+          return
+        }
+        await Bun.sleep(15)
+        controller.enqueue(encoder.encode(chunks[index++]))
+      },
+    })
+    let cleaned = 0
+    const ctl = new AbortController()
+    const response = wrapSSE(sse(body), 40, ctl, undefined, () => cleaned++)
+    expect(await response.text()).toBe("abcd")
+    expect(cleaned).toBe(1)
+    expect(ctl.signal.aborted).toBe(false)
+  })
+
   test("downstream cancellation cancels upstream, clears the timer and cleans up", async () => {
     let cleaned = 0
     let upstreamCancelled = 0
@@ -506,6 +537,15 @@ describe("SSE wrapper resource handling", () => {
     } finally {
       reader.releaseLock()
     }
+  })
+
+  test("observation mode without timeout passes SSE and releases cleanup", async () => {
+    let cleaned = 0
+    const body = source(["a", "b"])
+    const response = wrapSSE(sse(body), 0, undefined, undefined, () => cleaned++)
+    expect(await response.text()).toBe("ab")
+    expect(cleaned).toBe(1)
+    expect(body.locked).toBe(false)
   })
 
   test("non-SSE responses are untouched and cleanup is released", () => {

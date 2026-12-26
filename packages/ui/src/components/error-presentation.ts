@@ -42,9 +42,11 @@ const CHINESE_PATTERN = /[\u4e00-\u9fff]/
 type PartLike = {
   type?: unknown
   text?: unknown
+  metadata?: Record<string, unknown>
   state?: {
     status?: unknown
     raw?: unknown
+    input?: unknown
     metadata?: Record<string, unknown>
   }
 }
@@ -77,14 +79,33 @@ function toolState(part: PartLike) {
   return part.state && typeof part.state === "object" ? part.state : undefined
 }
 
+function isInterruptedPlaceholder(part: unknown) {
+  const value = part as PartLike
+  if (value?.type !== "tool") return false
+  if (value.metadata?.providerExecuted === true) return false
+  const state = toolState(value)
+  if (state?.status !== "error" || state.metadata?.interrupted !== true) return false
+  if (state.metadata?.resultUnknown === true) return false
+  if (state.metadata?.output !== undefined && state.metadata?.output !== null) return false
+  const stage = state.metadata?.interruptedStage
+  if (typeof stage === "string") return stage === "input"
+  const input = state.input
+  if (input === undefined || input === null) return true
+  return typeof input === "object" && !Array.isArray(input) && Object.keys(input).length === 0
+}
+
 export function hasUnconfirmedTool(parts: readonly unknown[]) {
   return parts.some((value) => {
     const part = value as PartLike
     if (part?.type !== "tool") return false
     const state = toolState(part)
     if (!state) return true
-    if (state.status === "running") return true
-    return state.status === "error" && state.metadata?.resultUnknown === true
+    if (state.status === "pending" || state.status === "running") return true
+    if (state.status !== "error") return false
+    if (state.metadata?.resultUnknown === true) return true
+    if (state.metadata?.interrupted !== true) return false
+    if (isInterruptedPlaceholder(part)) return false
+    return state.metadata?.output === undefined || state.metadata?.output === null
   })
 }
 
@@ -108,10 +129,15 @@ export function hasReusableContent(parts: readonly unknown[]) {
     const part = value as PartLike
     if (part?.type === "text") return typeof part.text === "string" && part.text.trim().length > 0
     if (part?.type !== "tool") return false
+    if (isInterruptedPlaceholder(part)) return false
     const state = toolState(part)
     if (!state) return false
     if (state.status === "completed") return true
-    return state.status === "error" && state.metadata?.resultUnknown !== true
+    if (state.status !== "error") return false
+    if (state.metadata?.resultUnknown === true) return false
+    if (state.metadata?.interrupted !== true) return true
+    if (isInterruptedPlaceholder(part)) return false
+    return state.metadata?.output !== undefined && state.metadata?.output !== null
   })
 }
 

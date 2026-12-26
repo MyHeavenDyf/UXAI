@@ -792,7 +792,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       model: Provider.Model
       session: Session.Info
       tools?: Record<string, boolean>
-      processor: Pick<SessionProcessor.Handle, "message" | "updateToolCall" | "completeToolCall">
+      processor: Pick<SessionProcessor.Handle, "message" | "updateToolCall" | "completeToolCall" | "observeTool">
       bypassAgentCheck: boolean
       messages: MessageV2.WithParts[]
       autoCandidates?: readonly string[]
@@ -926,6 +926,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             // Session parts may freeze SDK input while before-hooks await I/O.
             // Keep the tracked request snapshot separate from mutable execution arguments.
             const args = artifactTracking ? structuredClone(requestedArgs) : requestedArgs
+            input.processor.observeTool(options.toolCallId, { executionStartedAt: Date.now() })
             return run.promise(
               ToolCalls.observe({ messageID: input.processor.message.id, sessionID: input.session.id,
                 callID: options.toolCallId, tool: item.id, args: requestedArgs }, Effect.gen(function* () {
@@ -993,6 +994,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         const transformed = ProviderTransform.schema(input.model, schema)
         const wrapped = (requestedArgs: any, opts: ToolExecutionOptions) => {
           const args = artifactTracking ? structuredClone(requestedArgs) : requestedArgs
+          input.processor.observeTool(opts.toolCallId, { executionStartedAt: Date.now() })
           return run.promise(
             ToolCalls.observe({ messageID: input.processor.message.id, sessionID: input.session.id,
               callID: opts.toolCallId, tool: key, args: requestedArgs }, Effect.gen(function* () {
@@ -1110,11 +1112,14 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             },
             required: ["query"],
           }),
-          execute: async (args: any) => ({
-            title: "search_tools",
-            metadata: {},
-            output: ToolSearch.searchDeferredTools(deferred, String(args?.query ?? ""), args?.max_results),
-          }),
+          execute: async (args: any, options: ToolExecutionOptions) => {
+            input.processor.observeTool(options.toolCallId, { executionStartedAt: Date.now() })
+            return {
+              title: "search_tools",
+              metadata: {},
+              output: ToolSearch.searchDeferredTools(deferred, String(args?.query ?? ""), args?.max_results),
+            }
+          },
         })
         tools["execute_tool"] = tool({
           description: ToolSearch.EXECUTE_TOOL_DESCRIPTION,
@@ -1130,6 +1135,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             required: ["tool_name", "params"],
           }),
           execute: (args: any, options: ToolExecutionOptions) => {
+            input.processor.observeTool(options.toolCallId, { executionStartedAt: Date.now() })
             const name = String(args?.tool_name ?? "")
             const entry = deferred[name]
             if (!entry) {
@@ -1177,7 +1183,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       agent: Agent.Info
       session: Session.Info
       model: Provider.Model
-      processor: Pick<SessionProcessor.Handle, "message" | "updateToolCall" | "completeToolCall">
+      processor: Pick<SessionProcessor.Handle, "message" | "updateToolCall" | "completeToolCall" | "observeTool">
       onStructuredOutput: (output: unknown) => void
       // 估算/压缩调试等干跑路径:不落 auto-memory 注入埋点
       dryRun?: boolean
@@ -1317,6 +1323,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         model: input.model,
         processor: {
           message: lastAssistant,
+          observeTool: () => {},
           updateToolCall: () => Effect.succeed(undefined),
           completeToolCall: () => Effect.succeed(undefined),
         },
@@ -1363,6 +1370,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           model: input.model,
           processor: {
             message: lastAssistant,
+            observeTool: () => {},
             updateToolCall: () => Effect.succeed(undefined),
             completeToolCall: () => Effect.succeed(undefined),
           },

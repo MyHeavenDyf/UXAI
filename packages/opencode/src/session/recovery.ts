@@ -51,9 +51,11 @@ function isLocalInterruptionMessage(error: unknown) {
 type PartLike = {
   type?: unknown
   text?: unknown
+  metadata?: Record<string, unknown>
   state?: {
     status?: unknown
     raw?: unknown
+    input?: unknown
     metadata?: Record<string, unknown>
   }
 }
@@ -128,6 +130,26 @@ function toolState(part: PartLike) {
   return part.state && typeof part.state === "object" ? part.state : undefined
 }
 
+/**
+ * 流在工具参数形成前中断、随后被 cleanup 标记为 error 的占位记录。
+ * 新记录通过 interruptedStage="input" 明确标识；旧会话缺失该字段时，才用
+ * 无 resultUnknown、无输出且 input 为空的窄签名兜底。providerExecuted 永不视为占位。
+ */
+export function isInterruptedPlaceholder(part: unknown) {
+  const value = part as PartLike
+  if (value?.type !== "tool") return false
+  if (value.metadata?.providerExecuted === true) return false
+  const state = toolState(value)
+  if (state?.status !== "error" || state.metadata?.interrupted !== true) return false
+  if (state.metadata?.resultUnknown === true) return false
+  if (state.metadata?.output !== undefined && state.metadata?.output !== null) return false
+  const stage = state.metadata?.interruptedStage
+  if (typeof stage === "string") return stage === "input"
+  const input = state.input
+  if (input === undefined || input === null) return true
+  return typeof input === "object" && !Array.isArray(input) && Object.keys(input).length === 0
+}
+
 /** running 或清理后标记 resultUnknown 的工具，不能自动重新执行。 */
 export function hasUnconfirmedTool(parts: readonly unknown[]) {
   return parts.some((value) => {
@@ -135,8 +157,12 @@ export function hasUnconfirmedTool(parts: readonly unknown[]) {
     if (part?.type !== "tool") return false
     const state = toolState(part)
     if (!state) return true
-    if (state.status === "running") return true
-    return state.status === "error" && state.metadata?.resultUnknown === true
+    if (state.status === "pending" || state.status === "running") return true
+    if (state.status !== "error") return false
+    if (state.metadata?.resultUnknown === true) return true
+    if (state.metadata?.interrupted !== true) return false
+    if (isInterruptedPlaceholder(part)) return false
+    return state.metadata?.output === undefined || state.metadata?.output === null
   })
 }
 
@@ -146,10 +172,15 @@ export function hasReusableContent(parts: readonly unknown[]) {
     const part = value as PartLike
     if (part?.type === "text") return typeof part.text === "string" && part.text.trim().length > 0
     if (part?.type !== "tool") return false
+    if (isInterruptedPlaceholder(part)) return false
     const state = toolState(part)
     if (!state) return false
     if (state.status === "completed") return true
-    return state.status === "error" && state.metadata?.resultUnknown !== true
+    if (state.status !== "error") return false
+    if (state.metadata?.resultUnknown === true) return false
+    if (state.metadata?.interrupted !== true) return true
+    if (isInterruptedPlaceholder(part)) return false
+    return state.metadata?.output !== undefined && state.metadata?.output !== null
   })
 }
 
@@ -158,7 +189,8 @@ export function hasReplayableContent(parts: readonly unknown[]) {
   return parts.some((value) => {
     const part = value as PartLike
     if (part?.type === "text" || part?.type === "reasoning") return typeof part.text === "string" && part.text.length > 0
-    return part?.type === "tool"
+    if (part?.type !== "tool") return false
+    return !isInterruptedPlaceholder(part)
   })
 }
 
@@ -166,6 +198,7 @@ export function hasReplayableContent(parts: readonly unknown[]) {
 export function isIncompletePendingTool(part: unknown) {
   const value = part as PartLike
   if (value?.type !== "tool") return false
+  if (value.metadata?.providerExecuted === true) return false
   const state = toolState(value)
   if (state?.status !== "pending") return false
   if (typeof state.raw !== "string") return true
@@ -193,6 +226,7 @@ export function maxExtraRetries(error: unknown) {
   if (responseFailure) {
     if (responseFailure.category === "empty_response") return 1
     if (responseFailure.category === "connection_reset") return 2
+    if (responseFailure.category === "timeout") return 1
     return 0
   }
 

@@ -1021,11 +1021,11 @@ export class Watchdog {
   progress = StreamIncomplete.progress()
 
   get committed() {
-    return this.progress.committed
+    return this.progress.progressed
   }
 
   set committed(value: boolean) {
-    this.progress.committed = value
+    this.progress.progressed = value
   }
 
   get pausedMs() {
@@ -1034,7 +1034,7 @@ export class Watchdog {
 
   get phase() {
     if (this.closePhase) return "close"
-    if (this.progress.committed) return "generation"
+    if (this.progress.progressed) return "generation"
     return "first-response"
   }
 
@@ -1168,7 +1168,7 @@ export class Watchdog {
 
   private timeoutError() {
     if (this.closePhase) return new CloseTimeout()
-    if (this.progress.committed) return new IdleTimeout("等待新的生成内容超时，生成已中断，请重试。")
+    if (this.progress.progressed) return new IdleTimeout("等待新的生成内容超时，生成已中断，请重试。")
     return new IdleTimeout()
   }
 
@@ -1222,6 +1222,8 @@ export class Watchdog {
   tool() {
     this.assert()
     this.committed = true
+    // Execution itself makes replay unsafe, even if its event has not reached the consumer yet.
+    this.progress.committed = true
     this.activeTools += 1
     this.refreshPauseState()
   }

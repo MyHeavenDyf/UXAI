@@ -93,6 +93,23 @@ function providerCfg(url: string) {
   }
 }
 
+function providerCfgWithChunkTimeout(url: string, chunkTimeout: number) {
+  const base = providerCfg(url)
+  return {
+    ...base,
+    provider: {
+      ...base.provider,
+      test: {
+        ...base.provider.test,
+        options: {
+          ...base.provider.test.options,
+          chunkTimeout,
+        },
+      },
+    },
+  }
+}
+
 function copilotCfg(url: string) {
   return {
     ...cfg,
@@ -1753,12 +1770,12 @@ it.live("stream incomplete retry budget stops after one retry and reports exhaus
   30_000,
 )
 
-it.live("stream incomplete after reasoning preserves reasoning and does not replay", () =>
+it.live("stream incomplete after reasoning retries once and preserves reasoning", () =>
   provideTmpdirServer(
     ({ dir, llm }) =>
       Effect.gen(function* () {
         const { processors, session, provider } = yield* boot()
-        yield* llm.push(reply().reason("thinking"))
+        yield* llm.push(reply().reason("thinking"), reply().text("recovered").stop())
 
         const chat = yield* session.create({})
         const parent = yield* user(chat.id, "hi")
@@ -1770,15 +1787,18 @@ it.live("stream incomplete after reasoning preserves reasoning and does not repl
         const value = yield* handle.process(streamIncompleteInput(parent, msg, chat.id, mdl))
         const parts = MessageV2.parts(msg.id)
         const reasoning = parts.filter((part): part is MessageV2.ReasoningPart => part.type === "reasoning")
+        const texts = parts.filter((part): part is MessageV2.TextPart => part.type === "text")
 
-        expect(value).toBe("stop")
-        expect(yield* llm.calls).toBe(1)
+        expect(value).toBe("continue")
+        expect(yield* llm.calls).toBe(2)
         expect(reasoning.some((part) => part.text === "thinking")).toBe(true)
-        expect(handle.message.error?.name).toBe("StreamIncompleteError")
-        expect(handle.message.finish).not.toBe("stop")
+        expect(texts.map((part) => part.text)).toEqual(["recovered"])
+        expect(handle.message.error).toBeUndefined()
+        expect(handle.message.finish).toBe("stop")
       }),
     { git: true, config: (url) => providerCfg(url) },
   ),
+  30_000,
 )
 
 it.live("stream incomplete during HTML text preserves partial text and does not replay", () =>
@@ -1843,6 +1863,49 @@ it.live("stream incomplete during tool arguments does not replay the tool", () =
       }),
     { git: true, config: (url) => providerCfg(url) },
   ),
+)
+
+it.live("stalled tool arguments retry without executing the tool", () =>
+  provideTmpdirServer(
+    ({ dir, llm }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        let executions = 0
+        yield* llm.push(
+          reply().pendingTool("task", { prompt: "do not execute" }).hang(),
+          reply().text("recovered").stop(),
+        )
+
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "hi")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        msg.finish = undefined
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+        const handle = yield* processors.create({ assistantMessage: msg, sessionID: chat.id, model: mdl })
+
+        const value = yield* handle.process(
+          streamIncompleteInput(parent, msg, chat.id, mdl, {
+            task: tool({
+              inputSchema: z.object({ prompt: z.string() }),
+              execute: async () => {
+                executions += 1
+                return { title: "task", metadata: {}, output: "unexpected" }
+              },
+            }),
+          }),
+        )
+
+        expect(value).toBe("continue")
+        expect(yield* llm.calls).toBe(2)
+        expect(executions).toBe(0)
+        expect(MessageV2.parts(msg.id).filter((part) => part.type === "tool")).toHaveLength(0)
+        expect(handle.message.error).toBeUndefined()
+        const texts = MessageV2.parts(msg.id).filter((part): part is MessageV2.TextPart => part.type === "text")
+        expect(texts.map((part) => part.text)).toEqual(["recovered"])
+      }),
+    { git: true, config: (url) => providerCfgWithChunkTimeout(url, 50) },
+  ),
+  30_000,
 )
 
 it.live("stream incomplete after tool execution does not retry or repeat side effects", () =>
@@ -1962,7 +2025,7 @@ const finishStepSequence = fakeLLMSequence([
 
 const itFinishStep = testEffect(finishStepSequence.layer)
 
-itFinishStep.live("committed finish-step without a final finish stops replay", () =>
+itFinishStep.live("finish-step without content retries once and reports exhaustion", () =>
   provideTmpdirServer(
     ({ dir }) =>
       Effect.gen(function* () {
@@ -1978,9 +2041,9 @@ itFinishStep.live("committed finish-step without a final finish stops replay", (
         const line = yield* findStreamIncompleteLog(chat.id)
 
         expect(value).toBe("stop")
-        expect(finishStepSequence.calls()).toBe(1)
+        expect(finishStepSequence.calls()).toBe(2)
         expect(handle.message.error?.name).toBe("StreamIncompleteError")
-        expect(line).toContain("recoveryResult=blocked_progress")
+        expect(line).toContain("recoveryResult=exhausted")
       }),
     { git: true, config: (url) => providerCfg(url) },
   ),

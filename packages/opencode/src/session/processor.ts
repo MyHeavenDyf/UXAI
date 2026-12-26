@@ -50,6 +50,27 @@ import * as DateTime from "effect/DateTime"
 const DOOM_LOOP_THRESHOLD = 3
 const log = Log.create({ service: "session.processor" })
 
+function headerValue(headers: Record<string, unknown>, name: string) {
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === name && typeof value === "string") return value
+  }
+  return undefined
+}
+
+function failureDiagnostics(error: unknown) {
+  if (!isRecord(error) || !isRecord(error.data)) return {}
+  const metadata = isRecord(error.data.metadata) ? error.data.metadata : {}
+  const headers = isRecord(error.data.responseHeaders) ? error.data.responseHeaders : {}
+  const code = metadata.causeCode ?? metadata.code
+  const category = metadata.failureCategory
+  return {
+    firstErrorCode: typeof code === "string" ? code : undefined,
+    failureCategory: typeof category === "string" ? category : undefined,
+    gatewayRequestID:
+      headerValue(headers, "x-oneapi-request-id") ?? headerValue(headers, "x-request-id"),
+  }
+}
+
 export type Result = "compact" | "stop" | "continue"
 
 export type Event = LLM.Event
@@ -69,6 +90,7 @@ export interface Handle {
       attachments?: MessageV2.FilePart[]
     },
   ) => Effect.Effect<void>
+  readonly observeTool: (callID: string, update: StreamIncomplete.ToolObservation) => void
   readonly process: (streamInput: LLM.StreamInput) => Effect.Effect<Result>
 }
 
@@ -106,6 +128,9 @@ interface ProcessorContext extends Input {
   unavoidableInputTokens: number
   compactionAttempted: number
   streamProgress: StreamIncomplete.Progress
+  attempt: number
+  dispatchedTools: Set<string>
+  executedTools: Set<string>
 }
 
 type StreamEvent = Event
@@ -255,6 +280,9 @@ export const layer: Layer.Layer<
         unavoidableInputTokens: 0,
         compactionAttempted: 0,
         streamProgress: StreamIncomplete.progress(),
+        attempt: 0,
+        dispatchedTools: new Set(),
+        executedTools: new Set(),
       }
       let aborted = false
       let autoRouting = false
@@ -299,6 +327,32 @@ export const layer: Layer.Layer<
         return { call, part }
       })
 
+      const observeTool = (toolCallID: string, update: StreamIncomplete.ToolObservation) => {
+        StreamIncomplete.observeTool(ctx.streamProgress, toolCallID, update)
+        if (
+          update.executionStartedAt !== undefined ||
+          update.executionFinishedAt !== undefined ||
+          update.childSessionID !== undefined
+        ) {
+          ctx.executedTools.add(toolCallID)
+        }
+      }
+
+      const dropPendingToolCalls = Effect.fnUntraced(function* () {
+        for (const toolCallID of Object.keys(ctx.toolcalls)) {
+          const match = yield* readToolCall(toolCallID)
+          if (!match || match.part.state.status !== "pending") continue
+          if (match.part.metadata?.providerExecuted === true) continue
+          if (ctx.dispatchedTools.has(toolCallID) || ctx.executedTools.has(toolCallID)) continue
+          yield* session.removePart({
+            sessionID: match.part.sessionID,
+            messageID: match.part.messageID,
+            partID: match.part.id,
+          })
+          yield* settleToolCall(toolCallID)
+        }
+      })
+
       const updateToolCall = Effect.fn("SessionProcessor.updateToolCall")(function* (
         toolCallID: string,
         update: (part: MessageV2.ToolPart) => MessageV2.ToolPart,
@@ -311,6 +365,14 @@ export const layer: Layer.Layer<
           partID: part.id,
           messageID: part.messageID,
           sessionID: part.sessionID,
+        }
+        if (
+          part.type === "tool" &&
+          part.state.status === "running" &&
+          isRecord(part.state.metadata) &&
+          typeof part.state.metadata.sessionId === "string"
+        ) {
+          observeTool(toolCallID, { childSessionID: part.state.metadata.sessionId })
         }
         return part
       })
@@ -393,6 +455,11 @@ export const layer: Layer.Layer<
       })
 
       const handleEvent = Effect.fnUntraced(function* (value: StreamEvent) {
+        if (value.type === "start") {
+          ctx.attempt += 1
+          yield* dropPendingToolCalls()
+          ctx.streamProgress = StreamIncomplete.progress()
+        }
         StreamIncomplete.observe(ctx.streamProgress, value)
         switch (value.type) {
           case "start":
@@ -514,6 +581,7 @@ export const layer: Layer.Layer<
               throw new Error(`Tool call not allowed while generating summary: ${value.toolName}`)
             }
             const toolCall = yield* readToolCall(value.toolCallId)
+            ctx.dispatchedTools.add(value.toolCallId)
             // AI SDK keeps raw string input for invalid/partial arguments. Tool state is
             // schema-validated as an object, so retain a safe placeholder and let the
             // following tool-error settle the part instead of persisting malformed input.
@@ -588,6 +656,7 @@ export const layer: Layer.Layer<
 
           case "tool-result": {
             const toolCall = yield* readToolCall(value.toolCallId)
+            observeTool(value.toolCallId, { executionFinishedAt: Date.now() })
             // TODO(v2): Temporary dual-write while migrating session messages to v2 events.
             EventV2.run(SessionEvent.Tool.Success.Sync, {
               sessionID: ctx.sessionID,
@@ -616,6 +685,7 @@ export const layer: Layer.Layer<
 
           case "tool-error": {
             const toolCall = yield* readToolCall(value.toolCallId)
+            observeTool(value.toolCallId, { executionFinishedAt: Date.now() })
             // TODO(v2): Temporary dual-write while migrating session messages to v2 events.
             EventV2.run(SessionEvent.Tool.Failed.Sync, {
               sessionID: ctx.sessionID,
@@ -904,6 +974,15 @@ export const layer: Layer.Layer<
             ),
           )
           const metadata = "metadata" in part.state && isRecord(part.state.metadata) ? part.state.metadata : {}
+          const interruptedStage =
+            part.metadata?.providerExecuted === true
+              ? "provider"
+              : ctx.executedTools.has(toolCallID) || part.state.status === "running"
+                ? "execution"
+                : ctx.dispatchedTools.has(toolCallID)
+                  ? "dispatched"
+                  : "input"
+          const possiblyExecuted = interruptedStage !== "input"
           yield* session.updatePart({
             ...part,
             state: {
@@ -913,7 +992,8 @@ export const layer: Layer.Layer<
               metadata: {
                 ...metadata,
                 interrupted: true,
-                ...(part.state.status === "running" ? { resultUnknown: true } : {}),
+                interruptedStage,
+                ...(possiblyExecuted ? { resultUnknown: true } : {}),
               },
               time: { start: "time" in part.state ? part.state.time.start : end, end },
             },
@@ -1047,6 +1127,24 @@ export const layer: Layer.Layer<
         let incomplete: StreamIncomplete.Observation | undefined
         let incompleteOutcome: StreamIncomplete.Outcome | undefined
         let streamIncompleteRetries = 0
+        const streamObservation = (error: unknown): StreamIncomplete.Observation => ({
+          sessionID: ctx.sessionID,
+          messageID: ctx.assistantMessage.id,
+          requestID: modelRequestID,
+          providerID: ctx.model.providerID,
+          modelID: ctx.model.id,
+          parentSessionID: streamInput.parentSessionID,
+          agent: ctx.assistantMessage.agent,
+          firstContent: ctx.streamProgress.firstContent,
+          finishStep: ctx.streamProgress.finishStep,
+          finish: ctx.streamProgress.finish,
+          finishEvent: ctx.streamProgress.finishEvent,
+          toolState: ctx.streamProgress.toolState,
+          committed: ctx.streamProgress.committed,
+          exceptionType: StreamIncomplete.errorType(error),
+          attempt: Math.max(ctx.attempt, 1),
+          ...StreamIncomplete.summary(ctx.streamProgress),
+        })
 
         return yield* Effect.gen(function* () {
           yield* Effect.gen(function* () {
@@ -1160,20 +1258,7 @@ export const layer: Layer.Layer<
                     maxStreamIncompleteRetries: SessionRetry.STREAM_INCOMPLETE_MAX_RETRIES,
                   })
                   if (decision.observation) {
-                    incomplete = {
-                      sessionID: ctx.sessionID,
-                      messageID: ctx.assistantMessage.id,
-                      requestID: modelRequestID,
-                      providerID: ctx.model.providerID,
-                      modelID: ctx.model.id,
-                      firstContent: ctx.streamProgress.firstContent,
-                      finishStep: ctx.streamProgress.finishStep,
-                      finish: ctx.streamProgress.finish,
-                      finishEvent: ctx.streamProgress.finishEvent,
-                      toolState: ctx.streamProgress.toolState,
-                      committed: ctx.streamProgress.committed,
-                      exceptionType: StreamIncomplete.errorType(error),
-                    }
+                    incomplete = streamObservation(error)
                     incompleteOutcome = { retrying: decision.observation === "retry", recoveryResult: decision.observation }
                   }
                   if (decision.retry && streamIncomplete) streamIncompleteRetries += 1
@@ -1204,7 +1289,34 @@ export const layer: Layer.Layer<
             ),
             Effect.onExit((exit) =>
               Effect.sync(() => {
-                if (!incomplete) return
+                if (!incomplete) {
+                  if (Exit.isSuccess(exit) || Cause.hasInterruptsOnly(exit.cause)) return
+                  const error = Cause.squash(exit.cause)
+                  const parsed = parse(error)
+                  const retryable = SessionRetry.retryable(parsed, ctx.model.providerID)
+                  const maxExtraRetries = SessionRecovery.maxExtraRetries(parsed)
+                  const blockedReason = aborted
+                    ? "cancelled"
+                    : autoRouting
+                      ? "auto_routing"
+                      : !retryable
+                        ? "not_retryable"
+                        : ctx.streamProgress.committed
+                          ? "committed"
+                          : maxExtraRetries <= 0
+                            ? "no_retry_budget"
+                            : "retry_exhausted"
+                  StreamIncomplete.logSummary(slog, streamObservation(error), {
+                    retrying: false,
+                    recoveryResult: "terminal",
+                    retryable: retryable !== undefined,
+                    maxExtraRetries,
+                    aborted,
+                    blockedReason,
+                    ...failureDiagnostics(parsed),
+                  })
+                  return
+                }
                 const outcome = incompleteOutcome ?? { retrying: false, recoveryResult: "unknown" }
                 let recoveryResult = outcome.recoveryResult
                 if (Exit.isSuccess(exit)) {
@@ -1223,7 +1335,18 @@ export const layer: Layer.Layer<
                     ? "exhausted"
                     : "failed"
                 }
-                StreamIncomplete.log(slog, incomplete, { retrying: outcome.retrying, recoveryResult })
+                const logged: StreamIncomplete.Outcome = { ...outcome, recoveryResult }
+                if (!Exit.isSuccess(exit) && !Cause.hasInterruptsOnly(exit.cause)) {
+                  const parsed = parse(Cause.squash(exit.cause))
+                  const retryable = SessionRetry.retryable(parsed, ctx.model.providerID)
+                  Object.assign(logged, {
+                    retryable: retryable !== undefined,
+                    maxExtraRetries: SessionRecovery.maxExtraRetries(parsed),
+                    aborted,
+                    ...failureDiagnostics(parsed),
+                  })
+                }
+                StreamIncomplete.log(slog, incomplete, logged)
                 incomplete = undefined
                 incompleteOutcome = undefined
               }),
@@ -1244,6 +1367,7 @@ export const layer: Layer.Layer<
         },
         updateToolCall,
         completeToolCall,
+        observeTool,
         process,
       } satisfies Handle
     })
