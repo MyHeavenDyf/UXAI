@@ -10,6 +10,7 @@ import type { SessionPrompt } from "../session/prompt"
 import { ModelRouting } from "../session/model-routing"
 import { Config } from "@/config/config"
 import { errorMessage } from "@/util/error"
+import { NotFoundError } from "@/storage/storage"
 import { Effect, Exit, Schema } from "effect"
 import { EffectBridge } from "@/effect/bridge"
 import { insertCategory } from "@/session/session-category-query"
@@ -61,15 +62,40 @@ export const TaskTool = Tool.define(
 
       const next = yield* agent.get(params.subagent_type)
       if (!next) {
-        return yield* Effect.fail(new Error(`Unknown agent type: ${params.subagent_type} is not a valid agent type`))
+        // 报错附上可用列表,模型一次失败即可自我修正而不是瞎猜重试
+        // (octoagent 派发路径已有同款 hint,见 SessionPrompt 的 subtask 派发)。
+        const available = (yield* agent.list())
+          .filter((a) => a.mode !== "primary" && !a.hidden)
+          .map((a) => a.name)
+        return yield* Effect.fail(
+          new Error(
+            `Unknown agent type: ${params.subagent_type} is not a valid agent type.` +
+              (available.length ? ` Available agents: ${available.join(", ")}` : ""),
+          ),
+        )
       }
 
       const canTask = next.permission.some((rule) => rule.permission === id)
       const canTodo = next.permission.some((rule) => rule.permission === "todowrite")
 
+      // resume 必须锁定本会话的子会话:task_id 命中其它会话(主会话/别家的子会话)时,
+      // ops.prompt 会向那个会话写入用户消息并无条件覆盖其 permission(setPermission),
+      // 模型幻觉或提示注入拿到任意 sessionID 即可越权改写。归属不符时显式报错,
+      // 让模型改为新建任务;会话不存在仍走静默新建的既有语义(模型可能持有过期 task_id)。
       const taskID = params.task_id
       const session = taskID
-        ? yield* sessions.get(SessionID.make(taskID)).pipe(Effect.catchCause(() => Effect.succeed(undefined)))
+        ? yield* sessions.get(SessionID.make(taskID)).pipe(
+            Effect.flatMap((info) =>
+              info.parentID === ctx.sessionID
+                ? Effect.succeed(info)
+                : Effect.fail(
+                    new Error(
+                      `task_id ${taskID} is not a child of this session and cannot be resumed here. Start a new task instead.`,
+                    ),
+                  ),
+            ),
+            Effect.catchIf(NotFoundError.isInstance, () => Effect.void),
+          )
         : undefined
       const parent = yield* sessions.get(ctx.sessionID)
       const nextSession =

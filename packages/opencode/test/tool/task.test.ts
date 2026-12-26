@@ -1,5 +1,5 @@
 import { afterEach, describe, expect } from "bun:test"
-import { Effect, Exit, Fiber, Layer } from "effect"
+import { Cause, Effect, Exit, Fiber, Layer } from "effect"
 import { Agent } from "../../src/agent/agent"
 import { Config } from "@/config/config"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
@@ -611,6 +611,132 @@ describe("tool.task", () => {
       expect(result.metadata.sessionId).not.toBe("ses_missing")
       expect(result.output).toContain(`task_id: ${result.metadata.sessionId}`)
       expect(seen?.sessionID).toBe(result.metadata.sessionId)
+    }),
+  )
+
+  it.instance("rejects task_id pointing at another session's child", () =>
+    Effect.gen(function* () {
+      const sessions = yield* Session.Service
+      const { chat, assistant } = yield* seed()
+      const other = yield* sessions.create({ title: "Other chat" })
+      // 带非默认 permission,验证失败路径不会触碰目标会话的权限
+      const foreignChild = yield* sessions.create({
+        parentID: other.id,
+        title: "Foreign child",
+        permission: [{ permission: "bash", pattern: "git/*", action: "allow" }],
+      })
+      const tool = yield* TaskTool
+      const def = yield* tool.init()
+      let prompted = false
+      const promptOps = stubOps({ onPrompt: () => (prompted = true) })
+
+      const exit = yield* def.execute(
+        {
+          description: "resume foreign",
+          prompt: "continue the work",
+          subagent_type: "general",
+          task_id: foreignChild.id,
+        },
+        {
+          sessionID: chat.id,
+          messageID: assistant.id,
+          agent: "build",
+          abort: new AbortController().signal,
+          extra: { promptOps },
+          messages: [],
+          metadata: () => Effect.void,
+          ask: () => Effect.void,
+        },
+      ).pipe(Effect.exit)
+
+      expect(Exit.isFailure(exit)).toBe(true)
+      expect((Cause.squash(Exit.isFailure(exit) ? exit.cause : Cause.empty) as Error).message).toContain(
+        "is not a child of this session",
+      )
+      // 目标会话未被写入消息、permission 未被覆盖、子会话 prompt 未被调用
+      expect(prompted).toBe(false)
+      expect(yield* sessions.messages({ sessionID: foreignChild.id })).toHaveLength(0)
+      expect((yield* sessions.get(foreignChild.id)).permission).toEqual([
+        { permission: "bash", pattern: "git/*", action: "allow" },
+      ])
+      // 当前会话下不应出现新子会话(报错而非静默新建)
+      expect(yield* sessions.children(chat.id)).toHaveLength(0)
+    }),
+  )
+
+  it.instance("rejects task_id pointing at the parent session itself", () =>
+    Effect.gen(function* () {
+      const sessions = yield* Session.Service
+      const { chat, assistant } = yield* seed()
+      const tool = yield* TaskTool
+      const def = yield* tool.init()
+      let prompted = false
+      const promptOps = stubOps({ onPrompt: () => (prompted = true) })
+
+      const exit = yield* def.execute(
+        {
+          description: "resume self",
+          prompt: "continue the work",
+          subagent_type: "general",
+          task_id: chat.id,
+        },
+        {
+          sessionID: chat.id,
+          messageID: assistant.id,
+          agent: "build",
+          abort: new AbortController().signal,
+          extra: { promptOps },
+          messages: [],
+          metadata: () => Effect.void,
+          ask: () => Effect.void,
+        },
+      ).pipe(Effect.exit)
+
+      expect(Exit.isFailure(exit)).toBe(true)
+      expect((Cause.squash(Exit.isFailure(exit) ? exit.cause : Cause.empty) as Error).message).toContain(
+        "is not a child of this session",
+      )
+      expect(prompted).toBe(false)
+      // 主会话(父)自身未被写入子代理 prompt、未被改写 permission
+      expect(yield* sessions.messages({ sessionID: chat.id })).toHaveLength(2)
+      expect((yield* sessions.get(chat.id)).permission).toBeUndefined()
+    }),
+  )
+
+  it.instance("unknown subagent_type failure lists available agents", () =>
+    Effect.gen(function* () {
+      const sessions = yield* Session.Service
+      const { chat, assistant } = yield* seed()
+      const tool = yield* TaskTool
+      const def = yield* tool.init()
+      let prompted = false
+      const promptOps = stubOps({ onPrompt: () => (prompted = true) })
+
+      const exit = yield* def.execute(
+        {
+          description: "typo agent",
+          prompt: "do the thing",
+          subagent_type: "no_such_agent",
+        },
+        {
+          sessionID: chat.id,
+          messageID: assistant.id,
+          agent: "build",
+          abort: new AbortController().signal,
+          extra: { promptOps },
+          messages: [],
+          metadata: () => Effect.void,
+          ask: () => Effect.void,
+        },
+      ).pipe(Effect.exit)
+
+      expect(Exit.isFailure(exit)).toBe(true)
+      const message = (Cause.squash(Exit.isFailure(exit) ? exit.cause : Cause.empty) as Error).message
+      expect(message).toContain("Unknown agent type: no_such_agent")
+      // 报错自带可用列表,模型无需瞎猜即可修正参数
+      expect(message).toContain("Available agents:")
+      expect(prompted).toBe(false)
+      expect(yield* sessions.children(chat.id)).toHaveLength(0)
     }),
   )
 
