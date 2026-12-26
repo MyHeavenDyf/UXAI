@@ -473,6 +473,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
         const created = yield* Effect.promise(() =>
           forkRuntimeSession(ctx.params.sessionID, {
             ...(ctx.payload.messageID === undefined ? {} : { messageID: String(ctx.payload.messageID) }),
+            ...(ctx.payload.before === undefined ? {} : { before: ctx.payload.before }),
           }),
         ).pipe(
           Effect.catchIf(
@@ -688,13 +689,33 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       payload: typeof CommandPayload.Type
     }) {
       if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) {
+        // M14 T2: a command must carry the composer's selected model/effort,
+        // and its attachments must not be dropped at the command boundary.
+        const selected = ctx.payload.model
+          ? (() => {
+              const [providerID, ...rest] = ctx.payload.model.split("/")
+              return { providerID, modelID: rest.join("/") }
+            })()
+          : undefined
+        if (selected !== undefined || ctx.payload.variant !== undefined) {
+          yield* Effect.promise(() =>
+            selectRuntimeModel(ctx.params.sessionID, {
+              ...(selected === undefined ? {} : { model: selected }),
+              ...(ctx.payload.variant === undefined ? {} : { variant: ctx.payload.variant }),
+            }),
+          )
+        }
+        const parts = ctx.payload.parts ?? []
         // M13: the native path runs `/goal` in DSH's command plane before any
         // legacy template expansion. Legacy-engine sessions keep the old path.
         const engine = engineForSession(ctx.params.sessionID)
         if (ctx.payload.command === Command.Default.GOAL && engine === "native") {
           const line = `/goal${ctx.payload.arguments ? ` ${ctx.payload.arguments}` : ""}`
           const execution = yield* Effect.promise(() =>
-            commandRuntimeNative(ctx.params.sessionID, line),
+            commandRuntimeNative(ctx.params.sessionID, line, parts).catch((error: { code?: string }) => {
+              if (error.code === "command/unavailable") return undefined
+              throw error
+            }),
           )
           if (!execution || execution.execution === null) {
             return yield* new HttpApiError.BadRequest({})
@@ -711,14 +732,29 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
           const resolved = typeof template === "string" ? template : template ? yield* Effect.promise(() => template) : ""
           const text = resolved.replaceAll("$ARGUMENTS", ctx.payload.arguments ?? "")
           const message = yield* Effect.promise(() =>
-            promptRuntimeSession(ctx.params.sessionID, [{ type: "text", text }]),
+            promptRuntimeSession(ctx.params.sessionID, [{ type: "text", text }, ...parts] as never),
           )
           if (message) return HttpServerResponse.jsonUnsafe(message, { headers: { [RUNTIME_HEADER]: "dsh" } })
         }
         const result = yield* Effect.promise(() =>
-          commandRuntimeSession(ctx.params.sessionID, ctx.payload.command, ctx.payload.arguments),
+          commandRuntimeSession(ctx.params.sessionID, ctx.payload.command, ctx.payload.arguments, parts),
         )
         if (result === undefined) return runtimeUnsupportedResponse("session.command")
+        if (
+          ["plan", "compact", "summarize", "feedback"].includes(ctx.payload.command) &&
+          (result as { kind?: string }).kind !== "command"
+        ) {
+          return HttpServerResponse.jsonUnsafe(
+            {
+              error: {
+                name: "CommandUnavailable",
+                code: "runtime/command-unavailable",
+                message: `the DSH command registry did not accept /${ctx.payload.command}`,
+              },
+            },
+            { status: 400, headers: { [RUNTIME_HEADER]: "dsh" } },
+          )
+        }
         return HttpServerResponse.jsonUnsafe(result, { headers: { [RUNTIME_HEADER]: "dsh" } })
       }
       return yield* promptSvc.command({ ...ctx.payload, sessionID: ctx.params.sessionID })

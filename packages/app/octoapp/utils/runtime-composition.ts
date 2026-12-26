@@ -428,7 +428,11 @@ export function useRuntimeComposition() {
         `/experimental/runtime/session/${encodeURIComponent(sessionID)}/trace?fromSeq=${fromSeq}&limit=${limit}`,
       )
     },
-    events(sessionID: string, onEvent: () => void, signal?: AbortSignal) {
+    events(
+      sessionID: string,
+      onEvent: (event?: string, data?: unknown) => void,
+      signal?: AbortSignal,
+    ) {
       const current = server.current
       if (!current) return Promise.reject(new Error("no server available"))
       const headers: Record<string, string> = {}
@@ -481,7 +485,18 @@ export function useRuntimeComposition() {
               buffer = buffer.slice(separator + 2)
               const idLine = block.split("\n").find((line) => line.startsWith("id:"))
               if (idLine !== undefined) lastEventId = idLine.slice(3).trim()
-              if (!block.includes("event: ping") && /^data:/m.test(block)) onEvent()
+              const eventLine = block.split("\n").find((line) => line.startsWith("event:"))
+              const eventName = eventLine?.slice(6).trim()
+              const dataLines = block.split("\n").filter((line) => line.startsWith("data:"))
+              if (eventName !== "ping" && dataLines.length > 0) {
+                let data: unknown
+                try {
+                  data = JSON.parse(dataLines.map((line) => line.slice(5).trim()).join("\n"))
+                } catch {
+                  data = undefined
+                }
+                onEvent(eventName, data)
+              }
               separator = buffer.indexOf("\n\n")
             }
           }

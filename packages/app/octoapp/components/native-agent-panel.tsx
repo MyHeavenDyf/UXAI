@@ -9,7 +9,6 @@ import {
   type RuntimeAgentInstance,
   type RuntimeAgentInstances,
   type RuntimeGoal,
-  type RuntimeGoalEntry,
   type RuntimeJob,
   type RuntimeTeamTask,
   type RuntimeTeamTasks,
@@ -18,6 +17,23 @@ import { diffs as normalizeDiffs } from "@/utils/diffs"
 import { formatElapsed, redactSensitive } from "./native-agent-text"
 
 type GoalView = NonNullable<RuntimeGoal["goal"]>
+
+const OUTPUT_LIMIT = 50_000
+
+/** Keep the newest output tail and count what was dropped from the front. */
+const mergeOutputTail = (text: string, omitted: number, chunk: string) => {
+  const combined = text + chunk
+  if (combined.length <= OUTPUT_LIMIT) return { text: combined, omitted }
+  const cut = combined.length - OUTPUT_LIMIT
+  return { text: combined.slice(cut), omitted: omitted + cut }
+}
+
+type JobStopState = {
+  status: "requested" | "confirmed" | "natural" | "unknown" | "error"
+  reason?: string
+}
+
+type ReadFailures = { team?: string; jobs?: string; files?: string }
 
 const runtimeSession = (sync: ReturnType<typeof useSync>, sessionID: string) =>
   (sync.session.get(sessionID)?.slug ?? "").startsWith("dsh-")
@@ -234,16 +250,18 @@ export function NativeGoalBar(props: { sessionID: string }): JSX.Element {
   const sync = useSync()
   const language = useLanguage()
   const runtime = createMemo(() => runtimeSession(sync, props.sessionID))
-  const [payload, setPayload] = createSignal<RuntimeGoal>()
   const [goal, setGoal] = createSignal<RuntimeGoal["goal"] | null>()
-  const [coldGoal, setColdGoal] = createSignal<RuntimeGoalEntry["goal"] | null>(null)
+  const [coldGoal, setColdGoal] = createSignal<GoalView | null>(null)
   const [error, setError] = createSignal<string>()
+  const [writeFailure, setWriteFailure] = createSignal(false)
+  const [offline, setOffline] = createSignal(false)
   const [busy, setBusy] = createSignal(false)
   const [editing, setEditing] = createSignal(false)
   const [draft, setDraft] = createSignal("")
   const [confirmClear, setConfirmClear] = createSignal(false)
 
   let refreshTimer: ReturnType<typeof setTimeout> | undefined
+  let read = 0
   const scheduleRefresh = () => {
     if (refreshTimer !== undefined) return
     refreshTimer = setTimeout(() => {
@@ -254,29 +272,27 @@ export function NativeGoalBar(props: { sessionID: string }): JSX.Element {
 
   const refresh = async () => {
     if (!runtime()) return
+    const ticket = ++read
+    const sessionID = props.sessionID
     try {
-      const next = await composition.goal(props.sessionID)
-      setPayload(next)
+      const next = await composition.goal(sessionID)
+      if (ticket !== read || sessionID !== props.sessionID) return
+      setOffline(false)
       if (next.live === false) {
-        // A cold session has no live Agent, but its durable goal is still
-        // visible through the global overview. Show it without inventing an
-        // activation or marking it complete.
-        try {
-          const overview = await composition.goals()
-          const entry = overview.items.find(
-            (item) => item.productSessionID === props.sessionID || item.dshSessionID === props.sessionID,
-          )
-          setColdGoal(entry?.goal ?? null)
-        } catch {
-          setColdGoal(null)
-        }
+        // M14 T3: the cold goal snapshot already carries its real id/revision.
+        // Keep the durable version instead of inventing id 0 from the overview.
+        setColdGoal(next.goal ?? null)
+        setGoal(undefined)
         return
       }
       setColdGoal(null)
       setGoal(next.goal ?? null)
-      setError(undefined)
+      if (!writeFailure()) setError(undefined)
     } catch (cause) {
-      if (runtime()) setError(message(cause))
+      if (ticket !== read || sessionID !== props.sessionID) return
+      const reason = message(cause)
+      setOffline(/no server available|failed to fetch|network|offline/i.test(reason))
+      if (!writeFailure()) setError(reason)
     }
   }
 
@@ -284,13 +300,15 @@ export function NativeGoalBar(props: { sessionID: string }): JSX.Element {
     on(
       () => [props.sessionID, runtime()] as const,
       ([sessionID, onRuntime]) => {
+        read += 1
         if (!sessionID) return
-        setPayload(undefined)
         setGoal(undefined)
         setColdGoal(null)
         setEditing(false)
         setConfirmClear(false)
         setError(undefined)
+        setWriteFailure(false)
+        setOffline(false)
         // The session metadata can arrive after the page mounts; read the goal
         // again once we know this is a runtime session instead of waiting for
         // the first event on the stream.
@@ -322,8 +340,9 @@ export function NativeGoalBar(props: { sessionID: string }): JSX.Element {
   // A new goal identity invalidates a stale inline edit / clear confirmation.
   createEffect(
     on(
-      () => goal()?.id,
+      () => goal()?.id ?? coldGoal()?.id,
       () => {
+        if (writeFailure()) return
         setEditing(false)
         setError(undefined)
         setConfirmClear(false)
@@ -337,10 +356,11 @@ export function NativeGoalBar(props: { sessionID: string }): JSX.Element {
     extra: { objective?: string } = {},
   ) => {
     if (busy()) return
-    const current = goal()
+    const current = display()
     if (!current) return
     setBusy(true)
     setError(undefined)
+    setWriteFailure(false)
     try {
       await composition.goalAction(props.sessionID, {
         action,
@@ -349,8 +369,13 @@ export function NativeGoalBar(props: { sessionID: string }): JSX.Element {
       })
       if (action === "edit") setEditing(false)
       if (action === "clear") setConfirmClear(false)
+      setWriteFailure(false)
+      setError(undefined)
       await refresh()
     } catch (cause) {
+      // A refresh may succeed after a write was rejected; it must not erase
+      // the reason or the unsubmitted draft the user is still looking at.
+      setWriteFailure(true)
       setError(message(cause))
       await refresh()
     } finally {
@@ -358,19 +383,13 @@ export function NativeGoalBar(props: { sessionID: string }): JSX.Element {
     }
   }
 
-  /** The live goal, or the durable overview entry when the session is cold. */
+  /** The live goal, or the durable snapshot when the session is cold. */
   const display = createMemo<GoalView | null>(() => {
     const live = goal()
     if (live) return live
     const cold = coldGoal()
     if (!cold) return null
-    return {
-      id: "",
-      revision: 0,
-      objective: cold.objective ?? "",
-      phase: (cold.phase as GoalView["phase"]) ?? "active",
-      activation: "disarmed",
-    }
+    return { ...cold, activation: cold.activation ?? "disarmed" }
   })
 
   const visible = () => {
@@ -380,8 +399,8 @@ export function NativeGoalBar(props: { sessionID: string }): JSX.Element {
   }
 
   const label = () => {
-    if (payload()?.live === false) return language.t("native.goal.waitingConnection")
-    return phaseText(language, goal())
+    if (offline()) return language.t("native.goal.waitingConnection")
+    return phaseText(language, display())
   }
 
   const rounds = () => {
@@ -402,7 +421,7 @@ export function NativeGoalBar(props: { sessionID: string }): JSX.Element {
     return current.phase !== "active" || current.activation === "disarmed"
   }
 
-  const actionDisabled = () => busy() || payload()?.live === false
+  const actionDisabled = () => busy() || offline()
   const toggleDisabled = () => actionDisabled() || (!resume() && display()?.activation === undefined)
 
   const saveDraft = () => {
@@ -545,7 +564,7 @@ export function NativeGoalBar(props: { sessionID: string }): JSX.Element {
               <GoalIconButton
                 action="save"
                 label={language.t("native.goal.save")}
-                disabled={busy() || draft().trim().length === 0 || payload()?.live === false}
+                disabled={busy() || offline() || draft().trim().length === 0}
                 onClick={saveDraft}
               >
                 <GoalIcon name="check" />
@@ -586,7 +605,7 @@ export function NativeGoalBar(props: { sessionID: string }): JSX.Element {
             <button
               type="button"
               data-native-goal-action="clear-confirm"
-              disabled={busy() || payload()?.live === false}
+              disabled={busy() || offline()}
               onClick={() => void act("clear")}
               style={{
                 padding: "2px 8px",
@@ -596,7 +615,7 @@ export function NativeGoalBar(props: { sessionID: string }): JSX.Element {
                 color: "var(--octo-danger, #DC2626)",
                 "font-size": "12px",
                 cursor: busy() ? "default" : "pointer",
-                opacity: busy() || payload()?.live === false ? 0.4 : 1,
+                opacity: busy() || offline() ? 0.4 : 1,
               }}
             >
               {language.t("native.goal.clearConfirmAction")}
@@ -718,9 +737,12 @@ type JobEntry = { job: RuntimeJob; sessionID: string }
 type FileEntry = { file: string; source: string; sessionID: string; status?: string }
 
 /**
- * M13: the on-demand collaboration panel. It is collapsed by default, so a
- * normal session does not keep task/job/deliverable subscriptions alive. The
- * task board is read-only; the model owns all board writes through DSH tools.
+ * M13: the on-demand collaboration panel. It renders only when the session has
+ * collaboration data (shared tasks, child members, background jobs or
+ * deliverables). A collapsed panel probes once instead of keeping an event
+ * subscription alive; expanding loads the full aggregate and subscribes to the
+ * root + child sessions. The task board is read-only; the model owns all board
+ * writes through DSH tools.
  */
 export function NativeCollabPanel(props: {
   sessionID: string
@@ -734,15 +756,19 @@ export function NativeCollabPanel(props: {
   const language = useLanguage()
   const runtime = createMemo(() => runtimeSession(sync, props.sessionID))
   const [expanded, setExpanded] = createSignal(false)
+  const [hasData, setHasData] = createSignal(false)
+  const status = createMemo(() => sync.data.session_status[props.sessionID]?.type ?? "idle")
   const [team, setTeam] = createSignal<RuntimeTeamTasks>()
   const [agents, setAgents] = createSignal<RuntimeAgentInstances>()
   const [jobs, setJobs] = createSignal<JobEntry[]>([])
   const [files, setFiles] = createSignal<FileEntry[]>([])
   const [error, setError] = createSignal<string>()
   const [outputs, setOutputs] = createSignal<
-    Record<string, { text: string; error?: string; loading?: boolean; next?: number }>
+    Record<string, { text: string; error?: string; loading?: boolean; next?: number; omitted?: number }>
   >({})
   const [stopping, setStopping] = createSignal<string>()
+  const [stopResults, setStopResults] = createSignal<Record<string, JobStopState>>({})
+  const [readFailures, setReadFailures] = createSignal<ReadFailures>({})
   const [fileError, setFileError] = createSignal<string>()
   const [interrupting, setInterrupting] = createSignal<string>()
   const [shareQueue, setShareQueue] = createSignal<FileEntry[]>()
@@ -750,14 +776,28 @@ export function NativeCollabPanel(props: {
   const [shareReceipt, setShareReceipt] = createSignal<{ count: number; files: string[] }>()
   const subscribed = new Set<string>()
   let refreshing = false
+  let refreshEpoch = 0
+  let probeEpoch = 0
+  let subscriptionController: AbortController | undefined
 
   let refreshTimer: ReturnType<typeof setTimeout> | undefined
-  const scheduleRefresh = () => {
+  const scheduleRefresh = (event?: string) => {
+    // Token streaming fires hundreds of events per second; none of them can
+    // change the task board, job list or file diffs. Refresh only on structural
+    // events so log growth never re-pulls every child's diff.
+    if (event === "part.delta" || event === "attempt.start" || event === "attempt.end") return
     if (refreshTimer !== undefined) return
     refreshTimer = setTimeout(() => {
       refreshTimer = undefined
       void refresh()
     }, 300)
+  }
+
+  const listen = (sessionID: string) => {
+    const controller = subscriptionController
+    if (!controller || controller.signal.aborted || subscribed.has(sessionID)) return
+    subscribed.add(sessionID)
+    void composition.events(sessionID, scheduleRefresh, controller.signal).catch(() => {})
   }
 
   // A27: keep an already-open job output growing. DSH emits only job
@@ -772,96 +812,244 @@ export function NativeCollabPanel(props: {
         if (item.loading || item.next === undefined) continue
         const entry = jobs().find((candidate) => candidate.job.id === jobId)
         if (entry === undefined) continue
-        const result = await composition.jobRead(entry.sessionID, entry.job.id, item.next).catch(() => undefined)
-        if (result === undefined) continue
-        const text = redactSensitive(result.read?.text ?? "")
-        const next = result.read?.next
-        setOutputs((value) => {
-          const existing = value[jobId]
-          if (existing === undefined) return value
-          const nextText = text.length === 0 ? existing.text : (existing.text + text).slice(0, 50_000)
-          if (nextText === existing.text && next === existing.next) return value
-          return { ...value, [jobId]: { ...existing, text: nextText, next } }
-        })
+        try {
+          const result = await composition.jobRead(entry.sessionID, entry.job.id, item.next)
+          if (result.live === false) {
+            setOutputs((value) => {
+              const existing = value[jobId]
+              if (existing === undefined) return value
+              const reason = language.t("native.panel.waitingConnection")
+              if (existing.error === reason) return value
+              return { ...value, [jobId]: { ...existing, error: reason } }
+            })
+            continue
+          }
+          const text = redactSensitive(result.read?.text ?? "")
+          const next = result.read?.next
+          setOutputs((value) => {
+            const existing = value[jobId]
+            if (existing === undefined) return value
+            const merged = mergeOutputTail(existing.text, existing.omitted ?? 0, text)
+            if (
+              merged.text === existing.text &&
+              merged.omitted === (existing.omitted ?? 0) &&
+              next === existing.next &&
+              existing.error === undefined
+            ) {
+              return value
+            }
+            return { ...value, [jobId]: { ...existing, ...merged, next, error: undefined } }
+          })
+        } catch (cause) {
+          const reason = message(cause)
+          setOutputs((value) => {
+            const existing = value[jobId]
+            if (existing === undefined || existing.error === reason) return value
+            return { ...value, [jobId]: { ...existing, error: reason } }
+          })
+        }
       }
     } finally {
       refreshingOutputs = false
     }
   }
 
-  const refresh = async () => {
+  const updateVisibility = (failures: ReadFailures) => {
+    const members = (agents()?.instances ?? []).filter((item) => item.id !== agents()?.rootID)
+    const found =
+      (team()?.tasks?.length ?? 0) > 0 ||
+      members.length > 0 ||
+      jobs().length > 0 ||
+      files().length > 0 ||
+      team()?.failure !== undefined ||
+      failures.team !== undefined ||
+      failures.jobs !== undefined ||
+      failures.files !== undefined
+    setHasData(found)
+  }
+
+  /**
+   * A collapsed panel only needs to know whether it has anything to show.
+   * This is a one-shot read, not an event subscription: the root's shared
+   * tasks and child members are enough to decide in most cases; only when
+   * those are empty do we read the root's jobs and changed files.
+   */
+  const probe = async () => {
     const requestedSession = props.sessionID
-    if (!runtime() || !expanded() || refreshing) return
-    refreshing = true
+    if (!runtime() || !requestedSession || expanded()) return
+    const ticket = ++probeEpoch
+    const current = () => ticket === probeEpoch && props.sessionID === requestedSession && runtime()
     try {
       const [teamResult, agentResult] = await Promise.allSettled([
         composition.teamTasks(requestedSession),
         composition.agentInstances(requestedSession),
       ])
-      if (props.sessionID !== requestedSession) return
+      if (!current()) return
+      let failed = false
       if (teamResult.status === "fulfilled") setTeam(teamResult.value)
+      else failed = true
       const family = agentResult.status === "fulfilled" ? agentResult.value : undefined
       if (family) setAgents(family)
-      const children = family?.instances ?? []
-      const sources = [
-        ...new Set([
-          requestedSession,
-          ...children.map((item) => item.productSessionID).filter((id): id is string => Boolean(id)),
-        ]),
-      ]
-      const jobResults = await Promise.allSettled(sources.map((id) => composition.jobs(id)))
-      if (props.sessionID !== requestedSession) return
-      const allJobs: JobEntry[] = []
-      jobResults.forEach((result, index) => {
-        if (result.status !== "fulfilled" || result.value.live === false) return
-        const sessionID = sources[index] ?? requestedSession
-        for (const job of result.value.jobs ?? []) allJobs.push({ job, sessionID })
+      else failed = true
+      const tasks = teamResult.status === "fulfilled" ? teamResult.value.tasks ?? [] : []
+      const members = (family?.instances ?? []).filter((item) => item.id !== family?.rootID)
+      if (tasks.length > 0 || members.length > 0) {
+        setHasData(true)
+        return
+      }
+      const jobsResult = await composition.jobs(requestedSession).catch(() => {
+        failed = true
+        return undefined
       })
-      setJobs(allJobs)
-
-      const diffResults = await Promise.allSettled(
-        sources.map((id) => sdk.client.session.diff({ sessionID: id, directory: sdk.directory })),
-      )
-      if (props.sessionID !== requestedSession) return
-      const byFile = new Map<string, FileEntry>()
-      diffResults.forEach((result, index) => {
-        if (result.status !== "fulfilled") return
-        const sourceSession = sources[index] ?? requestedSession
-        const source =
-          children.find((item) => item.productSessionID === sourceSession)?.title ??
-          children.find((item) => item.productSessionID === sourceSession)?.agent ??
-          sourceSession
-        for (const diff of normalizeDiffs(result.value.data)) {
-          const existing = byFile.get(diff.file)
-          if (existing === undefined) {
-            byFile.set(diff.file, {
-              file: diff.file,
-              source,
-              sessionID: sourceSession,
-              ...(diff.status === undefined ? {} : { status: diff.status }),
-            })
-          }
+      if (!current()) return
+      if (jobsResult?.live !== false) {
+        const entries = (jobsResult?.jobs ?? []).map((job) => ({ job, sessionID: requestedSession }))
+        setJobs(entries)
+        if (entries.length > 0) {
+          setHasData(true)
+          return
         }
-      })
-      setFiles([...byFile.values()])
-      void refreshOutputs()
-      setError(undefined)
-    } catch (cause) {
-      if (props.sessionID === requestedSession) setError(message(cause))
-    } finally {
-      refreshing = false
-      // A session switch during an in-flight refresh leaves the new session
-      // with no data unless the stale pass hands off once.
-      if (props.sessionID !== requestedSession) void refresh()
+      }
+      const diff = await sdk.client.session
+        .diff({ sessionID: requestedSession, directory: sdk.directory })
+        .catch(() => {
+          failed = true
+          return undefined
+        })
+      if (!current()) return
+      const entries: FileEntry[] = normalizeDiffs(diff?.data).map((item) => ({
+        file: item.file,
+        source: requestedSession,
+        sessionID: requestedSession,
+        ...(item.status === undefined ? {} : { status: item.status }),
+      }))
+      setFiles(entries)
+      if (entries.length > 0) {
+        setHasData(true)
+        return
+      }
+      if (!failed) setHasData(false)
+    } catch {
+      // A transient read failure keeps the last visibility decision. Expanding
+      // the panel performs the full read and reports the failure there.
     }
   }
 
-  // Subscribe while the panel is open; abort every listener on collapse or a
-  // session switch. A child session's events refresh the same aggregate.
+  const refresh = async () => {
+    const requestedSession = props.sessionID
+    if (!runtime() || !expanded() || refreshing) return
+    const epoch = refreshEpoch
+    refreshing = true
+    try {
+      const failures: ReadFailures = {}
+      const [teamResult, agentResult] = await Promise.allSettled([
+        composition.teamTasks(requestedSession),
+        composition.agentInstances(requestedSession),
+      ])
+      if (epoch !== refreshEpoch || props.sessionID !== requestedSession) return
+      if (teamResult.status === "fulfilled") setTeam(teamResult.value)
+      else failures.team = message(teamResult.reason)
+      const family = agentResult.status === "fulfilled" ? agentResult.value : undefined
+      if (family) setAgents(family)
+      if (agentResult.status === "rejected") {
+        // Without the family we cannot tell which child sessions should be
+        // read. Keep the previous aggregate instead of presenting a root-only
+        // list as if the children and their jobs had disappeared.
+        failures.jobs = message(agentResult.reason)
+        failures.files = message(agentResult.reason)
+      } else {
+        const children = family?.instances ?? []
+        const sources = [
+          ...new Set([
+            requestedSession,
+            ...children.map((item) => item.productSessionID).filter((id): id is string => Boolean(id)),
+          ]),
+        ]
+        const jobResults = await Promise.allSettled(sources.map((id) => composition.jobs(id)))
+        if (epoch !== refreshEpoch || props.sessionID !== requestedSession) return
+        const jobFailure = jobResults.find(
+          (result): result is PromiseRejectedResult => result.status === "rejected",
+        )
+        if (jobFailure) {
+          failures.jobs = message(jobFailure.reason)
+        } else {
+          const allJobs: JobEntry[] = []
+          jobResults.forEach((result, index) => {
+            if (result.status !== "fulfilled" || result.value.live === false) return
+            const sessionID = sources[index] ?? requestedSession
+            for (const job of result.value.jobs ?? []) allJobs.push({ job, sessionID })
+          })
+          setJobs(allJobs)
+        }
+
+        const diffResults = await Promise.allSettled(
+          sources.map((id) => sdk.client.session.diff({ sessionID: id, directory: sdk.directory })),
+        )
+        if (epoch !== refreshEpoch || props.sessionID !== requestedSession) return
+        const diffFailure = diffResults.find(
+          (result): result is PromiseRejectedResult => result.status === "rejected",
+        )
+        if (diffFailure) {
+          failures.files = message(diffFailure.reason)
+        } else {
+          const byFile = new Map<string, FileEntry>()
+          diffResults.forEach((result, index) => {
+            if (result.status !== "fulfilled") return
+            const sourceSession = sources[index] ?? requestedSession
+            const source =
+              children.find((item) => item.productSessionID === sourceSession)?.title ??
+              children.find((item) => item.productSessionID === sourceSession)?.agent ??
+              sourceSession
+            for (const diff of normalizeDiffs(result.value.data)) {
+              const existing = byFile.get(diff.file)
+              if (existing === undefined) {
+                byFile.set(diff.file, {
+                  file: diff.file,
+                  source,
+                  sessionID: sourceSession,
+                  ...(diff.status === undefined ? {} : { status: diff.status }),
+                })
+              }
+            }
+          })
+          setFiles([...byFile.values()])
+        }
+
+        // New team members can appear after the panel opened; subscribe to
+        // them so their later events keep this aggregate current.
+        for (const item of children) {
+          if (item.productSessionID) listen(item.productSessionID)
+        }
+      }
+      void refreshOutputs()
+      setReadFailures(failures)
+      setError(failures.team ?? failures.jobs ?? failures.files)
+      updateVisibility(failures)
+    } catch (cause) {
+      if (props.sessionID === requestedSession) {
+        setReadFailures({ team: message(cause) })
+        setError(message(cause))
+        setHasData(true)
+      }
+    } finally {
+      refreshing = false
+      // A session switch or effect rerun during an in-flight refresh leaves
+      // the new generation with no data unless the stale pass hands off once.
+      if (props.sessionID !== requestedSession || epoch !== refreshEpoch) void refresh()
+    }
+  }
+
+  // A session switch resets the aggregate and the visibility decision. While
+  // collapsed the panel only probes for data; expanding loads the full
+  // aggregate and keeps a subscription alive until collapse or switch.
   createEffect(
     on(
-      () => [props.sessionID, expanded(), runtime()] as const,
-      ([id, open, onRuntime]) => {
+      () => [props.sessionID, runtime()] as const,
+      ([id, onRuntime]) => {
+        refreshEpoch += 1
+        probeEpoch += 1
+        subscriptionController?.abort()
+        subscriptionController = undefined
         subscribed.clear()
         setTeam(undefined)
         setAgents(undefined)
@@ -871,28 +1059,35 @@ export function NativeCollabPanel(props: {
         setFileError(undefined)
         setError(undefined)
         setStopping(undefined)
+        setStopResults({})
+        setReadFailures({})
         setInterrupting(undefined)
         setShareQueue(undefined)
         setSharing(false)
         setShareReceipt(undefined)
+        setHasData(false)
+        if (!id || !onRuntime || expanded()) return
+        void probe()
+      },
+    ),
+  )
+
+  createEffect(
+    on(
+      () => [props.sessionID, expanded(), runtime()] as const,
+      ([id, open, onRuntime]) => {
+        refreshEpoch += 1
+        subscriptionController?.abort()
+        subscriptionController = undefined
+        subscribed.clear()
         if (!id || !open || !onRuntime) return
-        const controller = new AbortController()
-        const listen = (sessionID: string) => {
-          if (subscribed.has(sessionID)) return
-          subscribed.add(sessionID)
-          void composition.events(sessionID, scheduleRefresh, controller.signal).catch(() => {})
-        }
+        subscriptionController = new AbortController()
         listen(id)
-        void refresh().then(() => {
-          // A refresh that began for a previous session must not attach its
-          // children to the new session's listener set.
-          if (props.sessionID !== id || controller.signal.aborted) return
-          for (const item of agents()?.instances ?? []) {
-            if (item.productSessionID) listen(item.productSessionID)
-          }
-        })
+        void refresh()
         onCleanup(() => {
-          controller.abort()
+          refreshEpoch += 1
+          subscriptionController?.abort()
+          subscriptionController = undefined
           if (refreshTimer !== undefined) {
             clearTimeout(refreshTimer)
             refreshTimer = undefined
@@ -902,9 +1097,36 @@ export function NativeCollabPanel(props: {
     ),
   )
 
-  const openOutputIDs = createMemo(() => Object.keys(outputs()).sort().join(","))
+  // The runtime event stream stays closed while collapsed; a status change is
+  // the cheap cue that a turn may have created tasks, members, jobs or files.
+  createEffect(
+    on(
+      () => status(),
+      () => {
+        if (!props.sessionID || !runtime() || expanded()) return
+        void probe()
+      },
+      { defer: true },
+    ),
+  )
+
+  const outputPolling = createMemo(() => {
+    if (!expanded()) return false
+    const open = Object.keys(outputs())
+    if (open.length === 0) return false
+    const byID = new Map(jobs().map((entry) => [entry.job.id, entry]))
+    return open.some((id) => {
+      const item = outputs()[id]
+      if (item === undefined) return false
+      const entry = byID.get(id)
+      if (entry === undefined) return false
+      // A settled job is read once by refresh(); polling must stop instead of
+      // re-reading the same final offset forever.
+      return entry.job.status === "running" || entry.job.status === "stopping"
+    })
+  })
   createEffect(() => {
-    if (!expanded() || openOutputIDs() === "") return
+    if (!outputPolling()) return
     const timer = setInterval(() => void refreshOutputs(), 1000)
     onCleanup(() => clearInterval(timer))
   })
@@ -940,34 +1162,98 @@ export function NativeCollabPanel(props: {
     setOutputs((value) => ({ ...value, [entry.job.id]: { text: "", loading: true } }))
     try {
       const result = await composition.jobRead(entry.sessionID, entry.job.id, 0)
-      const text = redactSensitive(result.read?.text ?? "")
+      if (result.live === false) throw new Error(language.t("native.panel.waitingConnection"))
+      const merged = mergeOutputTail("", 0, redactSensitive(result.read?.text ?? ""))
       setOutputs((value) => ({
         ...value,
-        [entry.job.id]: { text: text.slice(0, 50_000), next: result.read?.next },
+        [entry.job.id]: { ...merged, next: result.read?.next },
       }))
     } catch (cause) {
       setOutputs((value) => ({ ...value, [entry.job.id]: { text: "", error: message(cause) } }))
     }
   }
 
-  const waitForJob = async (entry: JobEntry) => {
+  type JobWait =
+    | { kind: "finished"; job: RuntimeJob }
+    | { kind: "timeout" }
+    | { kind: "read-failed"; reason: string }
+    | { kind: "unknown"; reason: string }
+
+  const waitForJob = async (entry: JobEntry): Promise<JobWait> => {
     for (let attempt = 0; attempt < 12; attempt++) {
-      const result = await composition.jobs(entry.sessionID).catch(() => undefined)
-      const job = result?.jobs?.find((item) => item.id === entry.job.id)
-      if (!job || job.status === "completed" || job.status === "failed" || job.status === "killed") return job
+      let result
+      try {
+        result = await composition.jobs(entry.sessionID)
+      } catch (cause) {
+        return { kind: "read-failed", reason: message(cause) }
+      }
+      if (result.live === false) {
+        return { kind: "unknown", reason: language.t("native.panel.waitingConnection") }
+      }
+      const job = result.jobs?.find((item) => item.id === entry.job.id)
+      if (!job) return { kind: "unknown", reason: language.t("native.jobs.none") }
+      if (job.status === "completed" || job.status === "failed" || job.status === "killed") {
+        return { kind: "finished", job }
+      }
       await new Promise((resolve) => setTimeout(resolve, 250))
     }
-    return undefined
+    return { kind: "timeout" }
+  }
+
+  const setStopResult = (jobId: string, result: JobStopState) => {
+    setStopResults((value) => ({ ...value, [jobId]: result }))
+  }
+
+  const stopText = (result: JobStopState) => {
+    if (result.status === "requested") return language.t("native.jobs.stopRequested")
+    if (result.status === "confirmed") return language.t("native.jobs.stopConfirmed")
+    if (result.status === "natural") return language.t("native.jobs.stopNatural")
+    if (result.status === "error") {
+      return language.t("native.jobs.stopError", { reason: result.reason ?? "" })
+    }
+    return language.t("native.jobs.stopUnknown")
+  }
+
+  const outputText = (jobId: string) => {
+    const item = outputs()[jobId]
+    if (item === undefined) return ""
+    if (item.loading) return language.t("native.panel.waitingConnection")
+    if (item.error !== undefined) return item.error
+    const prefix =
+      item.omitted === undefined
+        ? ""
+        : `${language.t("native.jobs.outputOmitted", { count: item.omitted })}\n`
+    return prefix + item.text
   }
 
   const stopJob = async (entry: JobEntry) => {
     setStopping(entry.job.id)
     setError(undefined)
+    setStopResult(entry.job.id, { status: "requested" })
     try {
       const outcome = await composition.jobKill(entry.sessionID, entry.job.id)
-      if (outcome.outcome === "requested") await waitForJob(entry)
+      if (outcome.outcome === "already-finished") {
+        setStopResult(entry.job.id, { status: "natural" })
+      } else if (outcome.outcome === "requested") {
+        const wait = await waitForJob(entry)
+        if (wait.kind === "finished") {
+          setStopResult(entry.job.id, { status: wait.job.status === "killed" ? "confirmed" : "natural" })
+        } else if (wait.kind === "timeout") {
+          setStopResult(entry.job.id, { status: "unknown" })
+        } else if (wait.kind === "read-failed") {
+          setStopResult(entry.job.id, { status: "error", reason: wait.reason })
+        } else {
+          setStopResult(entry.job.id, { status: "unknown" })
+        }
+      } else {
+        setStopResult(entry.job.id, {
+          status: "error",
+          reason: `unexpected job stop outcome: ${String(outcome.outcome)}`,
+        })
+      }
       await refresh()
     } catch (cause) {
+      setStopResult(entry.job.id, { status: "error", reason: message(cause) })
       setError(message(cause))
     } finally {
       setStopping(undefined)
@@ -1061,7 +1347,7 @@ export function NativeCollabPanel(props: {
   }
 
   return (
-    <Show when={runtime()}>
+    <Show when={runtime() && hasData()}>
       <div
         data-native-collab-panel
         style={{
@@ -1091,7 +1377,12 @@ export function NativeCollabPanel(props: {
             <span data-native-collab-tasks>{language.t("native.collab.tasks", { count: taskCount() })}</span>
           </Show>
           <Show when={jobCount() > 0}>
-            <span data-native-collab-jobs>{jobCount()}</span>
+            <span data-native-collab-jobs>{language.t("native.collab.jobs", { count: jobCount() })}</span>
+          </Show>
+          <Show when={files().length > 0}>
+            <span data-native-collab-deliverables>
+              {language.t("native.collab.deliverables", { count: files().length })}
+            </span>
           </Show>
           <Show when={expanded()}>
             <button type="button" data-native-collab-refresh onClick={() => void refresh()}>
@@ -1130,7 +1421,10 @@ export function NativeCollabPanel(props: {
               <Show when={team()?.enabled === false}>
                 <div>{language.t("native.team.closed")}</div>
               </Show>
-              <For each={team()?.tasks ?? []} fallback={<div>{language.t("native.team.noTasks")}</div>}>
+              <For
+                each={team()?.tasks ?? []}
+                fallback={<Show when={!readFailures().team}><div>{language.t("native.team.noTasks")}</div></Show>}
+              >
                 {(task: RuntimeTeamTask) => (
                   <div data-native-team-task style={{ padding: "4px 0", "border-bottom": "1px solid rgba(0,0,0,0.05)" }}>
                     <div style={{ display: "flex", gap: "6px", "flex-wrap": "wrap" }}>
@@ -1200,7 +1494,10 @@ export function NativeCollabPanel(props: {
 
             <section data-native-collab-section="jobs">
               <div style={{ "font-weight": 600 }}>{language.t("native.jobs.title")}</div>
-              <For each={jobs()} fallback={<div>{language.t("native.jobs.none")}</div>}>
+              <For
+                each={jobs()}
+                fallback={<Show when={!readFailures().jobs}><div>{language.t("native.jobs.none")}</div></Show>}
+              >
                 {(entry: JobEntry) => (
                   <div data-native-job style={{ padding: "4px 0", "border-bottom": "1px solid rgba(0,0,0,0.05)" }}>
                     <div style={{ display: "flex", gap: "6px", "flex-wrap": "wrap", "align-items": "center" }}>
@@ -1211,6 +1508,16 @@ export function NativeCollabPanel(props: {
                       </span>
                       <Show when={entry.job.exitCode !== undefined}>
                         <span>{language.t("native.jobs.exit", { code: entry.job.exitCode! })}</span>
+                      </Show>
+                      <Show when={stopResults()[entry.job.id]}>
+                        {(result) => (
+                          <span
+                            data-native-job-stop-status
+                            style={{ color: "var(--octo-text-secondary, #666)" }}
+                          >
+                            {stopText(result())}
+                          </span>
+                        )}
                       </Show>
                       <button
                         type="button"
@@ -1246,9 +1553,7 @@ export function NativeCollabPanel(props: {
                           "margin-top": "4px",
                         }}
                       >
-                        {outputs()[entry.job.id]?.loading
-                          ? language.t("native.panel.waitingConnection")
-                          : outputs()[entry.job.id]?.error ?? outputs()[entry.job.id]?.text}
+                        {outputText(entry.job.id)}
                       </pre>
                     </Show>
                   </div>
@@ -1263,7 +1568,10 @@ export function NativeCollabPanel(props: {
                   {language.t("native.deliverables.unfinished", { count: unfinishedTasks() })}
                 </div>
               </Show>
-              <For each={files()} fallback={<div>{language.t("native.deliverables.none")}</div>}>
+              <For
+                each={files()}
+                fallback={<Show when={!readFailures().files}><div>{language.t("native.deliverables.none")}</div></Show>}
+              >
                 {(entry: FileEntry) => (
                   <div data-native-deliverable style={{ padding: "4px 0", "border-bottom": "1px solid rgba(0,0,0,0.05)" }}>
                     <div style={{ display: "flex", gap: "6px", "flex-wrap": "wrap", "align-items": "center" }}>

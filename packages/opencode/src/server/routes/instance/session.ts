@@ -803,11 +803,12 @@ export const SessionRoutes = lazy(() =>
       validator("json", zodObject(Session.ForkInput).omit({ sessionID: true })),
       async (c) => {
         const sessionID = c.req.valid("param").sessionID
-        const body = c.req.valid("json") as { messageID?: MessageID }
+        const body = c.req.valid("json") as { messageID?: MessageID; before?: boolean }
         if (runtimeEnabled() && isRuntimeSession(sessionID)) {
           // P0-03: native DSH fork; a message id is resolved to its event seq.
           const created = await forkRuntimeSession(sessionID, {
             ...(body.messageID === undefined ? {} : { messageID: String(body.messageID) }),
+            ...(body.before === undefined ? {} : { before: body.before }),
           })
           if (created) {
             c.header(RUNTIME_HEADER, "dsh")
@@ -1587,13 +1588,35 @@ export const SessionRoutes = lazy(() =>
           // through to the in-tree service would look up the product database
           // and 404 (ninth review P1-23).
           if (runtimeEnabled() && isRuntimeSession(sessionID)) {
+            // M14 T2: carry the selected model/effort and composer attachments
+            // through the DSH command boundary instead of dropping them.
+            const selected = body.model
+              ? (() => {
+                  const [providerID, ...rest] = body.model.split("/")
+                  return { providerID, modelID: rest.join("/") }
+                })()
+              : undefined
+            if (selected !== undefined || body.variant !== undefined) {
+              yield* Effect.promise(() =>
+                selectRuntimeModel(sessionID, {
+                  ...(selected === undefined ? {} : { model: selected }),
+                  ...(body.variant === undefined ? {} : { variant: body.variant }),
+                }),
+              )
+            }
+            const parts = body.parts ?? []
             // M13: the native path runs `/goal` in DSH's command plane before
             // any legacy template expansion. Legacy-engine sessions keep the
             // durable-plan prompt.
             const engine = engineForSession(sessionID)
             if (body.command === Command.Default.GOAL && engine === "native") {
               const line = `/goal${body.arguments ? ` ${body.arguments}` : ""}`
-              const execution = yield* Effect.promise(() => commandRuntimeNative(sessionID, line))
+              const execution = yield* Effect.promise(() =>
+                commandRuntimeNative(sessionID, line, parts).catch((error: { code?: string }) => {
+                  if (error.code === "command/unavailable") return undefined
+                  throw error
+                }),
+              )
               if (!execution || execution.execution === null) {
                 c.header(RUNTIME_HEADER, "dsh")
                 return c.json(
@@ -1618,14 +1641,16 @@ export const SessionRoutes = lazy(() =>
               const resolved = typeof template === "string" ? template : template ? yield* Effect.promise(() => template) : ""
               const text = resolved.replaceAll("$ARGUMENTS", body.arguments ?? "")
               const message = yield* Effect.promise(() =>
-                promptRuntimeSession(sessionID, [{ type: "text", text }]),
+                promptRuntimeSession(sessionID, [{ type: "text", text }, ...parts] as never),
               )
               if (message) {
                 c.header(RUNTIME_HEADER, "dsh")
                 return c.json(message)
               }
             }
-            const result = yield* Effect.promise(() => commandRuntimeSession(sessionID, body.command, body.arguments))
+            const result = yield* Effect.promise(() =>
+              commandRuntimeSession(sessionID, body.command, body.arguments, parts),
+            )
             if (result === undefined) {
               c.header(RUNTIME_HEADER, "dsh")
               return c.json(
@@ -1638,6 +1663,22 @@ export const SessionRoutes = lazy(() =>
                   },
                 },
                 501,
+              )
+            }
+            if (
+              ["plan", "compact", "summarize", "feedback"].includes(body.command) &&
+              (result as { kind?: string }).kind !== "command"
+            ) {
+              c.header(RUNTIME_HEADER, "dsh")
+              return c.json(
+                {
+                  error: {
+                    name: "CommandUnavailable",
+                    code: "runtime/command-unavailable",
+                    message: `the DSH command registry did not accept /${body.command}`,
+                  },
+                },
+                400,
               )
             }
             c.header(RUNTIME_HEADER, "dsh")

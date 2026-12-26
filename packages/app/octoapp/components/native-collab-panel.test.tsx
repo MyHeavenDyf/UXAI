@@ -29,9 +29,14 @@ let jobStatus: "running" | "killed" = "running"
 let eventsAborted = false
 let eventSubscribeCalls = 0
 let teamTaskCalls = 0
+let jobsError = false
+let largeOutput = false
+let includeLateChild = false
+let stopOutcome: "requested" | "already-finished" = "requested"
+let failJobWait = false
 const eventSignals: AbortSignal[] = []
 const eventSessions: string[] = []
-let eventCallback: (() => void) | undefined
+let eventCallback: ((event?: string) => void) | undefined
 
 const job = {
   id: "job-1",
@@ -100,28 +105,49 @@ if (process.env.OCTO_M13_UI_TEST) {
               status: "running",
               running: true,
             },
+            ...(includeLateChild
+              ? [
+                  {
+                    id: "dsh:late",
+                    productSessionID: "ses_late",
+                    parentDSHSessionID: "root",
+                    title: "late agent",
+                    status: "idle",
+                    running: false,
+                  },
+                ]
+              : []),
           ],
         }
       },
-      jobs: async (sessionID: string) => ({
-        live: true,
-        jobs:
-          sessionID === "ses_root"
-            ? [{ ...job, status: jobStatus }]
-            : sessionID === "ses_child"
-              ? [childJob]
-              : [],
-      }),
+      jobs: async (sessionID: string) => {
+        if (jobsError) throw new Error("jobs read failed")
+        return {
+          live: true,
+          jobs:
+            sessionID === "ses_root"
+              ? [{ ...job, status: jobStatus }]
+              : sessionID === "ses_child"
+                ? [childJob]
+                : [],
+        }
+      },
       jobRead: async (sessionID: string, jobID: string, from: number) => {
         jobReadCalls.push([sessionID, jobID, from])
         return {
           live: true,
-          read: { text: from === 0 ? "job output" : " more", from, next: from + 10 },
+          read: {
+            text: `${largeOutput && from === 0 ? "x".repeat(60_000) : ""}${from === 0 ? "job output" : " more"}`,
+            from,
+            next: from + 10,
+          },
         }
       },
       jobKill: async (sessionID: string, jobID: string) => {
         jobKillCalls.push([sessionID, jobID])
+        if (stopOutcome === "already-finished") return { outcome: "already-finished" }
         jobStatus = "killed"
+        if (failJobWait) jobsError = true
         return { outcome: "requested" }
       },
       interruptSubagent: async (sessionID: string, target: string) => {
@@ -136,7 +162,7 @@ if (process.env.OCTO_M13_UI_TEST) {
           files: files.map((file) => ({ sessionID: file.sessionID ?? sessionID, path: file.path })),
         }
       },
-      events: (sessionID: string, onEvent: () => void, signal?: AbortSignal) => {
+      events: (sessionID: string, onEvent: (event?: string) => void, signal?: AbortSignal) => {
         eventSubscribeCalls += 1
         eventSessions.push(sessionID)
         eventCallback = onEvent
@@ -155,7 +181,15 @@ if (process.env.OCTO_M13_UI_TEST) {
     }),
   }))
   mock.module("@/context/sync", () => ({
-    useSync: () => ({ session: { get: () => ({ slug: "dsh-root" }) } }),
+    useSync: () => ({
+      session: { get: () => ({ slug: "dsh-root" }) },
+      data: {
+        session_status: {
+          ses_root: { type: "idle" },
+          ses_root2: { type: "idle" },
+        },
+      },
+    }),
   }))
   mock.module("@/context/language", () => ({
     useLanguage: () => ({
@@ -210,6 +244,13 @@ const waitFor = async (check: () => boolean, timeout = 3000) => {
   return check()
 }
 
+const openPanel = async (root: HTMLElement) => {
+  expect(await waitFor(() => root.querySelector("[data-native-collab-toggle]") !== null)).toBe(true)
+  const toggle = root.querySelector("[data-native-collab-toggle]") as HTMLButtonElement | null
+  toggle?.click()
+  return toggle
+}
+
 const describeM13 = process.env.OCTO_M13_UI_TEST ? describe : describe.skip
 
 describeM13("M13 native collaboration panel", () => {
@@ -229,9 +270,7 @@ describeM13("M13 native collaboration panel", () => {
       root,
     )
     try {
-      const toggle = root.querySelector("[data-native-collab-toggle]") as HTMLButtonElement | null
-      expect(toggle).not.toBeNull()
-      toggle?.click()
+      const toggle = await openPanel(root)
       expect(
         await waitFor(
           () =>
@@ -370,7 +409,179 @@ describeM13("M13 native collaboration panel", () => {
       expect(root.querySelector("[data-native-team-task]")).toBeNull()
       expect(root.querySelector("[data-native-job]")).toBeNull()
       expect(root.querySelector("[data-native-deliverable]")).toBeNull()
+      expect(await waitFor(() => root.querySelector("[data-native-collab-panel]") === null)).toBe(true)
       expect(session()).toBe("ses_root2")
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("keeps the newest output tail and stops polling once the job settles", async () => {
+    jobStatus = "running"
+    largeOutput = true
+    jobsError = false
+    stopOutcome = "requested"
+    jobReadCalls.length = 0
+    jobKillCalls.length = 0
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(
+      () => createComponent(NativeCollabPanel, { sessionID: "ses_root" }),
+      root,
+    )
+    try {
+      await openPanel(root)
+      expect(await waitFor(() => root.querySelector("[data-native-job]") !== null)).toBe(true)
+      const output = root.querySelector("[data-native-job-output]") as HTMLButtonElement | null
+      output?.click()
+      expect(
+        await waitFor(() => root.querySelector("[data-native-job-output-text]")?.textContent?.includes("job output") === true),
+      ).toBe(true)
+      expect(root.textContent).toContain("native.jobs.outputOmitted")
+      const stop = root.querySelector("[data-native-job-stop]") as HTMLButtonElement | null
+      stop?.click()
+      expect(await waitFor(() => root.textContent?.includes("native.jobs.stopConfirmed") === true)).toBe(true)
+      await new Promise((resolve) => setTimeout(resolve, 800))
+      const reads = jobReadCalls.length
+      await new Promise((resolve) => setTimeout(resolve, 1200))
+      expect(jobReadCalls.length).toBe(reads)
+    } finally {
+      largeOutput = false
+      jobStatus = "running"
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("a read error does not masquerade as an empty job list", async () => {
+    jobsError = true
+    largeOutput = false
+    jobStatus = "running"
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(
+      () => createComponent(NativeCollabPanel, { sessionID: "ses_root" }),
+      root,
+    )
+    try {
+      await openPanel(root)
+      expect(await waitFor(() => root.textContent?.includes("jobs read failed") === true)).toBe(true)
+      expect(root.textContent).not.toContain("native.jobs.none")
+    } finally {
+      jobsError = false
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("subscribes to a team member discovered after the panel opened", async () => {
+    includeLateChild = false
+    jobsError = false
+    largeOutput = false
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(
+      () => createComponent(NativeCollabPanel, { sessionID: "ses_root" }),
+      root,
+    )
+    try {
+      await openPanel(root)
+      expect(await waitFor(() => root.querySelector("[data-native-team-member]") !== null)).toBe(true)
+      includeLateChild = true
+      void eventCallback?.()
+      expect(await waitFor(() => eventSessions.includes("ses_late"))).toBe(true)
+    } finally {
+      includeLateChild = false
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("streaming deltas do not trigger a full diff refresh", async () => {
+    jobsError = false
+    largeOutput = false
+    includeLateChild = false
+    jobStatus = "running"
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(
+      () => createComponent(NativeCollabPanel, { sessionID: "ses_root" }),
+      root,
+    )
+    try {
+      await openPanel(root)
+      expect(await waitFor(() => root.querySelector("[data-native-job]") !== null)).toBe(true)
+      expect(eventCallback).toBeDefined()
+      const calls = teamTaskCalls
+      eventCallback?.("part.delta")
+      await new Promise((resolve) => setTimeout(resolve, 400))
+      expect(teamTaskCalls).toBe(calls)
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("distinguishes a job that ended naturally from a confirmed stop", async () => {
+    jobStatus = "running"
+    stopOutcome = "already-finished"
+    jobsError = false
+    failJobWait = false
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(
+      () => createComponent(NativeCollabPanel, { sessionID: "ses_root" }),
+      root,
+    )
+    try {
+      await openPanel(root)
+      expect(await waitFor(() => root.querySelector("[data-native-job]") !== null)).toBe(true)
+      const stop = root.querySelector("[data-native-job-stop]") as HTMLButtonElement | null
+      stop?.click()
+      expect(await waitFor(() => root.textContent?.includes("native.jobs.stopNatural") === true)).toBe(true)
+    } finally {
+      stopOutcome = "requested"
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("a stop-result read failure is reported as unknown, not as a stop", async () => {
+    jobStatus = "running"
+    stopOutcome = "requested"
+    jobsError = false
+    failJobWait = true
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(
+      () => createComponent(NativeCollabPanel, { sessionID: "ses_root" }),
+      root,
+    )
+    try {
+      await openPanel(root)
+      expect(await waitFor(() => root.querySelector("[data-native-job]") !== null)).toBe(true)
+      const stop = root.querySelector("[data-native-job-stop]") as HTMLButtonElement | null
+      stop?.click()
+      expect(await waitFor(() => root.textContent?.includes("native.jobs.stopError") === true)).toBe(true)
+    } finally {
+      failJobWait = false
+      jobsError = false
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("hides the panel when a session has no collaboration data", async () => {
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(
+      () => createComponent(NativeCollabPanel, { sessionID: "ses_root2" }),
+      root,
+    )
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      expect(root.querySelector("[data-native-collab-panel]")).toBeNull()
     } finally {
       dispose()
       root.remove()

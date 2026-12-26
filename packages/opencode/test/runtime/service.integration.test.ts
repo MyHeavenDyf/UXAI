@@ -402,6 +402,22 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     expect(TaskPlan.list({ sessionIDs: [created.id] }).items).toHaveLength(0)
   }, 240_000)
 
+  test("M14 T2 native commands keep extra context and image attachments", async () => {
+    const { createRuntimeSession, commandRuntimeNative, getRuntimeGoal } = await import("../../src/runtime/session-view")
+    const created = await createRuntimeSession({ directory: workspace, title: "command context probe" })
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    const result = await commandRuntimeNative(created.id, "/goal image objective", [
+      { type: "text", text: "with extra context", metadata: { command: "goal" } },
+      { type: "text", text: "extra context" },
+      { type: "file", mime: "image/png", filename: "probe.png", url: `data:image/png;base64,${png}` },
+    ])
+    expect(result?.execution).not.toBeNull()
+    const goal = await getRuntimeGoal(created.id)
+    expect(goal?.goal?.objective).toContain("image objective")
+    expect(goal?.goal?.objective).toContain("extra context")
+    expect(goal?.goal?.objective).not.toContain("with extra context")
+  }, 240_000)
+
   test("M13 native /goal creates a brand-new session that was never prompted", async () => {
     const {
       createRuntimeSession,
@@ -1022,6 +1038,17 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     const forkedRows = (await getRuntimeSessionMessages(forked!.id)) ?? []
     expect(forkedRows.length).toBeGreaterThan(0)
     expect(forkedRows.length).toBeLessThanOrEqual(rows.length)
+
+    // M14 T5: `before` excludes the target message and everything after it.
+    const beforeFirst = await forkRuntimeSession(created.id, {
+      messageID: firstUser!.info.id,
+      before: true,
+    })
+    expect(beforeFirst).toBeDefined()
+    expect(beforeFirst!.id).not.toBe(created.id)
+    const beforeRows = (await getRuntimeSessionMessages(beforeFirst!.id)) ?? []
+    expect(beforeRows.some((row) => row.info.id === firstUser!.info.id)).toBe(false)
+    expect(beforeRows.length).toBeLessThan(rows.length)
 
     // Head fork.
     const head = await forkRuntimeSession(created.id)

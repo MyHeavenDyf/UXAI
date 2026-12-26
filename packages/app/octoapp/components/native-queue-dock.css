@@ -1,22 +1,26 @@
 /*
  * DSH queue strip, adapted to Octo's token set. It sits above the composer
- * card and tucks under its top edge so the two read as one attached surface.
+ * as its own card: a real gap and a full border keep it from overlapping the
+ * composer's top edge.
  */
 .octo-queue-dock {
   position: relative;
   z-index: 1;
-  width: calc(100% - 24px);
+  width: 100%;
   max-width: 100%;
-  margin: 0 auto -3px;
+  margin: 0 auto 8px;
 }
 
 .octo-queue-panel {
   overflow: hidden;
   padding: 2px 0;
   border: 1px solid var(--octo-border-default, #e5e7eb);
-  border-bottom: 0;
-  border-radius: 16px 16px 0 0;
+  border-radius: 16px;
   background: var(--octo-surface-page, #fff);
+}
+
+.make-chat-folded .octo-queue-dock {
+  max-width: 800px;
 }
 
 .octo-queue-header {

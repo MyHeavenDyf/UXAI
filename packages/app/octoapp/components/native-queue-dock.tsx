@@ -55,14 +55,32 @@ export function NativeQueueDock(props: { sessionID: string }): JSX.Element {
   const sync = useSync()
   const language = useLanguage()
   const runtime = createMemo(() => (sync.session.get(props.sessionID)?.slug ?? "").startsWith("dsh-"))
-  const running = createMemo(() => sync.data.session_status[props.sessionID]?.type === "busy")
+  const syncRunning = createMemo(() => sync.data.session_status[props.sessionID]?.type === "busy")
+  const [runtimeRunning, setRuntimeRunning] = createSignal<boolean>()
 
   const [items, setItems] = createSignal<RuntimeInboxMessage[]>([])
   const [collapsed, setCollapsed] = createSignal(true)
   const [editing, setEditing] = createSignal<{ id: string; text: string; original: string }>()
   const [busy, setBusy] = createSignal<string>()
   let read = 0
+  let runningRead = 0
   let refreshTimer: ReturnType<typeof setTimeout> | undefined
+
+  const refreshRunning = async () => {
+    if (!runtime()) return
+    const ticket = ++runningRead
+    try {
+      const result = await composition.agentInstances(props.sessionID)
+      if (ticket !== runningRead) return
+      const target =
+        result.instances.find((item) => item.productSessionID === props.sessionID) ??
+        result.instances.find((item) => item.id === result.rootID) ??
+        result.instances[0]
+      if (target !== undefined) setRuntimeRunning(target.running === true || target.status === "running")
+    } catch {
+      // Keep the last known state; an event or the next poll retries.
+    }
+  }
 
   const refresh = async () => {
     if (!runtime()) return
@@ -91,20 +109,47 @@ export function NativeQueueDock(props: { sessionID: string }): JSX.Element {
     }, 250)
   }
 
+  const onRuntimeEvent = (event?: string, data?: unknown) => {
+    if (event === "session.status") {
+      const status = (data as { status?: unknown } | undefined)?.status
+      if (status === "running" || status === "idle") setRuntimeRunning(status === "running")
+    }
+    scheduleRefresh()
+  }
+
   const pending = createMemo(() => {
     if (!runtime()) return []
     return SubmitReceipts.forSession(props.sessionID)().filter(
       (item) =>
-        (item.status === "submitting" || item.status === "reconciling") &&
+        (item.status === "submitting" || item.status === "reconciling" || item.status === "queued") &&
         typeof item.text === "string" &&
         item.text.trim().length > 0,
     )
   })
 
-  const hostTexts = createMemo(() => new Set(items().map((item) => inboxItemText(item.content))))
-  const pendingRows = createMemo(() =>
-    pending().filter((item) => !hostTexts().has((item.text ?? "").replace(/\s+/g, " ").trim())),
-  )
+  // The DSH agent is authoritative for whether steering is actually available.
+  // `session_status` can lag behind a reattached runtime, so the dock also
+  // polls the live agent family and falls back to sync data.
+  const running = createMemo(() => runtimeRunning() ?? syncRunning())
+
+  const pendingRows = createMemo(() => {
+    // Match each host item to at most one local receipt. A Set of texts used
+    // to hide every same-text pending row behind a single host item.
+    const remaining = [...items()]
+    const normalize = (text: string) => text.replace(/\s+/g, " ").trim()
+    return pending().filter((item) => {
+      const index = remaining.findIndex(
+        (host) =>
+          (item.messageId !== undefined && host.id === item.messageId) ||
+          host.id === item.messageID ||
+          (host.source?.rpcId !== undefined && host.source.rpcId === item.messageID) ||
+          normalize(inboxItemText(host.content)) === normalize(item.text ?? ""),
+      )
+      if (index < 0) return true
+      remaining.splice(index, 1)
+      return false
+    })
+  })
   const rowCount = createMemo(() => items().length + pendingRows().length)
   const expanded = createMemo(() => !collapsed() || editing() !== undefined || busy() !== undefined)
   const listVisible = createMemo(() => rowCount() === 1 || expanded())
@@ -117,12 +162,24 @@ export function NativeQueueDock(props: { sessionID: string }): JSX.Element {
         setEditing(undefined)
         setBusy(undefined)
         setCollapsed(true)
+        setRuntimeRunning(undefined)
+        runningRead += 1
         if (!sessionID || !onRuntime) return
         void refresh()
+        void refreshRunning()
         const controller = new AbortController()
-        void composition.events(sessionID, scheduleRefresh, controller.signal).catch(() => {})
+        void composition.events(sessionID, onRuntimeEvent, controller.signal).catch(() => {})
+        const onVisible = () => {
+          if (document.visibilityState === "hidden") return
+          void refresh()
+          void refreshRunning()
+        }
+        document.addEventListener("visibilitychange", onVisible)
+        window.addEventListener("focus", onVisible)
         onCleanup(() => {
           controller.abort()
+          document.removeEventListener("visibilitychange", onVisible)
+          window.removeEventListener("focus", onVisible)
           if (refreshTimer !== undefined) {
             clearTimeout(refreshTimer)
             refreshTimer = undefined
@@ -136,6 +193,38 @@ export function NativeQueueDock(props: { sessionID: string }): JSX.Element {
     on(rowCount, (count) => {
       if (count === 0 && !collapsed()) setCollapsed(true)
     }),
+  )
+
+  // A receipt transition (submitting → queued → cleared) is exactly when the
+  // host inbox row becomes visible. Refresh promptly even when no runtime event
+  // reaches this dock.
+  createEffect(
+    on(
+      () =>
+        pending()
+          .map((item) => `${item.messageID}:${item.status}:${item.messageId ?? ""}`)
+          .join("|"),
+      () => scheduleRefresh(),
+      { defer: true },
+    ),
+  )
+
+  // While the dock has anything to show, converge on the runtime state even if
+  // an inbox splice event was missed. The queue is transient, so this poll ends
+  // with the last row.
+  createEffect(
+    on(
+      () => runtime() && (rowCount() > 0 || pending().length > 0),
+      (active) => {
+        if (!active) return
+        void refreshRunning()
+        const timer = setInterval(() => {
+          void refresh()
+          void refreshRunning()
+        }, 2_000)
+        onCleanup(() => clearInterval(timer))
+      },
+    ),
   )
 
   const mutate = async (input: QueueMutation, failureKey: QueueFailureKey, succeeded?: () => void) => {
@@ -198,6 +287,13 @@ export function NativeQueueDock(props: { sessionID: string }): JSX.Element {
               </span>
             </button>
           </Show>
+          <div
+            class="octo-queue-hint"
+            data-native-queue-stop-hint
+            style={{ "font-size": "11px", color: "var(--octo-text-tertiary, #999)", padding: "0 10px 4px" }}
+          >
+            {language.t("native.queue.stopHint")}
+          </div>
           <ul class="octo-queue-list" hidden={!listVisible()}>
             <Show when={listVisible()}>
               <For each={items()}>

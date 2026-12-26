@@ -30,5 +30,5 @@
 - 普通会话没有新增模型请求路径：实测普通 prompt 2 次（turn + M12 标题 provider）；`/goal` 查询 0 次；Goal 每轮 1 次。M13 未新增普通会话的模型请求。
 - 真实 DSH 每 Agent 工具面：native 34（3 个 goal 工具，无 `octo_plan_*`，team 关闭无 team 工具）vs legacy 54（9 个 plan 工具，含 pixso MCP）；native 样本的 MCP 注册时序不干净，引擎专属差异按 goal vs plan 工具看。全局工具 49（含 4 个 team 工具）。
 - 30 次短历史读取（后端 `getRuntimeSessionMessages`）：单独 P50 44.3ms / P95 55.7ms；全量内 P95 29.5-341.6ms，抖动明显；这是 API 读路径代理，不是 UI 会话切换 P95；最终样本 P50 3.2ms / P95 192.8ms；run 26 P50 4.6ms / P95 208.7ms；run 27 P50 4.3ms / P95 206.9ms；run 28 P50 5.0ms / P95 637.0ms；run 29 P50 15.4ms / P95 291.0ms；run 30 P50 4.0ms / P95 208.6ms；run 31 P50 159.1ms / P95 299.9ms；run 33 P50 172.1ms / P95 294.7ms；此前样本 P95 峰值 659.8ms，P95 单点异常需在受控环境复测。
-- 新增 UI 监听：目标栏为每个 runtime 会话维护一个 SSE，dispose 时 abort（组件测试）；协作面板折叠时不订阅任务/作业/交付件；展开时按根+子会话订阅并在折叠/切换时 abort。没有新增固定轮询；SSE 仍是持久连接，实机监听数未采。
+- 新增 UI 监听：目标栏为每个 runtime 会话维护一个 SSE，dispose 时 abort（组件测试）；协作面板折叠时不保持任务/作业/交付件订阅，仅在会话打开或状态变化时做一次轻量探测（team tasks、agent instances，必要时当前会话 jobs 与 diff）；展开时按根+子会话订阅并在折叠/切换时 abort。没有新增固定轮询；SSE 仍是持久连接，实机监听数未采。
 - 未完成 M12.3 vs 候选的 30 次会话切换 P95、主线程长任务、内存趋势和完整工具描述 Token 采集；不能宣称性能门槛通过。

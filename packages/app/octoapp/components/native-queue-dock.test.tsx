@@ -21,9 +21,11 @@ plugin({
 
 const [sessionSlug, setSessionSlug] = createSignal<string | undefined>("dsh-test")
 const [running, setRunning] = createSignal(true)
+const [agentRunning, setAgentRunning] = createSignal(true)
 let queue: Array<{ id: string; source: { kind: string }; content: Array<{ type: string; text: string }> }> = []
 const calls: Array<{ itemId: string; action: string; text?: string }> = []
 const eventSignals: AbortSignal[] = []
+const eventCallbacks: Array<(event?: string, data?: unknown) => void> = []
 const projectionCalls: string[] = []
 
 const projection = async () => ({
@@ -38,16 +40,33 @@ const projection = async () => ({
   asOfSeq: 1,
 })
 
+const agentInstances = async () => ({
+  rootID: "dsh:ses_q",
+  requestedID: "dsh:ses_q",
+  instances: [
+    {
+      id: "dsh:ses_q",
+      dshSessionID: "ses_q",
+      productSessionID: "ses_q",
+      status: agentRunning() ? "running" : "idle",
+      running: agentRunning(),
+    },
+  ],
+})
+
 if (process.env.OCTO_M13_UI_TEST) {
   mock.module("@/utils/runtime-composition", () => ({
     downloadArtifact: () => {},
     useRuntimeComposition: () => ({
       projection,
-      events: (_id: string, _onEvent: () => void, signal?: AbortSignal) =>
-        new Promise<void>((resolve) => {
+      agentInstances,
+      events: (_id: string, onEvent: (event?: string, data?: unknown) => void, signal?: AbortSignal) => {
+        eventCallbacks.push(onEvent)
+        return new Promise<void>((resolve) => {
           if (signal) eventSignals.push(signal)
           signal?.addEventListener("abort", () => resolve(), { once: true })
-        }),
+        })
+      },
       queueAction: async (_id: string, input: { itemId: string; action: string; text?: string }) => {
         calls.push(input)
         if (input.action === "remove") queue = queue.filter((item) => item.id !== input.itemId)
@@ -84,7 +103,10 @@ const { NativeQueueDock } = await import("./native-queue-dock")
 afterEach(() => {
   queue = []
   calls.length = 0
+  eventCallbacks.length = 0
   projectionCalls.length = 0
+  setRunning(true)
+  setAgentRunning(true)
   SubmitReceipts.reset()
 })
 
@@ -185,10 +207,86 @@ describe("M13 native queue dock", () => {
       root.remove()
     }
   })
+
+  skip("matches same-text pending receipts one-to-one and shows the stop hint", async () => {
+    queue = [{ id: "host-1", source: { kind: "user" }, content: [{ type: "text", text: "same" }] }]
+    SubmitReceipts.start("ses_q", "msg-1", undefined, "same")
+    SubmitReceipts.start("ses_q", "msg-2", undefined, "same")
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(() => createComponent(NativeQueueDock, { sessionID: "ses_q" }), root)
+    try {
+      for (let attempt = 0; attempt < 80 && !root.querySelector("[data-native-queue-dock]"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      const header = root.querySelector(".octo-queue-header") as HTMLButtonElement | null
+      header?.click()
+      for (let attempt = 0; attempt < 80 && !root.querySelector('[data-queue-item="host-1"]'); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(root.querySelector('[data-queue-item="host-1"]')).not.toBeNull()
+      expect(root.querySelectorAll("[data-submission-echo]").length).toBe(1)
+      expect(root.querySelector("[data-native-queue-stop-hint]")?.textContent).toContain("native.queue.stopHint")
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  skip("keeps an accepted submission visible until the host row arrives", async () => {
+    SubmitReceipts.start("ses_q", "msg-queued", undefined, "still queued")
+    SubmitReceipts.queued("ses_q", "msg-queued")
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(() => createComponent(NativeQueueDock, { sessionID: "ses_q" }), root)
+    try {
+      for (let attempt = 0; attempt < 80 && !root.querySelector("[data-submission-echo]"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(root.querySelector("[data-submission-echo]")).not.toBeNull()
+      expect(root.textContent).toContain("still queued")
+      queue = [{ id: "host-queued", source: { kind: "user" }, content: [{ type: "text", text: "still queued" }] }]
+      eventCallbacks.at(-1)?.()
+      for (let attempt = 0; attempt < 80 && !root.querySelector('[data-queue-item="host-queued"]'); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(root.querySelector('[data-queue-item="host-queued"]')).not.toBeNull()
+      expect(root.querySelector("[data-submission-echo]")).toBeNull()
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  skip("enables steering from the live agent even when sync status lags", async () => {
+    queue = [{ id: "user-1", source: { kind: "user" }, content: [{ type: "text", text: "queued" }] }]
+    setRunning(false)
+    setAgentRunning(true)
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(() => createComponent(NativeQueueDock, { sessionID: "ses_q" }), root)
+    try {
+      for (let attempt = 0; attempt < 80 && !root.querySelector("[data-native-queue-dock]"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      const steer = root.querySelector(
+        '.octo-queue-row .octo-queue-action[aria-label="native.queue.steer"]',
+      ) as HTMLButtonElement | null
+      for (let attempt = 0; attempt < 80 && steer?.disabled; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(steer).not.toBeNull()
+      expect(steer?.disabled).toBe(false)
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
 })
 
 afterAll(() => {
   mock.restore()
   setSessionSlug("dsh-test")
   setRunning(true)
+  setAgentRunning(true)
 })

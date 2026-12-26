@@ -112,6 +112,7 @@ import { InsightTurn, type OutputCard, type OutputCardType, type DeltaLogEntry, 
 import { SessionTaskPlanDock } from "@/components/agent-task-center/session-task-plan"
 import { NativeCollabPanel, NativeGoalBar, NativeTeamToggle, useSessionEngine } from "@/components/native-agent-panel"
 import { NativeQueueDock } from "@/components/native-queue-dock"
+import { SessionTodoPanel } from "@/components/session-todo-panel"
 import { SubmitReceiptStatus } from "@/components/submit-receipt-status"
 import { QueuedModelSwitchHint } from "@/components/queued-model-switch-hint"
 import { TurnAnchorNav } from "./components/turn-anchor-nav"
@@ -1774,9 +1775,19 @@ const sessionMessagesLoaded = createMemo(() => {
   async function executeSessionCommand(input: Parameters<typeof sdk.client.session.command>[0]) {
     try {
       const result = await sdk.client.session.command(input)
+      const info = result.data?.info
+      const error = (info?.error ?? result.error) as { data?: { message?: string }; message?: string } | undefined
+      if (error) {
+        const compact = input.command === "compact" || input.command === "summarize"
+        showOctoToast({
+          title: compact ? "上下文压缩失败" : `命令 /${input.command} 执行失败`,
+          description: error?.data?.message ?? error?.message ?? "请稍后重试",
+          variant: "error",
+        })
+        return false
+      }
       if (input.command !== "compact" && input.command !== "summarize") return true
 
-      const info = result.data?.info
       if (info && info.summary === true && info.finish && !info.error) {
         showOctoToast({ title: "上下文压缩完成" })
         return true
@@ -1789,10 +1800,9 @@ const sessionMessagesLoaded = createMemo(() => {
         showOctoToast({ title: "上下文压缩请求已提交" })
         return true
       }
-      const error = (info?.error ?? result.error) as { data?: { message?: string }; message?: string } | undefined
       showOctoToast({
         title: "上下文压缩失败",
-        description: error?.data?.message ?? error?.message ?? "请稍后重试",
+        description: "请稍后重试",
         variant: "error",
       })
       return false
@@ -2430,6 +2440,14 @@ const sessionMessagesLoaded = createMemo(() => {
   // ── 对话回退（回退到本轮对话前）──
   const [revertPanelID, setRevertPanelID] = createSignal<string | null>(null)
   const [pendingNewChatAttachments, setPendingNewChatAttachments] = createSignal<Attachment[] | null>(null)
+  const [pendingForkBoundary, setPendingForkBoundary] = createSignal<{
+    sessionID: string
+    messageID: string
+  } | null>(null)
+  const [pendingSessionAttachments, setPendingSessionAttachments] = createSignal<{
+    sessionID: string
+    attachments: Attachment[]
+  } | null>(null)
 
   createEffect(on(() => params.id, (id) => {
     if (id) return
@@ -2438,6 +2456,31 @@ const sessionMessagesLoaded = createMemo(() => {
     setPendingNewChatAttachments(null)
     setAttachments(pending)
   }, { defer: true }))
+
+  createEffect(on(() => params.id, (id) => {
+    const pending = pendingSessionAttachments()
+    if (pending && pending.sessionID === id) {
+      setPendingSessionAttachments(null)
+      setAttachments(pending.attachments)
+    }
+    const boundary = pendingForkBoundary()
+    if (boundary && boundary.sessionID !== id) setPendingForkBoundary(null)
+  }, { defer: true }))
+
+  async function forkBeforeMessage(sessionID: string, messageID: string): Promise<Session | undefined> {
+    try {
+      const result = await sdk.client.session.fork({
+        sessionID,
+        messageID,
+        before: true,
+        directory: sdk.directory,
+      })
+      return result.data as Session | undefined
+    } catch (err) {
+      showOctoToast({ title: "创建分支失败", description: sessionErrorMessage(err, "请稍后重试"), variant: "error" })
+      return undefined
+    }
+  }
 
   // chip 重建用的技能表：name = skillName（斜杠命令名），label = displayName（气泡里显示的 @label）
   const revertSkills = createMemo(() => revertSkillsFromConfig(skillConfig()))
@@ -2640,18 +2683,24 @@ const sessionMessagesLoaded = createMemo(() => {
     const draft = await executeRevert(msg)
     if (!draft) return
 
+    const runtimeSession = (sync.session.get(sid)?.slug ?? "").startsWith("dsh-")
+    if (runtimeSession) setPendingForkBoundary({ sessionID: sid, messageID: msg.id })
+
     const ref = proseMirrorRef2?.isAlive() ? proseMirrorRef2 : (proseMirrorRef1?.isAlive() ? proseMirrorRef1 : undefined)
     if (ref) ref.replaceDoc(draft.docJSON)
     else setPromptDoc(draft.docJSON)
     setAttachments(draft.attachments)
     setRevertPanelID(null)
-    showOctoToast({ title: "已回退到此消息之前，消息已恢复到输入框" })
+    showOctoToast({
+      title: "已回退到此消息之前，消息已恢复到输入框",
+      ...(runtimeSession ? { description: "下次发送会在新的分支会话中继续，原会话保留" } : {}),
+    })
   }
 
 
   async function handleRegenerateMessage(msg: Message) {
     const sid = params.id
-    if (!sid || effectiveBusy()) return
+    if (!sid || effectiveBusy() || sending()) return
 
     // 预构建草稿（纯函数）用于校验：附件-only 无文本的消息无法经 sendMessage 重发
     const draft0 = buildRevertDraft((sync.data.part[msg.id] ?? []) as RevertDraftPart[], revertSkills())
@@ -2683,24 +2732,32 @@ const sessionMessagesLoaded = createMemo(() => {
       return
     }
 
-    const draft = await executeRevert(msg)
-    if (!draft) return
-    tracker.interaction({ module: "design", name: "regenerate-message" })
-
-    const mentions = extractMentionsFromDoc(docFromJSON(draft.docJSON))
-    setAttachments(draft.attachments)
-    const ok = await sendMessage(sid, text, modelKey, mentions)
-    if (!ok) {
-      // 真实发送失败（sendMessage 内部已 toast；slash 命令路径已返回 true 不落此处）：草稿落回输入框，不丢消息
-      const ref = proseMirrorRef2?.isAlive() ? proseMirrorRef2 : (proseMirrorRef1?.isAlive() ? proseMirrorRef1 : undefined)
-      if (ref) ref.replaceDoc(draft.docJSON)
-      else setPromptDoc(draft.docJSON)
-      setAttachments(draft.attachments)
-      return
+    setSending(true)
+    try {
+      // M14 T5: regenerate from a fork before this user message. The source
+      // session, its files and its version history stay untouched; only the
+      // new branch replays the instruction.
+      const fork = await forkBeforeMessage(sid, msg.id)
+      if (!fork) {
+        const ref = proseMirrorRef2?.isAlive() ? proseMirrorRef2 : (proseMirrorRef1?.isAlive() ? proseMirrorRef1 : undefined)
+        if (ref) ref.replaceDoc(draft0.docJSON)
+        else setPromptDoc(draft0.docJSON)
+        setAttachments(draft0.attachments)
+        return
+      }
+      tracker.interaction({ module: "design", name: "regenerate-message" })
+      const mentions = extractMentionsFromDoc(docFromJSON(draft0.docJSON))
+      const ok = await sendMessage(fork.id, text, modelKey, mentions, undefined, draft0.attachments, fork.id)
+      if (!ok) {
+        // The branch exists but the replay was rejected. Keep the message and
+        // attachments in that branch's composer instead of dropping the draft.
+        saveDocJSONToStorage(fork.id, draft0.docJSON)
+        setPendingSessionAttachments({ sessionID: fork.id, attachments: draft0.attachments })
+      }
+      navigate(`/make/${fork.id}`)
+    } finally {
+      setSending(false)
     }
-    proseMirrorRef1?.clear?.()
-    proseMirrorRef2?.clear?.()
-    setPrompt("")
   }
 
   const focusMode = layout.focusMode.get
@@ -4459,7 +4516,7 @@ const sessionMessagesLoaded = createMemo(() => {
   }
 
   /** 发送消息：组装上下文前缀（[Artifact Folder] 等），调用 session.prompt */
-  async function sendMessage(sessionId: string, text: string, modelKey: { providerID: string; modelID: string; variant?: string }, mentions?: MentionAttrs[], designSystem?: string, attachmentSnapshot?: Attachment[]) {
+  async function sendMessage(sessionId: string, text: string, modelKey: { providerID: string; modelID: string; variant?: string }, mentions?: MentionAttrs[], designSystem?: string, attachmentSnapshot?: Attachment[], timingSessionID?: string) {
     try {
       // For file chips whose path is in tmps (new-conversation pending downloads), rename the
       // local file into the session's uploads directory and update the chip path before processing.
@@ -4518,13 +4575,21 @@ const sessionMessagesLoaded = createMemo(() => {
       // Process mention selections: replace chip text with model format
       let processedText = text
       let displayText = text
+      const explicitSkills: Array<{ name: string; label: string }> = []
 
       for (const sel of selections) {
         if (sel.type === 'skill') {
           if (inPlanSession) {
             planSkillStash.push({ name: sel.name, label: sel.label })
           } else {
-            processedText = processedText.replace(`@${sel.name}`, ` /${sel.name} `)
+            // M14 T2: an explicit @skill selection is a user command, not a
+            // reason to scan the whole message for slash tokens. Remove the
+            // chip text and keep the chosen skill separately.
+            const mention = `@${sel.name}`
+            if (processedText.includes(mention)) {
+              processedText = processedText.replace(mention, " ")
+              explicitSkills.push({ name: sel.name, label: sel.label })
+            }
           }
           // chip 在输入框里渲染成 displayName,但 getText 返回的是 @skillName(getDocTextWithMentions 用 attrs.name)。
           // 这里把 displayText 里的 @skillName 同步替换成 @displayName,聊天记录里显示的就跟输入框一致。
@@ -4600,12 +4665,13 @@ const sessionMessagesLoaded = createMemo(() => {
       // jk-j60099994-replace-with-60062650-octoapp-make-index-1-start
       // jk-j60099994-replace-with-60062650-octoapp-make-index-1-end
 
-      // ── Multi-slash-command detection ──
-      // Scan all tokens in processedText for /cmd patterns, match against sync.data.command.
-      // If skills are matched, extract the entire remaining prompt (excluding all /cmd patterns)
-      // and supply it as arguments to each skill command.
+      // ── Explicit command / skill detection ──
+      // M14 T2: a host command is recognized only when the raw message starts
+      // with it, matching DSH's parseCommand boundary. Slash text inside prose,
+      // quotes, code fences or URLs stays ordinary text. Explicit @skill chips
+      // are commands because the user selected them, wherever they appear.
       console.log("[MakePage] slash-detect input:", {
-        processedText,
+        text,
         cmdCount: sync.data?.command?.length ?? 0,
         cmdNames: sync.data?.command?.map((c) => `${c.name}(${c.source})`) ?? [],
       })
@@ -4613,7 +4679,7 @@ const sessionMessagesLoaded = createMemo(() => {
       // 命令名可能含空格 (chip 名带空格时,如 skillName="my skill"),
       // 按名字长度降序排,优先匹配最长命令,避免 "foo" 抢前缀于 "foo bar"。
       // `/plan` 是 DSH 的 host 命令，不在 in-tree 的 sync.data.command 里；补一个本地描述符，
-      // 让多斜杠检测把它交给 session.command（服务端会转发到 DSH 的 /plan）。
+      // 让命令检测把它交给 session.command（服务端会转发到 DSH 的 /plan）。
       const sortedCommands = [
         ...sync.data.command,
         ...(sync.data.command.some((command) => command.name === "plan")
@@ -4621,75 +4687,61 @@ const sessionMessagesLoaded = createMemo(() => {
           : [{ name: "plan", description: "Enter or leave plan mode", source: "command" as const }]),
       ].sort((a, b) => b.name.length - a.name.length)
 
-      // 扫描 processedText 中所有合法命令的起始与结束位置
-      interface CommandMatch {
-        cmd: typeof sortedCommands[number]
-        start: number
-        end: number
-      }
+      const rawText = text.replace(/​/g, "")
+      const hostMatch = (() => {
+        if (!rawText.startsWith("/")) return undefined
+        for (const c of sortedCommands) {
+          const fullCmd = `/${c.name}`
+          if (!rawText.startsWith(fullCmd)) continue
+          const nextChar = rawText[fullCmd.length]
+          if (nextChar === undefined || /\s/.test(nextChar)) return { cmd: c, start: 0, end: fullCmd.length }
+        }
+        return undefined
+      })()
 
-      const matches: CommandMatch[] = []
-      for (let i = 0; i < processedText.length; i++) {
-        if (processedText[i] === '/') {
-          // 边界检查：必须是字符串开头或者前一个字符是空白字符，避免误判 URL 路径等
-          if (i === 0 || /\s/.test(processedText[i - 1])) {
-            let matched: typeof sortedCommands[number] | undefined
-            let matchedLen = 0
-            for (const c of sortedCommands) {
-              const fullCmd = `/${c.name}`
-              if (processedText.startsWith(fullCmd, i)) {
-                const nextChar = processedText[i + fullCmd.length]
-                if (nextChar === undefined || /\s/.test(nextChar)) {
-                  matched = c
-                  matchedLen = fullCmd.length
-                  break
-                }
-              }
-            }
-            if (matched) {
-              matches.push({ cmd: matched, start: i, end: i + matchedLen })
-              i += matchedLen - 1
-            }
-          }
+      let cleanPrompt = processedText
+      if (hostMatch) {
+        const prefix = `/${hostMatch.cmd.name}`
+        if (cleanPrompt.startsWith(prefix)) {
+          cleanPrompt = cleanPrompt.slice(prefix.length)
+          if (cleanPrompt.startsWith(" ")) cleanPrompt = cleanPrompt.slice(1)
         }
       }
-
-      // 提取“除了所有识别到的命令以外的全部完整提示词”作为参数
-      let cleanPrompt = ""
-      let lastIndex = 0
-      for (const m of matches) {
-        cleanPrompt += processedText.slice(lastIndex, m.start)
-        let nextIndex = m.end
-        // 如果命令后紧跟空格，跳过一个空格，避免残留多余空格
-        if (processedText[nextIndex] === ' ') {
-          nextIndex++
-        }
-        lastIndex = nextIndex
-      }
-      cleanPrompt += processedText.slice(lastIndex)
       cleanPrompt = cleanPrompt.replace(/​/g, '').replace(/  +/g, ' ').trim()
 
       const cmdSegments: { cmd: string; args: string }[] = []
       let hasCommand = false
 
-      for (const m of matches) {
+      if (hostMatch) {
         // 规划模式:手输 /skill 也不在规划子会话执行,与 @ 路径一样暂存 handoff,文本走 prompt 兜底
-        if (inPlanSession && m.cmd.source === "skill") {
-          console.log("[MakePage] slash-detect skill skipped in plan session:", { cmdName: m.cmd.name, args: cleanPrompt })
-          planSkillStash.push({ name: m.cmd.name, label: m.cmd.name })
-          continue
+        if (inPlanSession && hostMatch.cmd.source === "skill") {
+          console.log("[MakePage] slash-detect skill skipped in plan session:", {
+            cmdName: hostMatch.cmd.name,
+            args: cleanPrompt,
+          })
+          planSkillStash.push({ name: hostMatch.cmd.name, label: hostMatch.cmd.name })
+        } else {
+          console.log("[MakePage] slash-detect matched command:", {
+            cmdName: hostMatch.cmd.name,
+            source: hostMatch.cmd.source,
+            args: cleanPrompt,
+          })
+          cmdSegments.push({ cmd: hostMatch.cmd.name, args: cleanPrompt })
+          hasCommand = true
         }
-        console.log("[MakePage] slash-detect matched command:", {
-          cmdName: m.cmd.name,
-          source: m.cmd.source,
+      }
+
+      for (const skill of explicitSkills) {
+        console.log("[MakePage] slash-detect matched selected skill:", {
+          cmdName: skill.name,
           args: cleanPrompt,
         })
-        cmdSegments.push({ cmd: m.cmd.name, args: cleanPrompt })
+        cmdSegments.push({ cmd: skill.name, args: cleanPrompt })
         hasCommand = true
       }
 
       // 如果有识别到命令但在规划模式下全部被拦截（或没有可执行命令），则将 processedText 规整为 cleanPrompt 走 prompt 兜底
-      if (matches.length > 0 && !hasCommand) {
+      if ((hostMatch !== undefined || explicitSkills.length > 0) && !hasCommand) {
         processedText = cleanPrompt
       }
 
@@ -4754,7 +4806,7 @@ const sessionMessagesLoaded = createMemo(() => {
           // 记录发送开始时间（每次命令前重新设置，支持多 skill chip 逐条追踪）
           // 使用 params.id ?? sessionId 作为 key：plan 子 session 时 params.id 是父 session，
           // 与 busy→idle 读取端一致
-          messageTimingMap.set(params.id ?? sessionId, {
+          messageTimingMap.set(timingSessionID ?? params.id ?? sessionId, {
             startTime: Date.now(),
             inputText: (fullDisplayText || text).slice(0, 30)
           })
@@ -4840,7 +4892,7 @@ const sessionMessagesLoaded = createMemo(() => {
       // 记录发送开始时间
       // 使用 params.id ?? sessionId 作为 key：plan 子 session 时 params.id 是父 session，
       // 与 busy→idle 读取端一致
-      messageTimingMap.set(params.id ?? sessionId, {
+      messageTimingMap.set(timingSessionID ?? params.id ?? sessionId, {
         startTime: Date.now(),
         inputText: text.slice(0, 30)
       })
@@ -4994,6 +5046,54 @@ const sessionMessagesLoaded = createMemo(() => {
     if (!capturedModelKey) return
 
     if (!text.trim()) return
+
+    // M14 T5: after an explicit revert, the next send edits and resends the
+    // instruction in a new fork instead of appending it to the source history.
+    const boundary = pendingForkBoundary()
+    if (
+      boundary &&
+      boundary.sessionID === params.id &&
+      !activePlanSessionId() &&
+      !activePatternSessionId()
+    ) {
+      const draftDoc = promptDoc()
+      const draftAttachments = attachments()
+      setSending(true)
+      try {
+        const fork = await forkBeforeMessage(boundary.sessionID, boundary.messageID)
+        if (!fork) return
+        setPendingForkBoundary(null)
+        const ok = await sendMessage(
+          fork.id,
+          text,
+          capturedModelKey,
+          mentions,
+          designSystem,
+          draftAttachments,
+          fork.id,
+        )
+        if (!ok) {
+          saveDocJSONToStorage(fork.id, draftDoc)
+          setPendingSessionAttachments({ sessionID: fork.id, attachments: draftAttachments })
+          navigate(`/make/${fork.id}`)
+          return
+        }
+        proseMirrorRef1?.clear?.()
+        proseMirrorRef2?.clear?.()
+        setPrompt("")
+        setPromptDoc({ type: "doc", content: [{ type: "paragraph" }] })
+        navigate(`/make/${fork.id}`)
+      } catch (err) {
+        showOctoToast({
+          title: "发送失败",
+          description: sessionErrorMessage(err, "请稍后重试"),
+          variant: "error",
+        })
+      } finally {
+        setSending(false)
+      }
+      return
+    }
 
     const shouldStartInitialPlan = !params.id && planComposerActive()
     const shouldStartPatternPage = patternPageCapsuleActive()
@@ -7123,6 +7223,7 @@ const sessionMessagesLoaded = createMemo(() => {
                     <Show when={nativeEngine() === "legacy"}>
                       <SessionTaskPlanDock sessionID={params.id} sessionIDs={[params.id, ...childSessionIDs()].filter(Boolean) as string[]} />
                     </Show>
+                    <SessionTodoPanel sessionID={composerTargetSessionID()} />
 
                     <Show when={nativeEngine() === "native"}>
                       <NativeQueueDock sessionID={composerTargetSessionID()} />
@@ -7657,6 +7758,7 @@ onPreview={(url) => {
                 <Show when={nativeEngine() === "legacy"}>
                   <SessionTaskPlanDock sessionID={params.id} sessionIDs={[params.id, ...childSessionIDs()].filter(Boolean) as string[]} />
                 </Show>
+                <SessionTodoPanel sessionID={composerTargetSessionID()} />
 
                 <Show when={nativeEngine() === "native"}>
                   <NativeQueueDock sessionID={composerTargetSessionID()} />

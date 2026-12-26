@@ -2,6 +2,7 @@ import { copyFile, mkdir, readdir, readFile, stat } from "node:fs/promises"
 import { existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync } from "node:fs"
 import { randomUUID } from "node:crypto"
 import path from "node:path"
+import { fileURLToPath } from "node:url"
 import { Effect } from "effect"
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
 import { AppRuntime } from "@/effect/app-runtime"
@@ -681,6 +682,67 @@ export async function pageRuntimeSessionMessages(
 
 const IMAGE_MIME_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"])
 
+type CommandContentPart = {
+  type?: string
+  text?: string
+  filename?: string
+  url?: string
+  mime?: string
+  metadata?: Record<string, unknown>
+}
+
+const commandImageFromData = (url: string | undefined) => {
+  if (typeof url !== "string") return undefined
+  const match = /^data:([^;]*);base64,(.*)$/s.exec(url)
+  if (match === null) return undefined
+  return { mime: match[1] ?? "", data: match[2] ?? "" }
+}
+
+/**
+ * M14 T2: DSH's session/query command entry accepts exactly one text block and
+ * optional encoded images. Text context (artifact folder, file manifest) stays
+ * in command input; images are passed as attachments. A file the command plane
+ * cannot carry is refused before dispatch instead of silently becoming a
+ * placeholder or a plain prompt.
+ */
+async function toCommandContentBlocks(line: string, parts: readonly CommandContentPart[] = []) {
+  const extraText: string[] = []
+  const images: Array<Record<string, unknown>> = []
+  for (const part of parts) {
+    if (part.type === "text" && typeof part.text === "string") {
+      // Skill chip metadata duplicates the command arguments; it is display
+      // information, not a second model input.
+      if (part.metadata !== undefined && "command" in part.metadata) continue
+      if (part.text.trim().length > 0) extraText.push(part.text)
+      continue
+    }
+    if (part.type !== "file") continue
+    const inline = commandImageFromData(part.url)
+    const mime = part.mime ?? inline?.mime ?? ""
+    if (!IMAGE_MIME_TYPES.has(mime)) {
+      throw Object.assign(new Error(`DSH commands cannot carry non-image attachment "${part.filename ?? mime ?? "file"}"`), {
+        code: "command/attachment-unsupported",
+      })
+    }
+    let data = inline?.data
+    if (data === undefined && typeof part.url === "string" && part.url.startsWith("file://")) {
+      data = (await readFile(fileURLToPath(part.url))).toString("base64")
+    }
+    if (data === undefined) {
+      throw Object.assign(new Error(`DSH commands cannot carry image attachment "${part.filename ?? mime}"`), {
+        code: "command/attachment-unsupported",
+      })
+    }
+    images.push({
+      type: "image",
+      mimeType: mime,
+      data,
+      ...(part.filename === undefined ? {} : { name: part.filename }),
+    })
+  }
+  return [{ type: "text", text: [line, ...extraText].join("\n\n") }, ...images]
+}
+
 /**
  * OctoAgent prompt parts → DSH content blocks, admitting non-image files into
  * DSH's durable attachment store first (review §3.2). Falls back to a text
@@ -698,15 +760,30 @@ export async function toContentBlocksWithAttachments(
     }
     if (part.type !== "file") continue
     const match = typeof part.url === "string" ? /^data:([^;]*);base64,(.*)$/s.exec(part.url) : null
+    const fileUrl = typeof part.url === "string" && part.url.startsWith("file://") ? part.url : undefined
     const mime = part.mime ?? match?.[1] ?? ""
-    if (match && IMAGE_MIME_TYPES.has(mime)) {
-      blocks.push({ type: "image", mimeType: mime, data: match[2]!, ...(part.filename === undefined ? {} : { name: part.filename }) })
+    if (IMAGE_MIME_TYPES.has(mime) && (match || fileUrl)) {
+      const data = match?.[2] ?? (await readFile(fileURLToPath(fileUrl!))).toString("base64")
+      blocks.push({ type: "image", mimeType: mime, data, ...(part.filename === undefined ? {} : { name: part.filename }) })
       continue
     }
     if (match) {
       try {
         const admitted = await control.admitAttachment({
           data: match[2]!,
+          ...(part.filename === undefined ? {} : { name: part.filename }),
+        })
+        blocks.push({ type: "file", attachment: admitted.attachment })
+        continue
+      } catch {
+        // fall through to the placeholder below
+      }
+    }
+    if (fileUrl) {
+      try {
+        const data = (await readFile(fileURLToPath(fileUrl))).toString("base64")
+        const admitted = await control.admitAttachment({
+          data,
           ...(part.filename === undefined ? {} : { name: part.filename }),
         })
         blocks.push({ type: "file", attachment: admitted.attachment })
@@ -1852,13 +1929,21 @@ export async function runtimeGoalAction(
   // A paused goal may be edited/resumed after a restart: resume a persisted
   // session's Agent first, while a blank session keeps the lazy path.
   await runtime.ensureLiveSession(mapping.dshSessionID)
+  const turnBefore = input.action === "pause" ? RuntimeTurns.get(mapping.dshSessionID) : undefined
   const result = await runtime.control.goalAction(mapping.dshSessionID, input)
   // A03: pause must also stop the in-flight provider request. DSH's goal
   // pause disarms future rounds; cancelling the session's current turn aborts
   // the model fetch and leaves running child tasks alone.
   if (input.action === "pause") {
-    cancelModelRequests(runtime, mapping.dshSessionID)
-    await abortDshSession(runtime, mapping.dshSessionID).catch(() => {})
+    const turnAfter = RuntimeTurns.get(mapping.dshSessionID)
+    // M14 T3: a turn that only became visible while the pause RPC was in
+    // flight is not necessarily the execution the user paused. Leave it alone
+    // instead of aborting a newly accepted unrelated request.
+    const advanced = turnAfter !== undefined && (turnBefore === undefined || turnAfter.turn !== turnBefore.turn)
+    if (!advanced) {
+      cancelModelRequests(runtime, mapping.dshSessionID)
+      await abortDshSession(runtime, mapping.dshSessionID).catch(() => {})
+    }
   }
   return result
 }
@@ -2203,48 +2288,57 @@ async function messageSeq(octoSessionID: string, dshSessionID: string, messageID
   return undefined
 }
 
+/** An empty product session for a fork with no DSH prefix to copy. */
+async function createEmptyFork(mapping: RuntimeSessionMapping) {
+  const sessionID = SessionID.descending()
+  RuntimeSessionMap.upsert({
+    dshSessionID: sessionID,
+    octoSessionID: sessionID,
+    directory: mapping.directory,
+    ...(mapping.agent === undefined ? {} : { agent: mapping.agent }),
+    ...(mapping.workspaceID === undefined ? {} : { workspaceID: mapping.workspaceID }),
+    ...(mapping.title === undefined ? {} : { title: mapping.title }),
+    engine: nativeAgentEnabled() ? "native" : "legacy",
+    origin: "fork",
+    migrated: false,
+  })
+  const created = RuntimeSessionMap.get(sessionID)!
+  const inherited = created.title
+  if (inherited !== undefined) {
+    setProjectionTitle(sessionID, inherited, {
+      octoSessionID: created.octoSessionID,
+      directory: created.directory,
+      ...(created.agent === undefined ? {} : { agent: created.agent }),
+      migrated: created.migrated,
+      createdAt: created.createdAt,
+    })
+  }
+  return buildSessionInfo(created, {
+    projectID: await resolveProjectID(created.directory),
+    title: inherited ?? "Forked session",
+    updatedAt: Date.now(),
+  })
+}
+
 /**
  * Fork a DSH session and map the fork to a product session id (P0-03).
  *
  * When `messageID` is given, the fork happens at that message: the projection
  * already carries each row's event `seq`, which is exactly what the DSH fork
- * accepts.
+ * accepts. `before` moves the inclusive cut to the previous event so the target
+ * message itself is not copied into the new context.
  */
-export async function forkRuntimeSession(octoSessionID: string, input: { atSeq?: number; messageID?: string } = {}) {
+export async function forkRuntimeSession(
+  octoSessionID: string,
+  input: { atSeq?: number; messageID?: string; before?: boolean } = {},
+) {
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
 
   // An empty product session has no DSH log to fork. A fork of it is another
   // empty session, not a DSH error.
   if (mapping.materialized !== true && input.atSeq === undefined && input.messageID === undefined) {
-    const sessionID = SessionID.descending()
-    RuntimeSessionMap.upsert({
-      dshSessionID: sessionID,
-      octoSessionID: sessionID,
-      directory: mapping.directory,
-      ...(mapping.agent === undefined ? {} : { agent: mapping.agent }),
-      ...(mapping.workspaceID === undefined ? {} : { workspaceID: mapping.workspaceID }),
-      ...(mapping.title === undefined ? {} : { title: mapping.title }),
-      engine: nativeAgentEnabled() ? "native" : "legacy",
-      origin: "fork",
-      migrated: false,
-    })
-    const created = RuntimeSessionMap.get(sessionID)!
-    const inherited = created.title
-    if (inherited !== undefined) {
-      setProjectionTitle(sessionID, inherited, {
-        octoSessionID: created.octoSessionID,
-        directory: created.directory,
-        ...(created.agent === undefined ? {} : { agent: created.agent }),
-        migrated: created.migrated,
-        createdAt: created.createdAt,
-      })
-    }
-    return buildSessionInfo(created, {
-      projectID: await resolveProjectID(created.directory),
-      title: inherited ?? "Forked session",
-      updatedAt: Date.now(),
-    })
+    return createEmptyFork(mapping)
   }
 
   let atSeq = input.atSeq
@@ -2254,6 +2348,8 @@ export async function forkRuntimeSession(octoSessionID: string, input: { atSeq?:
       throw Object.assign(new Error(`message not found in session: ${input.messageID}`), { code: "message/not-found" })
     }
   }
+  if (input.before === true && atSeq !== undefined) atSeq -= 1
+  if (atSeq !== undefined && atSeq < 0) return createEmptyFork(mapping)
 
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
   const forked = await runtime.control.sessionFork({
@@ -2293,12 +2389,18 @@ export async function forkRuntimeSession(octoSessionID: string, input: { atSeq?:
 }
 
 /** Run a slash command on a DSH session through the SDK query entry. */
-export async function commandRuntimeSession(octoSessionID: string, command: string, args?: string) {
+export async function commandRuntimeSession(
+  octoSessionID: string,
+  command: string,
+  args?: string,
+  parts: readonly CommandContentPart[] = [],
+) {
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
   const text = `/${command}${args ? ` ${args}` : ""}`
-  return runtime.query(mapping.dshSessionID, [{ type: "text", text }])
+  const blocks = await toCommandContentBlocks(text, parts)
+  return runtime.query(mapping.dshSessionID, blocks)
 }
 
 /**
@@ -2347,12 +2449,19 @@ export async function getRuntimeSessionTools(sessionID: string) {
  * command never falls through to a prompt: the SDK only returns
  * `kind: "command"` when the registry admitted the line.
  */
-export async function commandRuntimeNative(octoSessionID: string, line: string) {
+export async function commandRuntimeNative(
+  octoSessionID: string,
+  line: string,
+  parts: readonly CommandContentPart[] = [],
+) {
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
-  const result = await runtime.query(mapping.dshSessionID, [{ type: "text", text: line }])
-  if (result.kind !== "command") throw new Error("the DSH command registry did not accept /goal")
+  const blocks = await toCommandContentBlocks(line, parts)
+  const result = await runtime.query(mapping.dshSessionID, blocks)
+  if (result.kind !== "command") {
+    throw Object.assign(new Error("the DSH command registry did not accept /goal"), { code: "command/unavailable" })
+  }
   // The command events are log-only; flush so an immediate history read sees them.
   await runtime.control.flush(mapping.dshSessionID).catch(() => {})
   RuntimeSessionMap.markMaterialized(mapping.dshSessionID)

@@ -73,6 +73,8 @@ import type {
   ExperimentalConsoleListOrgsResponses,
   ExperimentalConsoleSwitchOrgResponses,
   ExperimentalResourceListResponses,
+  ExperimentalRuntimePresetDriftErrors,
+  ExperimentalRuntimePresetDriftResponses,
   ExperimentalSessionListResponses,
   ExperimentalWorkspaceAdapterListResponses,
   ExperimentalWorkspaceCreateErrors,
@@ -191,17 +193,65 @@ import type {
   QuestionRejectResponses,
   QuestionReplyErrors,
   QuestionReplyResponses,
+  RuntimeAgentInstancesErrors,
+  RuntimeAgentInstancesResponses,
   RuntimeCancelErrors,
   RuntimeCancelResponses,
+  RuntimeCapabilitiesErrors,
+  RuntimeCapabilitiesResponses,
+  RuntimeCompositionErrors,
+  RuntimeCompositionResponses,
+  RuntimeDeliverableShareErrors,
+  RuntimeDeliverableShareResponses,
+  RuntimeEngineErrors,
+  RuntimeEngineResponses,
   RuntimeEventsResponses,
+  RuntimeGoalActionErrors,
+  RuntimeGoalActionResponses,
+  RuntimeGoalErrors,
+  RuntimeGoalResponses,
+  RuntimeGoalsErrors,
+  RuntimeGoalsResponses,
+  RuntimeJobGetErrors,
+  RuntimeJobGetResponses,
+  RuntimeJobKillErrors,
+  RuntimeJobKillResponses,
+  RuntimeJobReadErrors,
+  RuntimeJobReadResponses,
+  RuntimeJobsErrors,
+  RuntimeJobsResponses,
+  RuntimeLogExportErrors,
+  RuntimeLogExportResponses,
   RuntimeMessagesErrors,
   RuntimeMessagesResponses,
+  RuntimeProjectionErrors,
+  RuntimeProjectionResponses,
   RuntimePromptErrors,
   RuntimePromptResponses,
+  RuntimeQueueActionErrors,
+  RuntimeQueueActionResponses,
+  RuntimeQueuedRouteErrors,
+  RuntimeQueuedRouteResponses,
   RuntimeSessionsResponses,
   RuntimeStatusResponses,
+  RuntimeSubagentInterruptErrors,
+  RuntimeSubagentInterruptResponses,
+  RuntimeSubagentTreeErrors,
+  RuntimeSubagentTreeResponses,
+  RuntimeTeamTaskCreateErrors,
+  RuntimeTeamTaskCreateResponses,
+  RuntimeTeamTaskEnabledErrors,
+  RuntimeTeamTaskEnabledResponses,
+  RuntimeTeamTasksErrors,
+  RuntimeTeamTasksResponses,
+  RuntimeTeamTaskUpdateErrors,
+  RuntimeTeamTaskUpdateResponses,
+  RuntimeTraceErrors,
+  RuntimeTraceResponses,
   RuntimeUsageErrors,
   RuntimeUsageResponses,
+  RuntimeWarmResponses,
+  RuntimeWorkspacesResponses,
   ScheduleCreateErrors,
   ScheduleCreatePayload,
   ScheduleCreateResponses,
@@ -1803,6 +1853,42 @@ export class Resource extends HeyApiClient {
   }
 }
 
+export class Runtime extends HeyApiClient {
+  /**
+   * Agent preset drift (read-only diagnostic)
+   *
+   * Drift between the profile's delegation allowlist and the live OctoAgent agent catalog (R-44 / R-147): `missing` agents are not selectable for delegation until the runtime restarts. Read-only — it observes a live runtime and never starts one.
+   */
+  public presetDrift<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<
+      ExperimentalRuntimePresetDriftResponses,
+      ExperimentalRuntimePresetDriftErrors,
+      ThrowOnError
+    >({
+      url: "/experimental/runtime/preset-drift",
+      ...options,
+      ...params,
+    })
+  }
+}
+
 export class Adapter extends HeyApiClient {
   /**
    * List workspace adapters
@@ -2044,6 +2130,11 @@ export class Experimental extends HeyApiClient {
   private _resource?: Resource
   get resource(): Resource {
     return (this._resource ??= new Resource({ client: this.client }))
+  }
+
+  private _runtime?: Runtime
+  get runtime(): Runtime {
+    return (this._runtime ??= new Runtime({ client: this.client }))
   }
 
   private _workspace?: Workspace
@@ -4839,6 +4930,7 @@ export class Session2 extends HeyApiClient {
       directory?: string
       workspace?: string
       messageID?: string
+      before?: boolean
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -4851,6 +4943,7 @@ export class Session2 extends HeyApiClient {
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
             { in: "body", key: "messageID" },
+            { in: "body", key: "before" },
           ],
         },
       ],
@@ -8347,7 +8440,7 @@ export class WorkspaceUpgrade extends HeyApiClient {
   }
 }
 
-export class Runtime extends HeyApiClient {
+export class Runtime2 extends HeyApiClient {
   public status<ThrowOnError extends boolean = false>(
     parameters?: {
       directory?: string
@@ -8398,6 +8491,90 @@ export class Runtime extends HeyApiClient {
     })
   }
 
+  public workspaces<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<RuntimeWorkspacesResponses, unknown, ThrowOnError>({
+      url: "/experimental/runtime/workspaces",
+      ...options,
+      ...params,
+    })
+  }
+
+  public warm<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      provider?: string
+      model?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "provider" },
+            { in: "body", key: "model" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<RuntimeWarmResponses, unknown, ThrowOnError>({
+      url: "/experimental/runtime/warm",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  public goals<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<RuntimeGoalsResponses, RuntimeGoalsErrors, ThrowOnError>({
+      url: "/experimental/runtime/goals",
+      ...options,
+      ...params,
+    })
+  }
+
   public messages<ThrowOnError extends boolean = false>(
     parameters: {
       sessionID: string
@@ -8420,6 +8597,37 @@ export class Runtime extends HeyApiClient {
     )
     return (options?.client ?? this.client).get<RuntimeMessagesResponses, RuntimeMessagesErrors, ThrowOnError>({
       url: "/experimental/runtime/session/{sessionID}/messages",
+      ...options,
+      ...params,
+    })
+  }
+
+  public trace<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+      fromSeq?: string
+      limit?: number
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "fromSeq" },
+            { in: "query", key: "limit" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<RuntimeTraceResponses, RuntimeTraceErrors, ThrowOnError>({
+      url: "/experimental/runtime/session/{sessionID}/trace",
       ...options,
       ...params,
     })
@@ -8510,6 +8718,700 @@ export class Runtime extends HeyApiClient {
     )
     return (options?.client ?? this.client).post<RuntimeCancelResponses, RuntimeCancelErrors, ThrowOnError>({
       url: "/experimental/runtime/session/{sessionID}/cancel",
+      ...options,
+      ...params,
+    })
+  }
+
+  public projection<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+      unit?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "unit" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<RuntimeProjectionResponses, RuntimeProjectionErrors, ThrowOnError>({
+      url: "/experimental/runtime/session/{sessionID}/projection",
+      ...options,
+      ...params,
+    })
+  }
+
+  public logExport<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+      format?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "format" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<RuntimeLogExportResponses, RuntimeLogExportErrors, ThrowOnError>({
+      url: "/experimental/runtime/session/{sessionID}/log-export",
+      ...options,
+      ...params,
+    })
+  }
+
+  public teamTasks<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<RuntimeTeamTasksResponses, RuntimeTeamTasksErrors, ThrowOnError>({
+      url: "/experimental/runtime/session/{sessionID}/team-tasks",
+      ...options,
+      ...params,
+    })
+  }
+
+  public teamTaskCreate<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+      subject?: string
+      description?: string
+      blockedBy?: Array<string>
+      writeScopes?: Array<string>
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "subject" },
+            { in: "body", key: "description" },
+            { in: "body", key: "blockedBy" },
+            { in: "body", key: "writeScopes" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      RuntimeTeamTaskCreateResponses,
+      RuntimeTeamTaskCreateErrors,
+      ThrowOnError
+    >({
+      url: "/experimental/runtime/session/{sessionID}/team-tasks",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  public engine<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<RuntimeEngineResponses, RuntimeEngineErrors, ThrowOnError>({
+      url: "/experimental/runtime/session/{sessionID}/engine",
+      ...options,
+      ...params,
+    })
+  }
+
+  public goal<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<RuntimeGoalResponses, RuntimeGoalErrors, ThrowOnError>({
+      url: "/experimental/runtime/session/{sessionID}/goal",
+      ...options,
+      ...params,
+    })
+  }
+
+  public goalAction<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+      action?: "create" | "edit" | "pause" | "resume" | "complete" | "block" | "clear"
+      ref?: {
+        id: string
+        revision: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      }
+      objective?: string
+      maxGoalRounds?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      reason?: {
+        code: string
+        message: string
+      }
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "action" },
+            { in: "body", key: "ref" },
+            { in: "body", key: "objective" },
+            { in: "body", key: "maxGoalRounds" },
+            { in: "body", key: "reason" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<RuntimeGoalActionResponses, RuntimeGoalActionErrors, ThrowOnError>({
+      url: "/experimental/runtime/session/{sessionID}/goal",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  public teamTaskUpdate<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+      taskId?: string
+      expectedRevision?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      action?: "claim" | "release" | "edit" | "set_dependencies" | "complete" | "reopen" | "reassign" | "delete"
+      subject?: string
+      description?: string
+      blockedBy?: Array<string>
+      writeScopes?: Array<string>
+      owner?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "taskId" },
+            { in: "body", key: "expectedRevision" },
+            { in: "body", key: "action" },
+            { in: "body", key: "subject" },
+            { in: "body", key: "description" },
+            { in: "body", key: "blockedBy" },
+            { in: "body", key: "writeScopes" },
+            { in: "body", key: "owner" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      RuntimeTeamTaskUpdateResponses,
+      RuntimeTeamTaskUpdateErrors,
+      ThrowOnError
+    >({
+      url: "/experimental/runtime/session/{sessionID}/team-tasks/update",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  public teamTaskEnabled<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+      enabled?: boolean
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "enabled" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      RuntimeTeamTaskEnabledResponses,
+      RuntimeTeamTaskEnabledErrors,
+      ThrowOnError
+    >({
+      url: "/experimental/runtime/session/{sessionID}/team-tasks/enabled",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  public deliverableShare<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+      files?: Array<{
+        sessionID?: string
+        path: string
+      }>
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "files" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      RuntimeDeliverableShareResponses,
+      RuntimeDeliverableShareErrors,
+      ThrowOnError
+    >({
+      url: "/experimental/runtime/session/{sessionID}/deliverables/share",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  public jobRead<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+      jobId: string
+      from?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "jobId" },
+            { in: "query", key: "from" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<RuntimeJobReadResponses, RuntimeJobReadErrors, ThrowOnError>({
+      url: "/experimental/runtime/session/{sessionID}/jobs/read",
+      ...options,
+      ...params,
+    })
+  }
+
+  public jobGet<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+      jobId: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "jobId" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<RuntimeJobGetResponses, RuntimeJobGetErrors, ThrowOnError>({
+      url: "/experimental/runtime/session/{sessionID}/jobs/get",
+      ...options,
+      ...params,
+    })
+  }
+
+  public jobKill<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+      jobId?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "jobId" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<RuntimeJobKillResponses, RuntimeJobKillErrors, ThrowOnError>({
+      url: "/experimental/runtime/session/{sessionID}/jobs/kill",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  public jobs<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<RuntimeJobsResponses, RuntimeJobsErrors, ThrowOnError>({
+      url: "/experimental/runtime/session/{sessionID}/jobs",
+      ...options,
+      ...params,
+    })
+  }
+
+  public subagentInterrupt<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+      childSessionID?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "childSessionID" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      RuntimeSubagentInterruptResponses,
+      RuntimeSubagentInterruptErrors,
+      ThrowOnError
+    >({
+      url: "/experimental/runtime/session/{sessionID}/subagent/interrupt",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  public subagentTree<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<RuntimeSubagentTreeResponses, RuntimeSubagentTreeErrors, ThrowOnError>({
+      url: "/experimental/runtime/session/{sessionID}/subagent-tree",
+      ...options,
+      ...params,
+    })
+  }
+
+  public composition<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<RuntimeCompositionResponses, RuntimeCompositionErrors, ThrowOnError>({
+      url: "/experimental/runtime/composition",
+      ...options,
+      ...params,
+    })
+  }
+
+  public capabilities<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<RuntimeCapabilitiesResponses, RuntimeCapabilitiesErrors, ThrowOnError>({
+      url: "/experimental/runtime/capabilities",
+      ...options,
+      ...params,
+    })
+  }
+
+  public queuedRoute<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<RuntimeQueuedRouteResponses, RuntimeQueuedRouteErrors, ThrowOnError>({
+      url: "/experimental/runtime/session/{sessionID}/queued-route",
+      ...options,
+      ...params,
+    })
+  }
+
+  public queueAction<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+      itemId?: string
+      action?: "remove" | "steer" | "edit"
+      text?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "itemId" },
+            { in: "body", key: "action" },
+            { in: "body", key: "text" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<RuntimeQueueActionResponses, RuntimeQueueActionErrors, ThrowOnError>({
+      url: "/experimental/runtime/session/{sessionID}/queue",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  public agentInstances<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<
+      RuntimeAgentInstancesResponses,
+      RuntimeAgentInstancesErrors,
+      ThrowOnError
+    >({
+      url: "/experimental/runtime/session/{sessionID}/agent-instances",
       ...options,
       ...params,
     })
@@ -8749,6 +9651,10 @@ export class AgentTask extends HeyApiClient {
       exitCode?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
       detail?: string
       evidence?: string
+      files?: {
+        [key: string]: string
+      }
+      attempts?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
       approver?: string
     },
     options?: Options<never, ThrowOnError>,
@@ -8768,6 +9674,8 @@ export class AgentTask extends HeyApiClient {
             { in: "body", key: "exitCode" },
             { in: "body", key: "detail" },
             { in: "body", key: "evidence" },
+            { in: "body", key: "files" },
+            { in: "body", key: "attempts" },
             { in: "body", key: "approver" },
           ],
         },
@@ -9299,9 +10207,9 @@ export class OpencodeClient extends HeyApiClient {
     return (this._workspaceUpgrade ??= new WorkspaceUpgrade({ client: this.client }))
   }
 
-  private _runtime?: Runtime
-  get runtime(): Runtime {
-    return (this._runtime ??= new Runtime({ client: this.client }))
+  private _runtime?: Runtime2
+  get runtime(): Runtime2 {
+    return (this._runtime ??= new Runtime2({ client: this.client }))
   }
 
   private _agentTask?: AgentTask

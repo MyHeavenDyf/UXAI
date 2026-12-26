@@ -127,6 +127,21 @@ function denied(planId: string, ctx: Tool.Context, ownerOnly = false): string | 
   return access.ok ? undefined : access.reason
 }
 
+/**
+ * M14 T1: every legacy-plan mutation is additionally gated on the caller's
+ * engine. The DSH tool mask normally hides these tools from a native session,
+ * but a missing or failed mask must not turn into a write path; the host
+ * authority refuses the same calls.
+ */
+function nativePathDenied(ctx: Tool.Context): string | undefined {
+  const actor = actorOf(ctx)
+  if (actor.octoSessionID === undefined) return "plan tools refuse a caller without a product session"
+  if (engineForSession(actor.octoSessionID) === "native") {
+    return "this session uses the native Goal path; use create_goal instead"
+  }
+  return undefined
+}
+
 export const OctoPlanCreateTool = Tool.define("octo_plan_create", Effect.succeed({
   description:
     "Create a durable multi-step plan that survives runtime restarts. Use it for long-running work, then execute each step by claiming it, delegating it with the subagent tool, and recording the outcome.",
@@ -135,9 +150,8 @@ export const OctoPlanCreateTool = Tool.define("octo_plan_create", Effect.succeed
     Effect.gen(function* () {
       const actor = actorOf(ctx)
       if (actor.octoSessionID === undefined) return yield* refuse("plan tools refuse a caller without a product session")
-      if (engineForSession(actor.octoSessionID) === "native") {
-        return yield* refuse("this session uses the native Goal path; use create_goal instead")
-      }
+      const engineReason = nativePathDenied(ctx)
+      if (engineReason !== undefined) return yield* refuse(engineReason)
       // The plan is owned by the caller's product session (B06).
       const value =
         taskBoardMode() === "write"
@@ -186,6 +200,8 @@ export const OctoPlanClaimTool = Tool.define("octo_plan_claim", Effect.succeed({
     Effect.gen(function* () {
       const reason = denied(params.planId, ctx)
       if (reason !== undefined) return yield* refuse(reason)
+      const engineReason = nativePathDenied(ctx)
+      if (engineReason !== undefined) return yield* refuse(engineReason)
       // The caller is the session that will execute the step: evidence binding
       // asks this session, not the plan owner (B05). The DSH turn/step the claim
       // happens in is recorded too, so a later tool call can be tied to this
@@ -215,6 +231,8 @@ export const OctoPlanCompleteTool = Tool.define("octo_plan_complete", Effect.suc
     Effect.gen(function* () {
       const reason = denied(params.planId, ctx)
       if (reason !== undefined) return yield* refuse(reason)
+      const engineReason = nativePathDenied(ctx)
+      if (engineReason !== undefined) return yield* refuse(engineReason)
       const input = {
         ...(params.result === undefined ? {} : { result: params.result as Record<string, unknown> }),
         ...(params.verification === undefined ? {} : { verification: params.verification as never }),
@@ -240,6 +258,8 @@ export const OctoPlanFailTool = Tool.define("octo_plan_fail", Effect.succeed({
     Effect.gen(function* () {
       const reason = denied(params.planId, ctx)
       if (reason !== undefined) return yield* refuse(reason)
+      const engineReason = nativePathDenied(ctx)
+      if (engineReason !== undefined) return yield* refuse(engineReason)
       const value = isBoardPlan(params.planId)
         ? yield* Effect.promise(() =>
             failBoardStep(params.planId, params.stepId, params.error, undefined, params.fence),
@@ -256,6 +276,8 @@ export const OctoPlanCheckpointTool = Tool.define("octo_plan_checkpoint", Effect
     Effect.gen(function* () {
       const reason = denied(params.planId, ctx)
       if (reason !== undefined) return yield* refuse(reason)
+      const engineReason = nativePathDenied(ctx)
+      if (engineReason !== undefined) return yield* refuse(engineReason)
       return yield* ok("记录进度", {
         checkpoints: TaskPlan.checkpoint(params.planId, params.stepId, params.data, params.fence),
       })
@@ -269,6 +291,8 @@ export const OctoPlanMilestoneTool = Tool.define("octo_plan_milestone", Effect.s
     Effect.gen(function* () {
       const reason = denied(params.planId, ctx)
       if (reason !== undefined) return yield* refuse(reason)
+      const engineReason = nativePathDenied(ctx)
+      if (engineReason !== undefined) return yield* refuse(engineReason)
       return yield* ok("记录里程碑", {
         milestones: TaskPlan.milestone(params.planId, params.name, params.data as Record<string, unknown> | undefined),
       })
@@ -283,6 +307,8 @@ export const OctoPlanCancelTool = Tool.define("octo_plan_cancel", Effect.succeed
     Effect.gen(function* () {
       const reason = denied(params.planId, ctx, true)
       if (reason !== undefined) return yield* refuse(reason)
+      const engineReason = nativePathDenied(ctx)
+      if (engineReason !== undefined) return yield* refuse(engineReason)
       // M9-14: the model may ask for a cancel, but it may not finalize one. The
       // tool runs inside the turn that would have to be stopped, so the final
       // cancel waits for the host to confirm the stop (product API).

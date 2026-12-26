@@ -214,7 +214,7 @@
 - 阶段标签改为 `进行中的目标 / 待继续的目标 / 已暂停的目标 / 受阻的目标`（与 DSH 0.3.0 相同），无目标不占位；目标单行截断，完整内容在 title 中；轮次不再常显，只在阶段提示中保留。
 - 操作改为图标按钮，顺序 `暂停/恢复 · 编辑 · 清除`（对齐当前 DSH 桌面端 0.2.1 截图；DSH 0.3.0 源码的按钮顺序不同，以用户截图为准），带 title/aria-label。编辑改为同一行的 textarea：Enter 保存、Shift+Enter 换行、Esc 取消，失败时保留草稿和编辑态；清除前确认仍保留（任务书 4.5「清除前说明影响」），仅在该操作后出现额外确认条，正常态为单行。
 - 同时修正 M13 新增 `native.*` 文案的占位符语法：`language.t` 使用 `{{param}}`，原 `{reason}` / `{count}` / `{used}` 等会原样显示；已在 `parity.test.ts` 增加回归测试。
-- `协作` 行不是 DSH 目标栏的一部分：它是 Octo `NativeCollabPanel` 的折叠入口，展开后展示 Agent Teams 共享任务板、子 Agent 成员、后台 Jobs 和交付件。当前对 native 会话常驻，即使没有协作内容；本次保留其常驻入口并补充 hover 说明，未改变显示条件。
+- `协作` 行不是 DSH 目标栏的一部分：它是 Octo `NativeCollabPanel` 的折叠入口，展开后展示 Agent Teams 共享任务板、子 Agent 成员、后台 Jobs 和交付件。现在只有探测到共享任务、子 Agent、后台 Jobs 或交付件时才渲染；折叠时不保持事件订阅，只做一次轻量探测。
 - **定向验证**：`native-agent-panel.test.tsx` 3 pass、`native-collab-panel.test.tsx` 1 pass、`native-session-engine.test.tsx` 3 pass；`i18n/parity.test.ts` 3 pass；`packages/app`、`packages/ui` typecheck 通过。`packages/desktop` `bun run build` 成功，`electron-builder --dir` 已更新 `dist/mac/Octo Agent Dev.app`（未重做 zip/DMG）。尚未在真实窗口完成截图复核。
 
 ## 2026-12-25 长程任务运行中继续对话（用户实测反馈）

@@ -1,0 +1,145 @@
+/*
+ * DSH-style session todo panel. It keeps the last todo list visible after a
+ * turn ends, unlike the legacy composer dock which clears on idle.
+ */
+.octo-todo-panel {
+  margin: 0 0 12px;
+  overflow: hidden;
+  border: 1px solid var(--octo-border-default, #e5e7eb);
+  border-radius: var(--octo-radius-md, 10px);
+  background: var(--octo-surface-page, #fff);
+}
+
+.octo-todo-header {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--octo-text-primary, #191919);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.octo-todo-header:hover {
+  background: var(--octo-surface-hover, #f5f5f5);
+}
+
+.octo-todo-glyph {
+  display: inline-flex;
+  flex: none;
+  color: var(--octo-text-secondary, rgba(0, 0, 0, 0.6));
+}
+
+.octo-todo-title {
+  flex: none;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.octo-todo-count {
+  flex: none;
+  color: var(--octo-text-secondary, rgba(0, 0, 0, 0.6));
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.octo-todo-separator {
+  flex: none;
+  color: var(--octo-text-disabled, #bfbfbf);
+  font-size: 12px;
+}
+
+.octo-todo-chevron {
+  display: inline-flex;
+  flex: none;
+  margin-left: auto;
+  color: var(--octo-text-secondary, rgba(0, 0, 0, 0.6));
+  transition: transform 0.15s ease;
+}
+
+.octo-todo-chevron-collapsed {
+  transform: rotate(-90deg);
+}
+
+.octo-todo-list {
+  max-height: 180px;
+  margin: 0;
+  padding: 0 10px 6px;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.octo-todo-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 3px 0;
+  color: var(--octo-text-primary, #191919);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.octo-todo-status {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 18px;
+  color: var(--octo-text-placeholder, #9ca3af);
+}
+
+.octo-todo-content {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.octo-todo-content-done {
+  color: var(--octo-text-placeholder, #9ca3af);
+  text-decoration: line-through;
+}
+
+.octo-todo-bullet {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.octo-todo-spinner {
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid var(--octo-border-default, #e5e7eb);
+  border-top-color: var(--octo-text-secondary, rgba(0, 0, 0, 0.6));
+  border-radius: 50%;
+  animation: octo-todo-spin 0.8s linear infinite;
+}
+
+.octo-todo-cancelled {
+  width: 8px;
+  height: 1.5px;
+  background: currentColor;
+  transform: rotate(45deg);
+}
+
+@keyframes octo-todo-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (max-width: 560px) {
+  .octo-todo-header {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+
+  .octo-todo-chevron {
+    margin-left: auto;
+  }
+}

@@ -27,6 +27,7 @@ const initialGoal = {
   maxGoalRounds: 8,
   roundsStarted: 2,
 }
+let goalLive = true
 let goal: {
   id: string
   revision: number
@@ -46,7 +47,7 @@ if (process.env.OCTO_M13_UI_TEST) {
   mock.module("@/utils/runtime-composition", () => ({
     downloadArtifact: () => {},
     useRuntimeComposition: () => ({
-      goal: async () => ({ live: true, goal }),
+      goal: async () => ({ live: goalLive, goal }),
       goalAction: async (_id: string, input: { action: string; ref?: unknown }) => {
         calls.push({ action: input.action, ref: input.ref })
         if (goalActionHook) return goalActionHook(input)
@@ -158,6 +159,75 @@ describeM13("M13 native goal bar", () => {
       }
       expect(root.querySelector("[data-native-goal-edit]")).not.toBeNull()
     } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("a cold goal keeps its real CAS ref and the continue action is usable", async () => {
+    goalLive = false
+    goal = { ...initialGoal, phase: "paused", activation: "disarmed", revision: 4 }
+    calls.length = 0
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(() => createComponent(NativeGoalBar, { sessionID: "ses_goal" }), root)
+    try {
+      for (let attempt = 0; attempt < 50 && !root.querySelector("[data-native-goal-bar]"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(root.textContent).toContain("ship the M13 acceptance report")
+      const resume = root.querySelector('[data-native-goal-action="resume"]') as HTMLButtonElement | null
+      expect(resume).not.toBeNull()
+      expect(resume?.disabled).toBe(false)
+      resume?.click()
+      for (let attempt = 0; attempt < 50 && calls.length === 0; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(calls.at(-1)).toEqual({ action: "resume", ref: { id: "goal-1", revision: 4 } })
+    } finally {
+      goalLive = true
+      goal = initialGoal
+      calls.length = 0
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("a rejected write keeps the edit draft and error after refresh", async () => {
+    goal = initialGoal
+    goalActionHook = async () => {
+      throw new Error("stale revision")
+    }
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(() => createComponent(NativeGoalBar, { sessionID: "ses_goal" }), root)
+    try {
+      for (let attempt = 0; attempt < 50 && !root.querySelector("[data-native-goal-bar]"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      const edit = root.querySelector('[data-native-goal-action="edit"]') as HTMLButtonElement | null
+      edit?.click()
+      for (let attempt = 0; attempt < 50 && !root.querySelector("[data-native-goal-edit]"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      const input = root.querySelector("[data-native-goal-edit]") as HTMLTextAreaElement | null
+      expect(input).not.toBeNull()
+      if (input) {
+        input.value = "edited objective"
+        input.dispatchEvent(new Event("input", { bubbles: true }))
+      }
+      const save = root.querySelector('[data-native-goal-action="save"]') as HTMLButtonElement | null
+      expect(save).not.toBeNull()
+      save?.click()
+      for (let attempt = 0; attempt < 50 && !root.querySelector("[data-native-goal-error]"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(root.querySelector("[data-native-goal-edit]")).not.toBeNull()
+      expect((root.querySelector("[data-native-goal-edit]") as HTMLTextAreaElement | null)?.value).toBe("edited objective")
+      expect(root.querySelector("[data-native-goal-error]")?.getAttribute("title")).toContain("stale revision")
+    } finally {
+      goalActionHook = undefined
+      goal = initialGoal
       dispose()
       root.remove()
     }

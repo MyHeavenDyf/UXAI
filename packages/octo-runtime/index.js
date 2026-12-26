@@ -41,6 +41,13 @@ const NATIVE_DENY = [
   'octo_plan_milestone',
   'octo_plan_cancel',
 ]
+const ENGINE_TOOLS = new Set([...LEGACY_DENY, ...NATIVE_DENY])
+const ENGINE_UNKNOWN_DENY = [...LEGACY_DENY, ...NATIVE_DENY]
+
+function engineDenyFor(entry) {
+  if (entry?.known !== true) return ENGINE_UNKNOWN_DENY
+  return entry.engine === 'native' ? NATIVE_DENY : LEGACY_DENY
+}
 
 function log(...parts) {
   process.stderr.write('[octo-runtime] ' + parts.join(' ') + '\n')
@@ -765,40 +772,60 @@ export function apply(ctx, config = {}) {
     const sessionId = agent?.session?.id
     if (typeof sessionId !== 'string' || sessionId.length === 0) return
     const tools = agent.ctx?.tools
-    if (tools === undefined || typeof tools.restrict !== 'function') return
+    const canRestrict = tools !== undefined && typeof tools.restrict === 'function'
     const current = engineMasks.get(agent)
-    if (current && !force) return
+    if (current && !force && current.known === true) return
     const parentSessionId = agent?.session?.header?.parentSession
     const resolved = await engineOf(sessionId, parentSessionId)
-    if (current && current.engine === resolved.engine) {
-      current.known = resolved.known
-      return
-    }
-    current?.dispose?.()
-    try {
-      const dispose = tools.restrict({ deny: resolved.engine === 'native' ? NATIVE_DENY : LEGACY_DENY })
-      engineMasks.set(agent, { engine: resolved.engine, known: resolved.known, dispose })
-    } catch (error) {
-      log('engine tool mask failed', sessionId, String(error?.message ?? error))
-    }
-    if (resolved.known !== true) {
-      const pending = engineRetries.get(agent)
-      if (pending === undefined || pending.attempts < 20) {
-        if (pending !== undefined) clearTimeout(pending.timer)
-        const attempts = (pending?.attempts ?? 0) + 1
-        const timer = setTimeout(() => {
-          engineRetries.delete(agent)
-          void applyEngineMask(agent, true).catch(() => {})
-        }, 1_500)
-        timer.unref?.()
-        engineRetries.set(agent, { timer, attempts })
+    // M14 T1: an unknown engine must not fall back to the legacy mask. Both
+    // tool families stay hidden until the host confirms the binding; the
+    // pre-execute guard below enforces the same invariant when restrict() is
+    // unavailable or fails.
+    const desiredKey = resolved.known === true ? resolved.engine : 'unknown'
+    const desiredDeny = engineDenyFor(resolved)
+    let dispose = current?.dispose
+    let maskKey = current?.maskKey
+    if (canRestrict && maskKey !== desiredKey) {
+      try {
+        const nextDispose = tools.restrict({ deny: desiredDeny })
+        // Install first, then drop the old layer: a failed replacement must
+        // not leave the agent without any restriction in the gap.
+        current?.dispose?.()
+        dispose = nextDispose
+        maskKey = desiredKey
+      } catch (error) {
+        log('engine tool mask failed', sessionId, String(error?.message ?? error))
       }
+    }
+    engineMasks.set(agent, {
+      engine: resolved.engine,
+      known: resolved.known,
+      ...(dispose === undefined ? {} : { dispose }),
+      ...(maskKey === undefined ? {} : { maskKey }),
+    })
+
+    const maskPending = canRestrict && maskKey !== desiredKey
+    const needsRetry = resolved.known !== true || maskPending
+    if (needsRetry) {
+      const pending = engineRetries.get(agent)
+      // A timer already armed represents one bounded retry; do not reset its
+      // counter from an unrelated pre-step.
+      if (pending?.timer !== undefined) return
+      const attempts = (pending?.attempts ?? 0) + 1
+      if (attempts > 20) return
+      const timer = setTimeout(() => {
+        const entry = engineRetries.get(agent)
+        if (entry !== undefined) entry.timer = undefined
+        // Keep the attempt counter in place: deleting the entry here used to
+        // make attempts restart at 1 and retry forever.
+        void applyEngineMask(agent, true).catch(() => {})
+      }, 1_500)
+      timer.unref?.()
+      engineRetries.set(agent, { timer, attempts })
     } else {
       const pending = engineRetries.get(agent)
-      if (pending !== undefined) {
-        clearTimeout(pending.timer)
-        engineRetries.delete(agent)
-      }
+      if (pending !== undefined) clearTimeout(pending.timer)
+      engineRetries.delete(agent)
     }
   }
 
@@ -817,6 +844,64 @@ export function apply(ctx, config = {}) {
     if (current === undefined || current.known !== true) await applyEngineMask(agent, true)
     return next()
   })
+
+  // M14 T1: tools.restrict() hides schema entries, but it can be missing or
+  // fail, and the host lookup itself can be temporarily unknown. Enforce the
+  // same isolation at execution time so a write is denied before it runs.
+  ctx.on(
+    'tools/pre-execute',
+    async (exec, next) => {
+      if (!ENGINE_TOOLS.has(exec.name)) return next()
+      const agent = exec.agent
+      if (agent === undefined) {
+        return {
+          kind: 'deny',
+          reason: `engine binding for this session is not confirmed; ${exec.name} is blocked until the host answers`,
+        }
+      }
+      const current = engineMasks.get(agent)
+      if (current === undefined || current.known !== true) await applyEngineMask(agent, true)
+      const resolved = engineMasks.get(agent)
+      if (resolved === undefined || resolved.known !== true) {
+        return {
+          kind: 'deny',
+          reason: `engine binding for this session is not confirmed; ${exec.name} is blocked until the host answers`,
+        }
+      }
+      const denied =
+        resolved.engine === 'native' ? NATIVE_DENY.includes(exec.name) : LEGACY_DENY.includes(exec.name)
+      if (!denied) return next()
+      return {
+        kind: 'deny',
+        reason: `${exec.name} is not available on the ${resolved.engine} execution path`,
+      }
+    },
+    { prepend: true },
+  )
+
+  // A monotonic guard makes the denial final regardless of pre-execute order.
+  const toolsService = ctx.get('tools')
+  if (toolsService !== undefined && typeof toolsService.guard === 'function') {
+    toolsService.guard((exec) => {
+      if (!ENGINE_TOOLS.has(exec.name)) return undefined
+      const agent = exec.agent
+      if (agent === undefined) {
+        return {
+          reason: `engine binding for this session is not confirmed; ${exec.name} is blocked until the host answers`,
+        }
+      }
+      const current = engineMasks.get(agent)
+      if (current === undefined || current.known !== true) {
+        return {
+          reason: `engine binding for this session is not confirmed; ${exec.name} is blocked until the host answers`,
+        }
+      }
+      const denied =
+        current.engine === 'native' ? NATIVE_DENY.includes(exec.name) : LEGACY_DENY.includes(exec.name)
+      if (!denied) return undefined
+      return { reason: `${exec.name} is not available on the ${current.engine} execution path` }
+    })
+  }
 
   /** @type {Set<{ res: import('node:http').ServerResponse, sessionId?: string }>} */
   const subscribers = new Set()

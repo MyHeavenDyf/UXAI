@@ -38,6 +38,7 @@ export type Event =
   | EventSessionCompactionEstimated
   | EventScheduleRunStarted
   | EventScheduleRunFinished
+  | EventScheduleRunSession
   | EventVcsBranchUpdated
   | EventWorkspaceReady
   | EventWorkspaceFailed
@@ -890,6 +891,7 @@ export type GlobalEvent = {
     | EventSessionCompactionEstimated
     | EventScheduleRunStarted
     | EventScheduleRunFinished
+    | EventScheduleRunSession
     | EventVcsBranchUpdated
     | EventWorkspaceReady
     | EventWorkspaceFailed
@@ -1549,6 +1551,34 @@ export type McpResource = {
   client: string
 }
 
+export type AgentPresetDrift = {
+  allowlist: Array<string>
+  catalog: Array<string>
+  missing: Array<string>
+  stale: Array<string>
+}
+
+export type AgentPresetDriftResponse = {
+  started: boolean
+  drift: AgentPresetDrift
+}
+
+export type PresetDriftRuntimeDisabledError = {
+  error: {
+    name: string
+    code: string
+    message?: string
+  }
+}
+
+export type PresetDriftUnavailableError = {
+  error: {
+    name: string
+    code: string
+    message?: string
+  }
+}
+
 export type Symbol = {
   name: string
   kind: number
@@ -1963,6 +1993,14 @@ export type RuntimeDisabledError = {
   }
 }
 
+export type RuntimeNotMountedError = {
+  error: {
+    name: string
+    code: string
+    message?: string
+  }
+}
+
 export type RuntimeSessionNotMappedError = {
   error: {
     name: string
@@ -1972,6 +2010,14 @@ export type RuntimeSessionNotMappedError = {
 }
 
 export type RuntimeSubmitRefusedError = {
+  error: {
+    name: string
+    code: string
+    message?: string
+  }
+}
+
+export type RuntimeWriteTimeoutError = {
   error: {
     name: string
     code: string
@@ -2986,6 +3032,16 @@ export type EventScheduleRunFinished = {
     runID: string
     status: "success" | "error" | "skipped"
     error?: string
+  }
+}
+
+export type EventScheduleRunSession = {
+  id: string
+  type: "schedule.run.session"
+  properties: {
+    taskID: string
+    runID: string
+    sessionID: string
   }
 }
 
@@ -4996,6 +5052,40 @@ export type ExperimentalResourceListResponses = {
 
 export type ExperimentalResourceListResponse =
   ExperimentalResourceListResponses[keyof ExperimentalResourceListResponses]
+
+export type ExperimentalRuntimePresetDriftData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/runtime/preset-drift"
+}
+
+export type ExperimentalRuntimePresetDriftErrors = {
+  /**
+   * PresetDriftUnavailableError
+   */
+  502: PresetDriftUnavailableError
+  /**
+   * PresetDriftRuntimeDisabledError
+   */
+  503: PresetDriftRuntimeDisabledError
+}
+
+export type ExperimentalRuntimePresetDriftError =
+  ExperimentalRuntimePresetDriftErrors[keyof ExperimentalRuntimePresetDriftErrors]
+
+export type ExperimentalRuntimePresetDriftResponses = {
+  /**
+   * Agent preset drift
+   */
+  200: AgentPresetDriftResponse
+}
+
+export type ExperimentalRuntimePresetDriftResponse =
+  ExperimentalRuntimePresetDriftResponses[keyof ExperimentalRuntimePresetDriftResponses]
 
 export type FindTextData = {
   body?: never
@@ -7159,6 +7249,7 @@ export type SessionReorderResponse = SessionReorderResponses[keyof SessionReorde
 export type SessionForkData = {
   body?: {
     messageID?: string
+    before?: boolean
   }
   path: {
     sessionID: string
@@ -10959,6 +11050,89 @@ export type RuntimeSessionsResponses = {
 
 export type RuntimeSessionsResponse = RuntimeSessionsResponses[keyof RuntimeSessionsResponses]
 
+export type RuntimeWorkspacesData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/runtime/workspaces"
+}
+
+export type RuntimeWorkspacesResponses = {
+  /**
+   * Workspace directories that own mapped DSH sessions or product sessions
+   */
+  200: {
+    directories: Array<string>
+  }
+}
+
+export type RuntimeWorkspacesResponse = RuntimeWorkspacesResponses[keyof RuntimeWorkspacesResponses]
+
+export type RuntimeWarmData = {
+  body?: {
+    provider?: string
+    model?: string
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/runtime/warm"
+}
+
+export type RuntimeWarmResponses = {
+  /**
+   * DSH runtime pre-start result
+   */
+  200: {
+    started: boolean
+    pid?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    reason?: string
+  }
+}
+
+export type RuntimeWarmResponse = RuntimeWarmResponses[keyof RuntimeWarmResponses]
+
+export type RuntimeGoalsData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/runtime/goals"
+}
+
+export type RuntimeGoalsErrors = {
+  /**
+   * RuntimeNotMountedError
+   */
+  501: RuntimeNotMountedError
+  /**
+   * RuntimeDisabledError
+   */
+  503: RuntimeDisabledError
+}
+
+export type RuntimeGoalsError = RuntimeGoalsErrors[keyof RuntimeGoalsErrors]
+
+export type RuntimeGoalsResponses = {
+  /**
+   * DSH durable goals across mapped sessions
+   */
+  200: {
+    items: Array<{
+      [key: string]: unknown
+    }>
+  }
+}
+
+export type RuntimeGoalsResponse = RuntimeGoalsResponses[keyof RuntimeGoalsResponses]
+
 export type RuntimeMessagesData = {
   body?: never
   path: {
@@ -10996,6 +11170,48 @@ export type RuntimeMessagesResponses = {
 }
 
 export type RuntimeMessagesResponse = RuntimeMessagesResponses[keyof RuntimeMessagesResponses]
+
+export type RuntimeTraceData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+    fromSeq?: string
+    limit?: number
+  }
+  url: "/experimental/runtime/session/{sessionID}/trace"
+}
+
+export type RuntimeTraceErrors = {
+  /**
+   * RuntimeSessionNotMappedError
+   */
+  404: RuntimeSessionNotMappedError
+  /**
+   * RuntimeNotMountedError
+   */
+  501: RuntimeNotMountedError
+  /**
+   * RuntimeDisabledError
+   */
+  503: RuntimeDisabledError
+}
+
+export type RuntimeTraceError = RuntimeTraceErrors[keyof RuntimeTraceErrors]
+
+export type RuntimeTraceResponses = {
+  /**
+   * Cursor-paged DSH session event trace
+   */
+  200: {
+    [key: string]: unknown
+  }
+}
+
+export type RuntimeTraceResponse = RuntimeTraceResponses[keyof RuntimeTraceResponses]
 
 export type RuntimeUsageData = {
   body?: never
@@ -11064,6 +11280,10 @@ export type RuntimePromptErrors = {
    * RuntimeDisabledError
    */
   503: RuntimeDisabledError
+  /**
+   * RuntimeWriteTimeoutError
+   */
+  504: RuntimeWriteTimeoutError
 }
 
 export type RuntimePromptError = RuntimePromptErrors[keyof RuntimePromptErrors]
@@ -11115,6 +11335,930 @@ export type RuntimeCancelResponses = {
 }
 
 export type RuntimeCancelResponse = RuntimeCancelResponses[keyof RuntimeCancelResponses]
+
+export type RuntimeProjectionData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+    unit?: string
+  }
+  url: "/experimental/runtime/session/{sessionID}/projection"
+}
+
+export type RuntimeProjectionErrors = {
+  /**
+   * RuntimeSessionNotMappedError
+   */
+  404: RuntimeSessionNotMappedError
+  /**
+   * RuntimeDisabledError
+   */
+  503: RuntimeDisabledError
+}
+
+export type RuntimeProjectionError = RuntimeProjectionErrors[keyof RuntimeProjectionErrors]
+
+export type RuntimeProjectionResponses = {
+  /**
+   * Session projection snapshot
+   */
+  200: {
+    live: boolean
+    units: Array<string>
+    values: {
+      [key: string]: unknown
+    }
+    asOfSeq: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  }
+}
+
+export type RuntimeProjectionResponse = RuntimeProjectionResponses[keyof RuntimeProjectionResponses]
+
+export type RuntimeLogExportData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+    format?: string
+  }
+  url: "/experimental/runtime/session/{sessionID}/log-export"
+}
+
+export type RuntimeLogExportErrors = {
+  /**
+   * RuntimeSessionNotMappedError
+   */
+  404: RuntimeSessionNotMappedError
+  /**
+   * RuntimeNotMountedError
+   */
+  501: RuntimeNotMountedError
+  /**
+   * RuntimeDisabledError
+   */
+  503: RuntimeDisabledError
+}
+
+export type RuntimeLogExportError = RuntimeLogExportErrors[keyof RuntimeLogExportErrors]
+
+export type RuntimeLogExportResponses = {
+  /**
+   * Session log export payload
+   */
+  200: {
+    [key: string]: unknown
+  }
+}
+
+export type RuntimeLogExportResponse = RuntimeLogExportResponses[keyof RuntimeLogExportResponses]
+
+export type RuntimeTeamTasksData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/runtime/session/{sessionID}/team-tasks"
+}
+
+export type RuntimeTeamTasksErrors = {
+  /**
+   * RuntimeSessionNotMappedError
+   */
+  404: RuntimeSessionNotMappedError
+  /**
+   * RuntimeNotMountedError
+   */
+  501: RuntimeNotMountedError
+  /**
+   * RuntimeDisabledError
+   */
+  503: RuntimeDisabledError
+}
+
+export type RuntimeTeamTasksError = RuntimeTeamTasksErrors[keyof RuntimeTeamTasksErrors]
+
+export type RuntimeTeamTasksResponses = {
+  /**
+   * DSH native task board (`live: false` for a cold session)
+   */
+  200: {
+    [key: string]: unknown
+  }
+}
+
+export type RuntimeTeamTasksResponse = RuntimeTeamTasksResponses[keyof RuntimeTeamTasksResponses]
+
+export type RuntimeTeamTaskCreateData = {
+  body?: {
+    subject: string
+    description: string
+    blockedBy?: Array<string>
+    writeScopes?: Array<string>
+  }
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/runtime/session/{sessionID}/team-tasks"
+}
+
+export type RuntimeTeamTaskCreateErrors = {
+  /**
+   * RuntimeSessionNotMappedError
+   */
+  404: RuntimeSessionNotMappedError
+  /**
+   * RuntimeSubmitRefusedError
+   */
+  409: RuntimeSubmitRefusedError
+  /**
+   * RuntimeNotMountedError
+   */
+  501: RuntimeNotMountedError
+  /**
+   * RuntimeDisabledError
+   */
+  503: RuntimeDisabledError
+  /**
+   * RuntimeWriteTimeoutError
+   */
+  504: RuntimeWriteTimeoutError
+}
+
+export type RuntimeTeamTaskCreateError = RuntimeTeamTaskCreateErrors[keyof RuntimeTeamTaskCreateErrors]
+
+export type RuntimeTeamTaskCreateResponses = {
+  /**
+   * DSH native task board creation
+   */
+  200: {
+    [key: string]: unknown
+  }
+}
+
+export type RuntimeTeamTaskCreateResponse = RuntimeTeamTaskCreateResponses[keyof RuntimeTeamTaskCreateResponses]
+
+export type RuntimeEngineData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/runtime/session/{sessionID}/engine"
+}
+
+export type RuntimeEngineErrors = {
+  /**
+   * RuntimeSessionNotMappedError
+   */
+  404: RuntimeSessionNotMappedError
+  /**
+   * RuntimeDisabledError
+   */
+  503: RuntimeDisabledError
+}
+
+export type RuntimeEngineError = RuntimeEngineErrors[keyof RuntimeEngineErrors]
+
+export type RuntimeEngineResponses = {
+  /**
+   * Execution engine bound to one session
+   */
+  200: {
+    [key: string]: unknown
+  }
+}
+
+export type RuntimeEngineResponse = RuntimeEngineResponses[keyof RuntimeEngineResponses]
+
+export type RuntimeGoalData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/runtime/session/{sessionID}/goal"
+}
+
+export type RuntimeGoalErrors = {
+  /**
+   * RuntimeSessionNotMappedError
+   */
+  404: RuntimeSessionNotMappedError
+  /**
+   * RuntimeNotMountedError
+   */
+  501: RuntimeNotMountedError
+  /**
+   * RuntimeDisabledError
+   */
+  503: RuntimeDisabledError
+}
+
+export type RuntimeGoalError = RuntimeGoalErrors[keyof RuntimeGoalErrors]
+
+export type RuntimeGoalResponses = {
+  /**
+   * DSH native goal of one session (`live: false` for a cold session)
+   */
+  200: {
+    [key: string]: unknown
+  }
+}
+
+export type RuntimeGoalResponse = RuntimeGoalResponses[keyof RuntimeGoalResponses]
+
+export type RuntimeGoalActionData = {
+  body?: {
+    action: "create" | "edit" | "pause" | "resume" | "complete" | "block" | "clear"
+    ref?: {
+      id: string
+      revision: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    }
+    objective?: string
+    maxGoalRounds?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    reason?: {
+      code: string
+      message: string
+    }
+  }
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/runtime/session/{sessionID}/goal"
+}
+
+export type RuntimeGoalActionErrors = {
+  /**
+   * RuntimeSessionNotMappedError
+   */
+  404: RuntimeSessionNotMappedError
+  /**
+   * RuntimeSubmitRefusedError
+   */
+  409: RuntimeSubmitRefusedError
+  /**
+   * RuntimeNotMountedError
+   */
+  501: RuntimeNotMountedError
+  /**
+   * RuntimeDisabledError
+   */
+  503: RuntimeDisabledError
+  /**
+   * RuntimeWriteTimeoutError
+   */
+  504: RuntimeWriteTimeoutError
+}
+
+export type RuntimeGoalActionError = RuntimeGoalActionErrors[keyof RuntimeGoalActionErrors]
+
+export type RuntimeGoalActionResponses = {
+  /**
+   * DSH native goal mutation
+   */
+  200: {
+    [key: string]: unknown
+  }
+}
+
+export type RuntimeGoalActionResponse = RuntimeGoalActionResponses[keyof RuntimeGoalActionResponses]
+
+export type RuntimeTeamTaskUpdateData = {
+  body?: {
+    taskId: string
+    expectedRevision: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    action: "claim" | "release" | "edit" | "set_dependencies" | "complete" | "reopen" | "reassign" | "delete"
+    subject?: string
+    description?: string
+    blockedBy?: Array<string>
+    writeScopes?: Array<string>
+    owner?: string
+  }
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/runtime/session/{sessionID}/team-tasks/update"
+}
+
+export type RuntimeTeamTaskUpdateErrors = {
+  /**
+   * RuntimeSessionNotMappedError
+   */
+  404: RuntimeSessionNotMappedError
+  /**
+   * RuntimeSubmitRefusedError
+   */
+  409: RuntimeSubmitRefusedError
+  /**
+   * RuntimeNotMountedError
+   */
+  501: RuntimeNotMountedError
+  /**
+   * RuntimeDisabledError
+   */
+  503: RuntimeDisabledError
+  /**
+   * RuntimeWriteTimeoutError
+   */
+  504: RuntimeWriteTimeoutError
+}
+
+export type RuntimeTeamTaskUpdateError = RuntimeTeamTaskUpdateErrors[keyof RuntimeTeamTaskUpdateErrors]
+
+export type RuntimeTeamTaskUpdateResponses = {
+  /**
+   * DSH native task board CAS mutation
+   */
+  200: {
+    [key: string]: unknown
+  }
+}
+
+export type RuntimeTeamTaskUpdateResponse = RuntimeTeamTaskUpdateResponses[keyof RuntimeTeamTaskUpdateResponses]
+
+export type RuntimeTeamTaskEnabledData = {
+  body?: {
+    enabled: boolean
+  }
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/runtime/session/{sessionID}/team-tasks/enabled"
+}
+
+export type RuntimeTeamTaskEnabledErrors = {
+  /**
+   * RuntimeSessionNotMappedError
+   */
+  404: RuntimeSessionNotMappedError
+  /**
+   * RuntimeSubmitRefusedError
+   */
+  409: RuntimeSubmitRefusedError
+  /**
+   * RuntimeNotMountedError
+   */
+  501: RuntimeNotMountedError
+  /**
+   * RuntimeDisabledError
+   */
+  503: RuntimeDisabledError
+  /**
+   * RuntimeWriteTimeoutError
+   */
+  504: RuntimeWriteTimeoutError
+}
+
+export type RuntimeTeamTaskEnabledError = RuntimeTeamTaskEnabledErrors[keyof RuntimeTeamTaskEnabledErrors]
+
+export type RuntimeTeamTaskEnabledResponses = {
+  /**
+   * DSH native Team mode selection
+   */
+  200: {
+    [key: string]: unknown
+  }
+}
+
+export type RuntimeTeamTaskEnabledResponse = RuntimeTeamTaskEnabledResponses[keyof RuntimeTeamTaskEnabledResponses]
+
+export type RuntimeDeliverableShareData = {
+  body?: {
+    files: Array<{
+      sessionID?: string
+      path: string
+    }>
+  }
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/runtime/session/{sessionID}/deliverables/share"
+}
+
+export type RuntimeDeliverableShareErrors = {
+  /**
+   * RuntimeSessionNotMappedError
+   */
+  404: RuntimeSessionNotMappedError
+  /**
+   * RuntimeSubmitRefusedError
+   */
+  409: RuntimeSubmitRefusedError
+  /**
+   * RuntimeDisabledError
+   */
+  503: RuntimeDisabledError
+}
+
+export type RuntimeDeliverableShareError = RuntimeDeliverableShareErrors[keyof RuntimeDeliverableShareErrors]
+
+export type RuntimeDeliverableShareResponses = {
+  /**
+   * Simulated deliverable share receipt
+   */
+  200: {
+    [key: string]: unknown
+  }
+}
+
+export type RuntimeDeliverableShareResponse = RuntimeDeliverableShareResponses[keyof RuntimeDeliverableShareResponses]
+
+export type RuntimeJobReadData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query: {
+    directory?: string
+    workspace?: string
+    jobId: string
+    from?: string
+  }
+  url: "/experimental/runtime/session/{sessionID}/jobs/read"
+}
+
+export type RuntimeJobReadErrors = {
+  /**
+   * RuntimeSessionNotMappedError
+   */
+  404: RuntimeSessionNotMappedError
+  /**
+   * RuntimeSubmitRefusedError
+   */
+  409: RuntimeSubmitRefusedError
+  /**
+   * RuntimeNotMountedError
+   */
+  501: RuntimeNotMountedError
+  /**
+   * RuntimeDisabledError
+   */
+  503: RuntimeDisabledError
+  /**
+   * RuntimeWriteTimeoutError
+   */
+  504: RuntimeWriteTimeoutError
+}
+
+export type RuntimeJobReadError = RuntimeJobReadErrors[keyof RuntimeJobReadErrors]
+
+export type RuntimeJobReadResponses = {
+  /**
+   * Retained output of one DSH background job
+   */
+  200: {
+    [key: string]: unknown
+  }
+}
+
+export type RuntimeJobReadResponse = RuntimeJobReadResponses[keyof RuntimeJobReadResponses]
+
+export type RuntimeJobGetData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query: {
+    directory?: string
+    workspace?: string
+    jobId: string
+  }
+  url: "/experimental/runtime/session/{sessionID}/jobs/get"
+}
+
+export type RuntimeJobGetErrors = {
+  /**
+   * RuntimeSessionNotMappedError
+   */
+  404: RuntimeSessionNotMappedError
+  /**
+   * RuntimeNotMountedError
+   */
+  501: RuntimeNotMountedError
+  /**
+   * RuntimeDisabledError
+   */
+  503: RuntimeDisabledError
+}
+
+export type RuntimeJobGetError = RuntimeJobGetErrors[keyof RuntimeJobGetErrors]
+
+export type RuntimeJobGetResponses = {
+  /**
+   * One DSH background job
+   */
+  200: {
+    [key: string]: unknown
+  }
+}
+
+export type RuntimeJobGetResponse = RuntimeJobGetResponses[keyof RuntimeJobGetResponses]
+
+export type RuntimeJobKillData = {
+  body?: {
+    jobId: string
+  }
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/runtime/session/{sessionID}/jobs/kill"
+}
+
+export type RuntimeJobKillErrors = {
+  /**
+   * RuntimeSessionNotMappedError
+   */
+  404: RuntimeSessionNotMappedError
+  /**
+   * RuntimeSubmitRefusedError
+   */
+  409: RuntimeSubmitRefusedError
+  /**
+   * RuntimeNotMountedError
+   */
+  501: RuntimeNotMountedError
+  /**
+   * RuntimeDisabledError
+   */
+  503: RuntimeDisabledError
+  /**
+   * RuntimeWriteTimeoutError
+   */
+  504: RuntimeWriteTimeoutError
+}
+
+export type RuntimeJobKillError = RuntimeJobKillErrors[keyof RuntimeJobKillErrors]
+
+export type RuntimeJobKillResponses = {
+  /**
+   * DSH background job stop outcome
+   */
+  200: {
+    [key: string]: unknown
+  }
+}
+
+export type RuntimeJobKillResponse = RuntimeJobKillResponses[keyof RuntimeJobKillResponses]
+
+export type RuntimeJobsData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/runtime/session/{sessionID}/jobs"
+}
+
+export type RuntimeJobsErrors = {
+  /**
+   * RuntimeSessionNotMappedError
+   */
+  404: RuntimeSessionNotMappedError
+  /**
+   * RuntimeNotMountedError
+   */
+  501: RuntimeNotMountedError
+  /**
+   * RuntimeDisabledError
+   */
+  503: RuntimeDisabledError
+}
+
+export type RuntimeJobsError = RuntimeJobsErrors[keyof RuntimeJobsErrors]
+
+export type RuntimeJobsResponses = {
+  /**
+   * DSH background jobs of one session (`live: false` for a cold session)
+   */
+  200: {
+    [key: string]: unknown
+  }
+}
+
+export type RuntimeJobsResponse = RuntimeJobsResponses[keyof RuntimeJobsResponses]
+
+export type RuntimeSubagentInterruptData = {
+  body?: {
+    childSessionID: string
+  }
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/runtime/session/{sessionID}/subagent/interrupt"
+}
+
+export type RuntimeSubagentInterruptErrors = {
+  /**
+   * RuntimeSessionNotMappedError
+   */
+  404: RuntimeSessionNotMappedError
+  /**
+   * RuntimeSubmitRefusedError
+   */
+  409: RuntimeSubmitRefusedError
+  /**
+   * RuntimeNotMountedError
+   */
+  501: RuntimeNotMountedError
+  /**
+   * RuntimeDisabledError
+   */
+  503: RuntimeDisabledError
+  /**
+   * RuntimeWriteTimeoutError
+   */
+  504: RuntimeWriteTimeoutError
+}
+
+export type RuntimeSubagentInterruptError = RuntimeSubagentInterruptErrors[keyof RuntimeSubagentInterruptErrors]
+
+export type RuntimeSubagentInterruptResponses = {
+  /**
+   * DSH subagent interrupt receipt
+   */
+  200: {
+    [key: string]: unknown
+  }
+}
+
+export type RuntimeSubagentInterruptResponse =
+  RuntimeSubagentInterruptResponses[keyof RuntimeSubagentInterruptResponses]
+
+export type RuntimeSubagentTreeData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/runtime/session/{sessionID}/subagent-tree"
+}
+
+export type RuntimeSubagentTreeErrors = {
+  /**
+   * RuntimeSessionNotMappedError
+   */
+  404: RuntimeSessionNotMappedError
+  /**
+   * RuntimeNotMountedError
+   */
+  501: RuntimeNotMountedError
+  /**
+   * RuntimeDisabledError
+   */
+  503: RuntimeDisabledError
+}
+
+export type RuntimeSubagentTreeError = RuntimeSubagentTreeErrors[keyof RuntimeSubagentTreeErrors]
+
+export type RuntimeSubagentTreeResponses = {
+  /**
+   * DSH subagent tree root and capacity (`live: false` for a cold session)
+   */
+  200: {
+    [key: string]: unknown
+  }
+}
+
+export type RuntimeSubagentTreeResponse = RuntimeSubagentTreeResponses[keyof RuntimeSubagentTreeResponses]
+
+export type RuntimeCompositionData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/runtime/composition"
+}
+
+export type RuntimeCompositionErrors = {
+  /**
+   * RuntimeDisabledError
+   */
+  503: RuntimeDisabledError
+}
+
+export type RuntimeCompositionError = RuntimeCompositionErrors[keyof RuntimeCompositionErrors]
+
+export type RuntimeCompositionResponses = {
+  /**
+   * Composition probe
+   */
+  200: {
+    [key: string]: unknown
+  }
+}
+
+export type RuntimeCompositionResponse = RuntimeCompositionResponses[keyof RuntimeCompositionResponses]
+
+export type RuntimeCapabilitiesData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/runtime/capabilities"
+}
+
+export type RuntimeCapabilitiesErrors = {
+  /**
+   * RuntimeDisabledError
+   */
+  503: RuntimeDisabledError
+}
+
+export type RuntimeCapabilitiesError = RuntimeCapabilitiesErrors[keyof RuntimeCapabilitiesErrors]
+
+export type RuntimeCapabilitiesResponses = {
+  /**
+   * Mounted capabilities and product-open dimension
+   */
+  200: {
+    [key: string]: unknown
+  }
+}
+
+export type RuntimeCapabilitiesResponse = RuntimeCapabilitiesResponses[keyof RuntimeCapabilitiesResponses]
+
+export type RuntimeQueuedRouteData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/runtime/session/{sessionID}/queued-route"
+}
+
+export type RuntimeQueuedRouteErrors = {
+  /**
+   * RuntimeSessionNotMappedError
+   */
+  404: RuntimeSessionNotMappedError
+  /**
+   * RuntimeDisabledError
+   */
+  503: RuntimeDisabledError
+}
+
+export type RuntimeQueuedRouteError = RuntimeQueuedRouteErrors[keyof RuntimeQueuedRouteErrors]
+
+export type RuntimeQueuedRouteResponses = {
+  /**
+   * Model switch queued for a busy session's next turn
+   */
+  200: {
+    [key: string]: unknown
+  }
+}
+
+export type RuntimeQueuedRouteResponse = RuntimeQueuedRouteResponses[keyof RuntimeQueuedRouteResponses]
+
+export type RuntimeQueueActionData = {
+  body?: {
+    itemId: string
+    action: "remove" | "steer" | "edit"
+    text?: string
+  }
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/runtime/session/{sessionID}/queue"
+}
+
+export type RuntimeQueueActionErrors = {
+  /**
+   * RuntimeSessionNotMappedError
+   */
+  404: RuntimeSessionNotMappedError
+  /**
+   * RuntimeSubmitRefusedError
+   */
+  409: RuntimeSubmitRefusedError
+  /**
+   * RuntimeNotMountedError
+   */
+  501: RuntimeNotMountedError
+  /**
+   * RuntimeDisabledError
+   */
+  503: RuntimeDisabledError
+  /**
+   * RuntimeWriteTimeoutError
+   */
+  504: RuntimeWriteTimeoutError
+}
+
+export type RuntimeQueueActionError = RuntimeQueueActionErrors[keyof RuntimeQueueActionErrors]
+
+export type RuntimeQueueActionResponses = {
+  /**
+   * Pending queue item mutation
+   */
+  200: {
+    [key: string]: unknown
+  }
+}
+
+export type RuntimeQueueActionResponse = RuntimeQueueActionResponses[keyof RuntimeQueueActionResponses]
+
+export type RuntimeAgentInstancesData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/runtime/session/{sessionID}/agent-instances"
+}
+
+export type RuntimeAgentInstancesErrors = {
+  /**
+   * RuntimeSessionNotMappedError
+   */
+  404: RuntimeSessionNotMappedError
+  /**
+   * RuntimeNotMountedError
+   */
+  501: RuntimeNotMountedError
+  /**
+   * RuntimeDisabledError
+   */
+  503: RuntimeDisabledError
+}
+
+export type RuntimeAgentInstancesError = RuntimeAgentInstancesErrors[keyof RuntimeAgentInstancesErrors]
+
+export type RuntimeAgentInstancesResponses = {
+  /**
+   * Agent instances of one session family
+   */
+  200: {
+    [key: string]: unknown
+  }
+}
+
+export type RuntimeAgentInstancesResponse = RuntimeAgentInstancesResponses[keyof RuntimeAgentInstancesResponses]
 
 export type RuntimeEventsData = {
   body?: never
@@ -11380,6 +12524,10 @@ export type AgentTaskApproveData = {
     exitCode?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
     detail?: string
     evidence?: string
+    files?: {
+      [key: string]: string
+    }
+    attempts?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
     approver: string
   }
   path: {
@@ -11402,6 +12550,10 @@ export type AgentTaskApproveErrors = {
    * Not found
    */
   404: NotFoundError
+  /**
+   * Conflict
+   */
+  409: EffectHttpApiErrorConflict
 }
 
 export type AgentTaskApproveError = AgentTaskApproveErrors[keyof AgentTaskApproveErrors]

@@ -81,6 +81,7 @@ import { NewSessionView } from "@/components/session"
 import { SessionLoadErrorGate, SessionLoadErrorPanel } from "@/components/session-load-error"
 import { SessionTaskPlanDock } from "@/components/agent-task-center/session-task-plan"
 import { NativeCollabPanel, NativeGoalBar, NativeTeamToggle, useSessionEngine } from "@/components/native-agent-panel"
+import { SessionTodoPanel } from "@/components/session-todo-panel"
 import { SubmitReceiptStatus } from "@/components/submit-receipt-status"
 import { QueuedModelSwitchHint } from "@/components/queued-model-switch-hint"
 import { TerminalPanel } from "@/pages/session/terminal-panel"
@@ -98,7 +99,7 @@ import { tracker } from "@/utils/tracker"
 import { beginInsightOperation, trackInsight } from "./utils/interaction-tracking"
 import { linkToOutputType } from "./utils/resource-link"
 import { markRefreshed, isInCooldown } from "./utils/task-refresh"
-import { sessionQueue, updateSessionQueue, clearSessionQueue } from "./utils/send-queue"
+import { sessionQueue, updateSessionQueue } from "./utils/send-queue"
 import { assembleInsightParts, decideInlineStrategy, INLINE_BUDGET, SINGLE_DOC_LIMIT } from "./utils/build-prompt-parts"
 import { currentAccount, currentUserId } from "./utils/account"
 import { artifactTrackingExtra } from "./utils/artifact-tracking"
@@ -985,15 +986,13 @@ function InsightContent() {
   // chip turn 结果对账记录:chip 发送后记 user messageID,busy→idle 时对账工具调用结果(spec §5 埋点)。
   let pendingChipResult: { messageID: string; functionId: string; toolKey: string } | null = null
   // queue:busy 期间用户继续发送,先入队,idle 后按 FIFO 逐条自动 flush(SPEC-INS-007 §3.3.3)
-  // 多容量:入队 push 追加(不再覆盖);abort 时清空当前 session 队列。
+  // 多容量:入队 push 追加(不再覆盖);abort 只停止当前轮,排队消息保留。
   // 存储提到模块级(utils/send-queue):按 sessionID 分桶,跨 session 且跨顶层 tab
   // (chat/design/insight)切换常驻——insight 页切走 tab 会卸载,组件内 signal 会被销毁
   // 导致排队丢失;天然隔离,A 的排队不会错发到 B(SPEC-INS-007 §3.3.5)。
   // 当前所视 session 的队列(空 id 视为空队列)
   const queue = createMemo(() => sessionQueue(params.id))
   const setQueueFor = updateSessionQueue
-  /** 清空当前所视 session 的队列(abort 用) */
-  const clearQueue = () => clearSessionQueue(params.id)
   const [attachments, setAttachments] = createSignal<Attachment[]>([])
   const [isDragOver, setIsDragOver] = createSignal(false)
   // 首次带附件发送会 createAndNavigate 改 params.id,触发下方 session 切换 effect 清空附件草稿。
@@ -2363,8 +2362,7 @@ function InsightContent() {
     const sid = params.id
     if (!sid || abortPending()) return
     tracker.interaction({ module: "insight", name: "message-abort" })
-    // 先清空整个队列，避免 abort 完成后 idle 触发器自动 flush(abort = 全部停下，不回填)
-    if (queue().length) clearQueue()
+    // 只停止当前轮；队列保留，由全局 runner 在回到 idle 后继续下一条。
     setAbortPending(true)
     try {
       await sdk.client.session.abort({ sessionID: sid })
@@ -3318,6 +3316,12 @@ function InsightContent() {
                   <Show when={queue().length > 0}>
                     <div class="octo-queue-banner">
                       <span class="octo-queue-banner-label">排队中 {queue().length}</span>
+                      <span
+                        data-insight-queue-stop-hint
+                        style={{ "font-size": "11px", color: "var(--octo-text-tertiary, #999)" }}
+                      >
+                        {language.t("insight.queue.stopHint")}
+                      </span>
                       <div class="octo-queue-banner-list">
                         <For each={queue()}>
                           {(item, i) => (
@@ -3355,6 +3359,7 @@ function InsightContent() {
                 <Show when={nativeEngine() === "legacy"}>
                   <SessionTaskPlanDock sessionID={params.id} sessionIDs={params.id ? [params.id] : []} />
                 </Show>
+                <SessionTodoPanel sessionID={params.id ?? ""} />
 
                 {/* @ 面板走 Portal + fixed(编辑器内),脱离本胶囊裁剪 → 胶囊可保留 overflow-hidden 圆角 */}
                 <div
