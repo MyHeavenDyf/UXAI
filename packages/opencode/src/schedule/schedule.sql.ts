@@ -56,6 +56,11 @@ export const ScheduleRunTable = sqliteTable(
     error: text(),
     started_at: integer().notNull(),
     finished_at: integer(),
+    // Pid of the worker process that claimed the run. A "running" row whose
+    // owner pid no longer exists belongs to a crashed/killed process and can
+    // be reaped immediately instead of waiting out timeout_ms + grace; rows
+    // from older builds carry null and keep the time-based rule.
+    owner_pid: integer(),
     ...Timestamps,
   },
   (table) => [
