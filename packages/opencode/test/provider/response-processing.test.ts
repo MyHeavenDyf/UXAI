@@ -3,7 +3,7 @@ import vm from "node:vm"
 import { APICallError, EmptyResponseBodyError } from "ai"
 import { ProviderError } from "../../src/provider/error"
 import { ProviderID } from "../../src/provider/schema"
-import { resolveChunkIdleTimeout, wrapBodyForDebug, wrapSSE } from "../../src/provider/provider"
+import { wrapBodyForDebug, wrapSSE } from "../../src/provider/provider"
 import { MessageV2 } from "../../src/session/message-v2"
 import { SessionRetry } from "../../src/session/retry"
 import { ModelStatusClassify } from "../../src/model-status/classify"
@@ -128,6 +128,15 @@ describe("ProviderError response-processing diagnostics", () => {
       failureCategory: "connection_reset",
       causeCode: "ECONNRESET",
     })
+
+    const timeout = converted(codedError("terminated", "UND_ERR_BODY_TIMEOUT"))
+    if (!MessageV2.APIError.isInstance(timeout)) throw new Error("expected APIError")
+    expect(timeout.data).toMatchObject({
+      message: "terminated",
+      isRetryable: true,
+      metadata: { failureCategory: "timeout", causeCode: "UND_ERR_BODY_TIMEOUT" },
+    })
+    expect(SessionRetry.retryable(timeout, "test")).toBeDefined()
 
     const locked = converted(new TypeError("ReadableStream is locked"))
     if (!MessageV2.APIError.isInstance(locked)) throw new Error("expected APIError")
@@ -530,6 +539,15 @@ describe("SSE wrapper resource handling", () => {
     }
   })
 
+  test("observation mode without timeout passes SSE and releases cleanup", async () => {
+    let cleaned = 0
+    const body = source(["a", "b"])
+    const response = wrapSSE(sse(body), 0, undefined, undefined, () => cleaned++)
+    expect(await response.text()).toBe("ab")
+    expect(cleaned).toBe(1)
+    expect(body.locked).toBe(false)
+  })
+
   test("non-SSE responses are untouched and cleanup is released", () => {
     let cleaned = 0
     const ctl = new AbortController()
@@ -537,42 +555,5 @@ describe("SSE wrapper resource handling", () => {
     const response = wrapSSE(body, 20, ctl, undefined, () => cleaned++)
     expect(response).toBe(body)
     expect(cleaned).toBe(1)
-  })
-})
-
-describe("SSE idle timeout setup", () => {
-  const localURL = "https://octoai-llm.ucd.huawei.com/v1/chat/completions"
-
-  test("local providers get the default chunk idle timeout without chunkTimeout", () => {
-    const byId = resolveChunkIdleTimeout({ providerID: "bpit-beta", url: "https://example.test/v1" })
-    expect(byId.timeoutMs).toBe(300_000)
-    expect(byId.controller).toBeDefined()
-
-    const byUrl = resolveChunkIdleTimeout({ providerID: "ascend", url: localURL })
-    expect(byUrl.timeoutMs).toBe(300_000)
-    expect(byUrl.controller).toBeDefined()
-  })
-
-  test("explicit request timeout or timeout false does not layer the local fallback", () => {
-    for (const timeout of [60_000, false]) {
-      const result = resolveChunkIdleTimeout({ timeout, providerID: "bpit-beta", url: localURL })
-      expect(result.timeoutMs).toBeUndefined()
-      expect(result.controller).toBeUndefined()
-    }
-  })
-
-  test("explicit chunkTimeout wins and remote providers keep no default", () => {
-    const configured = resolveChunkIdleTimeout({
-      chunkTimeout: 15_000,
-      timeout: 60_000,
-      providerID: "bpit-beta",
-      url: localURL,
-    })
-    expect(configured.timeoutMs).toBe(15_000)
-    expect(configured.controller).toBeDefined()
-
-    const remote = resolveChunkIdleTimeout({ providerID: "test", url: "https://example.test/v1" })
-    expect(remote.timeoutMs).toBeUndefined()
-    expect(remote.controller).toBeUndefined()
   })
 })

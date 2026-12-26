@@ -70,7 +70,7 @@ export function responseFailureUserMessage(error: unknown, fallback?: string) {
 }
 
 export function isResponseFailureRecoverable(category: ResponseFailureCategory) {
-  return category === "empty_response" || category === "connection_reset"
+  return category === "empty_response" || category === "connection_reset" || category === "timeout"
 }
 
 const FAILURE_CATEGORIES = new Set<ResponseFailureCategory>([

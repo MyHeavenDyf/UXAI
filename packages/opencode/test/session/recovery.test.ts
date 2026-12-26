@@ -56,6 +56,65 @@ describe("session.recovery.continue safety", () => {
     expect(SessionRecovery.hasReusableContent([partialOutput])).toBe(true)
   })
 
+  test("placeholder stage and provider-executed tools stay conservative", () => {
+    const inputPlaceholder = {
+      type: "tool",
+      state: {
+        status: "error",
+        input: {},
+        metadata: { interrupted: true, interruptedStage: "input" },
+      },
+    }
+    expect(SessionRecovery.isInterruptedPlaceholder(inputPlaceholder)).toBe(true)
+    expect(
+      SessionRecovery.isInterruptedPlaceholder({
+        ...inputPlaceholder,
+        state: { ...inputPlaceholder.state, metadata: { interrupted: true, interruptedStage: "execution" } },
+      }),
+    ).toBe(false)
+    expect(
+      SessionRecovery.isInterruptedPlaceholder({
+        ...inputPlaceholder,
+        metadata: { providerExecuted: true },
+      }),
+    ).toBe(false)
+
+    const pending = { type: "tool", state: { status: "pending", input: {}, raw: "" } }
+    expect(SessionRecovery.hasUnconfirmedTool([pending])).toBe(true)
+    expect(SessionRecovery.isIncompletePendingTool(pending)).toBe(true)
+    expect(
+      SessionRecovery.isIncompletePendingTool({
+        ...pending,
+        metadata: { providerExecuted: true },
+      }),
+    ).toBe(false)
+
+    const interruptedProviderExecuted = {
+      type: "tool",
+      metadata: { providerExecuted: true },
+      state: {
+        status: "error",
+        input: {},
+        metadata: { interrupted: true },
+      },
+    }
+    expect(SessionRecovery.hasUnconfirmedTool([interruptedProviderExecuted])).toBe(true)
+    expect(SessionRecovery.hasReusableContent([interruptedProviderExecuted])).toBe(false)
+  })
+
+  test("response-processing timeout keeps one bounded recovery attempt", () => {
+    const raw = new APICallError({
+      message: "Failed to process successful response",
+      url: "https://example.test/v1/chat/completions",
+      requestBodyValues: {},
+      statusCode: 200,
+      cause: Object.assign(new Error("terminated"), { code: "UND_ERR_BODY_TIMEOUT" }),
+    })
+    const converted = MessageV2.fromError(raw, { providerID: ProviderID.make("test") })
+    expect(SessionRecovery.isDeterministicAssistantError(converted)).toBe(false)
+    expect(SessionRecovery.maxExtraRetries(converted)).toBe(1)
+  })
+
   test("blocks deterministic auth, permission, quota and policy errors even with partial text", () => {
     expect(SessionRecovery.canContinueAssistant(api({ message: "unauthorized", statusCode: 401 }), text)).toBe(false)
     expect(SessionRecovery.canContinueAssistant(api({ message: "payment required", statusCode: 402 }), text)).toBe(false)

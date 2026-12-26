@@ -567,6 +567,21 @@ describe("error-presentation", () => {
     })
     expect(
       resolveErrorPresentation({
+        error: api({
+          message: "terminated",
+          statusCode: 200,
+          metadata: { failureCategory: "timeout" },
+        }),
+        parts: interruptedTool,
+      }),
+    ).toMatchObject({
+      reason: "unknown_response",
+      level: "fatal",
+      message: "模型响应超时，请重试。",
+      action: "retry",
+    })
+    expect(
+      resolveErrorPresentation({
         error: { name: "StreamIncompleteError", data: { message: "Response stream ended without a finish reason." } },
         parts: interruptedTool,
       }),
@@ -585,6 +600,38 @@ describe("error-presentation", () => {
       level: "partial",
       message: "连接中断，已保留生成内容。",
       action: "continue",
+    })
+  })
+
+  test("pending and provider-executed interrupted tools still require confirmation", () => {
+    const pending = [{ type: "tool", state: { status: "pending", input: {}, raw: "" } }]
+    expect(
+      resolveErrorPresentation({
+        error: api({ message: "upstream failed", statusCode: 200 }),
+        parts: [...text, ...pending],
+      }),
+    ).toMatchObject({
+      reason: "tool_unknown",
+      level: "fatal",
+      message: "无法确认操作是否完成，请先检查执行结果。",
+      action: "check-result",
+    })
+
+    const providerExecuted = [
+      {
+        type: "tool",
+        metadata: { providerExecuted: true },
+        state: { status: "error", input: {}, metadata: { interrupted: true } },
+      },
+    ]
+    expect(
+      resolveErrorPresentation({
+        error: api({ message: "upstream failed", statusCode: 200 }),
+        parts: [...text, ...providerExecuted],
+      }),
+    ).toMatchObject({
+      reason: "tool_unknown",
+      action: "check-result",
     })
   })
 

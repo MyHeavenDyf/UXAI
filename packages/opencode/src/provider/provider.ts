@@ -367,7 +367,7 @@ async function consumeForDebug(stream: ReadableStream<Uint8Array>, seq: number, 
 const LOCAL_PROVIDER_IDS = new Set(["bpit-beta"])
 const REMOVED_PROVIDER_IDS = new Set(["opencode", "bpit"])
 const LOCAL_PROVIDER_HOST_PATTERNS = [/\.huawei\.com$/i, /^localhost$/i, /^127\.0\.0\.\d+$/, /^::1$/]
-const LOCAL_PROVIDER_IDLE_TIMEOUT_MS = 5 * 60 * 1000
+const LOCAL_PROVIDER_DISPATCHER_TIMEOUT_MS = 5 * 60 * 1000
 
 let _bypassDispatcher: any = null
 let _bypassDispatcherInited = false
@@ -380,9 +380,9 @@ async function getBypassDispatcher(): Promise<any | null> {
   try {
     const mod = await import("undici")
     _bypassDispatcher = new mod.Agent({
-      // 5 分钟兜底：覆盖 6 秒问题（远高于），同时防止服务端死锁导致 fetch 假死
-      headersTimeout: LOCAL_PROVIDER_IDLE_TIMEOUT_MS,
-      bodyTimeout: LOCAL_PROVIDER_IDLE_TIMEOUT_MS,
+      // Undici dispatcher 超时（不是本地 SSE idle fallback）：覆盖上游长时间不返回 header/body 的情况。
+      headersTimeout: LOCAL_PROVIDER_DISPATCHER_TIMEOUT_MS,
+      bodyTimeout: LOCAL_PROVIDER_DISPATCHER_TIMEOUT_MS,
       // 连接建立仍给 30s 兜底
       connectTimeout: 30_000,
       // 短 keepalive，避免连接池里的陈旧连接被服务端 RST
@@ -406,33 +406,41 @@ function shouldUseBypassDispatcher(providerID: string, url: string): boolean {
   return false
 }
 
-/**
- * 选择 SSE chunk idle 超时并创建对应的取消控制器。
- *
- * 显式 chunkTimeout 优先；本地 provider 在未配置请求超时时退回 5 分钟
- * chunk idle 超时。显式 options.timeout（含 false）不再叠加本地兜底。
- */
-export function resolveChunkIdleTimeout(input: {
-  chunkTimeout?: unknown
-  timeout?: unknown
-  providerID: string
-  url: string
-}) {
-  if (typeof input.chunkTimeout === "number" && input.chunkTimeout > 0)
-    return { timeoutMs: input.chunkTimeout, controller: new AbortController() }
-  if (input.timeout !== undefined && input.timeout !== null)
-    return { timeoutMs: undefined, controller: undefined }
-  if (!shouldUseBypassDispatcher(input.providerID, input.url))
-    return { timeoutMs: undefined, controller: undefined }
-  return { timeoutMs: LOCAL_PROVIDER_IDLE_TIMEOUT_MS, controller: new AbortController() }
+export type SSEStreamContext = {
+  providerID?: string
+  modelID?: string
+  sessionID?: string
+  parentSessionID?: string
+  gatewayRequestID?: string
+  dispatcherActive?: boolean
+  optionsTimeoutMs?: number | false | null
+  chunkTimeoutMs?: number | null
+  responseHeadersMs?: number
+  requestStartedAt?: number
+}
+
+function sseContextFields(context: SSEStreamContext | undefined) {
+  return {
+    provider_id: context?.providerID ?? null,
+    model_id: context?.modelID ?? null,
+    session_id: context?.sessionID ?? null,
+    parent_session_id: context?.parentSessionID ?? null,
+    gateway_request_id: context?.gatewayRequestID ?? null,
+    dispatcher_active: context?.dispatcherActive ?? null,
+    options_timeout_ms: context?.optionsTimeoutMs ?? null,
+    chunk_timeout_ms: context?.chunkTimeoutMs ?? null,
+    response_headers_ms: context?.responseHeadersMs ?? null,
+    request_started_at: context?.requestStartedAt ?? null,
+  }
 }
 
 export function wrapSSE(
   res: Response,
   ms: number,
-  ctl: AbortController,
+  ctl: AbortController | undefined,
   seq?: number,
   cleanup?: () => void,
+  context?: SSEStreamContext,
 ) {
   let cleaned = false
   const done = () => {
@@ -441,10 +449,6 @@ export function wrapSSE(
     try {
       cleanup?.()
     } catch {}
-  }
-  if (typeof ms !== "number" || ms <= 0) {
-    done()
-    return res
   }
   if (!res.body) {
     done()
@@ -468,6 +472,13 @@ export function wrapSSE(
   let cancelled = false
   let readerReleased = false
   let timer: ReturnType<typeof setTimeout> | undefined
+  const timeoutMs = typeof ms === "number" && ms > 0 ? ms : 0
+  const timed = timeoutMs > 0 && ctl !== undefined
+  let timedOut = false
+  let chunkCount = 0
+  let totalBytes = 0
+  let firstChunkAt: number | undefined
+  let lastChunkAt: number | undefined
 
   const clearTimer = () => {
     if (timer === undefined) return
@@ -481,6 +492,19 @@ export function wrapSSE(
       reader.releaseLock()
     } catch {}
   }
+  const summary = (reason: "ended" | "error" | "timeout" | "cancelled", extra: Record<string, unknown> = {}) => ({
+    seq,
+    reason,
+    pull_count: pullCount,
+    chunk_count: chunkCount,
+    received_bytes: totalBytes,
+    first_body_chunk_ms: firstChunkAt ?? null,
+    last_body_chunk_ms: lastChunkAt ?? null,
+    body_ended: reason === "ended",
+    total_ms: Date.now() - pullStartMs,
+    ...sseContextFields(context),
+    ...extra,
+  })
 
   const body = new ReadableStream<Uint8Array>({
     async pull(ctrl) {
@@ -488,44 +512,48 @@ export function wrapSSE(
       pullCount++
       let part: { done: boolean; value?: Uint8Array }
       try {
-        part = await new Promise<{ done: boolean; value?: Uint8Array }>((resolve, reject) => {
-          const id = setTimeout(() => {
-            if (timer === id) timer = undefined
-            const err = new Error("SSE read timed out")
-            if (seq !== undefined) {
-              fetchDebug.error(`fetch #${seq} SSE chunk timeout fired`, {
-                seq,
-                pull_count: pullCount,
-                chunk_timeout_ms: ms,
-                at_ms: Date.now() - pullStartMs,
-                message: err.message,
-              })
-            }
-            ctl.abort(err)
-            reject(err)
-          }, ms)
-          timer = id
-          reader.read().then(
-            (value) => {
-              if (timer === id) {
-                clearTimeout(id)
-                timer = undefined
-              }
-              resolve(value)
-            },
-            (err) => {
-              if (timer === id) {
-                clearTimeout(id)
-                timer = undefined
-              }
-              reject(err)
-            },
-          )
-        })
+        part = await (timed
+          ? new Promise<{ done: boolean; value?: Uint8Array }>((resolve, reject) => {
+              const id = setTimeout(() => {
+                if (timer === id) timer = undefined
+                timedOut = true
+                const err = new Error("SSE read timed out")
+                if (seq !== undefined) {
+                  fetchDebug.error(`fetch #${seq} SSE chunk timeout fired`, {
+                    ...summary("timeout", { message: err.message }),
+                  })
+                }
+                ctl?.abort(err)
+                reject(err)
+              }, timeoutMs)
+              timer = id
+              reader.read().then(
+                (value) => {
+                  if (timer === id) {
+                    clearTimeout(id)
+                    timer = undefined
+                  }
+                  resolve(value)
+                },
+                (err) => {
+                  if (timer === id) {
+                    clearTimeout(id)
+                    timer = undefined
+                  }
+                  reject(err)
+                },
+              )
+            })
+          : reader.read())
       } catch (error) {
         clearTimer()
         if (finished || cancelled) return
         finished = true
+        if (seq !== undefined && !timedOut) {
+          fetchDebug.error(`fetch #${seq} SSE body read failed`, {
+            ...summary("error", { body_error: describeError(error) }),
+          })
+        }
         try {
           await reader.cancel(error)
         } catch {}
@@ -534,15 +562,18 @@ export function wrapSSE(
         throw error
       }
       if (finished || cancelled) return
+      if (part.value !== undefined) {
+        chunkCount++
+        totalBytes += part.value.byteLength
+        const at = Date.now() - pullStartMs
+        firstChunkAt ??= at
+        lastChunkAt = at
+      }
       if (part.done) {
         finished = true
         clearTimer()
         if (seq !== undefined) {
-          fetchDebug.info(`fetch #${seq} SSE stream ended`, {
-            seq,
-            pull_count: pullCount,
-            total_ms: Date.now() - pullStartMs,
-          })
+          fetchDebug.info(`fetch #${seq} SSE stream ended`, summary("ended"))
         }
         releaseReader()
         done()
@@ -556,7 +587,12 @@ export function wrapSSE(
       } catch (error) {
         finished = true
         clearTimer()
-        ctl.abort(error)
+        if (seq !== undefined) {
+          fetchDebug.error(`fetch #${seq} SSE enqueue failed`, {
+            ...summary("error", { body_error: describeError(error) }),
+          })
+        }
+        ctl?.abort(error)
         try {
           await reader.cancel(error)
         } catch {}
@@ -570,13 +606,10 @@ export function wrapSSE(
       clearTimer()
       if (seq !== undefined) {
         fetchDebug.warn(`fetch #${seq} SSE consumer cancelled`, {
-          seq,
-          pull_count: pullCount,
-          reason: describeAbortReason({ reason } as any),
-          at_ms: Date.now() - pullStartMs,
+          ...summary("cancelled", { abort_reason: describeAbortReason({ reason } as any) }),
         })
       }
-      ctl.abort(reason)
+      ctl?.abort(reason)
       try {
         await reader.cancel(reason)
       } catch {}
@@ -594,7 +627,7 @@ export function wrapSSE(
   } catch (error) {
     cancelled = true
     clearTimer()
-    ctl.abort(error)
+    ctl?.abort(error)
     void reader.cancel(error).catch(() => {})
     releaseReader()
     done()
@@ -2401,13 +2434,9 @@ const layer: Layer.Layer<
             }
           }
           const url = typeof input === "string" ? input : (input?.url ?? String(input))
-          const chunk = resolveChunkIdleTimeout({
-            chunkTimeout,
-            timeout: options["timeout"],
-            providerID: model.providerID,
-            url,
-          })
-          const chunkAbortCtl = chunk.controller
+          const requestHeaders = new Headers(opts.headers)
+          const chunkTimeoutMs = typeof chunkTimeout === "number" && chunkTimeout > 0 ? chunkTimeout : 0
+          const chunkAbortCtl = chunkTimeoutMs > 0 ? new AbortController() : undefined
 
           // ===== fetch-debug: capture LLM fetch lifecycle =====
           // 所有诊断代码包 try/catch，确保诊断崩了不影响 fetch 本身
@@ -2535,7 +2564,6 @@ const layer: Layer.Layer<
               url,
               options_timeout_ms: options["timeout"] ?? null,
               chunk_timeout_ms: chunkTimeout ?? null,
-              chunk_idle_timeout_ms: chunk.timeoutMs ?? null,
               combined_signal_present: !!combined,
               user_signal_present: !!userSignal,
               user_signal_pre_aborted: userSignal?.aborted === true,
@@ -2556,10 +2584,12 @@ const layer: Layer.Layer<
 
           let res: Response
           // 本地 provider 直连：用自定义 undici dispatcher 绕过系统代理
+          let dispatcherActive = false
           let dispatcherOpt: Record<string, unknown> = {}
           if (shouldUseBypassDispatcher(model.providerID, url)) {
             const dispatcher = await getBypassDispatcher()
             if (dispatcher) {
+              dispatcherActive = true
               dispatcherOpt = { dispatcher }
               try {
                 fetchDebug.info(`fetch #${seq} using bypass dispatcher`, {
@@ -2599,8 +2629,8 @@ const layer: Layer.Layer<
             throw e
           }
 
+          const responseHeadersMs = Date.now() - startMs
           try {
-            const headersMs = Date.now() - startMs
             fetchDebug.info(`fetch #${seq} response headers`, {
               seq,
               provider_id: model.providerID,
@@ -2610,7 +2640,7 @@ const layer: Layer.Layer<
               ok: res.ok,
               type: res.type,
               headers: sanitizeHeaders(res.headers),
-              duration_ms: headersMs,
+              duration_ms: responseHeadersMs,
             })
           } catch (e) {
             try {
@@ -2641,9 +2671,12 @@ const layer: Layer.Layer<
           // 调试 tee 默认关闭；正常生成路径保持单消费者。
           const resOrWrapped = wrapBodyForDebug(res, seq, startMs)
 
-          if (!chunkAbortCtl) {
+          const sse =
+            resOrWrapped.body !== null &&
+            resOrWrapped.headers.get("content-type")?.includes("text/event-stream") === true
+          if (!sse) {
             try {
-              fetchDebug.info(`fetch #${seq} done (no chunk wrap)`, {
+              fetchDebug.info(`fetch #${seq} done (no SSE wrap)`, {
                 seq,
                 duration_ms: Date.now() - startMs,
               })
@@ -2652,12 +2685,31 @@ const layer: Layer.Layer<
             return resOrWrapped
           }
 
-          const wrapped = wrapSSE(resOrWrapped, chunk.timeoutMs ?? 0, chunkAbortCtl, seq, detachAll)
+          const wrapped = wrapSSE(resOrWrapped, chunkTimeoutMs, chunkAbortCtl, seq, detachAll, {
+            providerID: model.providerID,
+            modelID: model.id,
+            sessionID: requestHeaders.get("x-session-affinity") ?? undefined,
+            parentSessionID: requestHeaders.get("x-parent-session-id") ?? undefined,
+            gatewayRequestID:
+              resOrWrapped.headers.get("x-oneapi-request-id") ??
+              resOrWrapped.headers.get("x-request-id") ??
+              undefined,
+            dispatcherActive,
+            optionsTimeoutMs:
+              typeof options["timeout"] === "number"
+                ? options["timeout"]
+                : options["timeout"] === false
+                  ? false
+                  : null,
+            chunkTimeoutMs: chunkTimeoutMs > 0 ? chunkTimeoutMs : null,
+            responseHeadersMs,
+            requestStartedAt: startMs,
+          })
           try {
             fetchDebug.info(`fetch #${seq} wrapped SSE`, {
               seq,
-              chunk_timeout_ms: chunkTimeout ?? null,
-              chunk_idle_timeout_ms: chunk.timeoutMs ?? null,
+              chunk_timeout_ms: chunkTimeoutMs > 0 ? chunkTimeoutMs : null,
+              dispatcher_active: dispatcherActive,
             })
           } catch {}
           return wrapped
