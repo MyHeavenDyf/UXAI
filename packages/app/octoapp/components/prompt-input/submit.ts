@@ -3,7 +3,7 @@ import { showToast } from "@opencode-ai/ui/toast"
 import { base64Encode } from "@opencode-ai/core/util/encode"
 import { Binary } from "@opencode-ai/core/util/binary"
 import { useNavigate, useParams } from "@solidjs/router"
-import { batch, type Accessor } from "solid-js"
+import { batch, createSignal, type Accessor } from "solid-js"
 import { produce } from "solid-js/store"
 import type { FileSelection } from "@/context/file"
 import { useGlobalSync } from "@/context/global-sync"
@@ -184,7 +184,8 @@ type PromptSubmitInput = {
   info: Accessor<{ id: string } | undefined>
   imageAttachments: Accessor<ImageAttachmentPart[]>
   commentCount: Accessor<number>
-  autoAccept: Accessor<boolean>
+  autoAccept: Accessor<boolean | undefined>
+  onSessionCreated?: () => void
   mode: Accessor<"normal" | "shell">
   working: Accessor<boolean>
   editor: () => HTMLDivElement | undefined
@@ -222,7 +223,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
   const layout = useLayout()
   const language = useLanguage()
   const params = useParams()
-  let creatingSession = false
+  const [creatingSession, setCreatingSession] = createSignal(false)
 
   const errorMessage = (err: unknown) => {
     if (err && typeof err === "object" && "data" in err) {
@@ -318,10 +319,8 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     })
   }
 
-  const handleSubmit = async (event: Event) => {
+  const submit = async (event: Event) => {
     event.preventDefault()
-
-    if (creatingSession) return
 
     const currentPrompt = prompt.current()
     const text = currentPrompt.map((part) => ("content" in part ? part.content : "")).join("")
@@ -350,7 +349,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
 
     const projectDirectory = sdk.directory
     const isNewSession = !params.id
-    const shouldAutoAccept = isNewSession && input.autoAccept()
+    const autoAccept = isNewSession ? input.autoAccept() : undefined
     const worktreeSelection = input.newSessionWorktree?.() || "main"
 
     let sessionDirectory = projectDirectory
@@ -397,28 +396,24 @@ export function createPromptSubmit(input: PromptSubmitInput) {
 
     let session = input.info()
     if (!session && isNewSession) {
-      creatingSession = true
-      try {
-        const created = await client.session
-          .create({ directory: sessionDirectory, agent: currentAgent.name })
-          .then((x) => x.data ?? undefined)
-          .catch((err) => {
-            showToast({
-              title: language.t("prompt.toast.sessionCreateFailed.title"),
-              description: errorMessage(err),
-            })
-            return undefined
+      const created = await client.session
+        .create({ directory: sessionDirectory, agent: currentAgent.name })
+        .then((x) => x.data ?? undefined)
+        .catch((err) => {
+          showToast({
+            title: language.t("prompt.toast.sessionCreateFailed.title"),
+            description: errorMessage(err),
           })
-        if (created) {
-          seed(sessionDirectory, created)
-          session = created
-          if (shouldAutoAccept) permission.enableAutoAccept(session.id, sessionDirectory)
-          local.session.promote(sessionDirectory, session.id)
-          layout.handoff.setTabs(base64Encode(sessionDirectory), session.id)
-          navigate(`/${base64Encode(sessionDirectory)}/chat/${session.id}`)
-        }
-      } finally {
-        creatingSession = false
+          return undefined
+        })
+      if (created) {
+        seed(sessionDirectory, created)
+        session = created
+        permission.initializeSession(session.id, sessionDirectory, autoAccept)
+        input.onSessionCreated?.()
+        local.session.promote(sessionDirectory, session.id)
+        layout.handoff.setTabs(base64Encode(sessionDirectory), session.id)
+        navigate(`/${base64Encode(sessionDirectory)}/chat/${session.id}`)
       }
     }
     if (!session) {
@@ -623,6 +618,12 @@ export function createPromptSubmit(input: PromptSubmitInput) {
 
   return {
     abort,
-    handleSubmit,
+    creatingSession,
+    handleSubmit(event: Event) {
+      if (creatingSession()) return event.preventDefault()
+      if (params.id) return submit(event)
+      setCreatingSession(true)
+      return submit(event).finally(() => setCreatingSession(false))
+    },
   }
 }

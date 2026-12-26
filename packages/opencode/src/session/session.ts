@@ -47,8 +47,9 @@ function createDefaultTitle(isChild = false) {
  * 主对话某一轮回复派出的 task,与主对话并行、自成一条时间线。回退 / 清理 / 分支按「子会话属于
  * 某一轮回复」的口径处理 task 子会话,对它们不适用:
  *  - octo_critic(SPEC-DES-013):make 页「评估 → DMG预审」直接建的评审会话
+ *  - octo_critic_fix(SPEC-DES-014):评审报告里勾选问题后,在修改稿上修改的会话
  */
-export const DETACHED_CHILD_AGENTS: ReadonlySet<string> = new Set(["octo_critic"])
+export const DETACHED_CHILD_AGENTS: ReadonlySet<string> = new Set(["octo_critic", "octo_critic_fix"])
 
 export function isDetachedChild(info: { agent?: string | null }) {
   return !!info.agent && DETACHED_CHILD_AGENTS.has(info.agent)

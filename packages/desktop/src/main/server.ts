@@ -309,6 +309,10 @@ function createSidecarEnv(proxyEnv: ResolvedProxyEnv | null): Record<string, str
   if (!env.OCTO_UPLOAD_ENDPOINT && import.meta.env.OCTO_UPLOAD_ENDPOINT) {
     env.OCTO_UPLOAD_ENDPOINT = import.meta.env.OCTO_UPLOAD_ENDPOINT
   }
+  // 模型用量上报接口地址,经 sidecar 读取;留空时后端不上报。
+  if (!env.OCTO_MODEL_USAGE_URL && import.meta.env.OCTO_MODEL_USAGE_URL) {
+    env.OCTO_MODEL_USAGE_URL = import.meta.env.OCTO_MODEL_USAGE_URL
+  }
   if (!env.OCTO_REPORT_BASE_URL && import.meta.env.OCTO_REPORT_BASE_URL) {
     env.OCTO_REPORT_BASE_URL = import.meta.env.OCTO_REPORT_BASE_URL
   }

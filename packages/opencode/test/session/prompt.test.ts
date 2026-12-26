@@ -6842,6 +6842,65 @@ it.live(
 )
 
 it.live(
+  "continue after error injects recovery instruction with the failure reason",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          title: "Continue recovery",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          noReply: true,
+          parts: [{ type: "text", text: "build the page" }],
+        })
+        const sessionID = chat.id
+        // 连接中断形态:部分文本已提交、流中断(与「继续生成」按钮出现的场景一致)
+        yield* llm.push(reply().text("partial before failure").streamError("connection reset").item())
+        const first = yield* prompt.loop({ sessionID })
+        expect(first.info.role).toBe("assistant")
+        if (first.info.role === "assistant") expect(first.info.error?.name).toBe("StreamIncompleteError")
+        expect(first.info.role === "assistant" && SessionContinue.resumable(yield* sessions.messages({ sessionID }))).toBe(true)
+
+        // session.continue 路径:注入错误恢复指令(合成 user 消息)后续跑
+        yield* llm.text("recovered")
+        yield* prompt.continue({ sessionID })
+
+        // 注入的合成消息:synthetic + continue_recovery 标记,不产生额外 LLM 调用(仍是 4+1)
+        const stored = yield* sessions.messages({ sessionID })
+        const injected = stored.find(
+          (message) => message.info.role === "user" && message.parts.some((part) => part.type === "text" && (part as { metadata?: Record<string, unknown> }).metadata?.continue_recovery === true),
+        )
+        expect(injected).toBeDefined()
+        const injectedText = injected!.parts.find((part) => part.type === "text")?.text ?? ""
+        expect(injectedText).toContain("上一轮生成因以下错误中断")
+        // 错误摘要原样进入注入文案(取自失败轮次的 info.error)
+        const errorText =
+          first.info.role === "assistant" && first.info.error
+            ? ((first.info.error as { data?: { message?: string } }).data?.message ?? "")
+            : ""
+        expect(errorText.length).toBeGreaterThan(0)
+        expect(injectedText).toContain(errorText)
+        expect(injectedText).toContain("不要沿用其形状")
+
+        // 模型请求必须带上错误摘要与重做指令(这是「模型能分析错误」的全部依据)
+        const recovery = (yield* llm.hits).find((hit) => JSON.stringify(hit.body).includes("上一轮生成因以下错误中断"))
+        expect(recovery).toBeDefined()
+        const serialized = JSON.stringify((recovery!.body.messages ?? []) as unknown[])
+        expect(serialized).toContain(errorText)
+        expect(serialized).toContain("partial before failure")
+        expect(yield* llm.calls).toBe(2)
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+it.live(
   "Auto continue after partial StreamIncompleteError keeps partial text and does not redispatch tools",
   () =>
     provideTmpdirServer(

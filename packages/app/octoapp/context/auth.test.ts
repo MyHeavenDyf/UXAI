@@ -80,7 +80,7 @@ test("token renewal keeps the login timestamp, reauth cache and published models
   writeReauthPolicyCache(localStorage, {
     identity: "u1:alice",
     loginTimestamp: 1000,
-    hours: 24,
+    durationMs: 24,
     confirmedAt: 1500,
   })
   const identity = authIdentityKey()
@@ -103,7 +103,7 @@ test("logout clears the login timestamp, reauth cache and model cache", async ()
   writeReauthPolicyCache(localStorage, {
     identity: "u1:alice",
     loginTimestamp: 1000,
-    hours: 24,
+    durationMs: 24,
     confirmedAt: 1500,
   })
   await publishModelsApi({ w3: { models: { model: {} } } })
@@ -123,7 +123,7 @@ test("a fresh login invalidates the previous session caches", () => {
   writeReauthPolicyCache(localStorage, {
     identity: "u1:alice",
     loginTimestamp: 1000,
-    hours: 24,
+    durationMs: 24,
     confirmedAt: 1500,
   })
 

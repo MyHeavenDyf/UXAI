@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 import { findResourceLinks, type ResourceLink } from "./resource-link"
 // 直取纯模块而非 @opencode-ai/ui/message-part 的 re-export:后者会连带评估
 // message-part.tsx 的组件依赖链(kobalte/solid client-only API),bun test 环境无法导入。
@@ -77,7 +78,7 @@ export function readTaskInfo(part: unknown): TaskInfo | null {
     }
   }
 
-  console.log("[octo:task-detect] readTaskInfo", {
+  octoLog("[octo:task-detect] readTaskInfo", {
     taskId: String(sc.task_id),
     toolName,
     status,

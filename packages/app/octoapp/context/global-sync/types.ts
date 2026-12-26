@@ -32,6 +32,7 @@ export type ProjectMeta = {
 
 export type State = {
   status: "loading" | "partial" | "complete"
+  sessionStatusReady?: boolean
   agent: Agent[]
   command: Command[]
   project: string
@@ -40,6 +41,7 @@ export type State = {
   provider_ready: boolean
   provider: ProviderListResponse
   config: Config
+  configStatus?: "ready" | "failed"
   path: Path
   session: Session[]
   sessionTotal: number

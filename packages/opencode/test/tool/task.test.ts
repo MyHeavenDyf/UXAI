@@ -71,7 +71,11 @@ const seed = Effect.fn("TaskToolTest.seed")(function* (title = "Pinned") {
   return { chat, assistant }
 })
 
-function stubOps(opts?: { onPrompt?: (input: SessionPrompt.PromptInput) => void; text?: string }): TaskPromptOps {
+function stubOps(opts?: {
+  onPrompt?: (input: SessionPrompt.PromptInput) => void
+  text?: string
+  failure?: { message: string; text?: string }
+}): TaskPromptOps {
   return {
     cancel: () => Effect.void,
     resolvePromptParts: (template) => Effect.succeed([{ type: "text" as const, text: template }]),
@@ -79,8 +83,42 @@ function stubOps(opts?: { onPrompt?: (input: SessionPrompt.PromptInput) => void;
     prompt: (input) =>
       Effect.sync(() => {
         opts?.onPrompt?.(input)
+        if (opts?.failure) return failedReply(input, opts.failure)
         return reply(input, opts?.text ?? "done")
       }),
+  }
+}
+
+/** 事故形态:processor 终态失败只写 info.error、不产文本(finish 可能未落)。 */
+function failedReply(input: SessionPrompt.PromptInput, failure: { message: string; text?: string }): MessageV2.WithParts {
+  const id = MessageID.ascending()
+  return {
+    info: {
+      id,
+      role: "assistant",
+      parentID: input.messageID ?? MessageID.ascending(),
+      sessionID: input.sessionID,
+      mode: input.agent ?? "general",
+      agent: input.agent ?? "general",
+      cost: 0,
+      path: { cwd: "/tmp", root: "/tmp" },
+      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+      modelID: input.model?.modelID ?? ref.modelID,
+      providerID: input.model?.providerID ?? ref.providerID,
+      time: { created: Date.now() },
+      error: { name: "UnknownError", data: { message: failure.message } },
+    },
+    parts: failure.text
+      ? [
+          {
+            id: PartID.ascending(),
+            messageID: id,
+            sessionID: input.sessionID,
+            type: "text" as const,
+            text: failure.text,
+          },
+        ]
+      : [],
   }
 }
 
@@ -373,6 +411,72 @@ describe("tool.task", () => {
       expect(result.metadata.sessionId).toBe(child.id)
       expect(result.output).toContain(`task_id: ${child.id}`)
       expect(seen?.sessionID).toBe(child.id)
+    }),
+  )
+
+  it.instance(
+    "execute surfaces a subagent failure instead of an empty task_result",
+    () =>
+      Effect.gen(function* () {
+        const { chat, assistant } = yield* seed()
+        const tool = yield* TaskTool
+        const def = yield* tool.init()
+        const promptOps = stubOps({ failure: { message: "body timeout after connection resets" } })
+
+        const result = yield* def.execute(
+          {
+            description: "checkin page",
+            prompt: "build the checkin page",
+            subagent_type: "general",
+          },
+          {
+            sessionID: chat.id,
+            messageID: assistant.id,
+            agent: "build",
+            abort: new AbortController().signal,
+            extra: { promptOps },
+            messages: [],
+            metadata: () => Effect.void,
+            ask: () => Effect.void,
+          },
+        )
+
+        // 内网事故回归:失败轮次无文本,task 工具此前返回空 <task_result>,父代理
+        // 无法区分「失败」与「空结果」而误报任务失败并盲目重试
+        expect(result.output).toContain(`<task_result status="error">`)
+        expect(result.output).toContain("子代理执行失败:body timeout after connection resets")
+        expect(result.output).toContain(`task_id: ${result.metadata.sessionId}`)
+      }),
+  )
+
+  it.instance("execute keeps partial text alongside a subagent failure", () =>
+    Effect.gen(function* () {
+      const { chat, assistant } = yield* seed()
+      const tool = yield* TaskTool
+      const def = yield* tool.init()
+      const promptOps = stubOps({ failure: { message: "connection reset mid stream", text: "partial draft" } })
+
+      const result = yield* def.execute(
+        {
+          description: "checkin page",
+          prompt: "build the checkin page",
+          subagent_type: "general",
+        },
+        {
+          sessionID: chat.id,
+          messageID: assistant.id,
+          agent: "build",
+          abort: new AbortController().signal,
+          extra: { promptOps },
+          messages: [],
+          metadata: () => Effect.void,
+          ask: () => Effect.void,
+        },
+      )
+
+      expect(result.output).toContain(`<task_result status="error">`)
+      expect(result.output).toContain("子代理执行失败:connection reset mid stream")
+      expect(result.output).toContain("partial draft")
     }),
   )
 

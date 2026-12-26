@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 import { For, Show, createMemo, onCleanup, onMount } from "solid-js"
 import { createStore } from "solid-js/store"
 import type { QuestionAnswer, QuestionRequest } from "@opencode-ai/sdk/v2"
@@ -573,7 +574,7 @@ export function InsightQuestionDock(props: { sessionID?: string }) {
     if (state.sending) return
     const finish = beginInsightOperation("question-response", { sessionId: req.sessionID, action: "reply", questionCount: req.questions.length })
     setState("sending", true)
-    console.log("[octo:question] reply", { questionID: req.id, count: answers.length })
+    octoLog("[octo:question] reply", { questionID: req.id, count: answers.length })
     sdk.client.question
       .reply({ requestID: req.id, answers })
       .then((result) => finish(result.error ? "failure" : "success", result.error ? { reason: "request" } : {}))
@@ -585,7 +586,7 @@ export function InsightQuestionDock(props: { sessionID?: string }) {
     if (state.sending) return
     const finish = beginInsightOperation("question-response", { sessionId: req.sessionID, action: "reject", questionCount: req.questions.length })
     setState("sending", true)
-    console.log("[octo:question] reject", { questionID: req.id })
+    octoLog("[octo:question] reject", { questionID: req.id })
     sdk.client.question
       .reject({ requestID: req.id })
       .then((result) => finish(result.error ? "failure" : "success", result.error ? { reason: "request" } : {}))

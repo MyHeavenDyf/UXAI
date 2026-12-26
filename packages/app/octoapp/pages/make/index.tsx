@@ -48,6 +48,7 @@ import {
   type JSX,
 } from "solid-js"
 import { tracker } from "@/utils/tracker"
+import { octoInfo, octoLog, octoLogLazy, octoWarn } from "@/utils/octo-log"
 import { createSessionSingleFlight } from "@/utils/create-session"
 import { createSkillUsageTracker } from "@/utils/skill-usage-tracker"
 import { compressImageWithNotice, ImageCompressNotice } from "@/components/image-compress-notice"
@@ -107,6 +108,7 @@ import {
   deriveCriticState,
   fileNameFromCriticTitle,
   fileNameOf,
+  isCriticPath,
   readCriticMeta,
   selectCriticChildren,
   type CriticLoad,
@@ -121,6 +123,27 @@ import {
   type CriticReviewEventDetail,
 } from "./utils/critic-review-state"
 import { createCriticLauncher } from "./utils/critic-launch"
+import { createCriticFixer } from "./utils/critic-fix-launch"
+import {
+  CRITIC_FIX_AGENT,
+  FIX_MESSAGE,
+  deriveFixState,
+  fileNameFromFixTitle,
+  findReportSource,
+  isFixablePage,
+  normalizePath as normalizeFixPath,
+  outputDirOfSnapshot,
+  placeOfReport,
+  readFixRecord,
+  readFixRecords,
+  saveFixRecord,
+  type CriticFixFiles,
+  type CriticFixMeta,
+  type CriticFixState,
+  type CriticFixSupport,
+} from "./utils/critic-fix"
+import { CriticFixCard } from "./components/critic-fix-card"
+import { CriticFixAdoptDialog, CriticFixConfirmDialog, askDialog } from "./components/critic-fix-dialog"
 import { TurnAnchorNav } from "./components/turn-anchor-nav"
 import { type ToolCallInfo, toolFamily } from "./components/tool-call-card"
 import { MakeQuestionDock } from "./components/make-question-dock"
@@ -128,6 +151,7 @@ import { sessionQuestionRequest, sessionPermissionRequest } from "@/pages/sessio
 import type { PermissionRequest, QuestionRequest } from "@opencode-ai/sdk/v2"
 import { usePermission } from "@/context/permission"
 import { SessionPermissionDock } from "@/pages/session/composer/session-permission-dock"
+import { PermissionWaitingNotice } from "@/components/permission-dialog"
 import { ResultViewer } from "./components/result-viewer/index"
 import { PlanEntryBanner } from "./components/result-viewer/plan-entry-banner"
 import { createTabStore, type ResultTab } from "./components/result-viewer/tab-store"
@@ -144,6 +168,7 @@ import { createSnapshotStore } from "./utils/snapshot-store"
 import { createBgCompareGuard } from "./utils/bg-compare-guard"
 import { VersionPanel } from "./components/result-viewer/version-panel"
 import { MODEL_TRIGGER_BASE_CLASS, ModelSelectorPopover, ModelTriggerLabel } from "@/components/dialog-select-model"
+import { createPermissionApprovalDraft, PermissionApprovalSelect } from "@/components/permission-approval-select"
 import { MakeModelRiskDialog } from "./make-model-risk-dialog"
 import { ComplianceNotice } from "@/components/compliance-notice"
 import { DesignSystemSelector, DESIGN_SYSTEM_NONE } from "./components/design-system-selector"
@@ -165,7 +190,7 @@ import { useMakeCommands } from "./use-make-commands"
 import { useDialogIframe } from '@/context/dialog-iframe'
 import { getDesktopApi, type AssetsConfig } from "./lib/electron-api"
 import { extractSubtypeFromFilename } from "./utils/subtype-extractor"
-import { type VersionEntry } from "./utils/history-store"
+import { fnv1aHash, type VersionEntry } from "./utils/history-store"
 import { createHistoryController, removePersistedCurrentBySession } from "./subtype-handlers/history-controller"
 import branchIcon from "./icons/branch.svg"
 import { getPageArtifactZip, hasPageArtifactZip, isPageArtifactZipPending, triggerPageArtifactZip } from "./subtype-handlers/page"
@@ -184,7 +209,9 @@ import { fastuiPreviewUrl, fastuiTargetOf, hasFastuiProject, isLocalPreviewUrl, 
 import { isVisibleUserMessage, isHiddenCompactionTurn, isHiddenTaskPromptMessage } from "./utils/visible-message"
 import { createReportedSet } from "./utils/track-dedup"
 import { uploadZipPackage, sendFastuiDeliveryNotification, codeArchiveDedupKey, pageArchiveDedupKey, startArchivePoll, pauseArchivePolls, resumeArchivePolls, enqueueArchiveTask, type AutoArchiveResult, type PendingArchivePoll } from "./utils/auto-archive"
-import { assistantSend, isAssistantServiceRunning, readAssistantPhase } from "@/utils/personal-assistant"
+import { assistantSend, isAssistantServiceRunning, mapCtxAgent, readAssistantPhase } from "@/utils/personal-assistant"
+import { assistantRootSession } from "@/utils/assistant-session"
+import { INSIGHT_AGENT } from "@/constants/agent"
 import { extractReplyText, isTurnAborted } from "./utils/reply-text"
 import { formatQuestionRequest } from "./utils/question-bridge"
 import { rememberSessionModel } from "./utils/make-model-bridge"
@@ -262,7 +289,7 @@ function MakeContent() {
   const ml = useMakeLayout()
   const language = useLanguage()
   const settings = useSettings()
-  onMount(() => console.info("[Design 交付通知] 00 Design 已加载 Semi 分步日志"))
+  onMount(() => octoInfo("[Design 交付通知] 00 Design 已加载 Semi 分步日志"))
   const baselines = new Map<string, SourceBaseline>()
   async function prepareDelivery(sessionId: string, workspaceDir?: string) {
     const snapshot = getDesktopApi()?.fastuiSourceSnapshot
@@ -270,13 +297,13 @@ function MakeContent() {
     const started = Date.now()
     const projects = await captureSourceSnapshot(() => snapshot({ workspaceDir, sessionId }))
     if (!projects) {
-      console.warn("[Design 交付通知] 00 读取源码基线失败或超时，跳过本轮磁盘比对")
+      octoWarn("[Design 交付通知] 00 读取源码基线失败或超时，跳过本轮磁盘比对")
       return
     }
     const messageID = Identifier.ascending("message")
     if (baselines.size >= 32) baselines.delete(baselines.keys().next().value!)
     baselines.set(messageID, { started, projects })
-    console.info("[Design 交付通知]", sessionId + ":" + messageID, "00 源码基线工程数=" + projects.length)
+    octoInfo("[Design 交付通知]", sessionId + ":" + messageID, "00 源码基线工程数=" + projects.length)
     return messageID
   }
   const fastuiNotification = {
@@ -300,6 +327,7 @@ function MakeContent() {
   const sdk = useSDK()
   const providers = useProviders()
   const permission = usePermission()
+  const approvalDraft = createPermissionApprovalDraft()
   const removeSession = useSessionDelete()
 
   // Register Make slash commands
@@ -1252,7 +1280,7 @@ const sessionMessagesLoaded = createMemo(() => {
         showOctoToast({ title: "生成失败", description, variant: "error" })
       } else {
         const partType = props?.part ? (props.part as Record<string, unknown>)?.type : undefined
-        console.log(`[make:event] ${e.type || partType}`, props) // eslint-disable-line 
+        octoLog(`[make:event] ${e.type || partType}`, props) // eslint-disable-line 
       }
     })
     onCleanup(unsub)
@@ -1365,9 +1393,9 @@ const sessionMessagesLoaded = createMemo(() => {
         if (paths && paths.size > 0) {
           // 自动归档不受视图切换守卫：后台 session 的 code 模式产物照常归档
           // （与版本基线全局监听同设计动机——切走不丢）
-          for (const path of paths) {
-            handleCodeHtmlArtifactArchive(path, rootSid)
-          }
+          outsideInsight(rootSid, () => {
+            for (const path of paths) handleCodeHtmlArtifactArchive(path, rootSid)
+          })
           // 切走的 session：tab 直接丢弃（基线已记录，不补开）
           if (params.id === rootSid) {
             for (const path of paths) {
@@ -1539,7 +1567,8 @@ const sessionMessagesLoaded = createMemo(() => {
   /** 加载子会话数据 */
   async function ensureChildSession(subSessionID: string) {
     const ownerSessionID = params.id
-    if (!subSessionID || !ownerSessionID || loadedChildSessions.has(subSessionID)) return
+    // 注意不在此处检查 loadedChildSessions:标记可能失效
+    if (!subSessionID || !ownerSessionID) return
 
     // plan 子代理会再派只读调研孙会话(explore/general)。这类孙会话不进消息流:agent 已知且
     // 不在可见清单(如 explore)时跳过 sync——消息流保持「路由转述 → 计划文本」,调研进度由
@@ -1570,6 +1599,21 @@ const sessionMessagesLoaded = createMemo(() => {
   //  - 同一 id 的并发加载复用同一 Promise（之前 in-flight 期间直接返回伪成功 true，
   //    被 plan-create / pattern-create 的 await 放行）
   //  - 失败清理 in-flight 与 loaded 标记，允许重试
+  // 轮次锚点自愈:子会话的可渲染轮次挂在它的 task-prompt user 消息上(userMessages 只收
+  // user 消息,assistant 输出属于锚点轮次)。分页窗口只拉尾部 20 条——子 agent 输出超过
+  // 20 条时锚点消息(会话历史的第一条)落在窗口外 → 整个轮次(含全部输出)不渲染(刷新后
+  // 子 agent 内容消失的根因)。向前翻页直到锚点入窗或翻完(有界 10 页)。
+  async function ensureChildTurnAnchor(id: string) {
+    for (let page = 0; page < 10; page++) {
+      const hasAnchor = untrack(() => (sync.data.message?.[id] ?? []).some((m) => m.role === "user"))
+      if (hasAnchor) return
+      if (!untrack(() => sync.session.history.more(id))) return
+      // 2000/页(服务端 limit 无上限):锚点在会话头部,一页大请求直达——200/页时
+      // 千级消息的子会话要 4-10 次串行游标请求(渲染关键路径上 = 4-5s 空窗)
+      await sync.session.history.loadMore(id, 2000)
+    }
+  }
+
   function syncChildSessionOnce(id: string, source: string) {
     if (!id) return Promise.resolve(false)
     // 已标记加载但消息缓存已被 LRU 驱逐(message[id] === undefined):标记失效并重拉——
@@ -1580,10 +1624,14 @@ const sessionMessagesLoaded = createMemo(() => {
     }
     const pending = childSyncInflight.get(id)
     if (pending) return pending
-    const promise = sync.session.sync(id, { limit: MAKE_INITIAL_MESSAGE_PAGE }).then(
-      () => {
+    // 不传 limit:走系统默认页(800)——子会话的轮次整体内联渲染,一次拉全(锚点天然在窗)。
+    // 此前 limit 20 与 restore 的 800 不一致:ensure 抢先时只拉尾部 20 条,锚点自愈被迫
+    // 逐页补回(20/页,子会话 100 条 = 5 次串行请求),超长对话数百子会话 = 补页风暴。
+    const promise = sync.session.sync(id).then(
+      async () => {
         childSyncInflight.delete(id)
         loadedChildSessions.add(id)
+        await ensureChildTurnAnchor(id)
         return true
       },
       (error) => {
@@ -1613,10 +1661,16 @@ const sessionMessagesLoaded = createMemo(() => {
         const result = await sdk.client.session.children({ sessionID })
         return { data: result.data as RestorableChildSession[] }
       },
-      syncSession: (childID) => sync.session.sync(childID),
+      // restore 的 sync 保持原样(工具的 syncOne 语义:失败走 reject)——但附加同样的
+      // 锚点自愈。不能换成 syncChildSessionOnce:它失败时 resolve false 而非 reject,
+      // 会被 syncOne 当成功标记 loaded。
+      syncSession: (childID) => sync.session.sync(childID).then(() => ensureChildTurnAnchor(childID)),
       isCurrent: () => !!sdk.directory && params.id === sid,
       loaded: loadedChildSessions,
       inflight: childSyncInflight,
+      // loaded 标记自校验:标记在而消息缓存被清(bootstrap 风暴/trim) → 重新 sync——
+      // 否则该子会话在本次页面会话内永远恢复不了(刷新后子会话内容消失且切不回来的根因)
+      validate: (childID) => sync.data.message?.[childID] !== undefined,
       onDiscovered: (child) => {
         if (params.id !== sid) return
         if (!VISIBLE_CHILD_AGENTS.has(child.agent ?? "")) return
@@ -1744,6 +1798,9 @@ const sessionMessagesLoaded = createMemo(() => {
   // 回退主对话时删掉评审结果、把报告当设计页面归档。只在渲染层合并进消息流(criticSlots)。
   // 服务端对应的回退 / 清理 / 分支按 Session.DETACHED_CHILD_AGENTS 跳过它。
   const [criticSessionIDs, setCriticSessionIDs] = createSignal<string[]>([])
+  // SPEC-DES-014:修改会话(octo_critic_fix)。与评审会话分开成集合 —— 放在一起会让修改期间「DMG预审」
+  // 不可点。下面按会话 id 存的状态(发起中 / 发起错误 / 加载进度 / 列表信息)两种会话共用
+  const [fixSessionIDs, setFixSessionIDs] = createSignal<string[]>([])
   // 本端刚发起、命令请求尚未返回(会话进入 busy 之前的窗口也算评审中)
   const [criticStarting, setCriticStarting] = createSignal<ReadonlySet<string>>(new Set())
   // 命令请求直接报错(如命令找不到)时的错误信息,卡片作为未完成原因显示
@@ -1754,6 +1811,10 @@ const sessionMessagesLoaded = createMemo(() => {
   const [criticLoad, setCriticLoad] = createSignal<Record<string, CriticLoad>>({})
   // session.children 返回的会话信息:记录加载完之前,卡片靠它定位与取文件名
   const [criticListInfo, setCriticListInfo] = createSignal<Record<string, { created?: number; title?: string }>>({})
+
+  // 正在查询本对话有哪些评审 / 修改(session.children):查回来之前不知道有没有进行中的修改,不能发起新的
+  const [criticRestoring, setCriticRestoring] = createSignal(false)
+  let criticRestoreSeq = 0
 
   const criticMessages = (id: string) => (sync.data.message?.[id] ?? []) as Message[]
   const criticStateOf = (id: string): CriticState =>
@@ -1795,7 +1856,9 @@ const sessionMessagesLoaded = createMemo(() => {
   const criticSlots = createMemo(() => {
     const mains = userMessages()
     const slots = new Map<number, string[]>()
-    for (const id of criticSessionIDs()) {
+    for (const id of [...criticSessionIDs(), ...fixSessionIDs()].sort(
+      (a, b) => (criticCreatedAt(a) ?? 0) - (criticCreatedAt(b) ?? 0),
+    )) {
       const created = criticCreatedAt(id)
       if (created === undefined) continue
       let index = 0
@@ -1810,10 +1873,15 @@ const sessionMessagesLoaded = createMemo(() => {
 
   function resetCriticSessions() {
     setCriticSessionIDs([])
+    setFixSessionIDs([])
+    setFixFiles({})
+    criticReports.clear()
     setCriticStarting(new Set<string>())
     setCriticStartErrors({})
     setCriticLoad({})
     setCriticListInfo({})
+    criticRestoreSeq++
+    setCriticRestoring(false)
   }
 
   function setCriticLoadOf(criticID: string, load: CriticLoad | undefined) {
@@ -1821,6 +1889,15 @@ const sessionMessagesLoaded = createMemo(() => {
       const next = { ...prev }
       if (load) next[criticID] = load
       else delete next[criticID]
+      return next
+    })
+  }
+
+  function setCriticStartingOf(id: string, starting: boolean) {
+    setCriticStarting((prev) => {
+      const next = new Set(prev)
+      if (starting) next.add(id)
+      else next.delete(id)
       return next
     })
   }
@@ -1839,13 +1916,7 @@ const sessionMessagesLoaded = createMemo(() => {
     },
     remember: (criticID, meta) => rememberCriticSource(criticID, meta),
     track: (criticID) => setCriticSessionIDs((prev) => (prev.includes(criticID) ? prev : [...prev, criticID])),
-    setStarting: (criticID, starting) =>
-      setCriticStarting((prev) => {
-        const next = new Set(prev)
-        if (starting) next.add(criticID)
-        else next.delete(criticID)
-        return next
-      }),
+    setStarting: setCriticStartingOf,
     syncSession: (criticID) => sync.session.sync(criticID),
     runCommand: async (input) => {
       const result = await sdk.client.session.command(input)
@@ -1855,13 +1926,13 @@ const sessionMessagesLoaded = createMemo(() => {
     hasStarted: (criticID) => criticMessages(criticID).some((m) => m.role === "assistant"),
     errorMessage: sessionErrorMessage,
     notify: (toast) => showOctoToast(toast),
-    log: (event, data) => console.info(`[octo:critic] ${event}`, data),
+    log: (event, data) => octoInfo(`[octo:critic] ${event}`, data),
     warn: (event, data) => console.warn(`[octo:critic] ${event}`, data),
-    onSettled: (criticID) => console.info("[octo:critic] end", { criticID, state: criticStateOf(criticID).kind }),
+    onSettled: (criticID) => octoInfo("[octo:critic] end", { criticID, state: criticStateOf(criticID).kind }),
   })
 
   function stopCriticReview(criticID: string) {
-    console.info("[octo:critic] stop", { criticID })
+    octoInfo("[octo:critic] stop", { criticID })
     void sdk.client.session.abort({ sessionID: criticID }).catch(() => {})
   }
 
@@ -1891,26 +1962,35 @@ const sessionMessagesLoaded = createMemo(() => {
   // 打开对话时找回本对话的评审子会话(刷新 / 重启 / 切回对话后卡片仍在):查到就先放出卡片,
   // 记录在卡片里异步加载,不等全部加载完才出现
   async function restoreCriticSessionsFor(sid: string) {
+    const seq = ++criticRestoreSeq
+    setCriticRestoring(true)
+    let ids: string[] = []
     try {
       const result = await sdk.client.session.children({ sessionID: sid })
       if (params.id !== sid) return
-      const list = selectCriticChildren(sid, (result.data ?? []) as Session[])
+      const reviews = selectCriticChildren(sid, (result.data ?? []) as Session[])
+      const fixes = selectCriticChildren(sid, (result.data ?? []) as Session[], CRITIC_FIX_AGENT)
+      const list = [...reviews, ...fixes]
       if (list.length === 0) return
-      // 本次打开对话后刚发起的评审已由发起流程登记、数据齐全,不再打回「加载中」
-      const tracked = new Set(criticSessionIDs())
-      const ids = list.map((c) => c.id).filter((id) => !tracked.has(id))
+      // 本次打开对话后刚发起的评审 / 修改已由发起流程登记、数据齐全,不再打回「加载中」
+      const tracked = new Set([...criticSessionIDs(), ...fixSessionIDs()])
+      ids = list.map((c) => c.id).filter((id) => !tracked.has(id))
       if (ids.length === 0) return
       setCriticListInfo((prev) => ({
         ...prev,
         ...Object.fromEntries(list.map((c) => [c.id, { created: c.time?.created, title: c.title }])),
       }))
       setCriticLoad((prev) => ({ ...prev, ...Object.fromEntries(ids.map((id) => [id, "loading" as const])) }))
-      setCriticSessionIDs((prev) => [...new Set([...prev, ...ids])])
-      console.info("[octo:critic] restore", { sessionID: sid, count: ids.length })
-      await Promise.all(ids.map((id) => loadCriticRecord(id, sid)))
+      setCriticSessionIDs((prev) => [...new Set([...prev, ...reviews.map((c) => c.id)])])
+      setFixSessionIDs((prev) => [...new Set([...prev, ...fixes.map((c) => c.id)])])
+      octoInfo("[octo:critic] restore", { sessionID: sid, count: ids.length })
     } catch (err) {
       console.warn("[octo:critic] restore-failed", { sessionID: sid, err: String(err) })
+    } finally {
+      // 查询失败也放开:不能因为查不到就一直不让用户修改
+      if (seq === criticRestoreSeq) setCriticRestoring(false)
     }
+    await Promise.all(ids.map((id) => loadCriticRecord(id, sid)))
   }
 
   createEffect(() => {
@@ -1922,9 +2002,294 @@ const sessionMessagesLoaded = createMemo(() => {
     onCleanup(() => window.removeEventListener(CRITIC_REVIEW_EVENT, handler))
   })
 
-  const renderCriticCards = (index: number) => (
-    <For each={criticIDsAfter(index)}>
-      {(criticID) => (
+  // ── SPEC-DES-014:评审报告里勾选问题,在修改稿上修改 ─────────────────────────────
+  const [fixRecords, setFixRecords] = createSignal(readFixRecords())
+  const [fixFiles, setFixFiles] = createSignal<Record<string, CriticFixFiles>>({})
+  const fixUserParts = (id: string) => {
+    const first = criticMessages(id).find((m) => m.role === "user")
+    return first
+      ? (sync.data.part[first.id] as Array<{ type: string; text?: string; metadata?: Record<string, unknown> }> | undefined)
+      : undefined
+  }
+  const fixMetaOf = (id: string): CriticFixMeta | undefined =>
+    readFixRecord(fixUserParts(id))?.meta ?? fixRecords()[id]?.meta
+  const fixRunning = (id: string) => {
+    const status = sync.data.session_status[id]?.type
+    return status === "busy" || status === "retry" || criticStarting().has(id)
+  }
+  const fixStateOf = (id: string): CriticFixState =>
+    deriveFixState({
+      sessionID: id,
+      load: criticLoad()[id],
+      status: sync.data.session_status[id]?.type,
+      starting: criticStarting().has(id),
+      startError: criticStartErrors()[id],
+      meta: fixMetaOf(id),
+      decision: fixRecords()[id]?.decision,
+      files: fixFiles()[id],
+      messages: criticMessages(id),
+    })
+
+  async function hashFixFile(filePath: string): Promise<string | null> {
+    const buffer = await getDesktopApi()?.readFileBuffer?.(filePath, true)
+    return buffer ? fnv1aHash(buffer) : null
+  }
+
+  async function refreshFixFiles(id: string) {
+    const meta = fixMetaOf(id)
+    if (!meta) return
+    try {
+      const [draft, source] = await Promise.all([hashFixFile(meta.draft), hashFixFile(meta.source)])
+      // 读文件期间才同步到「运行中」:内容还会变,丢弃,等结束后重读。留着的话,结束后会按旧内容判成「未改动」
+      if (fixRunning(id)) return
+      setFixFiles((prev) => ({ ...prev, [id]: { draft, source } }))
+    } catch (err) {
+      octoWarn("[octo:critic-fix] files-failed", { id, err: String(err) })
+      // 显示「加载失败」,可以重试;否则没有结果会一直停在「加载中」
+      setCriticLoadOf(id, "failed")
+    }
+  }
+
+  // 修改结束(或恢复的记录加载完)后读一次修改稿与原页面,用来判断「待选择 / 未改动 / 已处理」。
+  // 运行中清掉旧结果:刚刷新时运行状态还没同步到,可能已经按「空闲」读过一次
+  createEffect(() => {
+    for (const id of fixSessionIDs()) {
+      const known = untrack(() => !!fixFiles()[id])
+      if (fixRunning(id)) {
+        if (known) setFixFiles(({ [id]: _, ...rest }) => rest)
+        continue
+      }
+      if (known || criticLoad()[id] || fixRecords()[id]?.decision || !fixMetaOf(id)) continue
+      void refreshFixFiles(id)
+    }
+  })
+
+  /** 正在进行的评审的输出目录 */
+  const reviewingDirs = createMemo(() =>
+    criticSessionIDs()
+      .filter((id) => fixRunning(id))
+      .map((id) => outputDirOfSnapshot(criticMetaOf(id)?.snapshot ?? "")?.toLowerCase() ?? "")
+      .join("\n"),
+  )
+
+  /** 能不能修改这份报告对应的页面(SPEC-DES-014 §4.2)。原页面由报告路径推出,不信任报告给的信息 */
+  async function criticFixSupport(report: string, multiPage: boolean): Promise<CriticFixSupport> {
+    if (multiPage) return { ok: false, reason: "unsupported", message: FIX_MESSAGE.multiPage }
+    const place = placeOfReport(report)
+    const stat = getDesktopApi()?.statFile
+    if (!place || !stat) return { ok: false, reason: "no-source", message: FIX_MESSAGE.noSource }
+    const found = await findReportSource(place, async (filePath) => !!(await stat(filePath)))
+    if (!found) return { ok: false, reason: "no-source", message: FIX_MESSAGE.noSource }
+    const tab = pseudoHistoryTab(found.source)
+    if (!isFixablePage(tab.subtype, await historyController.relatedFiles(tab))) {
+      return { ok: false, reason: "unsupported", message: FIX_MESSAGE.unsupported }
+    }
+    if (reviewingDirs().split("\n").includes(place.outputDir.toLowerCase())) {
+      return { ok: false, reason: "busy", message: FIX_MESSAGE.reviewing }
+    }
+    return { ok: true, ...found }
+  }
+
+  type CriticReportHost = { report: string; multiPage: boolean; reply: (message: unknown) => void; last: string; seq: number }
+  /** 已打招呼的报告,按 tab 存:条件变化(评审结束、原页面被删除)时再回复一次 */
+  const criticReports = new Map<string, CriticReportHost>()
+
+  async function answerCriticHello(host: CriticReportHost, force: boolean) {
+    const seq = ++host.seq
+    const support = await criticFixSupport(host.report, host.multiPage).catch((err): CriticFixSupport => {
+      octoWarn("[octo:critic-fix] support-failed", { report: host.report, err: String(err) })
+      return { ok: false, reason: "no-source", message: FIX_MESSAGE.noSource }
+    })
+    if (seq !== host.seq) return
+    const answer = support.ok ? { features: ["fix"] } : { features: [], message: support.message }
+    const text = JSON.stringify(answer)
+    if (!force && text === host.last) return
+    host.last = text
+    octoInfo("[octo:critic-fix] hello", { report: host.report, ...answer })
+    host.reply({ type: "od:critic-hello-ack", version: 1, ...answer })
+  }
+
+  let criticHelloTimer: ReturnType<typeof setTimeout> | undefined
+  createEffect(
+    on(
+      [reviewingDirs, () => filesRefreshKey()],
+      () => {
+        if (criticReports.size === 0) return
+        clearTimeout(criticHelloTimer)
+        criticHelloTimer = setTimeout(() => {
+          const open = new Set(tabStore.tabs().map((t) => t.id))
+          for (const [id, host] of criticReports) {
+            if (open.has(id)) void answerCriticHello(host, false)
+            else criticReports.delete(id)
+          }
+        }, 300)
+      },
+      { defer: true },
+    ),
+  )
+  onCleanup(() => clearTimeout(criticHelloTimer))
+
+  function handleCriticMessage(tab: ResultTab, data: Record<string, unknown>, reply: (message: unknown) => void) {
+    const report = tab.filePath
+    if (!report) return
+    if (data.type === "od:critic-hello") {
+      const host: CriticReportHost = { report, multiPage: data.multiPage === true, reply, last: "", seq: 0 }
+      criticReports.set(tab.id, host)
+      void answerCriticHello(host, true)
+      return
+    }
+    void criticFixer.request({
+      report,
+      data,
+      reply: (ack) => reply({ type: "od:critic-fix-ack", version: 1, requestId: data.requestId, ...ack }),
+    })
+  }
+
+  // 确认面板、覆盖确认打开期间切走对话:关掉面板(等同取消)
+  let criticFixAsking = 0
+  async function askCriticFix(render: Parameters<typeof askDialog>[1]) {
+    criticFixAsking++
+    try {
+      return await askDialog(dialog, render)
+    } finally {
+      criticFixAsking--
+    }
+  }
+  createEffect(
+    on(
+      () => params.id,
+      () => {
+        if (criticFixAsking > 0) dialog.close()
+      },
+      { defer: true },
+    ),
+  )
+
+  const tabsOfFile = (filePath: string) => {
+    const key = normalizeFixPath(filePath)
+    return tabStore.tabs().filter((t) => t.filePath && normalizeFixPath(t.filePath) === key)
+  }
+
+  const criticFixer = createCriticFixer({
+    currentSessionID: () => params.id,
+    modelKey: () => activeModelKey() ?? undefined,
+    support: (report) =>
+      criticFixSupport(report, [...criticReports.values()].some((h) => h.report === report && h.multiPage)),
+    entries: () =>
+      fixSessionIDs().flatMap((id) => {
+        const meta = fixMetaOf(id)
+        return meta ? [{ id, meta, state: fixStateOf(id) }] : []
+      }),
+    // 列表已查到、但记录还在加载且本地也没有元数据的,还不知道改的是哪个页面;加载失败的不拦
+    restoring: () =>
+      criticRestoring() || fixSessionIDs().some((id) => criticLoad()[id] === "loading" && !fixMetaOf(id)),
+    runningSessions: async () => {
+      // 报告等 3 秒没有回执会提示「未能连接 Octo」,查询要在那之前有结果
+      const result = await sdk.client.session.status({}, { signal: AbortSignal.timeout(2000) })
+      if (!result.data) throw new Error("查询会话状态失败")
+      return new Set(Object.entries(result.data).flatMap(([id, status]) => (status.type === "idle" ? [] : [id])))
+    },
+    confirmFix: (input) => askCriticFix((confirm) => <CriticFixConfirmDialog {...input} onConfirm={confirm} />),
+    confirmAdopt: (kind, fileName) =>
+      askCriticFix((confirm) => <CriticFixAdoptDialog kind={kind} fileName={fileName} onConfirm={confirm} />),
+    mainBusy: () => effectiveBusy(),
+    hashFile: hashFixFile,
+    copyFile: async (from, to) => {
+      const copy = getDesktopApi()?.copyFileTo
+      if (!copy) throw new Error("当前环境不支持创建修改稿")
+      await copy(from, to)
+    },
+    deleteFile: async (filePath) => {
+      const remove = getDesktopApi()?.deleteFile
+      if (!remove) throw new Error("当前环境不支持删除文件")
+      await remove(filePath, true)
+    },
+    writeBack: async (source, draft) => {
+      const api = getDesktopApi()
+      const buffer = await api?.readFileBuffer?.(draft, true)
+      if (!buffer || !api?.writeFileBuffer) throw new Error("无法读取修改稿")
+      const tab = tabsOfFile(source)[0] ?? pseudoHistoryTab(source)
+      await historyController.replaceContent(tab, async () => {
+        await api.writeFileBuffer!(source, buffer)
+        const content = new TextDecoder().decode(buffer)
+        for (const open of tabsOfFile(source)) tabStore.updateTabContent(open.id, content)
+      })
+      setFilesRefreshKey((k) => k + 1)
+    },
+    closeTab: (filePath) => {
+      for (const tab of tabsOfFile(filePath)) handleCloseTab(tab.id)
+    },
+    createSession: async (input) => {
+      const result = await sdk.client.session.create({ directory: sdk.directory, ...input })
+      const created = result.data as Session | undefined
+      if (!created) throw new Error("创建修改会话失败")
+      return created.id
+    },
+    record: (id) => fixRecords()[id],
+    save: (id, record) => setFixRecords((known) => saveFixRecord(id, record, known)),
+    instructionsOf: (id) => readFixRecord(fixUserParts(id))?.instructions || fixRecords()[id]?.instructions,
+    track: (id) => setFixSessionIDs((prev) => (prev.includes(id) ? prev : [...prev, id])),
+    setStarting: setCriticStartingOf,
+    syncSession: (id) => sync.session.sync(id),
+    runPrompt: async (input) => {
+      const result = await sdk.client.session.prompt(input)
+      return (result as { error?: unknown } | undefined)?.error
+    },
+    setStartError: (id, message) => setCriticStartErrors((prev) => ({ ...prev, [id]: message })),
+    hasStarted: (id) => criticMessages(id).some((m) => m.role === "assistant"),
+    refresh: (id) => void refreshFixFiles(id),
+    errorMessage: sessionErrorMessage,
+    notify: (toast) => showOctoToast(toast),
+    log: (event, data) => octoInfo(`[octo:critic-fix] ${event}`, data),
+    warn: (event, data) => octoWarn(`[octo:critic-fix] ${event}`, data),
+  })
+
+  const renderFixCard = (id: string) => (
+    <CriticFixCard
+      sessionID={id}
+      messageID={criticTurnMessageID(criticMessages(id))}
+      mainSessionID={params.id}
+      fileName={
+        fileNameOf(fixMetaOf(id)?.source ?? "") ||
+        fileNameFromFixTitle(sync.session.get(id)?.title ?? criticListInfo()[id]?.title) ||
+        "页面"
+      }
+      itemCount={fixMetaOf(id)?.items?.length ?? 0}
+      state={fixStateOf(id)}
+      status={sync.data.session_status[id] ?? { type: "idle" }}
+      canAdopt={!effectiveBusy()}
+      canReview={!criticBusy() && !effectiveBusy()}
+      onStop={() => stopCriticReview(id)}
+      onRetryLoad={() => {
+        const sid = params.id
+        if (sid) void loadCriticRecord(id, sid)
+      }}
+      onRetry={() => void criticFixer.retry(id)}
+      onViewBefore={() => {
+        const meta = fixMetaOf(id)
+        if (meta) handleOpenLocalFile(meta.source)
+      }}
+      onViewAfter={() => {
+        const meta = fixMetaOf(id)
+        if (meta) handleOpenLocalFile(meta.draft)
+      }}
+      onAdopt={() => void criticFixer.adopt(id)}
+      onDiscard={() => void criticFixer.discard(id)}
+      onReview={() => {
+        const meta = fixMetaOf(id)
+        if (meta) void criticLauncher.launch(meta.source)
+      }}
+      onOpenResult={handleConversationCardOpen}
+      onOpenLocalFile={handleOpenLocalFile}
+      projectDir={projectDir()}
+    />
+  )
+
+  // index 传函数,由 For 按会话 id 比对:userMessages 每次更新都会产生新数组,直接传数值会让卡片整个销毁重建。
+  // 修改卡片里有多段说明,重建时高度会变,进而触发虚拟列表反复卸载、挂载,按钮点不中
+  const renderCriticCards = (index: () => number) => (
+    <For each={criticIDsAfter(index())}>
+      {(criticID) => fixSessionIDs().includes(criticID) ? renderFixCard(criticID) : (
         <CriticReviewCard
           sessionID={criticID}
           messageID={criticTurnMessageID(criticMessages(criticID))}
@@ -2223,9 +2588,9 @@ const sessionMessagesLoaded = createMemo(() => {
         if (timing.firstTokenTime) {
           const ttft = (timing.firstTokenTime - timing.startTime) / 1000
           const ttftStr = `${ttft.toFixed(1)}s`
-          console.log(`[${timeStr}] ${timing.inputText}, 总耗时 ${elapsedStr}, 首次回复 ${ttftStr}`)
+          octoLog(`[${timeStr}] ${timing.inputText}, 总耗时 ${elapsedStr}, 首次回复 ${ttftStr}`)
         } else {
-          console.log(`[${timeStr}] ${timing.inputText}, 总耗时 ${elapsedStr}`)
+          octoLog(`[${timeStr}] ${timing.inputText}, 总耗时 ${elapsedStr}`)
         }
 
         messageTimingMap.delete(id)
@@ -2965,7 +3330,8 @@ const sessionMessagesLoaded = createMemo(() => {
     if (!sid || branchPending()) return
     setBranchPending(true)
     try {
-      const list = userMessages()
+      // 截止线 = 下一轮「主会话」的 user 消息
+      const list = userMessages().filter((m) => (m.sessionID ?? sid) === sid)
       const idx = list.findIndex((m) => m.id === msg.id)
       const cutoff = idx >= 0 ? list[idx + 1]?.id : undefined
       const result = await sdk.client.session.fork({
@@ -3043,7 +3409,21 @@ const sessionMessagesLoaded = createMemo(() => {
           <button
             type="button"
             class="cursor-pointer"
-            style={{ background: "transparent", border: "none", padding: "0", "font-size": "14px", "line-height": "22px", color: "rgba(10,89,247,1)" }}
+            title={m()?.source ? sessionTitle(m()?.source?.title) ?? "New session" : undefined}
+            style={{
+              background: "transparent",
+              border: "none",
+              padding: "0",
+              "font-size": "14px",
+              "line-height": "22px",
+              color: "rgba(10,89,247,1)",
+              // 标题上限:对话列最小宽 332 − 图标/「接续自」文案约 70px → 240px,
+              // 超出省略;hover 时 title 属性显示完整标题
+              "max-width": "240px",
+              overflow: "hidden",
+              "text-overflow": "ellipsis",
+              "white-space": "nowrap",
+            }}
             onClick={() => navigate(`/make/${m()!.from}`)}
           >
             {m()?.source ? sessionTitle(m()?.source?.title) ?? "New session" : ""}
@@ -3136,6 +3516,7 @@ const sessionMessagesLoaded = createMemo(() => {
   function isOutputsWriteTool(toolName: string, filePath: string, sessionID: string): boolean {
     const lower = toolName.toLowerCase()
     if (!lower.includes("write") && !lower.includes("edit")) return false
+    if (isCriticPath(filePath)) return false
     return filePath.replace(/\\/g, "/").includes(`.octo/${sessionID}/outputs/`)
   }
 
@@ -3166,8 +3547,9 @@ const sessionMessagesLoaded = createMemo(() => {
     return /\/\.octo\/[^/]+\/outputs\//.test(normalized)
   }
 
-  /** 归档累积统一判定。 */
+  /** 归档累积统一判定。评审与修改产生的文件(.critic/、.critic-*)不是产物:不自动打开、不上传云端 */
   function isArchivableHtmlWrite(toolName: string, filePath: string): boolean {
+    if (isCriticPath(filePath)) return false
     return isCodeHtmlArtifactWrite(toolName, filePath) || isArtifactFolderHtmlWrite(toolName, filePath)
   }
 
@@ -3203,6 +3585,21 @@ const sessionMessagesLoaded = createMemo(() => {
     return current
   }
 
+  // 同目录下后台运行的 Insight 会话自行处理归档和提问，避免再以 Design 身份发送。
+  function outsideInsight(sid: string, run: () => void) {
+    if (!isAssistantServiceRunning()) return
+    const root = sync.session.get(archiveRootSid(sid))
+    if (root && !root.parentID) {
+      if (root.agent !== INSIGHT_AGENT) run()
+      return
+    }
+    void assistantRootSession(sid, async (sessionID) =>
+      sync.session.get(sessionID) ?? (await sdk.client.session.get({ sessionID })).data,
+    ).then((session) => {
+      if (session && session.agent !== INSIGHT_AGENT && isAssistantServiceRunning()) run()
+    }).catch((err) => console.warn("[assistant] 无法确认会话归属", err))
+  }
+
   /** 会话展示标题*/
   const sessionDisplayTitle = (sid: string) => sessionTitle(sync.session.get(sid)?.title) ?? "New session"
 
@@ -3231,7 +3628,7 @@ const sessionMessagesLoaded = createMemo(() => {
   }
 
   function handleFastuiNotification(sessionID: string, key: string) {
-    const log = (stage: string) => console.info("[Design 交付通知]", key, stage)
+    const log = (stage: string) => octoInfo("[Design 交付通知]", key, stage)
     if (!fastuiNotification.enabled()) return log("07 跳过：推送已关闭")
     if (fastuiNotificationReported.has(key)) return log("07 跳过：本轮已提交")
     if (fastuiNotificationsInFlight.has(key)) return log("07 跳过：本轮正在发送")
@@ -3242,7 +3639,7 @@ const sessionMessagesLoaded = createMemo(() => {
         const sessionTitle = sessionDisplayTitle(archiveRootSid(sessionID))
         const result = await sendFastuiDeliveryNotification(sessionTitle, log)
         if (!result.success) {
-          console.warn("[Design 交付通知]", key, "12 通知失败，详情见页面提示")
+          octoWarn("[Design 交付通知]", key, "12 通知失败，详情见页面提示")
           showOctoToast({ title: "交付通知推送失败", description: redactDeliveryError(result.message) })
           return
         }
@@ -3250,7 +3647,7 @@ const sessionMessagesLoaded = createMemo(() => {
         log("12 服务端已受理，本轮已记录")
         showOctoToast({ title: "交付通知已提交", description: "代码交付完成" })
       } catch (error) {
-        console.warn("[Design 交付通知]", key, "12 通知流程异常，详情见页面提示")
+        octoWarn("[Design 交付通知]", key, "12 通知流程异常，详情见页面提示")
         showOctoToast({ title: "交付通知推送失败", description: redactDeliveryError(error instanceof Error ? error.message : String(error)) })
       } finally {
         fastuiNotificationsInFlight.delete(key)
@@ -3283,7 +3680,7 @@ const sessionMessagesLoaded = createMemo(() => {
           {
             sessionId: rootSid,
             sessionTitle: sessionDisplayTitle(rootSid),
-            agent: "octo_make",
+            agent: mapCtxAgent("octo_make"),
             project: selection?.product?.name ?? "",
             version: selection?.version?.name ?? "",
             folder: projectDir() ?? "",
@@ -3394,7 +3791,7 @@ const sessionMessagesLoaded = createMemo(() => {
     const ctx = {
       sessionId: eventSessionID,
       sessionTitle: sessionDisplayTitle(eventSessionID),
-      agent: info?.agent ?? "octo_make",
+      agent: mapCtxAgent(info?.agent ?? "octo_make"),
       project: selection?.product?.name ?? "",
       version: selection?.version?.name ?? "",
       folder: projectDir() ?? "",
@@ -3480,7 +3877,7 @@ const sessionMessagesLoaded = createMemo(() => {
     if (!opts?.skipSubtypeGate && getSubtypeConfig(subtype).features.downloadUI === "legacy") return
     const readFileBuffer = getDesktopApi()?.readFileBuffer
     if (!readFileBuffer) {
-      console.log("[AutoArchive] code mode skipped: no desktop readFileBuffer", filePath)
+      octoLog("[AutoArchive] code mode skipped: no desktop readFileBuffer", filePath)
       return
     }
 
@@ -3500,7 +3897,7 @@ const sessionMessagesLoaded = createMemo(() => {
           // code 模式磁盘权威：write 工具刚落盘的最终态；读盘失败即本轮产物未就绪，跳过
           const buf = await readFileBuffer(filePath)
           if (!buf) {
-            console.log("[AutoArchive] code mode skipped: file not readable", filePath)
+            octoWarn("[AutoArchive] code mode skipped: file not readable", filePath)
             tracked.done({ success: false, message: "unreadable" })
             return
           }
@@ -3569,7 +3966,7 @@ const sessionMessagesLoaded = createMemo(() => {
       const zipBlob = await zipPromise
       // null → 生成失败或该 session 确无 page 产物（无 page tab 且 outputs 无 index.page.html），静默跳过
       if (!zipBlob) {
-        console.warn("[AutoArchive] page mode skipped: no page artifact zip", sessionID)
+        octoWarn("[AutoArchive] page mode skipped: no page artifact zip", sessionID)
         tracked.done({ success: false, message: "no page zip" })
         return
       }
@@ -4370,22 +4767,24 @@ const sessionMessagesLoaded = createMemo(() => {
     ),
   )
 
-  createEffect(
-    on(
-      () => [params.id, sessionMessagesLoaded()] as const,
-      ([id, loaded]) => {
-        if (!id || !loaded) return
-        void (async () => {
-          for (let page = 0; page < 6; page++) {
-            if (params.id !== id) return
-            if (untrack(() => userMessages().length) >= 3) return
-            if (!untrack(() => sync.session.history.more(id))) return
-            await sync.session.history.loadMore(id, MAKE_INITIAL_MESSAGE_PAGE)
-          }
-        })()
-      },
-    ),
-  )
+  const [viewportOverflows, setViewportOverflows] = createSignal(true)
+  createEffect(() => {
+    const content = chatContentEl()
+    if (!content) return
+    const observer = new ResizeObserver(() => {
+      const el = chatViewportEl()
+      if (el) setViewportOverflows(el.scrollHeight > el.clientHeight + 100)
+    })
+    observer.observe(content)
+    onCleanup(() => observer.disconnect())
+  })
+  createEffect(() => {
+    const id = params.id
+    if (!id || !sessionMessagesLoaded()) return
+    if (viewportOverflows()) return
+    if (!untrack(() => sync.session.history.more(id))) return
+    void sync.session.history.loadMore(id, 200)
+  })
 
   createEffect(() => {
     const id = params.id
@@ -4402,11 +4801,13 @@ const sessionMessagesLoaded = createMemo(() => {
       for (const id of prev ?? []) {
         if (!current.has(id)) sync.session.setActive(id, false)
       }
-      onCleanup(() => {
-        for (const id of current) sync.session.setActive(id, false)
-      })
+      
     }),
   )
+  // 组件卸载时统一注销子会话保护
+  onCleanup(() => {
+    for (const id of childSessionIDs()) sync.session.setActive(id, false)
+  })
 
   // 对话区视口/内容元素（供 TurnAnchorNav 响应式读取；autoScroll.scrollRef 本身是 ref setter）
   const [chatViewportEl, setChatViewportEl] = createSignal<HTMLElement | undefined>(undefined)
@@ -5093,7 +5494,7 @@ const sessionMessagesLoaded = createMemo(() => {
   /** 创建新 session 并导航 */
   async function createAndNavigate(): Promise<string | undefined> {
     const dir = sdk.directory
-    console.log("[MakePage] createAndNavigate dir:", dir)
+    octoLog("[MakePage] createAndNavigate dir:", dir)
     if (!dir) return
     setSending(true)
     try {
@@ -5102,7 +5503,7 @@ const sessionMessagesLoaded = createMemo(() => {
         sdk.client.session.create({ directory: dir, agent: "octo_make" }),
       )
       const session = result.data as Session | undefined
-      console.log("[MakePage] session created:", { id: session?.id, agent: session?.agent, directory: session?.directory })
+      octoLog("[MakePage] session created:", { id: session?.id, agent: session?.agent, directory: session?.directory })
       if (session) {
         tracker.interaction({ module: "design", name: "new-session" })
         navigate(`/make/${session.id}`)
@@ -5246,8 +5647,8 @@ const sessionMessagesLoaded = createMemo(() => {
       // (see getDocTextWithMentions in schema.ts — chip 前后插入 ​ 作为边界,送给模型前要剥离)
       processedText = processedText.replace(/​/g, '').replace(/  +/g, ' ').trim()
       
-      console.log("[sendMessage] displayText:", displayText)
-      console.log("[sendMessage] processedText:", processedText)
+      octoLog("[sendMessage] displayText:", displayText)
+      octoLog("[sendMessage] processedText:", processedText)
       
       // Clear mention selections after processing
       setMentionSelections([])
@@ -5310,11 +5711,11 @@ const sessionMessagesLoaded = createMemo(() => {
       // Scan all tokens in processedText for /cmd patterns, match against sync.data.command.
       // If skills are matched, extract the entire remaining prompt (excluding all /cmd patterns)
       // and supply it as arguments to each skill command.
-      console.log("[MakePage] slash-detect input:", {
+      octoLogLazy(() => ["[MakePage] slash-detect input:", {
         processedText,
         cmdCount: sync.data?.command?.length ?? 0,
         cmdNames: sync.data?.command?.map((c) => `${c.name}(${c.source})`) ?? [],
-      })
+      }])
 
       // 命令名可能含空格 (chip 名带空格时,如 skillName="my skill"),
       // 按名字长度降序排,优先匹配最长命令,避免 "foo" 抢前缀于 "foo bar"。
@@ -5374,11 +5775,11 @@ const sessionMessagesLoaded = createMemo(() => {
       for (const m of matches) {
         // 规划模式:手输 /skill 也不在规划子会话执行,与 @ 路径一样暂存 handoff,文本走 prompt 兜底
         if (inPlanSession && m.cmd.source === "skill") {
-          console.log("[MakePage] slash-detect skill skipped in plan session:", { cmdName: m.cmd.name, args: cleanPrompt })
+          octoLog("[MakePage] slash-detect skill skipped in plan session:", { cmdName: m.cmd.name, args: cleanPrompt })
           planSkillStash.push({ name: m.cmd.name, label: m.cmd.name })
           continue
         }
-        console.log("[MakePage] slash-detect matched command:", {
+        octoLog("[MakePage] slash-detect matched command:", {
           cmdName: m.cmd.name,
           source: m.cmd.source,
           args: cleanPrompt,
@@ -5392,7 +5793,7 @@ const sessionMessagesLoaded = createMemo(() => {
         processedText = cleanPrompt
       }
 
-      console.log("[MakePage] slash-detect result:", { hasCommand, cmdSegments, cleanPrompt })
+      octoLog("[MakePage] slash-detect result:", { hasCommand, cmdSegments, cleanPrompt })
 
       // 规划模式:@选择 或 手输 /skill 的技能都不进规划子会话,统一暂存 handoff
       // (与初始页进入规划时的 savePlanSkillHandoff 同源),由 handleConfirmPlan
@@ -5510,8 +5911,8 @@ const sessionMessagesLoaded = createMemo(() => {
         ...(displayText || designSystem ? { metadata: { ...(displayText ? { displayText } : {}), ...(designSystem ? { designSystem } : {}) } } : {}),
       }
       
-      console.log("[sendMessage] textPart:", textPart)
-      console.log("[sendMessage] displayText:", displayText)
+      octoLog("[sendMessage] textPart:", textPart)
+      octoLog("[sendMessage] displayText:", displayText)
       
       // 本地文件清单 (synthetic)
       const manifestPart = localManifest.length > 0 
@@ -5675,6 +6076,7 @@ const sessionMessagesLoaded = createMemo(() => {
           showOctoToast({ title: "发送失败", description: "项目目录未就绪，请重新选择项目目录", variant: "error" })
           return
         }
+        const autoAccept = approvalDraft.value
         const result = await sdk.client.session.create({ directory: dir, agent: "octo_make" })
         const session = result.data as Session | undefined
         if (!session) {
@@ -5682,6 +6084,9 @@ const sessionMessagesLoaded = createMemo(() => {
           showOctoToast({ title: "发送失败", description: "创建会话失败，请稍后重试", variant: "error" })
           return
         }
+
+        permission.initializeSession(session.id, dir, autoAccept)
+        approvalDraft.set(undefined)
 
         // 新建对话并发送首条消息：重置中/右分栏比例为默认 0.5
         ml.setCRatio(MAKE_CRATIO_DEFAULT)
@@ -7154,19 +7559,19 @@ const sessionMessagesLoaded = createMemo(() => {
         let needsWrite = false
         if (targetPath) {
           needsWrite = typeof api?.fileExists === "function" ? !(await api.fileExists(targetPath)) : false
-          if (needsWrite) console.log("[MakePage] Artifact file missing on disk, will re-create:", targetPath)
+          if (needsWrite) octoLog("[MakePage] Artifact file missing on disk, will re-create:", targetPath)
         } else {
           const inferred = await inferArtifactFilePath(card.title, card.type, params.id!, projectDir()!, kind)
           targetPath = inferred.filePath
           needsWrite = !inferred.exists
-          console.log("[MakePage] Inferred filePath for artifact:", inferred.filePath, "exists:", inferred.exists)
+          octoLog("[MakePage] Inferred filePath for artifact:", inferred.filePath, "exists:", inferred.exists)
         }
         if (targetPath) {
           card.filePath = targetPath
           if (needsWrite) {
             try {
               await autoSaveArtifact(params.id!, card, projectDir()!, kind)
-              console.log("[MakePage] Created new file for artifact:", targetPath)
+              octoLog("[MakePage] Created new file for artifact:", targetPath)
             } catch (err) {
               // 典型成因:目录无写权限(EACCES)/Windows 保留名/超长路径。toast 给排障入口;
               // 下次点击门会复查存在性并自动重试
@@ -7269,7 +7674,7 @@ const sessionMessagesLoaded = createMemo(() => {
             if (data.content && typeof data.content === "string") {
               card = { ...card, content: data.content }
               contentLoadedFromFile = true
-              console.log("[MakePage] Loaded from file:", card.filePath)
+              octoLog("[MakePage] Loaded from file:", card.filePath)
             }
           }
         } catch (err) {
@@ -7282,7 +7687,7 @@ const sessionMessagesLoaded = createMemo(() => {
           if (buf) {
             card = { ...card, content: new TextDecoder().decode(buf) }
             contentLoadedFromFile = true
-            console.log("[MakePage] Loaded from file (desktop):", filePath)
+            octoLog("[MakePage] Loaded from file (desktop):", filePath)
           }
         }
       }
@@ -7504,12 +7909,17 @@ const sessionMessagesLoaded = createMemo(() => {
     if (!isAssistantServiceRunning()) return
     if (questionPushReported.has(request.id)) return
     questionPushReported.add(request.id)
+    outsideInsight(request.sessionID, () => pushDesignQuestion(request))
+  }
+
+  function pushDesignQuestion(request: QuestionRequest) {
     const rootSid = archiveRootSid(request.sessionID)
     const sent = assistantSend(
       {
         sessionId: rootSid,
         sessionTitle: sessionDisplayTitle(rootSid),
-        agent: "octo_make",
+        // 出站 ctx.agent 映射:octo_make → octo_design(需求方契约,见 mapCtxAgent)
+        agent: mapCtxAgent("octo_make"),
         questionId: request.id,
       },
       formatQuestionRequest(request),
@@ -7537,29 +7947,21 @@ const sessionMessagesLoaded = createMemo(() => {
     })
   })
 
-  const [permissionResponding, setPermissionResponding] = createSignal(false)
+  const permissionWaiting = createMemo<PermissionRequest | undefined>(() => {
+    return sessionPermissionRequest(sync.data.session, sync.data.permission, params.id, (item) => {
+      return permission.waiting(item, sdk.directory)
+    })
+  })
 
-  // 404 = 该 ask 在服务端已不存在(被中断清理/已应答):本地撤掉弹框,
-  // 不再留"点击无效"的幽灵;其他错误不撤,保留重试
-  const dismissStalePermission = (perm: PermissionRequest) =>
-    sync.set(
-      "permission",
-      perm.sessionID,
-      (sync.data.permission[perm.sessionID] ?? []).filter((item) => item.id !== perm.id),
-    )
-  const isPermissionNotFound = (value: unknown) => {
-    const error = value as { response?: { status?: number }; status?: number; name?: string } | undefined
-    return error?.response?.status === 404 || error?.status === 404 || error?.name === "NotFoundError"
-  }
+  const [permissionResponding, setPermissionResponding] = createSignal(false)
 
   const decidePermission = (response: "once" | "always" | "reject") => {
     const perm = permissionRequest()
     if (!perm || permissionResponding()) return
     setPermissionResponding(true)
-    sdk.client.permission
-      .respond({ sessionID: perm.sessionID, permissionID: perm.id, response })
+    permission
+      .respond(perm, sdk.directory, response)
       .catch((err: unknown) => {
-        if (isPermissionNotFound(err)) return dismissStalePermission(perm)
         const description = err instanceof Error ? err.message : String(err)
         console.error("[MakePage] permission respond failed:", description)
       })
@@ -7894,7 +8296,7 @@ onPreview={(url) => {
                         onFileMentionInsert={(sel) => void compressMentionImageIfNeeded(sel)}
                       />
                     </div>
-                    <div class="flex items-center justify-between px-4 pb-4 relative z-10 overflow-hidden">
+                    <div class="prompt-approval-toolbar flex items-center justify-between px-4 pb-4 relative z-10 overflow-hidden">
                       <div class="flex items-center gap-1 min-w-0">
                         <Show when={!voice.recording()}>
                           <span class="hidden">
@@ -7992,6 +8394,7 @@ onPreview={(url) => {
                                 tracker.interaction({ module: "design", name: "select-design-system", extend: JSON.stringify({ designSystem: label ?? "none" }) })
                               }}
                              />
+                           <PermissionApprovalSelect sessionID={params.id} draft={approvalDraft} creatingSession={sending() && !params.id} />
                          </Show>
                       </div>
                          <VoiceWave input={voice} />
@@ -8162,7 +8565,7 @@ onPreview={(url) => {
                               {/* DMG 评审卡片:挂在「发起时刻之前的最后一个主对话轮次」之后。
                                   槽位索引 = 该轮在 userMessages 全列表中的下标(与 criticSlots
                                   的语义一致);indexOf 按引用匹配,仅对可见行执行,成本可忽略。 */}
-                              {renderCriticCards(userMessages().indexOf(msg))}
+                              {renderCriticCards(() => userMessages().indexOf(msg))}
                               </div>
                             )
                           }}
@@ -8235,6 +8638,12 @@ onPreview={(url) => {
                       />
                     </div>
                   )}
+                </Show>
+
+                <Show when={!permissionRequest() && permissionWaiting()}>
+                  <div class="w-full max-w-[800px] mx-auto">
+                    <PermissionWaitingNotice />
+                  </div>
                 </Show>
 
                 {/* Question dock - 阻塞式提问 UI */}
@@ -8363,7 +8772,7 @@ onPreview={(url) => {
                        onUpdateMentionPath={handleAddonUpdateMentionPath}
                        onFileMentionInsert={(sel) => void compressMentionImageIfNeeded(sel)}
                     />
-                   <div class="flex items-center justify-between px-4 pb-4 relative z-10 overflow-hidden">
+                   <div class="prompt-approval-toolbar flex items-center justify-between px-4 pb-4 relative z-10 overflow-hidden">
                         <div class="flex items-center gap-1 min-w-0">
                         <Show when={!voice.recording()}>
                          <span class="hidden">
@@ -8459,6 +8868,7 @@ onPreview={(url) => {
                             tracker.interaction({ module: "design", name: "select-design-system", extend: JSON.stringify({ designSystem: label ?? "none", scope: "session" }) })
                           }}
                          />
+                        <PermissionApprovalSelect sessionID={params.id} draft={approvalDraft} creatingSession={sending() && !params.id} />
                         </Show>
                          </div>
                          <VoiceWave input={voice} />
@@ -8589,6 +8999,7 @@ onPreview={(url) => {
                 onAdjustPlan={handleAdjustPlan}
                 isPlanConfirmed={planButtonDisabled}
                 filesRefreshKey={filesRefreshKey()}
+                onCriticMessage={handleCriticMessage}
                 onFilesRefresh={() => {
                   setFilesRefreshKey(k => k + 1)
                   void historyController.onFileRefresh(tabStore.tabs())

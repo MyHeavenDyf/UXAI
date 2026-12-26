@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 import { Popover as Kobalte } from "@kobalte/core/popover"
 import { Component, ComponentProps, createEffect, createMemo, For, JSX, on, Show, ValidComponent } from "solid-js"
 import { createStore } from "solid-js/store"
@@ -64,7 +65,7 @@ const ModelList: Component<{
   )
 
   const confirmSelect = (x: RiskModel | undefined) => {
-    console.log("[model-select] confirmSelect", x?.id, "isExternal=", x?.isExternal)
+    octoLog("[model-select] confirmSelect", x?.id, "isExternal=", x?.isExternal)
     model.set(x ? { modelID: x.id, providerID: x.provider.id } : undefined, {
       recent: true,
       enable: true,
@@ -118,7 +119,7 @@ const ModelList: Component<{
         </Tooltip>
       )}
       onSelect={(x) => {
-        console.log(
+        octoLog(
           "[model-select] onSelect",
           x?.id,
           "isExternal=",
@@ -394,6 +395,7 @@ export function ModelSelectorPopover(props: {
                                 type="button"
                                 data-slot="model-selector-option"
                                 data-kind="auto"
+                                hidden
                                 disabled={!model.autoAvailable()}
                                 aria-pressed={model.current()?.provider.id === "auto" && model.current()?.id === "auto"}
                                 onClick={() => {
@@ -414,7 +416,7 @@ export function ModelSelectorPopover(props: {
                                   <MenuCheckmark />
                                 </Show>
                               </button>
-                              <div role="separator" class="mx-2 my-1 border-t border-border-weak-base" />
+                              <div role="separator" hidden class="mx-2 my-1 border-t border-border-weak-base" />
                             </Show>
                           }
                           provider={props.provider}

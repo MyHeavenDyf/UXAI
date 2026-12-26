@@ -127,10 +127,6 @@ export function LoginController() {
     const api = loginApi()
     if (!loginRequired || !api?.checkAuthReady) return
     const previous = window.openLogin
-    const testSeconds = import.meta.env.DEV ? Number(localStorage.getItem("octo.reauth.testSecondsPerHour")) : 0
-    const fast = Number.isFinite(testSeconds) && testSeconds >= 1 && testSeconds <= 60
-    const hourMs = fast ? testSeconds * 1_000 : 3_600_000
-    const pollMs = fast ? 5_000 : 60_000
     const lifecycle = new AbortController()
     let loginDialogID: string | undefined
     const fetchSnapshot = async (scope: string | undefined) => {
@@ -205,15 +201,31 @@ export function LoginController() {
       fetchSnapshot,
       probeHealth,
       onOpenLogin: () => setLoginPending(true),
-      onWarning: (message) => showToast({ title: message }),
+      onWarning: (message, providerName) => showToast({
+        title: message,
+        description: providerName ? `期限由提供商「${providerName}」的重登配置决定` : undefined,
+      }),
+      onLoginDeadline: (deadline, providerName) => showToast({
+        variant: "success",
+        title: "登录成功",
+        description: deadline === undefined
+          ? "未设置固定的重新登录期限"
+          : `登录过期时间：${new Date(deadline).toLocaleString("zh-CN", {
+              year: "numeric",
+              month: "2-digit",
+              day: "2-digit",
+              hour: "2-digit",
+              minute: "2-digit",
+              second: "2-digit",
+              hour12: false,
+            })}${providerName ? `（由提供商「${providerName}」的重登配置决定）` : ""}`,
+      }),
       warn: (message, error) => console.warn(message, error),
-      hourMs,
-      pollMs,
-      fast,
+      pollMs: 60_000,
       directoryDebounceMs: 400,
       probeCooldownMs: 10_000,
-      deadlineCheckMs: fast ? 250 : 10_000,
-      fastWarningMs: fast ? 3_000 : 3_600_000,
+      deadlineCheckMs: 10_000,
+      warningMs: 3_600_000,
     })
     const showLocked = () => {
       if (loginDialogID && dialog.active?.id === loginDialogID) return
@@ -222,7 +234,7 @@ export function LoginController() {
       // the login dialog. The owner can still close it with dialog.close(true) after success.
       dialog.show(() => <DialogLogin onLogin={() => {
         if (loginDialogID && dialog.active?.id === loginDialogID) dialog.close(true)
-        controller.startCheck(false)
+        controller.startCheck(false, true)
       }} />, () => {
         loginDialogID = undefined
         void api.cancelLogin?.()

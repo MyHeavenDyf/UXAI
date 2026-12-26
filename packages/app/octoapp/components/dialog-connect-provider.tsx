@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 import type { ProviderAuthAuthorization, ProviderAuthMethod } from "@opencode-ai/sdk/v2/client"
 import { Button } from "@opencode-ai/ui/button"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
@@ -365,9 +366,9 @@ export function DialogConnectProvider(props: { provider: string }) {
       queryClient.invalidateQueries({ predicate: (query) => query.queryKey[1] === "providers" })
     } else {
       // 其他 provider: auth.set 后需后端重初始化才能读取新 key
-      console.log("[octo:connect] non-opencode: calling global.dispose", { t: Date.now() })
+      octoLog("[octo:connect] non-opencode: calling global.dispose", { t: Date.now() })
       await globalSDK.client.global.dispose()
-      console.log("[octo:connect] global.dispose done", { t: Date.now() })
+      octoLog("[octo:connect] global.dispose done", { t: Date.now() })
       globalSync.invalidateProviders()
       queryClient.invalidateQueries({ predicate: (query) => query.queryKey[1] === "providers" })
     }
@@ -447,7 +448,7 @@ export function DialogConnectProvider(props: { provider: string }) {
       }
 
       setFormStore("error", undefined)
-      console.log("[octo:connect] start", { provider: props.provider, t: Date.now() })
+      octoLog("[octo:connect] start", { provider: props.provider, t: Date.now() })
       if (props.provider === "opencode") {
         await globalSync.updateConfig({
           provider: {
@@ -458,7 +459,7 @@ export function DialogConnectProvider(props: { provider: string }) {
             },
           },
         })
-        console.log("[octo:connect] updateConfig done", { provider: props.provider, t: Date.now() })
+        octoLog("[octo:connect] updateConfig done", { provider: props.provider, t: Date.now() })
       } else {
         await globalSDK.client.auth.set({
           providerID: props.provider,
@@ -467,7 +468,7 @@ export function DialogConnectProvider(props: { provider: string }) {
             key: apiKey,
           },
         })
-        console.log("[octo:connect] auth.set done", { provider: props.provider, t: Date.now() })
+        octoLog("[octo:connect] auth.set done", { provider: props.provider, t: Date.now() })
       }
       await complete()
     }

@@ -11,6 +11,7 @@ interface ImportMetaEnv {
   readonly OCTO_SHARE_PAGE_URL: string
   readonly OCTO_PORTABLE_BLACKLIST_URL: string
   readonly OCTO_UPLOAD_ENDPOINT: string
+  readonly OCTO_MODEL_USAGE_URL: string
   readonly OCTO_REPORT_BASE_URL: string
   readonly OCTO_ARTIFACT_SUCCESS: string
   readonly VITE_OCTO_LOGIN_REQUIRED: string

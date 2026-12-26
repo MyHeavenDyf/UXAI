@@ -1,3 +1,6 @@
+import { octoDebug } from "@/utils/octo-log"
+import { createInflightCache } from "@/utils/inflight-cache"
+import { retry } from "@opencode-ai/core/util/retry"
 import type {
   Config,
   OpencodeClient,
@@ -6,6 +9,7 @@ import type {
   Project,
   ProviderAuthResponse,
   ProviderListResponse,
+  Session,
   Todo,
 } from "@opencode-ai/sdk/v2/client"
 import { showToast } from "@opencode-ai/ui/toast"
@@ -233,7 +237,7 @@ function createGlobalSync() {
     key: directoryKey,
     bootstrap: () => queryClient.fetchQuery({ queryKey: ["bootstrap"] }),
     bootstrapInstance,
-    log: (event, fields) => console.debug("[octo:queue]", event, fields),
+    log: (event, fields) => octoDebug("[octo:queue]", event, fields),
   })
 
   const sdkFor = (directory: string) => {
@@ -248,6 +252,19 @@ function createGlobalSync() {
     if (!disposed) sdkCache.set(key, sdk)
     return sdk
   }
+
+  // Share only the network request. Each caller still checks its own cache before applying it.
+  const metadata = createInflightCache<string, Session, { directory: string; sessionID: string }>({
+    load: async (_, input) => {
+      const sdk = sdkFor(input.directory)
+      const result = await retry(() =>
+        sdk.session.get({ sessionID: input.sessionID }, { signal: AbortSignal.timeout(15000) }),
+      )
+      return result.data?.id === input.sessionID ? result.data : undefined
+    },
+  })
+  const fetchSessionMeta = (directory: string, sessionID: string) =>
+    metadata.get(`${directoryKey(directory)}\n${sessionID}`, { directory, sessionID })
 
   const perfFor = (directory: string) => {
     // 整体卸载后一律返回空 logger：异步回调不得重新创建 PerfLogger / Scheduler。
@@ -452,6 +469,7 @@ function createGlobalSync() {
         store: child[0],
         setStore: child[1],
         vcsCache: cache,
+        fetchSessionMeta,
         loadSessions,
         translate: language.t,
         queryClient,
@@ -674,6 +692,7 @@ function createGlobalSync() {
       return globalStore.error
     },
     child: children.child,
+    fetchSessionMeta,
     peek: children.peek,
     abortActiveSessions,
     // bootstrap,

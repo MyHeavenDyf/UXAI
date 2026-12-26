@@ -11,10 +11,10 @@ import type { ScheduleTask } from "@opencode-ai/sdk/v2/client"
 //     删除后仍保留(审计),所以映射一直在;bySession 只回仍存活的任务,任务删了
 //     闹钟入口自然消失。
 //   - tasks 的 task_id → 任务对象(含 status/next_run_at/schedule,编辑弹窗直接用)。
-// 刷新:schedule.* 事件(任务生命周期 + run.finished 回填 session_id)。
-// run 行的 session_id 在执行结束时才写入,执行中的会话查不到映射 —— 侧栏分类用
-// worker 固定的 "Scheduled: " 标题前缀兜底(新会话立刻落对分区),bySession 仍只认
-// history,闹钟入口在 run 结束后出现。
+// 刷新:schedule.* 事件(任务生命周期 + run.session 会话创建即回填 + run.finished)。
+// run 行的 session_id 在会话创建成功时写入并随 schedule.run.session 广播,执行中
+// 的会话立刻查得到映射 —— 闹钟入口从执行一开始就出现(任务 paused 也照常显示,
+// bySession 不看 status);侧栏 "Scheduled: " 标题前缀仅作新会话落分区的兜底。
 export function useScheduleSessions(getDirectory: () => string | undefined) {
   const globalSDK = useGlobalSDK()
   const [tasks, setTasks] = createSignal<Map<string, ScheduleTask>>(new Map())

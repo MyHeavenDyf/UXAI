@@ -1,8 +1,9 @@
 import { ScrollView } from "@opencode-ai/ui/scroll-view"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
-import { createEffect, createMemo, For, onCleanup, Show } from "solid-js"
+import { createEffect, createMemo, For, onCleanup, onMount, Show } from "solid-js"
 import { createStore } from "solid-js/store"
-import { boardCardSize, boardMedia, type BoardCard, type BoardResults } from "./studio-board-state"
+import { boardMedia, type BoardCard, type BoardResults } from "./studio-board-state"
+import { boardResultsLayout } from "./studio-board-results-layout"
 import type { StudioImage } from "../types"
 import { createStudioDialogFocus } from "../studio-dialog-focus"
 import { StudioVideoPlayer } from "../studio-video-player"
@@ -17,10 +18,16 @@ export function StudioBoardResults(props: {
   onPreview: (media: StudioImage) => void
   onCover: (reference: NonNullable<BoardCard["cover"]>) => void
   anchor?: { left: number; top: number; maxHeight: number }
+  onWidth?: (width: number) => void
   onAdd: (refs: ReturnType<typeof boardMedia>) => void
   onDownload: (refs: ReturnType<typeof boardMedia>) => void
 }) {
-  const [state, setState] = createStore({ fullscreen: false, more: false })
+  const [state, setState] = createStore({
+    fullscreen: false,
+    more: false,
+    contentWidth: 0,
+    dimensions: {} as Record<string, { width: number; height: number }>,
+  })
   const media = createMemo(() =>
     boardMedia(props.card, props.results).toSorted(
       (a, b) =>
@@ -28,6 +35,31 @@ export function StudioBoardResults(props: {
         props.card.taskLinks.findIndex((link) => link.generationID === a.generationID),
     ),
   )
+  let grid!: HTMLDivElement
+  const layout = createMemo(() =>
+    boardResultsLayout(
+      media().map((ref) => ({
+        generationID: ref.generationID,
+        ...(state.dimensions[`${ref.generationID}/${ref.mediaID}`] ?? ref.media),
+      })),
+      state.contentWidth || undefined,
+      state.fullscreen ? 18 : 8,
+    ),
+  )
+  const placements = createMemo(() =>
+    layout().rows.flatMap((row) => row.sizes.map((size, index) => ({ ...size, break: index === 0 }))),
+  )
+  createEffect(() => props.onWidth?.(layout().width))
+  onMount(() => {
+    const measure = () => {
+      const width = grid.getBoundingClientRect().width
+      if (width > 0) setState("contentWidth", width)
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(grid)
+    onCleanup(() => observer.disconnect())
+  })
   let panel!: HTMLElement
   let more!: HTMLButtonElement
   const previous = document.activeElement
@@ -70,11 +102,12 @@ export function StudioBoardResults(props: {
           ? undefined
           : props.anchor
             ? {
+                width: `min(${layout().width}px, calc(100% - 32px))`,
                 left: `${props.anchor.left}px`,
                 top: `${props.anchor.top}px`,
                 "max-height": `${props.anchor.maxHeight}px`,
               }
-            : undefined
+            : { width: `min(${layout().width}px, calc(100% - 32px))` }
       }
       onKeyDown={(event) => {
         if (state.fullscreen) event.stopPropagation()
@@ -145,22 +178,21 @@ export function StudioBoardResults(props: {
         </div>
       </Show>
       <ScrollView class="studio-board-history-body">
-        <div class="studio-board-history-grid">
+        <div ref={grid!} class="studio-board-history-grid">
           <Show when={boardMedia(props.card, props.results).length} fallback={<p>暂无成功结果</p>}>
             <For each={media()}>
-              {(ref) => {
-                const [dimensions, setDimensions] = createStore({
-                  width: ref.media.width ?? 0,
-                  height: ref.media.height ?? 0,
-                })
+              {(ref, index) => {
+                const dimensions = () => state.dimensions[`${ref.generationID}/${ref.mediaID}`] ?? ref.media
+                const setDimensions = (value: { width: number; height: number }) =>
+                  setState("dimensions", `${ref.generationID}/${ref.mediaID}`, value)
                 const ratio = () =>
-                  Number.isFinite(dimensions.width) &&
-                  Number.isFinite(dimensions.height) &&
-                  dimensions.width > 0 &&
-                  dimensions.height > 0
-                    ? `${dimensions.width} / ${dimensions.height}`
+                  Number.isFinite(dimensions().width) &&
+                  Number.isFinite(dimensions().height) &&
+                  dimensions().width! > 0 &&
+                  dimensions().height! > 0
+                    ? `${dimensions().width} / ${dimensions().height}`
                     : undefined
-                const size = () => boardCardSize(dimensions.width, dimensions.height)
+                const size = () => placements()[index()]
                 function selectMedia() {
                   if (props.blocked) return
                   props.onCover({ generationID: ref.generationID, mediaID: ref.mediaID })
@@ -168,111 +200,129 @@ export function StudioBoardResults(props: {
                   props.onClose()
                 }
                 return (
-                  <figure
-                    style={{ width: `${size().width}px`, height: `${size().height}px` }}
-                    classList={{
-                      current:
-                        (props.card.preview ?? props.card.cover)?.generationID === ref.generationID &&
-                        (props.card.preview ?? props.card.cover)?.mediaID === ref.mediaID,
-                    }}
-                  >
-                    <Show
-                      when={props.card.kind === "video"}
-                      fallback={
-                        <button
-                          type="button"
-                          class="studio-board-history-image"
-                          aria-label="选择当前图片"
-                          disabled={props.blocked}
+                  <>
+                    <Show when={index() === layout().count && index() > 0}>
+                      <h3 class="studio-board-history-earlier">更早</h3>
+                    </Show>
+                    <Show when={index() > 0 && index() !== layout().count && size()?.break}>
+                      <div class="studio-board-history-row-break" />
+                    </Show>
+                    <figure
+                      style={{ width: `${size()?.width ?? 300}px`, height: `${size()?.height ?? 300}px` }}
+                      classList={{
+                        current:
+                          (props.card.preview ?? props.card.cover)?.generationID === ref.generationID &&
+                          (props.card.preview ?? props.card.cover)?.mediaID === ref.mediaID,
+                      }}
+                    >
+                      <Show
+                        when={props.card.kind === "video"}
+                        fallback={
+                          <button
+                            type="button"
+                            class="studio-board-history-image"
+                            aria-label="选择当前图片"
+                            disabled={props.blocked}
+                            on:click={(event) => {
+                              event.stopPropagation()
+                              if (state.fullscreen) return props.onPreview(ref.media)
+                              selectMedia()
+                            }}
+                          >
+                            <img
+                              src={props.mediaURL(ref.media.url)}
+                              alt="生成结果"
+                              loading="lazy"
+                              style={{ "aspect-ratio": ratio() }}
+                              onLoad={(event) => {
+                                if (ratio()) return
+                                setDimensions({
+                                  width: event.currentTarget.naturalWidth,
+                                  height: event.currentTarget.naturalHeight,
+                                })
+                              }}
+                            />
+                          </button>
+                        }
+                      >
+                        <div
+                          class="studio-board-history-video"
+                          style={{ "aspect-ratio": ratio() ?? "16 / 9" }}
+                          role="group"
+                          aria-label="选择当前视频"
+                          aria-disabled={props.blocked}
+                          tabindex={props.blocked ? -1 : 0}
                           on:click={(event) => {
+                            if (
+                              event
+                                .composedPath()
+                                .some((target) => target instanceof Element && target.matches("button, input"))
+                            )
+                              return
                             event.stopPropagation()
-                            if (state.fullscreen) return props.onPreview(ref.media)
+                            selectMedia()
+                          }}
+                          onKeyDown={(event) => {
+                            if (event.target !== event.currentTarget || !["Enter", " "].includes(event.key)) return
+                            event.preventDefault()
+                            event.stopPropagation()
                             selectMedia()
                           }}
                         >
-                          <img
-                            src={props.mediaURL(ref.media.url)}
-                            alt="生成结果"
-                            loading="lazy"
-                            style={{ "aspect-ratio": ratio() }}
-                            onLoad={(event) => {
-                              if (ratio()) return
-                              setDimensions({
-                                width: event.currentTarget.naturalWidth,
-                                height: event.currentTarget.naturalHeight,
+                          <StudioVideoPlayer
+                            src={props.mediaURL(ref.media.url) ?? ""}
+                            poster={props.mediaURL(ref.media.thumbnailUrl)}
+                            inline
+                            mount={() => panel}
+                            onMetadata={(media) => setDimensions({ width: media.width, height: media.height })}
+                            onRequestFullscreen={() => props.onPreview(ref.media)}
+                            onPlay={(current) =>
+                              (panel.closest(".studio-board") ?? panel).querySelectorAll("video").forEach((video) => {
+                                if (video !== current) video.pause()
                               })
-                            }}
+                            }
                           />
-                        </button>
-                      }
-                    >
-                      <div
-                        class="studio-board-history-video"
-                        style={{ "aspect-ratio": ratio() ?? "16 / 9" }}
-                        role="group"
-                        aria-label="选择当前视频"
-                        aria-disabled={props.blocked}
-                        tabindex={props.blocked ? -1 : 0}
-                        on:click={(event) => {
-                          if (
-                            event
-                              .composedPath()
-                              .some((target) => target instanceof Element && target.matches("button, input"))
-                          )
-                            return
-                          event.stopPropagation()
-                          selectMedia()
-                        }}
-                        onKeyDown={(event) => {
-                          if (event.target !== event.currentTarget || !["Enter", " "].includes(event.key)) return
-                          event.preventDefault()
-                          event.stopPropagation()
-                          selectMedia()
-                        }}
+                        </div>
+                      </Show>
+                      <Show
+                        when={
+                          (props.card.preview ?? props.card.cover)?.generationID === ref.generationID &&
+                          (props.card.preview ?? props.card.cover)?.mediaID === ref.mediaID
+                        }
                       >
-                        <StudioVideoPlayer
-                          src={props.mediaURL(ref.media.url) ?? ""}
-                          poster={props.mediaURL(ref.media.thumbnailUrl)}
-                          inline
-                          mount={() => panel}
-                          onMetadata={(media) => setDimensions({ width: media.width, height: media.height })}
-                          onRequestFullscreen={() => props.onPreview(ref.media)}
-                          onPlay={(current) =>
-                            (panel.closest(".studio-board") ?? panel).querySelectorAll("video").forEach((video) => {
-                              if (video !== current) video.pause()
-                            })
-                          }
-                        />
-                      </div>
-                    </Show>
-                    <Show
-                      when={
-                        (props.card.preview ?? props.card.cover)?.generationID === ref.generationID &&
-                        (props.card.preview ?? props.card.cover)?.mediaID === ref.mediaID
-                      }
-                    >
-                      <span class="studio-board-history-current">
-                        {props.card.kind === "video" ? "当前视频" : "当前图片"}
-                      </span>
-                    </Show>
-                    <div class="studio-board-history-hover">
-                      <Tooltip value="添加至画布" placement="top-start" gutter={8} contentClass="studio-board-history-tooltip">
-                        <button
-                          type="button"
-                          aria-label="添加至画布"
-                          disabled={props.blocked}
-                          onClick={() => props.onAdd([ref])}
+                        <span class="studio-board-history-current">
+                          {props.card.kind === "video" ? "当前视频" : "当前图片"}
+                        </span>
+                      </Show>
+                      <div class="studio-board-history-hover">
+                        <Tooltip
+                          value="添加至画布"
+                          placement="top-start"
+                          gutter={8}
+                          contentClass="studio-board-history-tooltip"
                         >
-                          <img src="/studio/board-history-add.svg" width={20} height={20} alt="" />
-                        </button>
-                      </Tooltip>
-                      <Tooltip value="下载" placement="top-start" gutter={8} contentClass="studio-board-history-tooltip">
-                        <button type="button" aria-label="下载" onClick={() => props.onDownload([ref])}>
-                          <img src="/studio/board-history-download.svg" width={20} height={20} alt="" />
-                        </button>
-                      </Tooltip>
-                    </div>
-                  </figure>
+                          <button
+                            type="button"
+                            aria-label="添加至画布"
+                            disabled={props.blocked}
+                            onClick={() => props.onAdd([ref])}
+                          >
+                            <img src="/studio/board-history-add.svg" width={20} height={20} alt="" />
+                          </button>
+                        </Tooltip>
+                        <Tooltip
+                          value="下载"
+                          placement="top-start"
+                          gutter={8}
+                          contentClass="studio-board-history-tooltip"
+                        >
+                          <button type="button" aria-label="下载" onClick={() => props.onDownload([ref])}>
+                            <img src="/studio/board-history-download.svg" width={20} height={20} alt="" />
+                          </button>
+                        </Tooltip>
+                      </div>
+                    </figure>
+                  </>
                 )
               }}
             </For>

@@ -1,5 +1,5 @@
 import { StudioRecipeInput } from "../studio-style-template-parts"
-import { Show } from "solid-js"
+import { onCleanup, Show } from "solid-js"
 import type { BoardDraft, BoardMention, BoardReference } from "@opencode-ai/core/studio-board"
 import { splitStyleTemplatePlayDescription, type StudioTemplateInput } from "@opencode-ai/core/studio-style-template"
 import { StudioBoardPrompt, type BoardPromptApi } from "./studio-board-prompt"
@@ -13,11 +13,13 @@ export function StudioBoardTemplateInput(props: {
   mediaURL: (value?: string) => string | undefined
   onChange: (field: keyof StudioTemplateInput, value: string, mentions?: BoardMention[]) => void
   onReady: (api: BoardPromptApi | undefined) => void
+  onTextareaReady: (element: HTMLTextAreaElement) => void
   onOpen: (anchor: HTMLElement) => void
   onClose: () => void
   onGenerate: () => void
   onUpload: (files: File[]) => void
 }) {
+  onCleanup(() => props.onReady(undefined))
   const parts = () =>
     splitStyleTemplatePlayDescription(
       props.usage.definition.template_type === "preset_recipe" ? props.usage.definition.play_description : "",
@@ -64,6 +66,7 @@ export function StudioBoardTemplateInput(props: {
               when={props.showMentionEntry}
               fallback={
                 <textarea
+                  ref={props.onTextareaReady}
                   aria-label="生成提示词"
                   placeholder="上传参考图、输入文字，描述你想生成的图片。"
                   value={props.usage.input.custom}

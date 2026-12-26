@@ -25,7 +25,9 @@ export const BUILTIN_MCP_SERVERS: Record<string, ConfigMCP.Info> = {
     timeout: 30000,
   },
   // Octo D2C MCP（design-to-code，@hui/octo-mcp，华为中央仓 tarball 固定版本）。
-  // npx 首次连接需下载安装包，默认 5s 超时不够；安装缓存后重连很快。供 octo_design 使用。
+  // npx 首次连接需下载安装包，默认 5s 超时不够；安装缓存后重连很快。
+  // 绑定给 make 链 agent(octo_make/octo_design/octo_code/octo_make_plan)与 octo_insight
+  // (见 agent.ts 各 mcp 字段;未声明 mcp 字段的 agent 一律不可见)。
   "octo-d2c": {
     type: "local",
     command: [

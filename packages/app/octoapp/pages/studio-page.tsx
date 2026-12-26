@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 import { boardPrompt } from "@opencode-ai/core/studio-board-mention"
 import { studioReferenceNames } from "@opencode-ai/core/studio-mentions"
 import { buildStudioMentionHTML } from "./studio/studio-mentions"
@@ -13,7 +14,7 @@ import { StudioBoardRecent } from "./studio/board/studio-board-recent"
 import { StudioBoardGallery } from "./studio/board/studio-board-gallery"
 import { StudioSessionGallery } from "./studio/studio-session-gallery"
 import { StudioCollection } from "./studio/studio-assets"
-import { studioCollection, studioCollectionReturn, studioCollectionURL } from "./studio/studio-navigation"
+import { studioCollection, studioCollectionReturn, studioCollectionURL, studioNewBoard, startStudioBoard } from "./studio/studio-navigation"
 import "./studio/studio-assets.css"
 import { tracker } from "@/utils/tracker"
 import { createSkillUsageTracker } from "@/utils/skill-usage-tracker"
@@ -38,7 +39,8 @@ import { useAvailableUpdate } from "@/components/update-checker"
 import { showFloatingNotice } from "@/components/floating-notice"
 import { useProjectDir } from "@/hooks/use-project-dir"
 import { sessionTitle } from "@/utils/session-title"
-import { pickNextSession, sessionErrorMessage, sortedActiveSessions } from "@/utils/session-delete"
+import { sessionErrorMessage } from "@/utils/session-delete"
+import { navigateAfterStudioSessionDelete } from "./studio/studio-session-delete"
 import { useSessionDelete } from "@/hooks/use-session-delete"
 import { setStudioSessionGenerating } from "@/hooks/use-session-share-busy"
 import { getMappingStore } from "@/hooks/use-session-groups"
@@ -584,6 +586,11 @@ function StudioPageContent() {
     initialCard: undefined as BoardCard | undefined })
   let pendingBoardSessionID: string | undefined
   const boardSessionIDs = new Set<string>()
+  const boardDeletionListeners = new Set<(session: Session) => void>()
+  const notifyBoardDeleted = (session: Session) => {
+    if (session.directory !== projectDir()) return
+    boardDeletionListeners.forEach((listener) => listener(session))
+  }
   const loadBoardSessions = async (cursor?: string) => {
     const response = await globalSDK.createClient({ directory: projectDir() }).experimental.session.list({
       directory: projectDir(), agent: "octo_studio", studio_mode: "board", roots: true, order: "updated", limit: 30, cursor,
@@ -594,13 +601,21 @@ function StudioPageContent() {
   }
   createEffect(
     on(
-      () => [routeSlug(), params.id, server.current?.http.url, projectDir()],
+      () => [
+        routeSlug(), params.id, server.current?.http.url, projectDir(),
+        // A second blank board must remount even though both routes have no session ID.
+        studioNewBoard(location.search) ? location.search : "",
+      ],
       (scope, previous) => {
         if (params.id && params.id === pendingBoardSessionID && scope[0] === previous?.[0] && scope[2] === previous?.[2] && scope[3] === previous?.[3]) {
           pendingBoardSessionID = undefined
           return
         }
-        setBoardEntry({ tab: "conversation", open: false, initialCard: undefined })
+        setBoardEntry({
+          tab: studioNewBoard(location.search) && !params.id ? "board" : "conversation",
+          open: studioNewBoard(location.search) && !params.id,
+          initialCard: undefined,
+        })
         setBoardEntry("editorID", (id) => id + 1)
       },
       { defer: true },
@@ -1912,7 +1927,7 @@ function StudioPageContent() {
     if (images.length > 0) {
       const sid = pending.sessionID ?? params.id
       if (sid) {
-        console.log("[Thumbnail] Sync-effect setThumbnail for session", sid, "images:", images.length)
+        octoLog("[Thumbnail] Sync-effect setThumbnail for session", sid, "images:", images.length)
         setSessionThumbnail(sid, images, pending.createdAt)
       }
     }
@@ -1929,7 +1944,7 @@ function StudioPageContent() {
     if (turn?.result?.images.length) {
       const sid = pending.sessionID ?? params.id
       if (sid) {
-        console.log("[Thumbnail] Sync-effect-2 setThumbnail for session", sid)
+        octoLog("[Thumbnail] Sync-effect-2 setThumbnail for session", sid)
         setSessionThumbnail(sid, turn!.result!.images, turn!.result!.createdAt)
       }
       setPendingResult(undefined)
@@ -2244,9 +2259,8 @@ function StudioPageContent() {
 
   const deleteHeaderSession = async (session: Session) => {
     tracker.interaction({ module: "studio", name: "delete-session" })
-    const client = globalSDK.createClient({ directory: projectDir() })
-    const listResult = await client.session.list()
-    const nextSession = pickNextSession(sortedActiveSessions((listResult.data ?? []) as Session[], "octo_studio"), session.id)
+    const directory = projectDir()
+    const client = globalSDK.createClient({ directory })
 
     const ok = await removeSession(client, session.id)
     if (!ok) return false
@@ -2260,13 +2274,24 @@ function StudioPageContent() {
         if (index !== -1) draft.session.splice(index, 1)
       }),
     )
-    if (nextSession) {
-      navigate(`/${routeSlug()}/studio/${nextSession.id}`)
-      return true
-    }
-    const decoded = decode64(params.dir)
-    if (decoded) layout.lastSessionPerTab.setStudio(decoded, "")
-    navigate(`/${routeSlug()}/studio`)
+    await navigateAfterStudioSessionDelete({
+      session,
+      client,
+      activeID: () => projectDir() === directory ? params.id : undefined,
+      deleted: (id) => !!syncStore.deleted?.[id],
+      fallback: () => syncStore.session,
+      onError: (error) => showToast({ title: "加载对话失败", description: sessionErrorMessage(error, "加载对话失败") }),
+      openSession: (next) => {
+        clearPendingGroup("studio")
+        navigate(`/${routeSlug()}/studio/${next.id}`)
+      },
+      openEmpty: () => {
+        const decoded = decode64(params.dir)
+        if (decoded) layout.lastSessionPerTab.setStudio(decoded, "")
+        clearPendingGroup("studio")
+        startNewStudioConversation()
+      },
+    })
     return true
   }
 
@@ -3247,6 +3272,17 @@ function StudioPageContent() {
     tracker.interaction({ module: "studio", name: "new-session" })
     resetStudioConversationState()
     navigate(`/${routeSlug()}/studio?hint=${Date.now()}`)
+  }
+
+  function startNewStudioBoard(groupID?: string) {
+    setStudioLeftOverlayOpen(false)
+    startStudioBoard({
+      base: `/${routeSlug()}/studio`,
+      directory: projectDir(),
+      current: location,
+      groupID,
+      navigate,
+    })
   }
 
   /** 分组右键「新建对话」：把之后创建的新会话自动归入对应分组（与 design 页
@@ -4840,7 +4876,7 @@ function StudioPageContent() {
         })
         const images = generation.images
         if (images && images.length > 0) {
-          console.log("[Thumbnail] Fast-path setThumbnail for session", sessionID, "images:", images.length)
+          octoLog("[Thumbnail] Fast-path setThumbnail for session", sessionID, "images:", images.length)
           setSessionThumbnail(sessionID, images, generation.createdAt)
         }
       }
@@ -5031,10 +5067,10 @@ function StudioPageContent() {
                 // Update session thumbnail when generation succeeds
                 const images = generation.images
                 if (images && images.length > 0) {
-                  console.log("[Thumbnail] Polling setThumbnail for session", sessionID, "images:", images.length)
+                  octoLog("[Thumbnail] Polling setThumbnail for session", sessionID, "images:", images.length)
                   setSessionThumbnail(sessionID, images, generation.createdAt)
                 } else {
-                  console.log("[Thumbnail] Polling succeeded but no images for session", sessionID, "generation.images:", generation.images)
+                  octoLog("[Thumbnail] Polling succeeded but no images for session", sessionID, "generation.images:", generation.images)
                 }
               }
               return
@@ -5458,11 +5494,12 @@ function StudioPageContent() {
   // （表现为没有跳转到新建对话页）。这里对进入 hint 空白页统一补一次复位。
   createEffect(
     on(
-      () => [params.id, new URLSearchParams(location.search).has("hint")] as const,
+      () => [params.id, new URLSearchParams(location.search).get("hint")] as const,
       ([id, hinted]) => {
-        if (id || !hinted) return
+        if (id || hinted === null) return
         resetStudioConversationState()
-        if (new URLSearchParams(location.search).get("entry") === "board") setBoardEntry("tab", "board")
+        if (new URLSearchParams(location.search).get("entry") === "board")
+          setBoardEntry({ tab: "board", open: studioNewBoard(location.search) })
       },
     ),
   )
@@ -5565,11 +5602,12 @@ function StudioPageContent() {
         >
           <StudioSidebar
             directory={projectDir()}
+            onSessionDeleted={notifyBoardDeleted}
             routeSlug={routeSlug()}
             historyActive={historyOpen() && !collection()}
             onOpenHistory={openStudioHistory}
             onOpenAll={openStudioHistory}
-            onNewBoard={() => setBoardEntry({ initialCard: undefined, open: true })}
+            onNewBoard={startNewStudioBoard}
             onNewConversation={startNewStudioConversation}
             toggleDrawer={showToggleDrawer() ? toggleStudioLeft : undefined}
             thumbnails={studioThumbnails.thumbnails}
@@ -5707,6 +5745,16 @@ function StudioPageContent() {
                   <StudioBoardRecent
                     scope={`${server.current?.http.url}:${projectDir()}`}
                     active={!boardEntry.open}
+                    subscribeDeleted={(listener) => {
+                      boardDeletionListeners.add(listener)
+                      const unsubscribe = globalSDK.event.on(projectDir(), (event) => {
+                        if (event.type === "session.deleted") listener(event.properties.info)
+                      })
+                      return () => {
+                        boardDeletionListeners.delete(listener)
+                        unsubscribe()
+                      }
+                    }}
                     load={async () => {
                       const response = await globalSDK.createClient({ directory: projectDir() }).experimental.session.list({
                         directory: projectDir(), agent: "octo_studio", studio_mode: "board", roots: true, order: "updated", limit: 3,
@@ -5716,7 +5764,7 @@ function StudioPageContent() {
                     loadThumbnails={(sessions) => void studioThumbnails.loadThumbnails(sessions)}
                     thumbnails={studioThumbnails.thumbnails}
                     mediaURL={(value) => resolveStudioMediaUrl({ value, sdkUrl: globalSDK.url, directory: projectDir() })}
-                    onNew={() => setBoardEntry({ initialCard: undefined, open: true })}
+                    onNew={() => startNewStudioBoard()}
                     onOpen={(id) => navigate(`/${routeSlug()}/studio/${id}`)}
                     onMore={() => openStudioHistory("board")}
                   />
@@ -5740,7 +5788,7 @@ function StudioPageContent() {
                 }}
               />
             }>
-              <StudioCollection mode={collection()!} onBack={() => navigate(studioCollectionReturn(`/${routeSlug()}/studio`, location.search))} onNew={() => setBoardEntry({ initialCard: undefined, open: true })}>
+              <StudioCollection mode={collection()!} onBack={() => navigate(studioCollectionReturn(`/${routeSlug()}/studio`, location.search))} onNew={() => startNewStudioBoard()}>
                 <Show when={collection() === "board"} fallback={
                   <StudioSessionGallery
                     scope={`${globalSDK.url}:${projectDir()}`} refreshKey={historyRefreshKey()}
@@ -5758,7 +5806,7 @@ function StudioPageContent() {
                     load={loadBoardSessions} loadThumbnails={(sessions) => void studioThumbnails.loadThumbnails(sessions)}
                     thumbnails={studioThumbnails.thumbnails}
                     mediaURL={(value) => resolveStudioMediaUrl({ value, sdkUrl: globalSDK.url, directory: projectDir() })}
-                    onNew={() => setBoardEntry({ initialCard: undefined, open: true })}
+                    onNew={() => startNewStudioBoard()}
                     onOpen={(id) => navigate(`/${routeSlug()}/studio/${id}?from=assets&returnTo=${encodeURIComponent(location.pathname + location.search)}`)}
                   />
                 </Show>
@@ -6381,6 +6429,7 @@ function StudioPageContent() {
         >
           <StudioSidebar
             directory={projectDir()}
+            onSessionDeleted={notifyBoardDeleted}
             routeSlug={routeSlug()}
             historyActive={historyOpen() && !collection()}
             onOpenHistory={() => {
@@ -6388,7 +6437,7 @@ function StudioPageContent() {
               openStudioHistory()
             }}
             onOpenAll={(mode) => { setStudioLeftOverlayOpen(false); openStudioHistory(mode) }}
-            onNewBoard={() => { setStudioLeftOverlayOpen(false); setBoardEntry({ initialCard: undefined, open: true }) }}
+            onNewBoard={startNewStudioBoard}
             onNewConversation={() => {
               setStudioLeftOverlayOpen(false)
               startNewStudioConversation()
@@ -6447,10 +6496,9 @@ function StudioPageContent() {
                 window.dispatchEvent(new CustomEvent("octo:session-renamed", { detail: { sessionID: id, title } }))
               }}
               onSelectSession={async (id) => {
-                const next = id ?? (await createStudioSession("未命名画布", "board", crypto.randomUUID()))
-                if (!next) throw new Error("创建画布失败，请重试")
-                boardSessionIDs.add(next)
-                navigate(`/${routeSlug()}/studio/${next}${boardFromAssets() ? `?from=assets&returnTo=${encodeURIComponent(collection() ? location.pathname + location.search : new URLSearchParams(location.search).get("returnTo") ?? location.pathname + location.search)}` : ""}`)
+                if (!id) return startNewStudioBoard()
+                boardSessionIDs.add(id)
+                navigate(`/${routeSlug()}/studio/${id}${boardFromAssets() ? `?from=assets&returnTo=${encodeURIComponent(collection() ? location.pathname + location.search : new URLSearchParams(location.search).get("returnTo") ?? location.pathname + location.search)}` : ""}`)
               }}
               createSession={(creationID) => createStudioSession("未命名画布", "board", creationID)}
               onSessionCreated={(id) => {
@@ -6470,7 +6518,7 @@ function StudioPageContent() {
                   navigate(studioCollectionReturn(`/${routeSlug()}/studio`, location.search))
                   return
                 }
-                if (params.id) navigate(`/${routeSlug()}/studio?hint=${Date.now()}&entry=board`)
+                if (params.id || studioNewBoard(location.search)) navigate(`/${routeSlug()}/studio?hint=${Date.now()}&entry=board`)
                 requestAnimationFrame(() => studioPageRef.querySelector<HTMLButtonElement>("#studio-board-tab")?.focus())
               }}
             />

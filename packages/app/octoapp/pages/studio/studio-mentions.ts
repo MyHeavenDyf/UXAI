@@ -282,6 +282,7 @@ export function createStudioMentionEditor(
   return {
     capture,
     insert,
+    insertText: (text: string) => replaceSelection(document.createTextNode(text)),
     removeBeforeCaret,
     atRect,
     clipboard,

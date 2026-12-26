@@ -1,5 +1,35 @@
 import { BoardUploadedImage } from "@opencode-ai/core/studio-board"
 
+export async function boardAssetImageFile(blob: Blob, url: string) {
+  const source = new URL(url, "http://localhost")
+  const path = /^(data|blob):$/.test(source.protocol) ? "素材"
+    : source.pathname === "/artifact/serve" && source.searchParams.has("path") ? source.searchParams.get("path")!
+    : source.pathname
+  const name = (() => {
+    // Query parameters are already decoded; literal percent signs in old names must survive.
+    const filename = path.replaceAll("\\", "/").split("/").pop() || "素材"
+    if (source.pathname === "/artifact/serve") return filename
+    try {
+      return decodeURIComponent(filename)
+    } catch {
+      return filename
+    }
+  })()
+  const ext = /\.([^.]+)$/.exec(name)?.[1].toLowerCase()
+  const formats: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp" }
+  if (ext && !Object.hasOwn(formats, ext)) throw new Error("仅支持 .png、.jpg、.jpeg、.webp 格式文件。")
+  const header = new Uint8Array(await blob.slice(0, 12).arrayBuffer())
+  const signature = String.fromCharCode(...header)
+  const mime = ext ? formats[ext]
+    : Object.values(formats).includes(blob.type) ? blob.type
+    : signature.startsWith("\x89PNG\r\n\x1a\n") ? "image/png"
+    : header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff ? "image/jpeg"
+    : signature.startsWith("RIFF") && signature.slice(8, 12) === "WEBP" ? "image/webp"
+    : undefined
+  if (!mime) throw new Error("无法识别图片格式，仅支持 PNG、JPG 或 WebP 图片。")
+  return new File([blob], name, { type: mime })
+}
+
 export async function prepareBoardImageUpload(file: File) {
   const data = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader()
