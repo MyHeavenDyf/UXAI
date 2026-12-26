@@ -367,6 +367,7 @@ async function consumeForDebug(stream: ReadableStream<Uint8Array>, seq: number, 
 const LOCAL_PROVIDER_IDS = new Set(["bpit-beta"])
 const REMOVED_PROVIDER_IDS = new Set(["opencode", "bpit"])
 const LOCAL_PROVIDER_HOST_PATTERNS = [/\.huawei\.com$/i, /^localhost$/i, /^127\.0\.0\.\d+$/, /^::1$/]
+const LOCAL_PROVIDER_IDLE_TIMEOUT_MS = 5 * 60 * 1000
 
 let _bypassDispatcher: any = null
 let _bypassDispatcherInited = false
@@ -380,8 +381,8 @@ async function getBypassDispatcher(): Promise<any | null> {
     const mod = await import("undici")
     _bypassDispatcher = new mod.Agent({
       // 5 分钟兜底：覆盖 6 秒问题（远高于），同时防止服务端死锁导致 fetch 假死
-      headersTimeout: 5 * 60 * 1000,
-      bodyTimeout: 5 * 60 * 1000,
+      headersTimeout: LOCAL_PROVIDER_IDLE_TIMEOUT_MS,
+      bodyTimeout: LOCAL_PROVIDER_IDLE_TIMEOUT_MS,
       // 连接建立仍给 30s 兜底
       connectTimeout: 30_000,
       // 短 keepalive，避免连接池里的陈旧连接被服务端 RST
@@ -403,6 +404,27 @@ function shouldUseBypassDispatcher(providerID: string, url: string): boolean {
     }
   } catch {}
   return false
+}
+
+/**
+ * 选择 SSE chunk idle 超时并创建对应的取消控制器。
+ *
+ * 显式 chunkTimeout 优先；本地 provider 在未配置请求超时时退回 5 分钟
+ * chunk idle 超时。显式 options.timeout（含 false）不再叠加本地兜底。
+ */
+export function resolveChunkIdleTimeout(input: {
+  chunkTimeout?: unknown
+  timeout?: unknown
+  providerID: string
+  url: string
+}) {
+  if (typeof input.chunkTimeout === "number" && input.chunkTimeout > 0)
+    return { timeoutMs: input.chunkTimeout, controller: new AbortController() }
+  if (input.timeout !== undefined && input.timeout !== null)
+    return { timeoutMs: undefined, controller: undefined }
+  if (!shouldUseBypassDispatcher(input.providerID, input.url))
+    return { timeoutMs: undefined, controller: undefined }
+  return { timeoutMs: LOCAL_PROVIDER_IDLE_TIMEOUT_MS, controller: new AbortController() }
 }
 
 export function wrapSSE(
@@ -2378,19 +2400,24 @@ const layer: Layer.Layer<
               opts.headers = headers
             }
           }
-          const chunkAbortCtl = typeof chunkTimeout === "number" && chunkTimeout > 0 ? new AbortController() : undefined
+          const url = typeof input === "string" ? input : (input?.url ?? String(input))
+          const chunk = resolveChunkIdleTimeout({
+            chunkTimeout,
+            timeout: options["timeout"],
+            providerID: model.providerID,
+            url,
+          })
+          const chunkAbortCtl = chunk.controller
 
           // ===== fetch-debug: capture LLM fetch lifecycle =====
           // 所有诊断代码包 try/catch，确保诊断崩了不影响 fetch 本身
           const seq = ++fetchDebugSeq
           const startMs = Date.now()
           let callerStack = ""
-          let url = "<unknown>"
           let method = "GET"
           let userSignal: AbortSignal | null = null
           let chunkSignal: AbortSignal | null = null
           let optionsTimeoutSignal: AbortSignal | null = null
-          let chunkIdleTimeoutMs: number | undefined
           let combined: AbortSignal | null = null
           let firstAbortSource: { source: string; at_ms: number; reason: string } | undefined
           const sourcesSeen = new Set<string>()
@@ -2404,17 +2431,10 @@ const layer: Layer.Layer<
           }
           try {
             callerStack = (new Error().stack ?? "").slice(0, 2000)
-            url = typeof input === "string" ? input : (input?.url ?? String(input))
             method = opts.method ?? (typeof input === "object" && input?.method) ?? "GET"
 
             userSignal = (opts.signal as AbortSignal | undefined) ?? null
             chunkSignal = chunkAbortCtl?.signal ?? null
-            // 本地 provider 兜底 idle timeout：不设固定 wall-clock 超时，
-            // 改由 wrapSSE 对每个 chunk 设 idle timeout —— 最后一个 chunk 之后
-            // 持续无新数据才 abort，防止服务端死锁且不打断正常长输出。
-            // 用户可通过 options.timeout 显式覆盖（设为 false 禁用）。
-            chunkIdleTimeoutMs =
-              chunkTimeout ?? (shouldUseBypassDispatcher(model.providerID, url) ? 5 * 60 * 1000 : undefined)
             if (options["timeout"] !== undefined && options["timeout"] !== null && options["timeout"] !== false) {
               optionsTimeoutSignal = AbortSignal.timeout(options["timeout"] as number)
             }
@@ -2515,6 +2535,7 @@ const layer: Layer.Layer<
               url,
               options_timeout_ms: options["timeout"] ?? null,
               chunk_timeout_ms: chunkTimeout ?? null,
+              chunk_idle_timeout_ms: chunk.timeoutMs ?? null,
               combined_signal_present: !!combined,
               user_signal_present: !!userSignal,
               user_signal_pre_aborted: userSignal?.aborted === true,
@@ -2631,11 +2652,12 @@ const layer: Layer.Layer<
             return resOrWrapped
           }
 
-          const wrapped = wrapSSE(resOrWrapped, chunkIdleTimeoutMs ?? 0, chunkAbortCtl, seq, detachAll)
+          const wrapped = wrapSSE(resOrWrapped, chunk.timeoutMs ?? 0, chunkAbortCtl, seq, detachAll)
           try {
             fetchDebug.info(`fetch #${seq} wrapped SSE`, {
               seq,
-              chunk_timeout_ms: chunkTimeout,
+              chunk_timeout_ms: chunkTimeout ?? null,
+              chunk_idle_timeout_ms: chunk.timeoutMs ?? null,
             })
           } catch {}
           return wrapped
