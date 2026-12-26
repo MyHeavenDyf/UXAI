@@ -35,9 +35,18 @@ const stubPrompts: SessionPrompt.Interface = {
       return {} as MessageV2.WithParts
     }),
   loop: () => Effect.succeed({} as MessageV2.WithParts),
+  continue: () => Effect.succeed({} as MessageV2.WithParts),
   shell: () => Effect.succeed({} as MessageV2.WithParts),
   command: () => Effect.succeed({} as MessageV2.WithParts),
   resolvePromptParts: (template) => Effect.succeed([{ type: "text", text: template }]),
+}
+
+// 悬挂版 stub:prompt 永不返回。验证两件事:执行中(未 finish)时 run 行已带
+// session_id(会话头闹钟入口靠它,立即执行后盯着会话看时按钮就在);run 被中断
+// (实例销毁/进程退出,finish 回填不会执行)后,会话创建时的早写仍保得住归属。
+const hangingPrompts: SessionPrompt.Interface = {
+  ...stubPrompts,
+  prompt: () => Effect.never,
 }
 
 // Stub provider: runTask 建会话前只调 defaultModel(未配置模型任务的兜底解析,
@@ -106,6 +115,30 @@ describe("schedule.worker", () => {
       expect(taskRuns[0]?.session_id).toBeTruthy()
       // 任务未配置模型 → worker 用 provider.defaultModel() 兜底解析并显式下发
       expect(promptedModels.at(-1)).toEqual({ providerID: "stub", modelID: "stub-model" })
+    }),
+  )
+
+  it.instance("run row carries session_id while the prompt executes, and keeps it after interruption", () =>
+    Effect.gen(function* () {
+      const schedule = yield* Schedule.Service
+      const info = yield* dailyTask(schedule, "hanging prompt")
+      forceDue(info.id)
+
+      const sessions = yield* Session.Service
+      const bus = yield* Bus.Service
+      const directory = yield* InstanceState.directory
+      const state = { directory, active: new Set<string>(), workerScope: yield* Scope.make() }
+      yield* tick({ bus, schedule, sessions, prompts: hangingPrompts, provider: stubProvider }, state)
+      yield* Effect.sleep(100)
+
+      // prompt 悬挂中:run 已是 running,但 session_id 已在会话创建时回填
+      const mid = runs(info.id)[0]
+      expect(mid?.status).toBe("running")
+      expect(mid?.session_id).toBeTruthy()
+
+      // 中断执行(实例销毁/进程退出):finish 阶段的回填不会运行,早写的归属仍在
+      yield* Scope.close(state.workerScope, Exit.void)
+      expect(runs(info.id)[0]?.session_id).toBe(mid?.session_id)
     }),
   )
 

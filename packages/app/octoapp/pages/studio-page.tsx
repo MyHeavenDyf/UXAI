@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 import { boardPrompt } from "@opencode-ai/core/studio-board-mention"
 import { studioReferenceNames } from "@opencode-ai/core/studio-mentions"
 import { buildStudioMentionHTML } from "./studio/studio-mentions"
@@ -38,7 +39,8 @@ import { useAvailableUpdate } from "@/components/update-checker"
 import { showFloatingNotice } from "@/components/floating-notice"
 import { useProjectDir } from "@/hooks/use-project-dir"
 import { sessionTitle } from "@/utils/session-title"
-import { pickNextSession, sessionErrorMessage, sortedActiveSessions } from "@/utils/session-delete"
+import { sessionErrorMessage } from "@/utils/session-delete"
+import { navigateAfterStudioSessionDelete } from "./studio/studio-session-delete"
 import { useSessionDelete } from "@/hooks/use-session-delete"
 import { setStudioSessionGenerating } from "@/hooks/use-session-share-busy"
 import { getMappingStore } from "@/hooks/use-session-groups"
@@ -1925,7 +1927,7 @@ function StudioPageContent() {
     if (images.length > 0) {
       const sid = pending.sessionID ?? params.id
       if (sid) {
-        console.log("[Thumbnail] Sync-effect setThumbnail for session", sid, "images:", images.length)
+        octoLog("[Thumbnail] Sync-effect setThumbnail for session", sid, "images:", images.length)
         setSessionThumbnail(sid, images, pending.createdAt)
       }
     }
@@ -1942,7 +1944,7 @@ function StudioPageContent() {
     if (turn?.result?.images.length) {
       const sid = pending.sessionID ?? params.id
       if (sid) {
-        console.log("[Thumbnail] Sync-effect-2 setThumbnail for session", sid)
+        octoLog("[Thumbnail] Sync-effect-2 setThumbnail for session", sid)
         setSessionThumbnail(sid, turn!.result!.images, turn!.result!.createdAt)
       }
       setPendingResult(undefined)
@@ -2257,9 +2259,8 @@ function StudioPageContent() {
 
   const deleteHeaderSession = async (session: Session) => {
     tracker.interaction({ module: "studio", name: "delete-session" })
-    const client = globalSDK.createClient({ directory: projectDir() })
-    const listResult = await client.session.list()
-    const nextSession = pickNextSession(sortedActiveSessions((listResult.data ?? []) as Session[], "octo_studio"), session.id)
+    const directory = projectDir()
+    const client = globalSDK.createClient({ directory })
 
     const ok = await removeSession(client, session.id)
     if (!ok) return false
@@ -2273,13 +2274,24 @@ function StudioPageContent() {
         if (index !== -1) draft.session.splice(index, 1)
       }),
     )
-    if (nextSession) {
-      navigate(`/${routeSlug()}/studio/${nextSession.id}`)
-      return true
-    }
-    const decoded = decode64(params.dir)
-    if (decoded) layout.lastSessionPerTab.setStudio(decoded, "")
-    navigate(`/${routeSlug()}/studio`)
+    await navigateAfterStudioSessionDelete({
+      session,
+      client,
+      activeID: () => projectDir() === directory ? params.id : undefined,
+      deleted: (id) => !!syncStore.deleted?.[id],
+      fallback: () => syncStore.session,
+      onError: (error) => showToast({ title: "加载对话失败", description: sessionErrorMessage(error, "加载对话失败") }),
+      openSession: (next) => {
+        clearPendingGroup("studio")
+        navigate(`/${routeSlug()}/studio/${next.id}`)
+      },
+      openEmpty: () => {
+        const decoded = decode64(params.dir)
+        if (decoded) layout.lastSessionPerTab.setStudio(decoded, "")
+        clearPendingGroup("studio")
+        startNewStudioConversation()
+      },
+    })
     return true
   }
 
@@ -4864,7 +4876,7 @@ function StudioPageContent() {
         })
         const images = generation.images
         if (images && images.length > 0) {
-          console.log("[Thumbnail] Fast-path setThumbnail for session", sessionID, "images:", images.length)
+          octoLog("[Thumbnail] Fast-path setThumbnail for session", sessionID, "images:", images.length)
           setSessionThumbnail(sessionID, images, generation.createdAt)
         }
       }
@@ -5055,10 +5067,10 @@ function StudioPageContent() {
                 // Update session thumbnail when generation succeeds
                 const images = generation.images
                 if (images && images.length > 0) {
-                  console.log("[Thumbnail] Polling setThumbnail for session", sessionID, "images:", images.length)
+                  octoLog("[Thumbnail] Polling setThumbnail for session", sessionID, "images:", images.length)
                   setSessionThumbnail(sessionID, images, generation.createdAt)
                 } else {
-                  console.log("[Thumbnail] Polling succeeded but no images for session", sessionID, "generation.images:", generation.images)
+                  octoLog("[Thumbnail] Polling succeeded but no images for session", sessionID, "generation.images:", generation.images)
                 }
               }
               return

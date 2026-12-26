@@ -245,6 +245,8 @@ export default function StudioBoard(props: {
         }
       | undefined,
     anchor: { left: 0, top: 0, width: 544 },
+    resultsWidth: 640,
+    resultsOffset: undefined as { x: number; y: number } | undefined,
     resultsAnchor: { left: 16, top: 76, maxHeight: 160 },
     mediaToolbarAnchor: { left: 0, top: 0 },
     video: undefined as { cardID: string; source: BoardReference } | undefined,
@@ -1930,17 +1932,35 @@ export default function StudioBoard(props: {
         width: outpaintWidth,
       })
       const top = graph.localToClient(node.getBBox().topCenter)
-      const resultsTop = Math.max(76, Math.min(bounds.height - 176, top.y - bounds.top))
+      const resultsOrigin = state.resultsCardID && state.resultsOffset
+        ? graph.localToClient({
+            x: node.getBBox().topCenter.x + state.resultsOffset.x,
+            y: node.getBBox().topCenter.y + state.resultsOffset.y,
+          })
+        : undefined
+      const resultsTop = resultsOrigin
+        ? resultsOrigin.y - bounds.top
+        : Math.max(76, Math.min(bounds.height - 176, top.y - bounds.top))
+      const resultsLeft = resultsOrigin
+        ? resultsOrigin.x - bounds.left
+        : Math.max(
+            16,
+            Math.min(
+              bounds.width - Math.min(state.resultsWidth, bounds.width - 32) - 16,
+              top.x - bounds.left - Math.min(state.resultsWidth, bounds.width - 32) / 2,
+            ),
+          )
+      if (state.resultsCardID && !state.resultsOffset) {
+        const origin = graph.clientToLocal(bounds.left + resultsLeft, bounds.top + resultsTop)
+        setState("resultsOffset", {
+          x: origin.x - node.getBBox().topCenter.x,
+          y: origin.y - node.getBBox().topCenter.y,
+        })
+      }
       setState("resultsAnchor", {
-        left: Math.max(
-          16,
-          Math.min(
-            bounds.width - Math.min(640, bounds.width - 32) - 16,
-            top.x - bounds.left - Math.min(640, bounds.width - 32) / 2,
-          ),
-        ),
+        left: resultsLeft,
         top: resultsTop,
-        maxHeight: Math.max(0, bounds.height - resultsTop - 16),
+        maxHeight: resultsOrigin ? state.resultsAnchor.maxHeight : Math.max(0, bounds.height - resultsTop - 16),
       })
       const toolbarMargin = Math.min((selected()?.kind === "video" ? 176 : 581) / 2 + 16, bounds.width / 2)
       setState("mediaToolbarAnchor", {
@@ -2488,6 +2508,7 @@ export default function StudioBoard(props: {
                   zoom={state.zoom}
                   onResults={() => {
                     select(id)
+                    setState("resultsOffset", undefined)
                     setState("resultsCardID", state.resultsCardID === id ? "" : id)
                     setState("inspectGenerationID", "")
                   }}
@@ -3841,6 +3862,10 @@ export default function StudioBoard(props: {
       })
     }
     const surfaceWheel = (event: WheelEvent) => {
+      if (event.target instanceof Element && event.target.closest(".studio-board-results")) {
+        if (event.ctrlKey || event.metaKey) event.preventDefault()
+        return
+      }
       if ((event.ctrlKey || event.metaKey) && Math.abs(event.deltaY) >= 0.1) event.preventDefault()
       if (event.ctrlKey || event.metaKey || (event.target instanceof Element && canvas.contains(event.target)))
         wheel(event)
@@ -4886,7 +4911,7 @@ export default function StudioBoard(props: {
             <StudioBoardMediaToolbar
               kind={card().kind}
               anchor={state.mediaToolbarAnchor}
-              hidden={state.draggingCard}
+              hidden={state.draggingCard || !!state.resultsCardID}
               onDownload={() => void downloadMedia(card())}
               regenerateBlocked={
                 !!card().uploadedImage ||
@@ -5137,6 +5162,11 @@ export default function StudioBoard(props: {
                   results={state.results}
                   blocked={awaitingRecovery()}
                   anchor={state.resultsAnchor}
+                  onWidth={(width) => {
+                    if (state.resultsWidth === width) return
+                    setState("resultsWidth", width)
+                    updateAnchor()
+                  }}
                   onAdd={(refs) => addResults(item(), refs)}
                   onDownload={(refs) => {
                     void downloadSelection(

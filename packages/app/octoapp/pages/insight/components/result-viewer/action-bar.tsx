@@ -1,3 +1,4 @@
+import { octoLog, octoWarn } from "@/utils/octo-log"
 import { createSignal, onCleanup, Show, For } from "solid-js"
 import type { JSX } from "solid-js"
 import type { ResultTab, TabViewMode } from "./tab-store"
@@ -92,7 +93,7 @@ async function getTabFile(tab: ResultTab): Promise<File | null> {
       const buf = await api.readFileBuffer(tab.filePath)
       if (buf) return new File([buf], name, { type: tab.mimeType || undefined })
     } catch (err) {
-      console.warn("[octo:archive] read-local-failed", { filePath: tab.filePath, err })
+      octoWarn("[octo:archive] read-local-failed", { filePath: tab.filePath, err })
     }
   }
   if (tab.uri) {
@@ -100,7 +101,7 @@ async function getTabFile(tab: ResultTab): Promise<File | null> {
       const blob = await fetch(tab.uri).then((r) => r.blob())
       if (blob && blob.size > 0) return new File([blob], name, { type: tab.mimeType || blob.type || undefined })
     } catch (err) {
-      console.warn("[octo:archive] fetch-uri-failed", { uri: tab.uri, err })
+      octoWarn("[octo:archive] fetch-uri-failed", { uri: tab.uri, err })
     }
   }
   if (typeof tab.content === "string") {
@@ -149,7 +150,7 @@ async function revealUriLocal(tab: ResultTab, dir: string, sessionId: string) {
     showToast({ title: "无法定位文件", description: err instanceof Error ? err.message : String(err), variant: "error" })
     return
   }
-  console.log("[octo:office] reveal-show", { localPath: path })
+  octoLog("[octo:office] reveal-show", { localPath: path })
   // 落地成功不代表还在:本地工作副本也可能被用户从磁盘移走,故定位仍走带存在性校验的共享实现。
   await revealFileInFolder(path)
 }
@@ -168,9 +169,9 @@ async function downloadOriginal(tab: ResultTab, projectBase: string) {
   try {
     const chosen = await api.saveFilePicker({ defaultPath })
     if (!chosen) return
-    console.log("[octo:resource] download-original-start", { uri: tab.uri, destPath: chosen })
+    octoLog("[octo:resource] download-original-start", { uri: tab.uri, destPath: chosen })
     await api.downloadResource(tab.uri, chosen)
-    console.log("[octo:resource] download-original-ok", { destPath: chosen })
+    octoLog("[octo:resource] download-original-ok", { destPath: chosen })
     showToast({ description: "已另存", variant: "success", duration: 2000 })
   } catch (err) {
     console.error("[octo:resource] download-original-failed", { uri: tab.uri, err })

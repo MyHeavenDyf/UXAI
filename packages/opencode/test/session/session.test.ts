@@ -75,7 +75,7 @@ describe("session.created event", () => {
     })
   })
 
-  test("session.created event should be emitted before session.updated", async () => {
+  test("session.created is emitted on create without the redundant legacy session.updated", async () => {
     await WithInstance.provide({
       directory: projectRoot,
       fn: async () => {
@@ -94,9 +94,9 @@ describe("session.created event", () => {
         unsubCreated()
         unsubUpdated()
 
-        expect(events).toContain("created")
-        expect(events).toContain("updated")
-        expect(events.indexOf("created")).toBeLessThan(events.indexOf("updated"))
+        // 同步事件总线发 session.created;legacy 双发布已砍——create 不再补发
+        // session.updated(标题/状态等更新路径的 session.updated 不受影响)。
+        expect(events).toEqual(["created"])
 
         await remove(info.id)
       },

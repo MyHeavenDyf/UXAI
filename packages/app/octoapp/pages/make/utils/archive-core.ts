@@ -18,6 +18,7 @@
  */
 
 import { tracker } from "@/utils/tracker"
+import { octoLog } from "@/utils/octo-log"
 import { uploadZipPackage, startArchivePoll, codeArchiveDedupKey, enqueueArchiveTask, type AutoArchiveResult, type PendingArchivePoll } from "./auto-archive"
 import { isAssetLibraryLoggedIn } from "./asset-upload"
 import { createIndexHtmlZip } from "./html-assets-zip"
@@ -131,7 +132,7 @@ export function archiveCodeHtmlFile(options: ArchiveCodeHtmlFileOptions): boolea
   if (!options.skipSubtypeGate && getSubtypeConfig(subtype).features.downloadUI === "legacy") return false
   const readFileBuffer = getDesktopApi()?.readFileBuffer
   if (!readFileBuffer) {
-    console.log("[AutoArchive] code mode skipped: no desktop readFileBuffer", filePath)
+    octoLog("[AutoArchive] code mode skipped: no desktop readFileBuffer", filePath)
     return false
   }
 
@@ -150,7 +151,7 @@ export function archiveCodeHtmlFile(options: ArchiveCodeHtmlFileOptions): boolea
         // code 模式磁盘权威：write 工具刚落盘的最终态；读盘失败即本轮产物未就绪，跳过
         const buf = await readFileBuffer(filePath)
         if (!buf) {
-          console.log("[AutoArchive] code mode skipped: file not readable", filePath)
+          octoLog("[AutoArchive] code mode skipped: file not readable", filePath)
           options.onSettled({ success: false, message: "unreadable" })
           return
         }

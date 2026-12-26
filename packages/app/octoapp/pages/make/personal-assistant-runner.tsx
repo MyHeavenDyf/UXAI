@@ -1,3 +1,4 @@
+import { octoInfo } from "@/utils/octo-log"
 import { createEffect, createSignal, onCleanup } from "solid-js"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { useNavigate } from "@solidjs/router"
@@ -6,6 +7,9 @@ import { useGlobalSDK } from "@/context/global-sdk"
 import { useGlobalSync } from "@/context/global-sync"
 import { useServer } from "@/context/server"
 import { useSettings } from "@/context/settings"
+import { INSIGHT_AGENT } from "@/constants/agent"
+import { assistantRootSession } from "@/utils/assistant-session"
+import { createInsightAssistant } from "@/pages/insight/personal-assistant"
 import { tracker } from "@/utils/tracker"
 import { kindOf } from "@/components/workspace-switcher"
 import { assistantRunningAccount, assistantSend, currentAccount, isAssistantServiceRunning, isMakeCtxAgent, isSessionPushedByService, mapCtxAgent, readAssistantPhase, startAssistantService, stopAssistantService, type AssistantPhaseSignal } from "@/utils/personal-assistant"
@@ -46,11 +50,13 @@ export function PersonalAssistantRunner() {
   const server = useServer()
   const globalSDK = useGlobalSDK()
   const globalSync = useGlobalSync()
+  const handleInsightMessage = createInsightAssistant(globalSDK, globalSync)
 
   // 登录态（uiplusToken + userInfo.account）非响应式：focus/storage 时 tick 重估
   const [loginTick, setLoginTick] = createSignal(0)
   makeEventListener(window, "focus", () => setLoginTick((v) => v + 1))
   makeEventListener(window, "storage", () => setLoginTick((v) => v + 1))
+  makeEventListener(window, "octo:auth-transition", () => setLoginTick((v) => v + 1))
 
   const loggedIn = () => loginTick() >= 0 && isAssetLibraryLoggedIn() && !!currentAccount()
 
@@ -150,6 +156,10 @@ export function PersonalAssistantRunner() {
     if (!text) return
     const sessionId = typeof ctx.sessionId === "string" ? ctx.sessionId : ""
     const agent = typeof ctx.agent === "string" ? ctx.agent : ""
+    if (agent === INSIGHT_AGENT) {
+      void handleInsightMessage(text, ctx).catch(err => console.warn("[insight] 个人助手回复处理失败", err))
+      return
+    }
     const questionId = typeof ctx.questionId === "string" ? ctx.questionId : ""
     if (questionId) {
       void handleQuestionReply(questionId, sessionId, text)
@@ -360,6 +370,25 @@ export function PersonalAssistantRunner() {
       set.add(toolPath)
       pendingCodePaths.set(rootSid, set)
     }
+    /** Insight 会话守卫（对齐 MakeContent 的 outsideInsight——dev 合入的语义）：同一目录
+     *  的 SSE 含所有 Agent 的工具事件，Insight 会话（octo_insight）的 write 产物由
+     *  Insight 助手自建链归档推送（insight/utils/assistant-archive），Design 侧跨页链
+     *  不得重复处理（双推 + 身份错乱）。store 命中即判；未命中经 assistantRootSession
+     *  拉详情兜底后判定（dev 同款）。 */
+    const outsideInsight = (sid: string, run: () => void) => {
+      if (!isAssistantServiceRunning()) return
+      const root = store.session.find((s) => s.id === archiveRootSid(sid))
+      if (root && !root.parentID) {
+        if (root.agent !== INSIGHT_AGENT) run()
+        return
+      }
+      const client = globalSDK.createClient({ directory })
+      void assistantRootSession(sid, async (sessionID) =>
+        store.session.find((s) => s.id === sessionID) ?? (await client.session.get({ sessionID })).data,
+      ).then((session) => {
+        if (session && session.agent !== INSIGHT_AGENT && isAssistantServiceRunning()) run()
+      }).catch((err) => console.warn("[assistant] 无法确认会话归属", err))
+    }
     // 与 MakeContent 同款「本轮」边界:子会话 idle 时根主会话仍 busy → 继续累积不
     // drain（防主 turn 内多子会话 idle 分段归档同一文件中间态）;根自身 idle 直接 drain
     const drainCodeArchives = (eventSessionID: string) => {
@@ -369,15 +398,17 @@ export function PersonalAssistantRunner() {
       const paths = pendingCodePaths.get(rootSid)
       pendingCodePaths.delete(rootSid)
       if (!paths || paths.size === 0) return
-      for (const filePath of paths) {
-        archiveCodeHtmlFile({
-          filePath,
-          rootSid,
-          sessionTitle: () => rootSessionTitle(rootSid),
-          enabled: () => settings.general.cloudSyncPush() && readAssistantPhase() === "ACTIVE",
-          onSettled: pushArchiveAddress(rootSid),
-        })
-      }
+      outsideInsight(rootSid, () => {
+        for (const filePath of paths) {
+          archiveCodeHtmlFile({
+            filePath,
+            rootSid,
+            sessionTitle: () => rootSessionTitle(rootSid),
+            enabled: () => settings.general.cloudSyncPush() && readAssistantPhase() === "ACTIVE",
+            onSettled: pushArchiveAddress(rootSid),
+          })
+        }
+      })
     }
     const off = globalSDK.event.on(directory, (event: { type?: string; properties?: unknown }) => {
       const props = (event.properties ?? {}) as Record<string, unknown>
@@ -432,13 +463,14 @@ export function PersonalAssistantRunner() {
   })
 
   // 启停 effect：**转换驱动**。enabled（开关 + 登录态）只在真实翻转时动作——
-  let prevEnabled: boolean | undefined
+  let previousOwner: string | undefined
   let generation = 0
   createEffect(() => {
     const enabled = settings.general.cloudSyncPush() && loggedIn()
-    const changed = prevEnabled !== enabled
-    prevEnabled = enabled
-    if (!changed) return
+    const owner = enabled ? currentAccount() : ""
+    if (previousOwner === owner) return
+    previousOwner = owner
+    const gen = ++generation
     if (!enabled) {
       if (isAssistantServiceRunning()) stopAssistantService()
       return
@@ -446,16 +478,16 @@ export function PersonalAssistantRunner() {
     if (isAssistantServiceRunning() && assistantRunningAccount() === currentAccount()) return
     // 代际守卫：快速切开关时旧异步（等 MAC）不得启动过时连接——占代只发生在
     // 真正要启动时（无动作的重估不得取消在途启动）
-    const gen = ++generation
+    if (isAssistantServiceRunning()) stopAssistantService()
     void (async () => {
       const mac = (await getDesktopApi()?.getMacAddress?.()) ?? null
-      if (gen !== generation) return
+      if (gen !== generation || owner !== currentAccount() || !isAssetLibraryLoggedIn()) return
       if (!mac) {
-        console.info("[assistant] 非 Electron 桌面环境或无法获取网卡 MAC，不启动个人助手服务")
+        octoInfo("[assistant] 非 Electron 桌面环境或无法获取网卡 MAC，不启动个人助手服务")
         return
       }
       startAssistantService({
-        account: currentAccount(),
+        account: owner,
         mac,
         openWebUrl,
         onFatalError: handleInitError,

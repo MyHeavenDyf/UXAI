@@ -1,17 +1,19 @@
 import { describe, expect, test } from "bun:test"
 import {
+  MEMORY_PAGE_SIZE,
   createMemoryDialog,
   displayTitle,
   emptyForm,
   errorReason,
   formOf,
   formatTime,
-  hasDuplicateMemory,
-  matchesQuery,
   saveErrorKey,
   unwrapArray,
+  unwrapData,
   unwrapResource,
   type MemoryForm,
+  type MemoryPage,
+  type MemoryPageData,
   type MemoryRow,
   type MemorySession,
 } from "./memory-dialog-store"
@@ -50,7 +52,9 @@ const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
 function harness(initialDirectory = "A") {
   let directory = initialDirectory
-  const loadCalls: Array<{ directory: string; deferred: Deferred<MemoryRow[]> }> = []
+  // page 记录每次请求的搜索词与偏移量。测试桩既可以直接 resolve 一个行数组(总数取数组长度),
+  // 也可以 resolve { rows, total } 来模拟"总数大于一页"的情形
+  const loadCalls: Array<{ directory: string; page: MemoryPage; deferred: Deferred<MemoryRow[] | MemoryPageData> }> = []
   const removeCalls: Array<{ directory: string; row: MemoryRow; deferred: Deferred<void> }> = []
   const saveCalls: Array<{
     directory: string
@@ -63,10 +67,11 @@ function harness(initialDirectory = "A") {
 
   const dialog = createMemoryDialog({
     directory: () => directory,
-    load: (dir) => {
-      const next = deferred<MemoryRow[]>()
-      loadCalls.push({ directory: dir, deferred: next })
-      return next.promise
+    pageSize: MEMORY_PAGE_SIZE,
+    load: (dir, page) => {
+      const next = deferred<MemoryRow[] | MemoryPageData>()
+      loadCalls.push({ directory: dir, page, deferred: next })
+      return next.promise.then((data) => (Array.isArray(data) ? { rows: data, total: data.length } : data))
     },
     loadSessions: (dir) => {
       const next = deferred<MemorySession[]>()
@@ -124,36 +129,17 @@ describe("memory dialog helpers", () => {
     })
   })
 
-  test("matchesQuery: 按名称、内容、来源会话标题过滤,空查询全部匹配", () => {
-    const target = row("a", { title: "批量操作用底部操作条", source_session_title: "钱包管理" })
-    expect(matchesQuery(target, "")).toBe(true)
-    expect(matchesQuery(target, " 底部操作条 ")).toBe(true)
-    expect(matchesQuery(target, "钱包")).toBe(true)
-    expect(matchesQuery(target, "content of a".toUpperCase())).toBe(true)
-    expect(matchesQuery(target, "运动健康")).toBe(false)
-  })
-
   test("formatTime: 输出 YYYY-MM-DD HH:mm", () => {
     const time = new Date(2026, 11, 4, 15, 30).getTime()
     expect(formatTime(time)).toBe("2026-12-04 15:30")
     expect(formatTime(new Date(2026, 0, 5, 8, 3).getTime())).toBe("2026-01-05 08:03")
   })
 
-  test("hasDuplicateMemory: 标题与内容都相同才算重复(去除首尾空白;编辑时忽略自身)", () => {
-    const existing = row("a", { title: "名称", content: "内容" })
-    const other = row("b", { title: "另一个", content: "别的内容" })
-    const rows = [existing, other]
-    const form = (title: string, content: string) => ({ ...emptyForm(), title, content })
-    expect(hasDuplicateMemory(rows, form("名称", "内容"))).toBe(true)
-    expect(hasDuplicateMemory(rows, form(" 名称 ", " 内容 "))).toBe(true)
-    expect(hasDuplicateMemory(rows, form("名称", "别的内容"))).toBe(false)
-    expect(hasDuplicateMemory(rows, form("另一个", "内容"))).toBe(false)
-    expect(hasDuplicateMemory([], form("名称", "内容"))).toBe(false)
-    // 编辑自身:内容未变不算重复;改成与另一行相同仍算重复
-    expect(hasDuplicateMemory(rows, formOf(existing), existing)).toBe(false)
-    expect(hasDuplicateMemory(rows, form("另一个", "别的内容"), existing)).toBe(true)
-    // 存量记忆没有标题时按列表展示的名称(摘要)比较
-    expect(hasDuplicateMemory([row("c")], form("summary of c", "content of c"))).toBe(true)
+  test("unwrapData: 有数据时返回数据;请求失败或没有数据时抛出,不把 undefined 伪装成结果", () => {
+    const page = { rows: [row("a")], total: 1 }
+    expect(unwrapData({ data: page }, "failed")).toBe(page)
+    expect(() => unwrapData({ error: new Error("boom"), response: new Response() }, "failed")).toThrow("boom")
+    expect(() => unwrapData({ data: undefined }, "failed")).toThrow("failed")
   })
 })
 
@@ -182,23 +168,33 @@ describe("memory dialog store", () => {
     expect(h.errors).toEqual(["network"])
   })
 
-  test("remove: 乐观删除,失败时恢复该条并上报", async () => {
+  test("remove: 乐观删除并扣减总数,成功后重新取当前页;失败时恢复该条与总数并上报", async () => {
     const h = harness()
     h.dialog.store.directory = "A"
     const gone = row("gone", { time_updated: 2 })
     const kept = row("kept", { time_updated: 1 })
     h.dialog.store.rows = [gone, kept]
+    h.dialog.store.total = 2
     const pending = h.dialog.remove(gone)
     expect(h.dialog.store.rows.map((item) => item.topic)).toEqual(["kept"])
+    expect(h.dialog.store.total).toBe(1)
     expect(h.dialog.store.busy).toBe(true)
     h.removeCalls[0].deferred.resolve()
     expect(await pending).toBe(true)
     expect(h.dialog.store.busy).toBe(false)
+    // 成功后与服务端对齐:按当前搜索词与页位置重新取数(把下一页补位的一条取回来)
+    expect(h.loadCalls.at(-1)?.page).toEqual({ q: "", offset: 0 })
+    h.loadCalls.at(-1)!.deferred.resolve([kept, row("refill")])
+    await flush()
+    expect(h.dialog.store.rows.map((item) => item.topic)).toEqual(["kept", "refill"])
+    expect(h.dialog.store.total).toBe(2)
 
     const again = h.dialog.remove(kept)
     h.removeCalls[1].deferred.reject(new Error("boom"))
     expect(await again).toBe(false)
-    expect(h.dialog.store.rows.map((item) => item.topic)).toEqual(["kept"])
+    expect(h.dialog.store.rows.map((item) => item.topic)).toEqual(["kept", "refill"])
+    // 失败回滚:总数恢复为删除前的 2
+    expect(h.dialog.store.total).toBe(2)
     expect(h.errors).toEqual(["boom"])
   })
 
@@ -215,51 +211,37 @@ describe("memory dialog store", () => {
     expect(h.removeCalls).toEqual([])
   })
 
-  test("save: 新增的记忆插入列表并按更新时间排序", async () => {
+  test("save: 保存成功后回到第一页重新取数(沿用当前搜索词),列表以服务端结果为准", async () => {
     const h = harness()
     h.dialog.store.directory = "A"
     h.dialog.store.rows = [row("old", { time_updated: 1 })]
+    h.dialog.store.offset = MEMORY_PAGE_SIZE
+    h.dialog.store.query = "规则"
     const form = { ...emptyForm(), title: "新记忆", content: "内容" }
     const pending = h.dialog.save(form)
     expect(h.saveCalls[0]).toMatchObject({ directory: "A", form, current: undefined })
     h.saveCalls[0].deferred.resolve(row("user_abc", { title: "新记忆", scope: "personal", time_updated: 5 }))
     expect(await pending).toBe(true)
+    expect(h.dialog.store.busy).toBe(false)
+    // 保存后的记忆按更新时间排在最前:回到第一页,搜索词保留
+    expect(h.loadCalls.at(-1)?.page).toEqual({ q: "规则", offset: 0 })
+    h.loadCalls.at(-1)!.deferred.resolve([row("user_abc", { time_updated: 5 }), row("old", { time_updated: 1 })])
+    await flush()
     expect(h.dialog.store.rows.map((item) => item.topic)).toEqual(["user_abc", "old"])
+    expect(h.dialog.store.offset).toBe(0)
+    expect(h.dialog.store.total).toBe(2)
   })
 
-  test("save: 编辑时替换原条目;作用范围变化后原位置的条目被移除", async () => {
+  test("save: 编辑时的入参携带原条目;失败时上报且列表不变", async () => {
     const h = harness()
     h.dialog.store.directory = "A"
     const current = row("moving", { time_updated: 3 })
-    const other = row("other", { time_updated: 4 })
-    h.dialog.store.rows = [other, current]
-    const form = formOf(current)
-    const pending = h.dialog.save(form, current)
-    h.saveCalls[0].deferred.resolve({ ...current, title: "改后", time_updated: 9 })
-    expect(await pending).toBe(true)
-    expect(h.dialog.store.rows.map((item) => item.topic)).toEqual(["moving", "other"])
-
-    const movedPending = h.dialog.save(
-      { ...form, scope: "personal" },
-      h.dialog.store.rows.find((item) => item.topic === "moving"),
-    )
-    h.saveCalls[1].deferred.resolve({ ...current, scope: "personal" as const, time_updated: 10 })
-    expect(await movedPending).toBe(true)
-    expect(h.dialog.store.rows.map((item) => [item.topic, item.scope])).toEqual([
-      ["moving", "personal"],
-      ["other", "project"],
-    ])
-  })
-
-  test("save: 失败时上报且列表不变", async () => {
-    const h = harness()
-    h.dialog.store.directory = "A"
-    h.dialog.store.rows = [row("a")]
-    const pending = h.dialog.save(emptyForm())
-    expect(h.dialog.store.busy).toBe(true)
+    h.dialog.store.rows = [current, row("other", { time_updated: 4 })]
+    const pending = h.dialog.save(formOf(current), current)
+    expect(h.saveCalls[0]).toMatchObject({ directory: "A", current, form: formOf(current) })
     h.saveCalls[0].deferred.reject(new Error("invalid-title"))
     expect(await pending).toBe(false)
-    expect(h.dialog.store.rows.map((item) => item.topic)).toEqual(["a"])
+    expect(h.dialog.store.rows.map((item) => item.topic)).toEqual(["moving", "other"])
     expect(h.dialog.store.busy).toBe(false)
     expect(h.errors).toEqual(["invalid-title"])
   })
@@ -602,5 +584,111 @@ describe("项目切换时的数据隔离:切换即清空,loadedDirectory 是数�
     h.loadCalls[1].deferred.resolve([row("b1")])
     await reopened
     expect(topics(h)).toEqual(["b1"])
+  })
+})
+
+describe("memory table pagination(服务端分页:每次只取一页,搜索在服务端完成)", () => {
+  test("刷新:请求携带当前搜索词与页位置;服务端返回的总数决定总页数", async () => {
+    const h = harness()
+    void h.dialog.refresh()
+    expect(h.loadCalls[0].page).toEqual({ q: "", offset: 0 })
+    h.loadCalls[0].deferred.resolve({ rows: Array.from({ length: 10 }, (_, index) => row(`r${index}`)), total: 25 })
+    await flush()
+    expect(h.dialog.store.rows).toHaveLength(10)
+    expect(h.dialog.store.total).toBe(25)
+    expect(h.dialog.pages()).toBe(3)
+  })
+
+  test("翻页:偏移量按页大小递增,超出范围的页码收敛到首末页", async () => {
+    const h = harness()
+    void h.dialog.refresh()
+    h.loadCalls[0].deferred.resolve({ rows: [], total: 25 })
+    await flush()
+    void h.dialog.goPage(2)
+    expect(h.loadCalls.at(-1)?.page).toEqual({ q: "", offset: 20 })
+    h.loadCalls.at(-1)!.deferred.resolve({ rows: [], total: 25 })
+    await flush()
+    void h.dialog.goPage(99)
+    expect(h.loadCalls.at(-1)?.page).toEqual({ q: "", offset: 20 })
+    h.loadCalls.at(-1)!.deferred.resolve({ rows: [], total: 25 })
+    await flush()
+    void h.dialog.goPage(-1)
+    expect(h.loadCalls.at(-1)?.page).toEqual({ q: "", offset: 0 })
+  })
+
+  test("搜索:以新的搜索词从第一页重新取数,搜索词在之后的刷新中保留", async () => {
+    const h = harness()
+    void h.dialog.goPage(1)
+    h.loadCalls[0].deferred.resolve({ rows: [], total: 30 })
+    await flush()
+    void h.dialog.search("配色")
+    expect(h.loadCalls.at(-1)?.page).toEqual({ q: "配色", offset: 0 })
+    h.loadCalls.at(-1)!.deferred.resolve({ rows: [row("a")], total: 1 })
+    await flush()
+    expect(h.dialog.store.query).toBe("配色")
+    void h.dialog.refresh()
+    expect(h.loadCalls.at(-1)?.page).toEqual({ q: "配色", offset: 0 })
+  })
+
+  test("总数变少后页位置收敛:重新取数时不停留在空页上", async () => {
+    const h = harness()
+    void h.dialog.refresh()
+    h.loadCalls[0].deferred.resolve({ rows: [], total: 25 })
+    await flush()
+    void h.dialog.goPage(2)
+    h.loadCalls.at(-1)!.deferred.resolve({ rows: [row("last")], total: 25 })
+    await flush()
+    expect(h.dialog.store.offset).toBe(20)
+    // 删除后总数变为 20:只剩两页,重新取数时页位置收敛到第二页
+    h.dialog.store.total = 20
+    void h.dialog.refresh()
+    expect(h.loadCalls.at(-1)?.page).toEqual({ q: "", offset: 10 })
+  })
+
+  test("页位置越界(外部删除了记忆):服务端返回空页时,收敛到最后一个有数据的页并重新取数", async () => {
+    const h = harness()
+    void h.dialog.refresh()
+    h.loadCalls[0].deferred.resolve({ rows: [], total: 25 })
+    await flush()
+    void h.dialog.goPage(2)
+    // 其他会话删除了记忆,只剩 12 条:第 3 页(偏移 20)已不存在,服务端返回空页与当前总数
+    h.loadCalls.at(-1)!.deferred.resolve({ rows: [], total: 12 })
+    await flush()
+    // 自动按收敛后的页位置(第 2 页,偏移 10)重新取数
+    expect(h.loadCalls.at(-1)?.page).toEqual({ q: "", offset: 10 })
+    h.loadCalls.at(-1)!.deferred.resolve([row("p2_a"), row("p2_b")])
+    await flush()
+    expect(h.dialog.store.rows.map((item) => item.topic)).toEqual(["p2_a", "p2_b"])
+    expect(h.dialog.store.offset).toBe(10)
+    expect(h.dialog.pages()).toBe(1)
+  })
+
+  test("页位置越界(记忆被全部清空):回到第一页,不重复取数", async () => {
+    const h = harness()
+    void h.dialog.refresh()
+    h.loadCalls[0].deferred.resolve({ rows: [], total: 30 })
+    await flush()
+    void h.dialog.goPage(1)
+    h.loadCalls.at(-1)!.deferred.resolve({ rows: [], total: 0 })
+    await flush()
+    expect(h.loadCalls.at(-1)?.page).toEqual({ q: "", offset: 0 })
+    h.loadCalls.at(-1)!.deferred.resolve([])
+    await flush()
+    expect(h.dialog.store.offset).toBe(0)
+    expect(h.dialog.pages()).toBe(1)
+    expect(h.loadCalls).toHaveLength(3)
+  })
+
+  test("目录切换后回到第一页,搜索词保留", async () => {
+    const h = harness()
+    void h.dialog.search("规则")
+    h.loadCalls[0].deferred.resolve({ rows: [], total: 30 })
+    await flush()
+    void h.dialog.goPage(1)
+    h.loadCalls.at(-1)!.deferred.resolve({ rows: [], total: 30 })
+    await flush()
+    h.switchTo("B")
+    void h.dialog.refresh()
+    expect(h.loadCalls.at(-1)).toMatchObject({ directory: "B", page: { q: "规则", offset: 0 } })
   })
 })

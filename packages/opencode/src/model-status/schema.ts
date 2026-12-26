@@ -28,6 +28,10 @@ export const ModelStatus = Schema.Struct({
   source: Source,
   healthConfidence: Schema.optional(Confidence),
   performanceConfidence: Schema.optional(Schema.Literals(["unknown", "low", "medium", "high"])),
+  /** Successful samples currently backing performance evidence. */
+  performanceSamples: Schema.optional(NonNegativeInt),
+  /** Minimum samples required before performance can be judged. */
+  performanceMinSamples: Schema.optional(NonNegativeInt),
   /** Local speed inference (never a provider load claim). */
   speed: Schema.optional(Schema.Literals(["unknown", "normal", "slow"])),
   speedDetail: Schema.optional(Schema.String),

@@ -26,7 +26,13 @@ export function useModelStatusText() {
       connected: status ? status.connected !== false : true,
     })
       .map((line) => {
-        const text = line.count === undefined ? language.t(line.key) : language.t(line.key, { count: line.count })
+        const text =
+          line.count === undefined
+            ? language.t(line.key)
+            : language.t(line.key, {
+                count: line.count,
+                ...(line.total === undefined ? {} : { total: line.total }),
+              })
         return line.detail ? `${text} · ${line.detail}` : text
       })
       .join(" · ")

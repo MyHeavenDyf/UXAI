@@ -5,6 +5,7 @@ import { useLocation, useNavigate } from "@solidjs/router"
 import { INSIGHT_AGENT } from "@/constants/agent"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { useGlobalSync } from "@/context/global-sync"
+import { createSessionSingleFlight } from "@/utils/create-session"
 import { useProjectDir } from "@/hooks/use-project-dir"
 import { tracker } from "@/utils/tracker"
 import { useNotification } from "@/context/notification"
@@ -156,7 +157,10 @@ export function OctoSidebar() {
     const dir = resolvedDir()
     if (!dir) return
     const client = globalSDK.createClient({ directory: dir })
-    void client.session.create({ directory: dir, agent: INSIGHT_AGENT }).then((result) => {
+    // 单飞:卡顿期 create 可达 19s,重复点击/与页面内入口并发只创建一次
+    void createSessionSingleFlight(`insight:${dir}`, () =>
+      client.session.create({ directory: dir, agent: INSIGHT_AGENT }),
+    ).then((result) => {
       const session = result.data as Session | undefined
       if (session) navigate(`/insight/${session.id}`)
     })

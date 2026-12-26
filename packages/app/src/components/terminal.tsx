@@ -1,3 +1,4 @@
+import { octoDebug } from "@/utils/octo-log"
 import { withAlpha } from "@opencode-ai/ui/theme/color"
 import { useTheme } from "@opencode-ai/ui/theme/context"
 import { resolveThemeVariant } from "@opencode-ai/ui/theme/resolve"
@@ -65,7 +66,7 @@ const DEFAULT_TERMINAL_COLORS: Record<"light" | "dark", TerminalColors> = {
 
 const debugTerminal = (...values: unknown[]) => {
   if (!import.meta.env.DEV) return
-  console.debug("[terminal]", ...values)
+  octoDebug("[terminal]", ...values)
 }
 
 const useTerminalUiBindings = (input: {

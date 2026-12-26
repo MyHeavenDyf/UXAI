@@ -124,6 +124,13 @@ export const instanceHandlers = HttpApiBuilder.group(InstanceHttpApi, "instance"
       return MemoryStore.listScoped(ctx.query.scope ?? "project", yield* memoryScope("project"))
     })
 
+    // 表格分页:每次只返回一页(按更新时间倒序)与搜索过滤后的总数
+    const pageMemory = Effect.fn("InstanceHttpApi.memory.page")(function* (ctx: {
+      query: { scope?: "project" | "personal" | "all"; q?: string; limit?: number; offset?: number }
+    }) {
+      return MemoryStore.pageScoped(ctx.query.scope ?? "project", yield* memoryScope("project"), ctx.query)
+    })
+
     // 关联对话的标题快照由服务端解析(不信任客户端传入);会话不存在则 400
     // 只有明确的 NotFoundError 才视为"会话不存在";数据库/磁盘等服务异常原样传播,不得伪装
     const linkedTitle = (sessionID: string | undefined) =>
@@ -212,6 +219,7 @@ export const instanceHandlers = HttpApiBuilder.group(InstanceHttpApi, "instance"
       .handle("lsp", getLsp)
       .handle("formatter", getFormatter)
       .handle("memoryList", listMemory)
+      .handle("memoryPage", pageMemory)
       .handle("memoryCreate", createMemory)
       .handle("memoryUpdate", updateMemory)
       .handle("memoryRemove", removeMemory)

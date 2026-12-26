@@ -1,3 +1,4 @@
+import { octoLog, octoLogLazy } from "@/utils/octo-log"
 import { createEffect, createMemo, createSignal, onCleanup, Show, For, type Accessor, type JSX } from "solid-js"
 import { Portal } from "solid-js/web"
 import { createStore, reconcile } from "solid-js/store"
@@ -1197,7 +1198,7 @@ export function PropertyEditorPopup(props: {
     )
     const cleanCls = parsedClasses.join(' ')
 
-    console.log("[PropertyEditor] open, original className:", rawCls, "domPickerClass:", props.currentClass)
+    octoLog("[PropertyEditor] open, original className:", rawCls, "domPickerClass:", props.currentClass)
 
     logStartSession(`quick-modify-${props.elementId}`, `修改元素 ${props.elementId} [${props.componentType}]`)
 
@@ -1219,13 +1220,13 @@ export function PropertyEditorPopup(props: {
         logAgentCall('tailwindToCss', props.elementId, rawCls, null)
         api(baseCls).then(cssVars => {
           logStartSession(`quick-modify-${props.elementId}`, `修改元素 ${props.elementId} [${props.componentType}]`)
-          console.log("[PropertyEditor] tailwind css vars:", cssVars)
+          octoLog("[PropertyEditor] tailwind css vars:", cssVars)
           logAgentCall('tailwindToCss', props.elementId, rawCls, cssVars)
           if (cssVars && Object.keys(cssVars).length > 0) {
             baseCssVars = normalizeCssKeys(cssVars)
             applyCssVariables(cssVars, rawCls, parsed)
           } else {
-            console.log("[PropertyEditor] fallback: api returned empty, using parseClass")
+            octoLog("[PropertyEditor] fallback: api returned empty, using parseClass")
             applyParseClassFallback(rawCls, parsed)
             baseCssVars = buildCssObject()
           }
@@ -1238,7 +1239,7 @@ export function PropertyEditorPopup(props: {
           setReady(true)
         })
       } else {
-        console.log("[PropertyEditor] fallback: no tailwindToCss api, using parseClass")
+        octoLog("[PropertyEditor] fallback: no tailwindToCss api, using parseClass")
         applyParseClassFallback(rawCls, parsed)
         baseCssVars = buildCssObject()
         if (!editBgColor()) {
@@ -1651,7 +1652,7 @@ export function PropertyEditorPopup(props: {
           return !dirtyGroups.has(g)
         })
         const newTailwind = await api(currentCss)
-        console.log("[PropertyEditor] full cssToTailwind:", newTailwind)
+        octoLog("[PropertyEditor] full cssToTailwind:", newTailwind)
         logAgentCall('cssToTailwind', props.elementId, currentCss, newTailwind)
         const normalizedTailwind = normalizeArbitraryValues(newTailwind)
         const newTailwindSet = new Set(normalizedTailwind.split(/\s+/))
@@ -1686,7 +1687,7 @@ export function PropertyEditorPopup(props: {
           className = className.replace(/\bshadow-\S+/g, '').trim()
           className = (className + ' ' + origShadows.join(' ')).trim()
         }
-        console.log("[PropertyEditor] buildClassName output (no api):", className)
+        octoLog("[PropertyEditor] buildClassName output (no api):", className)
         logAgentCall('buildClassName', props.elementId, props.currentClass || '', className)
         const colorDirty = !dirtyGroups || dirtyGroups.has('textColor')
         const bgColorDirty = !dirtyGroups || dirtyGroups.has('bgColor')
@@ -1812,7 +1813,7 @@ export function PropertyEditorPopup(props: {
       keepOpen: skipChangeCheck,
       saveToHistory: true,
     }
-    console.log("[PropertyEditor] confirmData:", {
+    octoLogLazy(() => ["[PropertyEditor] confirmData:", {
       elementId: confirmData.elementId,
       classNameBefore: props.currentClass,
       classNameAfter: className,
@@ -1821,8 +1822,8 @@ export function PropertyEditorPopup(props: {
       textContentBefore: (() => { try { return JSON.parse(props.elementProps || '{}').value || '' } catch { return '' } })(),
       textContentAfter: editText(),
       skipChangeCheck,
-    })
-    console.log("[PropertyEditor] confirm, outgoing className:", className, "componentProps:", JSON.stringify(componentProps), "elementId:", props.elementId)
+    }])
+    octoLogLazy(() => ["[PropertyEditor] confirm, outgoing className:", className, "componentProps:", JSON.stringify(componentProps), "elementId:", props.elementId])
     const beforeProps = (() => { try { return JSON.parse(props.elementProps || '{}') } catch { return {} } })()
     const changed: { prop: string; before: string; after: string }[] = []
     if (className !== props.currentClass) changed.push({ prop: 'className', before: props.currentClass ?? '', after: className })

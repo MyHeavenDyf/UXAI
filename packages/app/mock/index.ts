@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http"
 import type { Plugin } from "vite"
 import * as pipeline from "./handlers/pipeline/index.js"
 import * as tracker from "./handlers/tracker/index.js"
+import * as octoAiStatis from "./handlers/octo-ai-statis/index.js"
 import { infoHandler as shareInfo, manifestHandler as shareManifest } from "./handlers/share/index.js"
 
 interface MockHandler {
@@ -23,6 +24,7 @@ export function octoMockPlugin(): Plugin {
       const handlers: MockHandler[] = [
         pipeline,
         tracker,
+        octoAiStatis,
         ...(covered(shareInfo.prefix) ? [] : [shareInfo]),
         ...(covered(shareManifest.prefix) ? [] : [shareManifest]),
       ]

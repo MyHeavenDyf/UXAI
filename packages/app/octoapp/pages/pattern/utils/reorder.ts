@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 import type { A2UIDocument } from "./a2ui-protocol"
 import type { VersionEntry } from "./version-history"
 import { appendPatternVersion } from "./version-history"
@@ -92,7 +93,7 @@ export function createReorderHandler(ctx: ReorderContext) {
     for (const el of clone.elements) {
       // 循环 children
       if (el.children && !Array.isArray(el.children) && reorderLoopChildren(el.children)) {
-        console.log("[reorder] loop success:", elementId, position, targetSiblingId, "in parent", el.id)
+        octoLog("[reorder] loop success:", elementId, position, targetSiblingId, "in parent", el.id)
         ctx.sendToPreview(clone)
 
         saveHistory(clone, elementId.replace(/(:\d+)+$/, ""), {
@@ -113,7 +114,7 @@ export function createReorderHandler(ctx: ReorderContext) {
       const idx = filtered.indexOf(targetId)
       filtered.splice(position === "before" ? idx : idx + 1, 0, sourceId)
       el.children = filtered
-      console.log("[reorder] success:", sourceId, position, targetId, "in parent", el.id)
+      octoLog("[reorder] success:", sourceId, position, targetId, "in parent", el.id)
       ctx.sendToPreview(clone)
 
       saveHistory(clone, sourceId, {

@@ -510,7 +510,8 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       const last = messages.at(-1)
       if (!last) return yield* Effect.fail(new HttpApiError.BadRequest({}))
       if (!SessionContinue.resumable(messages)) return last
-      return yield* promptSvc.loop({ sessionID: ctx.params.sessionID }, taskIdentity(request.headers))
+      // continue:错误中断时会先注入「分析错误并重做」的合成指令再续跑(prompt.continue)
+      return yield* promptSvc.continue({ sessionID: ctx.params.sessionID }, taskIdentity(request.headers))
     })
 
     const command = Effect.fn("SessionHttpApi.command")(function* (ctx: {
