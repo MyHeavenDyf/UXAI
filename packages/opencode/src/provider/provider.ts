@@ -2618,7 +2618,13 @@ const layer: Layer.Layer<
           }
 
           // 调试 tee 默认关闭；正常生成路径保持单消费者。
-          const resOrWrapped = wrapBodyForDebug(res, seq, startMs)
+          let resOrWrapped: Response
+          try {
+            resOrWrapped = wrapBodyForDebug(res, seq, startMs)
+          } catch (e) {
+            detachAll()
+            throw e
+          }
 
           if (!chunkAbortCtl) {
             try {
@@ -2631,7 +2637,13 @@ const layer: Layer.Layer<
             return resOrWrapped
           }
 
-          const wrapped = wrapSSE(resOrWrapped, chunkIdleTimeoutMs ?? 0, chunkAbortCtl, seq, detachAll)
+          let wrapped: Response
+          try {
+            wrapped = wrapSSE(resOrWrapped, chunkIdleTimeoutMs ?? 0, chunkAbortCtl, seq, detachAll)
+          } catch (e) {
+            detachAll()
+            throw e
+          }
           try {
             fetchDebug.info(`fetch #${seq} wrapped SSE`, {
               seq,

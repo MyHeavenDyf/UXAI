@@ -252,6 +252,19 @@ describe("model status integration with the LLM entry point", () => {
     })
   })
 
+  test("an empty 204 response is a failure, not a fast success", async () => {
+    state.handler = () => new Response(null, { status: 204 })
+    await withProject(async () => {
+      const model = await resolveModel()
+      ModelStatus.registerModels([{ providerID: PROVIDER, modelID: MODEL }])
+      await llm.runPromiseExit((svc) => svc.stream(input({ model })).pipe(Stream.runDrain))
+      const status = ModelStatus.get(KEY)
+      expect(ModelStatus.health(KEY)?.consecutiveFailures).toBe(1)
+      expect(status?.availability).not.toBe("available")
+      expect(status?.speed).toBe("unknown")
+    })
+  })
+
   test("a temporary rate limit is busy, not unavailable", async () => {
     state.handler = () =>
       new Response(JSON.stringify({ error: { message: "rate limit" } }), {

@@ -291,6 +291,78 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       server.close()
     })
   }, 30_000)
+  test("HTTP 204 and a null 200 body recover on the next approved model", async () => {
+    for (const empty of [() => new Response(null, { status: 204 }), () => new Response(null, { status: 200 })]) {
+      state.handler = (model) => (model === "a" ? empty() : success())
+      await project(async (input) => {
+        const exit = await drain(input)
+        expect(Exit.isSuccess(exit)).toBe(true)
+        expect(state.sends).toEqual(["a", "b"])
+      })
+    }
+    let line: string | undefined
+    const deadline = Date.now() + 2000
+    while (Date.now() < deadline) {
+      for (const file of new Bun.Glob("*.log").scanSync(Global.Path.log)) {
+        const log = await Bun.file(path.join(Global.Path.log, file)).text()
+        line = log
+          .split("\n")
+          .find(
+            (entry) =>
+              entry.includes("provider.response_processing_failed") &&
+              entry.includes("sessionID=ses_routing_0") &&
+              entry.includes("modelID=a") &&
+              entry.includes("failureCategory=empty_response"),
+          )
+        if (line) break
+      }
+      if (line) break
+      await Bun.sleep(20)
+    }
+    expect(line).toBeDefined()
+    expect(line).toContain("routingMode=auto")
+    expect(line).toContain("failureCategory=empty_response")
+    expect(line).toContain("recoveryDecision=failover")
+    expect(line).toContain("causeName=AI_EmptyResponseBodyError")
+  })
+
+  test("empty successful responses only get one extra Auto attempt", async () => {
+    state.handler = () => new Response(null, { status: 204 })
+    await project(async (input) => {
+      expect(Exit.isFailure(await drain(input))).toBe(true)
+      expect(state.sends).toEqual(["a", "b"])
+    })
+  })
+
+  test("client response-stream errors never switch models or lower health", async () => {
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+      if (typeof init?.body === "string") {
+        const body = JSON.parse(init.body) as { model?: string }
+        if (typeof body.model === "string") state.sends.push(body.model)
+      }
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.error(new TypeError("ReadableStream is locked"))
+          },
+        }),
+        { status: 200, headers: { "content-type": "text/event-stream" } },
+      )
+    }) as typeof fetch
+    try {
+      await project(async (input) => {
+        expect(Exit.isFailure(await drain(input))).toBe(true)
+        expect(state.sends).toEqual(["a"])
+        const health = ModelStatus.health("routing::a")
+        expect(health?.consecutiveFailures).toBe(0)
+        expect(health?.status).toBe("healthy")
+      })
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+
   test("remote models with omitted modalities and unknown limits send successfully", async () => {
     state.handler = () => success()
     await project(

@@ -1223,6 +1223,35 @@ const live: Layer.Layer<
                         ...(responseFailure ? { failureCategory: responseFailure.category } : {}),
                         ...(inferenceFailure ? { inferenceFailureCount: inferenceFailure.failureCount } : {}),
                       })
+                      if (responseFailure) {
+                        const decision = Cause.hasInterrupts(cause)
+                          ? "cancelled"
+                          : watchdog.committed
+                            ? "blocked_progress"
+                            : error instanceof ModelRouting.RoutingInvalidated
+                              ? "reselect"
+                              : settings?.failoverEnabled === false
+                                ? "failover_disabled"
+                                : !recoverable
+                                  ? "not_recoverable"
+                                  : emptyExhausted
+                                    ? "empty_response_exhausted"
+                                    : sent >= maxDispatches || consumed >= budget
+                                      ? "failover_exhausted"
+                                      : "failover"
+                        ProviderError.logResponseProcessingFailure(error, {
+                          sessionID: input.sessionID,
+                          messageID: input.trackingMessageID,
+                          requestID: input.modelRequest?.requestID,
+                          providerID: selected.model.providerID,
+                          modelID: selected.model.id,
+                          routingMode: "auto",
+                          attempt: attempted.size,
+                          elapsedMs: elapsed,
+                          firstChunkReceived: watchdog.progress.firstContent,
+                          recoveryDecision: decision,
+                        })
+                      }
                       // Interrupts, committed parts and executed tools never enter a new attempt.
                       if (Cause.hasInterrupts(cause) || watchdog.committed) return Stream.failCause(cause)
                       if (error instanceof ModelRouting.RoutingInvalidated) {
