@@ -16,7 +16,11 @@ test("pre-canvas disk database upgrades and reopens without losing historical St
       sql: await Bun.file(path.join(root, name, "migration.sql")).text(),
     })),
   )
-  const older = entries.filter((entry) => !entry.name.includes("studio_board"))
+  // "pre-canvas" = every migration before studio_board itself. Later
+  // migrations (e.g. studio_sidebar_v2) backfill columns studio_board adds,
+  // so excluding the board folder by name no longer yields an applicable set.
+  const boardIndex = entries.findIndex((entry) => entry.name.includes("studio_board"))
+  const older = entries.slice(0, boardIndex)
   const file = path.join(directory.path, "upgrade.db")
   const before = init(file)
   migrate(before, resumableMigrations(before, older))

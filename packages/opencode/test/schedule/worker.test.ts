@@ -43,7 +43,8 @@ const stubPrompts: SessionPrompt.Interface = {
 
 // 悬挂版 stub:prompt 永不返回。验证两件事:执行中(未 finish)时 run 行已带
 // session_id(会话头闹钟入口靠它,立即执行后盯着会话看时按钮就在);run 被中断
-// (实例销毁/进程退出,finish 回填不会执行)后,会话创建时的早写仍保得住归属。
+// (实例销毁/进程退出)时,finalizer 仍把 run 行落终态 error,且会话创建时的
+// 早写归属保得住。
 const hangingPrompts: SessionPrompt.Interface = {
   ...stubPrompts,
   prompt: () => Effect.never,
@@ -118,7 +119,7 @@ describe("schedule.worker", () => {
     }),
   )
 
-  it.instance("run row carries session_id while the prompt executes, and keeps it after interruption", () =>
+  it.instance("run row carries session_id while the prompt executes, and lands a terminal state when interrupted", () =>
     Effect.gen(function* () {
       const schedule = yield* Schedule.Service
       const info = yield* dailyTask(schedule, "hanging prompt")
@@ -136,9 +137,14 @@ describe("schedule.worker", () => {
       expect(mid?.status).toBe("running")
       expect(mid?.session_id).toBeTruthy()
 
-      // 中断执行(实例销毁/进程退出):finish 阶段的回填不会运行,早写的归属仍在
+      // 中断执行(实例销毁/进程退出):finalizer 保证 run 行落终态而非永远
+      // "running"(否则前端"执行中"卡死、runNow 被"任务正在执行中"拒绝),
+      // 会话创建时早写的归属仍在。
       yield* Scope.close(state.workerScope, Exit.void)
-      expect(runs(info.id)[0]?.session_id).toBe(mid?.session_id)
+      const after = runs(info.id)[0]
+      expect(after?.status).toBe("error")
+      expect(after?.error).toContain("interrupted")
+      expect(after?.session_id).toBe(mid?.session_id)
     }),
   )
 
@@ -264,6 +270,85 @@ describe("schedule.worker", () => {
       expect(runs(shortTimeout.id)[0]?.status).toBe("error")
       expect(runs(shortTimeout.id)[0]?.error).toBe("run abandoned (owner did not finish)")
       expect(runs(defaultTimeout.id)[0]?.status).toBe("running")
+    }),
+  )
+
+  it.instance("reaps running rows whose owner process is gone immediately, leaves live owners alone", () =>
+    Effect.gen(function* () {
+      const schedule = yield* Schedule.Service
+      const deadOwner = yield* dailyTask(schedule, "dead owner")
+      const liveOwner = yield* dailyTask(schedule, "live owner")
+      const exited = Bun.spawnSync(["sleep", "0"])
+      Database.use((db) => {
+        // owner pid 已死:无需等 timeout+grace,下一个 tick 直接收割。
+        db
+          .insert(ScheduleRunTable)
+          .values({
+            id: ScheduleRunID.ascending(),
+            task_id: deadOwner.id,
+            status: "running",
+            started_at: Date.now(),
+            owner_pid: exited.pid,
+          })
+          .run()
+        // owner 是本进程(还活着):即使 started_at 很老也不能误收。
+        db
+          .insert(ScheduleRunTable)
+          .values({
+            id: ScheduleRunID.ascending(),
+            task_id: liveOwner.id,
+            status: "running",
+            started_at: Date.now() - 30 * 60 * 1000,
+            owner_pid: process.pid,
+          })
+          .run()
+      })
+
+      const directory = yield* InstanceState.directory
+      const reaped = yield* reapStale(directory, Date.now())
+
+      expect(runs(deadOwner.id)[0]?.status).toBe("error")
+      expect(runs(deadOwner.id)[0]?.error).toBe("run abandoned (owner process exited)")
+      expect(runs(liveOwner.id)[0]?.status).toBe("running")
+      expect(reaped.map((row) => row.task_id)).toEqual([deadOwner.id])
+    }),
+  )
+
+  it.instance("broadcasts RunFinished for reaped rows so the frontend unlocks", () =>
+    Effect.gen(function* () {
+      const schedule = yield* Schedule.Service
+      const info = yield* dailyTask(schedule, "orphan")
+      const exited = Bun.spawnSync(["sleep", "0"])
+      Database.use((db) =>
+        db
+          .insert(ScheduleRunTable)
+          .values({
+            id: ScheduleRunID.ascending(),
+            task_id: info.id,
+            status: "running",
+            started_at: Date.now(),
+            owner_pid: exited.pid,
+          })
+          .run(),
+      )
+
+      const bus = yield* Bus.Service
+      const finished: Array<{ taskID: string; status: string; error?: string }> = []
+      const off = yield* bus.subscribeCallback(Schedule.Event.RunFinished, (event) =>
+        finished.push({ taskID: event.properties.taskID, status: event.properties.status, error: event.properties.error }),
+      )
+
+      const sessions = yield* Session.Service
+      const directory = yield* InstanceState.directory
+      const state = { directory, active: new Set<string>(), workerScope: yield* Scope.make() }
+      yield* tick({ bus, schedule, sessions, prompts: stubPrompts, provider: stubProvider }, state)
+
+      // subscribeCallback 回调经 PubSub 异步送达,等一拍再断言。
+      yield* Effect.sleep(50)
+      expect(finished).toEqual([
+        { taskID: info.id, status: "error", error: "run abandoned (owner process exited)" },
+      ])
+      off()
     }),
   )
 })

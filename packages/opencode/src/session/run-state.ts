@@ -17,6 +17,13 @@ export interface Interface {
   readonly taskOwner: (sessionID: SessionID) => Effect.Effect<TaskIdentity | undefined>
   readonly cancel: (sessionID: SessionID, expectedGeneration?: string) => Effect.Effect<boolean>
   /**
+   * remove 前的静默停止入口:仅在 runner 存在且 busy 时才取消并等待收敛;
+   * 空闲会话零副作用(不发 idle 事件),无实例上下文(启动期 broken session
+   * 清理)同样无操作。绝不失败——取消不了就当作没有可停的任务,由调用方
+   * (Session.remove)决定兜底策略。
+   */
+  readonly cancelIfRunning: (sessionID: SessionID) => Effect.Effect<boolean>
+  /**
    * 调用方提前置 busy 后的回收出口:runner 存在时原子判定(仅空闲才回 idle,有任务
    * 运行则 busy 归任务所有、不得覆盖);runner 尚未创建(任务从未启动)则直接回 idle。
    * 解决调用方(compactCommand)中断/失败与 Runner 任务生命周期不一致时的状态覆盖:
@@ -153,6 +160,21 @@ export const layer = Layer.effect(
       return true
     })
 
+    const cancelIfRunning = Effect.fn("SessionRunState.cancelIfRunning")(function* (sessionID: SessionID) {
+      // InstanceState.get 在无实例上下文时以 defect 形式抛 LocalContext.NotFound;
+      // failure 与 defect 一律视为"没有可停的 runner"(也顺带兜住 runner.cancel 内部
+      // 的状态写失败——onIdle 的 status.set/touch 在会话已删等场景本来就可能失败)。
+      const data = yield* InstanceState.get(state).pipe(
+        Effect.catchCause(() => Effect.void),
+        Effect.catchDefect(() => Effect.void),
+      )
+      if (!data) return false
+      const existing = data.runners.get(sessionID)
+      if (!existing || !existing.busy) return false
+      yield* existing.cancel
+      return true
+    })
+
     const settle = Effect.fn("SessionRunState.settle")(function* (sessionID: SessionID) {
       const data = yield* InstanceState.get(state)
       const existing = data.runners.get(sessionID)
@@ -193,7 +215,7 @@ export const layer = Layer.effect(
       return yield* (yield* runner(sessionID, onInterrupt)).startShell(work, ready)
     })
 
-    return Service.of({ assertNotBusy, recordGeneration, taskOwner, cancel, settle, ensureRunning, startShell })
+    return Service.of({ assertNotBusy, recordGeneration, taskOwner, cancel, cancelIfRunning, settle, ensureRunning, startShell })
   }),
 )
 

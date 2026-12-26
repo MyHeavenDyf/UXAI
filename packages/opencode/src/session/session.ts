@@ -31,12 +31,17 @@ import { zod } from "@/util/effect-zod"
 import { NonNegativeInt, optionalOmitUndefined, withStatics } from "@/util/schema"
 import * as CategoryQuery from "./session-category-query"
 import { CATEGORY_VALUES } from "./session-category"
+import { SessionRunState } from "./run-state"
 import { gcStudioHistoryThumbnails, snapshotSessionMedia } from "@/studio/studio-history-service"
 
 const log = Log.create({ service: "session" })
 
 const parentTitlePrefix = "New session - "
 const childTitlePrefix = "Child session - "
+
+// remove 先停后删的等待上限。见 remove 内注释;数值需覆盖 shell 工具的
+// 3s forceKill 窗口,再留出 interrupt 传播余量。
+const REMOVE_CANCEL_TIMEOUT = "3 seconds"
 
 function createDefaultTitle(isChild = false) {
   return (isChild ? childTitlePrefix : parentTitlePrefix) + new Date().toISOString()
@@ -560,12 +565,17 @@ export function touchPatch(sessionID: SessionID): Patch {
 const db = <T>(fn: (d: Parameters<typeof Database.use>[0] extends (trx: infer D) => any ? D : never) => T) =>
   Effect.sync(() => Database.use(fn))
 
-export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | SyncEvent.Service> = Layer.effect(
+export const layer: Layer.Layer<
+  Service,
+  never,
+  Bus.Service | Storage.Service | SyncEvent.Service | SessionRunState.Service
+> = Layer.effect(
   Service,
   Effect.gen(function* () {
     const bus = yield* Bus.Service
     const storage = yield* Storage.Service
     const sync = yield* SyncEvent.Service
+    const runstate = yield* SessionRunState.Service
 
     const createNext = Effect.fn("Session.createNext")(function* (input: {
       id?: SessionID
@@ -636,6 +646,11 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
     const remove: Interface["remove"] = Effect.fnUntraced(function* (sessionID: SessionID) {
       const session = yield* get(sessionID)
       try {
+        // 先停后删:正在跑的会话(含子会话)若不停,数据删除后模型轮次仍会继续执行
+        // (继续烧 token),写入则因 FK 级联缺失而报错丢失。取消收敛依赖各工具
+        // 响应 abort(shell kill 最长 3s forceKill),故设超时兜底,超时后照常删除
+        // ——残余写入自灭,不差于旧行为。子会话由下方递归 remove 自行停止。
+        yield* runstate.cancelIfRunning(sessionID).pipe(Effect.timeout(REMOVE_CANCEL_TIMEOUT), Effect.ignore)
         const kids = yield* children(sessionID)
         for (const child of kids) {
           yield* remove(child.id)
@@ -1061,6 +1076,10 @@ export const defaultLayer = layer.pipe(
   Layer.provide(Bus.layer),
   Layer.provide(Storage.defaultLayer),
   Layer.provide(SyncEvent.defaultLayer),
+  // 与 app-runtime/httpapi 等组合里并列的 SessionRunState.defaultLayer 是同一
+  // 模块级 layer 引用,shared memoMap 按 layer 去重后所有消费方共享同一实例
+  // (prompt.defaultLayer 对 RunState 的 provide 是同样先例),不会产生双 runner 表。
+  Layer.provide(SessionRunState.defaultLayer),
 )
 
 function* listByProject(
