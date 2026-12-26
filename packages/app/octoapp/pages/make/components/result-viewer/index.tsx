@@ -34,6 +34,8 @@ import type { OutputCard } from "../insight-turn"
 import { tracker } from "@/utils/tracker"
 import { usePixsoTransport } from "@/utils/useZipTransport"
 import { getDesktopApi } from "../../lib/electron-api"
+import { isCriticPath } from "../../utils/critic-review"
+import { criticReviewBusy } from "../../utils/critic-review-state"
 import { useFeatureMutex } from "../../utils/use-feature-mutex"
 import { pauseAssessment } from "../../utils/assessment-state"
 import { getSubtypeHandler } from "../../utils/subtype-registry"
@@ -143,6 +145,8 @@ export function ResultViewer(props: {
   onUpdateMentionPath?: (id: string, path: string) => void
   onFilesTabOpen?: () => void
   onAssetConfirm?: (args: import("../model-edit-items/types").AssetConfirmArgs) => string | Promise<string>
+  /** DMG 评审报告发来的消息(SPEC-DES-014);reply 把回执发回同一个 iframe */
+  onCriticMessage?: (tab: ResultTab, data: Record<string, unknown>, reply: (message: unknown) => void) => void
 }): JSX.Element {
   const globalSDK = useGlobalSDK()
   // 代码工作区:文件面板不依赖 session 挂载、标注/serve 走项目级 (传给 HtmlRenderer 与 subtype ctx)
@@ -200,6 +204,35 @@ export function ResultViewer(props: {
   const iframePostMessages: Record<string, (data: unknown) => void> = {}
   const iframeElementGetters: Record<string, () => HTMLIFrameElement | undefined> = {}
   const combinedRefreshKey = createMemo(() => refreshKey() + (props.filesRefreshKey ?? 0))
+
+  // ── 评审报告、修改稿等 .critic 文件只在自身内容变化时重新加载(SPEC-DES-014 §4.1)──
+  // 其他 tab 任何文件一改就全部重载(combinedRefreshKey);报告跟着重载的话,用户在报告里的勾选会全部丢失。
+  // 报告由 skill 脚本经 bash 覆盖时没有文件事件,所以在切换 tab、其他文件变化、评审开始 / 结束时比对
+  // 修改时间和大小。
+  const [criticFileKeys, setCriticFileKeys] = createSignal<Record<string, number>>({})
+  const criticFileStamps = new Map<string, string>()
+  const bumpCriticFile = (id: string) => setCriticFileKeys((prev) => ({ ...prev, [id]: (prev[id] ?? 0) + 1 }))
+  const refreshKeyOf = (tab: ResultTab) =>
+    isCriticPath(tab.filePath) ? (criticFileKeys()[tab.id] ?? 0) : combinedRefreshKey()
+  createEffect(
+    on([() => props.activeId, combinedRefreshKey, criticReviewBusy, () => props.tabs.length], () => {
+      const statFile = getDesktopApi()?.statFile
+      if (!statFile) return
+      for (const tab of props.tabs) {
+        if (tab.type !== "html" || !tab.filePath || !isCriticPath(tab.filePath)) continue
+        const { id, filePath } = tab
+        void statFile(filePath)
+          .then((stat) => {
+            if (!stat) return
+            const stamp = `${stat.mtimeMs}:${stat.size}`
+            const known = criticFileStamps.get(filePath)
+            criticFileStamps.set(filePath, stamp)
+            if (known !== undefined && known !== stamp) bumpCriticFile(id)
+          })
+          .catch(() => {})
+      }
+    }),
+  )
 
   // ★ LRU 驱逐:最多同时挂载 N 个 HTML tab 的 iframe,超出则卸载最久未访问的。
   //   被驱逐的 tab 仍在标签栏(display:none),切回时 iframe 重新挂载,内容从 tab.content 还原。
@@ -473,7 +506,11 @@ export function ResultViewer(props: {
 
   const handleRefresh = () => {
     tracker.interaction({ module: "design", name: "refresh-preview" })
-    setRefreshKey((prev) => prev + 1)
+    const tab = activeTab()
+    // 刷新别的页面时不带上后台的评审报告(会丢勾选);激活的就是报告时只刷新它自己。
+    // .critic 下的图片、文本等不走单独的刷新计数
+    if (tab?.type === "html" && isCriticPath(tab.filePath)) bumpCriticFile(tab.id)
+    else setRefreshKey((prev) => prev + 1)
   }
 
   const handleFocusModeToggle = () => {
@@ -860,7 +897,7 @@ archiving={featureMutex.state.archiving}
                             onInspectTarget={setInspectTarget}
                             onSaveOverrides={(overrides) => applyInspectOverrides(tabId, overrides)}
                             onContentChange={async (content) => { await props.onContentChange?.(tabId, content) }}
-                            refreshKey={combinedRefreshKey()}
+                            refreshKey={refreshKeyOf(tab)}
                             filePath={tab.filePath}
                             commentFilePath={tab.commentFilePath}
                             sessionId={tab.sessionId ?? props.sessionId}
@@ -878,6 +915,7 @@ archiving={featureMutex.state.archiving}
                               observedUrlsGetter={(g) => { if (g) observedUrlsGetters[tabId] = g }}
                               registerIframePostMessage={(fn) => { if (fn) iframePostMessages[tabId] = fn }}
                               iframeElementGetter={(g) => { if (g) iframeElementGetters[tabId] = g }}
+                              onCriticMessage={(data) => props.onCriticMessage?.(tab, data, (message) => iframePostMessages[tabId]?.(message))}
                               subtype={tab.subtype}
                               tabId={tab.id}
                               disabled={props.disabled}
