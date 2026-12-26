@@ -18,6 +18,7 @@ import { useProjectDir } from "@/hooks/use-project-dir"
 import { useSessionOpener } from "@/hooks/use-session-opener"
 import { sameDirectory } from "@/utils/open-session"
 import trashIcon from "./assets/img-baafe8ae.svg"
+import sessionJumpIcon from "./assets/img-5f562109.svg"
 import confirmCloseIcon from "./assets/img-51a0341f.svg"
 import confirmWarningIcon from "./assets/img-8ac8e8c9.svg"
 import { ensureSuccess } from "./settings-memory-list"
@@ -1612,21 +1613,41 @@ export const DialogMemory: Component = () => {
                             when={row.source_session_id}
                             fallback={<span style={{ color: disabled }}>{t("memory.dialog.noSession")}</span>}
                           >
-                            <span
+                            <button
+                              type="button"
+                              data-action="memory-dialog-jump"
                               title={row.source_session_title || row.source_session_id}
                               style={{
-                                display: "block",
+                                display: "inline-flex",
+                                "align-items": "center",
+                                gap: "4px",
                                 "max-width": "100%",
-                                overflow: "hidden",
-                                "text-overflow": "ellipsis",
-                                "white-space": "nowrap",
+                                border: "none",
+                                background: "none",
+                                padding: "0",
+                                cursor: "pointer",
                                 color: text,
                                 "font-size": "14px",
                                 "line-height": "22px",
                               }}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                void jump(row)
+                              }}
                             >
-                              {row.source_session_title || row.source_session_id}
-                            </span>
+                              <span
+                                style={{ overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}
+                              >
+                                {row.source_session_title || row.source_session_id}
+                              </span>
+                              <img
+                                src={sessionJumpIcon}
+                                width={16}
+                                height={16}
+                                alt=""
+                                style={{ display: "block", width: "16px", height: "16px", "flex-shrink": 0 }}
+                              />
+                            </button>
                           </Show>
                         </td>
                         <td style={cell("9px 16px 9px 9px")}>

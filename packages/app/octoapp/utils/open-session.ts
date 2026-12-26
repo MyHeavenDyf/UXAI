@@ -10,6 +10,32 @@ export const sessionRoute = (module: SessionModule, sessionID: string) => `/${mo
 export const sameDirectory = (a: string | undefined, b: string | undefined) =>
   !!a && !!b && pathKey(a) === pathKey(b)
 
+// 跳转只会记"目标页签自己的上次会话"。参数类型只暴露这三个写入接口,
+// 所以它不可能碰到 pattern / chat / studio 或其他目录的任何记录。
+//   Design(/make) :按目录记,只动目标目录那一格(也让 Design 的切目录守卫放行)
+//   Insight(/insight):与 Cowork 是同一个页签,记该页签的上次会话
+export type LastSessionWriter = {
+  setMake: (directory: string, id: string) => void
+  setCowork: (id: string) => void
+  setNewConversation: (tab: string, value: boolean) => void
+}
+
+export const rememberJumpedSession = (
+  last: LastSessionWriter,
+  module: SessionModule,
+  directory: string,
+  sessionID: string,
+) => {
+  if (module === "make") {
+    last.setMake(directory, sessionID)
+    last.setNewConversation("make", false)
+    return
+  }
+  last.setCowork(sessionID)
+  last.setNewConversation("insight", false)
+  last.setNewConversation("cowork", false)
+}
+
 // 跨项目跳转凭证:切项目会让页面按目录重挂,页面的"切目录守卫"会把路由弹回空态。
 // 跳转方登记一次,守卫消费一次;目录/会话不符、已消费或过期即失效。
 const PENDING_TTL = 30_000
@@ -35,7 +61,6 @@ export function createSessionOpener(deps: {
   touchProject: (directory: string) => void
   remember: (module: SessionModule, directory: string, sessionID: string) => void
   navigate: (route: string) => void
-  onSwitched: (directory: string) => void
 }) {
   return (input: { sessionID: string; directory: string; module: SessionModule }) => {
     const route = sessionRoute(input.module, input.sessionID)
@@ -49,6 +74,5 @@ export function createSessionOpener(deps: {
       deps.remember(input.module, input.directory, input.sessionID)
       deps.navigate(route)
     })
-    deps.onSwitched(input.directory)
   }
 }

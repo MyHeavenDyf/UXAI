@@ -1210,10 +1210,6 @@ export const dict = {
   "memory.dialog.jumpConfirm.description":
     "This memory comes from the conversation “{{session}}” in project “{{project}}”. Continuing switches your current project, and the project and conversation list on the left switch to it.",
   "memory.dialog.jumpConfirm.confirm": "Switch and open",
-  "project.switch.missingSelection.title": "Switched to {{project}}",
-  "project.switch.missingSelection.description":
-    "This project has no product or version yet. Click the project card at the top left to set them.",
-  "project.selection.unset": "Product / version not set",
 
 
   "settings.permissions.title": "Permissions",
