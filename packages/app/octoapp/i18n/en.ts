@@ -1196,8 +1196,6 @@ export const dict = {
     "This project has no product or version yet. Click the project card at the top left to set them.",
   "project.selection.unset": "Product / version not set",
 
-  // jk-j60099994-replace-with-dyf-bridge-i18n-en-start
-  // jk-j60099994-replace-with-dyf-bridge-i18n-en-end
 
   "settings.permissions.title": "Permissions",
   "settings.permissions.description": "Control what tools the server can use by default.",

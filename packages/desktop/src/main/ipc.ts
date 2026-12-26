@@ -9,9 +9,7 @@ import { dirname, extname, join, basename, resolve as resolvePath, sep, isAbsolu
 import { homedir, tmpdir, networkInterfaces } from "node:os"
 import { pathToFileURL, fileURLToPath } from "node:url"
 import archiver from "archiver"
-// jk-j60099994-replace-with-dyf-bridge-ipc-import-jsonc-start
 import { applyEdits, modify } from "jsonc-parser"
-// jk-j60099994-replace-with-dyf-bridge-ipc-import-jsonc-end
 import { BrowserWindow, Notification, app, clipboard, dialog, ipcMain, shell, net, systemPreferences } from "electron"
 import type { IpcMainEvent, IpcMainInvokeEvent } from "electron"
 import log from "electron-log/main.js"
@@ -60,8 +58,6 @@ import { landingName } from "./landing-name"
 import { ensureSaveDialogExtension, saveDialogFiltersFor } from "./save-dialog-path"
 import { toExactArrayBuffer } from "./buffer-slice"
 import { importSharedSession, inspectSharedSession, prepareSharedSession } from "./shared-session"
-// jk-j60099994-replace-with-dyf-bridge-ipc-import-qrcode-start
-// jk-j60099994-replace-with-dyf-bridge-ipc-import-qrcode-end
 
 const pickerFilters = (ext?: string[]) => {
   if (!ext || ext.length === 0) return undefined
@@ -1530,8 +1526,6 @@ export function registerIpcHandlers(deps: Deps) {
       }
     },
   )
-  // jk-j60099994-replace-with-dyf-bridge-ipc-handlers-start
-  // jk-j60099994-replace-with-dyf-bridge-ipc-handlers-end
 
   ipcMain.handle("html-to-pdf", async (_event: IpcMainInvokeEvent, html: string) => {
     const win = new BrowserWindow({
