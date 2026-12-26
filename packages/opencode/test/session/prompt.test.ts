@@ -371,6 +371,25 @@ function autoCfg(url: string) {
   }
 }
 
+// 关闭流断开自动断点重连的旧形态 config(experimental.autoContinue=false):
+// 断流终态系用例(回放/手动 continue 路径)用它保留改动前的行为语义,
+// 新机制的用例走默认开启路径。
+function legacyContinueCfg(url: string) {
+  return {
+    ...providerCfg(url),
+    experimental: { autoContinue: false },
+  }
+}
+
+// Auto 路由 + 关闭自动断点重连:Auto 断流系旧用例(测 llm 层 failover 终态
+// 后的回放语义)用它保留旧行为。
+function autoLegacyContinueCfg(url: string) {
+  return {
+    ...autoCfg(url),
+    experimental: { autoContinue: false },
+  }
+}
+
 function seedAutoHealth() {
   ModelStatus.registerModels([
     { providerID: "test", modelID: "test-model" },
@@ -6758,7 +6777,8 @@ it.live("stream-incomplete tool history is replayed on the next user turn withou
         const after = yield* MessageV2.filterCompactedEffect(session.id)
         expect(after.flatMap((msg) => msg.parts).filter((part) => part.type === "tool")).toHaveLength(1)
       }),
-    { git: true, config: (url) => copilotCfg(url) },
+    // legacy 形态:关闭流断开自动续跑,保留「断流终态+下一轮回放」的旧用例语义
+    { git: true, config: (url) => ({ ...copilotCfg(url), experimental: { autoContinue: false } }) },
   ),
   60_000,
 )
@@ -6895,7 +6915,7 @@ it.live(
         expect(serialized).toContain("partial before failure")
         expect(yield* llm.calls).toBe(2)
       }),
-      { git: true, config: providerCfg },
+      { git: true, config: legacyContinueCfg },
     ),
   30_000,
 )
@@ -6936,7 +6956,145 @@ it.live(
         expect(JSON.stringify(continued!.body.messages).match(/auto partial/g)?.length ?? 0).toBe(1)
         expect(yield* llm.calls).toBe(2)
       }),
-      { git: true, config: autoCfg },
+      { git: true, config: autoLegacyContinueCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "auto-continue reconnects a broken stream within a single loop call",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          title: "Auto reconnect",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          noReply: true,
+          parts: [{ type: "text", text: "build the page" }],
+        })
+        const sessionID = chat.id
+        // 第一击:部分文本提交后流断(与「继续生成」按钮场景同源);自动断点重连的
+        // 第二击(注入恢复消息后的请求)预先排上成功响应——单次 loop 调用自愈。
+        yield* llm.push(reply().text("partial before failure").streamError("connection reset").item())
+        yield* llm.text("reconnected tail")
+        const result = yield* prompt.loop({ sessionID })
+
+        // 断点重连在 loop 内部完成:最终轮成功、无 error 残留
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") {
+          expect(result.info.error).toBeUndefined()
+          expect(result.info.finish).toBe("stop")
+        }
+        // 同一轮内的两次模型请求:原始一次 + 自动续一次
+        expect(yield* llm.calls).toBe(2)
+
+        // 注入的恢复消息:synthetic + continue_recovery,携带错误原文
+        const stored = yield* sessions.messages({ sessionID })
+        const injected = stored.find(
+          (message) => message.info.role === "user" && message.parts.some((part) => part.type === "text" && (part as { metadata?: Record<string, unknown> }).metadata?.continue_recovery === true),
+        )
+        expect(injected).toBeDefined()
+        const injectedText = injected!.parts.find((part) => part.type === "text")?.text ?? ""
+        expect(injectedText).toContain("上一轮生成因以下错误中断")
+        // 错误摘要原样进入注入文案(streamError 经 llm 层转成 StreamIncompleteError 的标准消息)
+        expect(injectedText).toContain("Response stream ended without a finish reason")
+
+        // 重连请求带上部分产出与恢复指令(断点上下文),最终轮文本拼上重连尾部
+        const recovery = (yield* llm.hits).find((hit) => JSON.stringify(hit.body).includes("上一轮生成因以下错误中断"))
+        expect(recovery).toBeDefined()
+        const serialized = JSON.stringify((recovery!.body.messages ?? []) as unknown[])
+        expect(serialized).toContain("partial before failure")
+        const finalText =
+          stored
+            .filter((m) => m.info.role === "assistant")
+            .at(-1)?.parts
+            .filter((p) => p.type === "text")
+            .map((p) => (p as { text: string }).text)
+            .join("") ?? ""
+        expect(finalText).toContain("reconnected tail")
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "auto-continue stops after the per-turn attempt limit and ends in the legacy terminal state",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          title: "Auto reconnect exhausted",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          noReply: true,
+          parts: [{ type: "text", text: "build the page" }],
+        })
+        const sessionID = chat.id
+        // 三击全断流:原始一次 + 自动续 2 次(上限),之后按现状终态
+        yield* llm.push(reply().text("partial one").streamError("connection reset").item())
+        yield* llm.push(reply().text("partial two").streamError("connection reset").item())
+        yield* llm.push(reply().text("partial three").streamError("connection reset").item())
+        const result = yield* prompt.loop({ sessionID })
+
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.error?.name).toBe("StreamIncompleteError")
+        expect(yield* llm.calls).toBe(3)
+        // 恰好注入 2 条恢复消息(达到上限后不再注入)
+        const stored = yield* sessions.messages({ sessionID })
+        const injectedCount = stored.filter(
+          (message) => message.info.role === "user" && message.parts.some((part) => part.type === "text" && (part as { metadata?: Record<string, unknown> }).metadata?.continue_recovery === true),
+        ).length
+        expect(injectedCount).toBe(2)
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "auto-continue is skipped for deterministic auth failures",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          title: "Auth failure no auto continue",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          noReply: true,
+          parts: [{ type: "text", text: "build the page" }],
+        })
+        const sessionID = chat.id
+        // 401 是确定性错误:重试不可能成功,自动续会空转烧 token,必须维持终态
+        yield* llm.error(401, { error: { message: "Unauthorized: invalid api key" } })
+        const result = yield* prompt.loop({ sessionID })
+
+        expect(result.info.role).toBe("assistant")
+        if (result.info.role === "assistant") expect(result.info.error).toBeDefined()
+        expect(yield* llm.calls).toBe(1)
+        const stored = yield* sessions.messages({ sessionID })
+        const injectedCount = stored.filter(
+          (message) => message.info.role === "user" && message.parts.some((part) => part.type === "text" && (part as { metadata?: Record<string, unknown> }).metadata?.continue_recovery === true),
+        ).length
+        expect(injectedCount).toBe(0)
+      }),
+      { git: true, config: providerCfg },
     ),
   30_000,
 )
@@ -7179,7 +7337,7 @@ it.live(
         expect(JSON.stringify(stored)).toContain("partial")
         expect(yield* llm.calls).toBe(1)
       }),
-      { git: true, config: autoCfg },
+      { git: true, config: autoLegacyContinueCfg },
     ),
   30_000,
 )

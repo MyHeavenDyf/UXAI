@@ -53,6 +53,8 @@ import { SessionProcessor } from "./processor"
 import { Tool } from "@/tool/tool"
 import { Permission } from "@/permission"
 import { SessionStatus } from "./status"
+import { SessionRecovery } from "./recovery"
+import { SessionRetry } from "./retry"
 import { LLM } from "./llm"
 import { Shell } from "@/shell/shell"
 import { ShellID } from "@/tool/shell/id"
@@ -207,6 +209,10 @@ const FALLBACK_TITLE_MAX = 100
 const TITLE_TIMEOUT_MS = Number.isFinite(Number(process.env.OPENCODE_TITLE_TIMEOUT_MS))
   ? Number(process.env.OPENCODE_TITLE_TIMEOUT_MS)
   : 10_000
+
+// 流断开后同轮内的自动续跑上限:一次用户消息(一轮 loop)内最多注入 2 次恢复
+// 消息。仍失败则按现状终态,交给手动「继续生成」/父代理重派兜底。
+const AUTO_CONTINUE_MAX_ATTEMPTS = 2
 
 function isOrphanedInterruptedTool(part: MessageV2.ToolPart) {
   // cleanup() marks abandoned tool_use blocks this way after retries/aborts.
@@ -2639,6 +2645,44 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       throw new Error("Impossible")
     })
 
+    // 错误轮续跑前的恢复注入:携带错误原文与「从中断处继续、不沿用残缺参数」指令
+    // 的 synthetic user 消息(metadata.continue_recovery 供前端隐藏气泡)。手动
+    // 「继续生成」(continueSession)与流断开的自动断点重连(runLoop)共用同一注入。
+    // 返回 false 表示没有可挂靠的 user 消息,未注入。
+    const injectContinueRecovery = Effect.fn("SessionPrompt.injectContinueRecovery")(function* (
+      sessionID: SessionID,
+      failure: NonNullable<MessageV2.Assistant["error"]>,
+    ) {
+      const messages = yield* sessions.messages({ sessionID })
+      const lastUser = messages.findLast((message) => message.info.role === "user")
+      if (lastUser?.info.role !== "user") return false
+      const continueMsg = yield* sessions.updateMessage({
+        id: MessageID.ascending(),
+        role: "user",
+        sessionID,
+        time: { created: Date.now() },
+        agent: lastUser.info.agent,
+        model: lastUser.info.model,
+      })
+      yield* sessions.updatePart({
+        id: PartID.ascending(),
+        messageID: continueMsg.id,
+        sessionID,
+        type: "text",
+        metadata: { continue_recovery: true },
+        synthetic: true,
+        text: [
+          "上一轮生成因以下错误中断：",
+          errorMessage(failure),
+          "",
+          "请先简要分析该错误的原因，结合上下文中已保留的部分产出与已完成的工具调用，从中断处继续完成原任务。",
+          "重新调用工具或派发子代理时，必须给出完整且结构正确的参数；中断前的残缺调用参数不可参考，不要沿用其形状。",
+        ].join("\n"),
+        time: { start: Date.now(), end: Date.now() },
+      } satisfies MessageV2.TextPart)
+      return true
+    })
+
     const runLoop: (sessionID: SessionID) => Effect.Effect<MessageV2.WithParts> = Effect.fn("SessionPrompt.run")(
       function* (sessionID: SessionID) {
         const ctx = yield* InstanceState.context
@@ -2649,6 +2693,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         // 3 次契约计数,超限后续跑一步回灌的场景(巨型 skill 重读)仍可再压,三次用尽
         // 才诚实拒绝。新一轮用户消息自然重置。
         let compactionAttempts = 0
+        // 同轮内流断开的自动续跑次数(断点重连):达到 AUTO_CONTINUE_MAX_ATTEMPTS
+        // 后按现状终态,防止坏网络下无限自旋烧 token。
+        let autoContinueAttempts = 0
         let autoExplored = false
         const session = yield* sessions.get(sessionID).pipe(Effect.orDie)
         let estimateAfterAutoCompaction: MessageV2.CompactionPart | undefined
@@ -2900,7 +2947,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             }),
           )
 
-          const outcome: "break" | "continue" = yield* Effect.gen(function* () {
+          const outcome: "break" | "continue" | "auto-continue" = yield* Effect.gen(function* () {
             if (step === 1)
               yield* summary.summarize({ sessionID, messageID: lastUser.id }).pipe(Effect.ignore, Effect.forkIn(scope))
 
@@ -3070,7 +3117,44 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               }
             }
 
-            if (result === "stop") return "break" as const
+            if (result === "stop") {
+              // 流断开后的自动断点重连:可恢复错误(连接重置/超时类,StreamIncomplete/
+              // APIError/UnknownError)且非确定性(权限/额度/内容过滤类——isRecoverable
+              // 只看错误名,APIError 401 也命中,必须叠加确定性排除,否则会连续注入
+              // 恢复消息对不可能成功的请求空转 3 次),且错误轮已有可回放内容(正文/
+              // 推理/工具历史)时,不终态退出——注入恢复消息在同轮内续跑。幂等性由回放
+              // 层保证:recoverableReplay 把错误轮已产出内容带入下一次请求(工具不重
+              // 执行,无内容重复),模型从断点上下文继续。子会话场景下父的 task 工具
+              // 仍在等待(runner 未回 idle),恢复对调用方完全透明——父代理不会看到
+              // 失败,也就不会重派、不会触发「继续生成」按钮。
+              // 空内容断流不在此列:llm 层 failover 已对未吐内容的断流自动重试过,
+              // 这里再续会叠加重试;确定性错误维持终态语义,由用户手动决策。
+              // 撤销方式:config experimental.autoContinue=false 一键回到
+              // 「终态失败+手动继续生成」旧行为(与 compaction.auto 同款开关形态)。
+              const failure = handle.message.error
+              if (
+                failure !== undefined &&
+                autoContinueAttempts < AUTO_CONTINUE_MAX_ATTEMPTS &&
+                SessionRecovery.isRecoverableAssistantError(failure) &&
+                !SessionRecovery.isDeterministicAssistantError(failure) &&
+                (yield* config.get()).experimental?.autoContinue !== false
+              ) {
+                const parts = (yield* sessions.messages({ sessionID })).at(-1)?.parts ?? []
+                if (SessionRecovery.hasReplayableContent(parts)) {
+                  autoContinueAttempts++
+                  const wait = SessionRetry.delay(autoContinueAttempts)
+                  yield* slog.info("auto-continue after recoverable stream failure", {
+                    sessionID,
+                    attempt: autoContinueAttempts,
+                    error: failure.name,
+                    waitMs: wait,
+                  })
+                  yield* Effect.sleep(wait)
+                  if (yield* injectContinueRecovery(sessionID, failure)) return "auto-continue" as const
+                }
+              }
+              return "break" as const
+            }
             if (result === "compact") {
               if (!AUTOMATIC_COMPACTION_ENABLED) return "break" as const
               const overflowTokens =
@@ -3107,6 +3191,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             return "continue" as const
           }).pipe(Effect.ensuring(instruction.clear(handle.message.id)))
           if (outcome === "break") break
+          // "auto-continue"(流断开的断点重连)与 "continue"(正常步进)同路径:
+          // 恢复消息注入与退避已在 process 分支内完成,直接进入下一轮迭代。
           continue
         }
 
@@ -3137,38 +3223,11 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       // compaction_continue),携带错误摘要与「分析错误、重新执行、不要沿用残缺参数」
       // 的指令;metadata.continue_recovery 供前端隐藏用户气泡(make 页 visible-message)。
       // 无 error 的续跑(如未完成的 tool-calls 轮)保持原语义,直接 loop。
+      // 注入体与 runLoop 的自动断点重连共用 injectContinueRecovery。
       const messages = yield* sessions.messages({ sessionID: input.sessionID })
       const last = messages.at(-1)
       const error = last?.info.role === "assistant" ? last.info.error : undefined
-      if (error !== undefined) {
-        const lastUser = messages.findLast((message) => message.info.role === "user")
-        if (lastUser?.info.role === "user") {
-          const continueMsg = yield* sessions.updateMessage({
-            id: MessageID.ascending(),
-            role: "user",
-            sessionID: input.sessionID,
-            time: { created: Date.now() },
-            agent: lastUser.info.agent,
-            model: lastUser.info.model,
-          })
-          yield* sessions.updatePart({
-            id: PartID.ascending(),
-            messageID: continueMsg.id,
-            sessionID: input.sessionID,
-            type: "text",
-            metadata: { continue_recovery: true },
-            synthetic: true,
-            text: [
-              "上一轮生成因以下错误中断：",
-              errorMessage(error),
-              "",
-              "请先简要分析该错误的原因，结合上下文中已保留的部分产出与已完成的工具调用，从中断处继续完成原任务。",
-              "重新调用工具或派发子代理时，必须给出完整且结构正确的参数；中断前的残缺调用参数不可参考，不要沿用其形状。",
-            ].join("\n"),
-            time: { start: Date.now(), end: Date.now() },
-          } satisfies MessageV2.TextPart)
-        }
-      }
+      if (error !== undefined) yield* injectContinueRecovery(input.sessionID, error)
       return yield* loop({ sessionID: input.sessionID }, identity)
     })
 
