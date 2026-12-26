@@ -159,57 +159,44 @@ const fixtureMcpTool = () =>
       content: [{ type: "text" as const, text: `fixture result: ${args?.mode ?? "none"}` }],
     }),
   })
-const mcpWithTools = Layer.succeed(
-  MCP.Service,
-  MCP.Service.of({
-    status: () => Effect.succeed({}),
-    clients: () => Effect.succeed({}),
-    tools: () => Effect.succeed({ testfixture_probe: fixtureMcpTool() }),
-    toolsForAgent: () => Effect.succeed({ testfixture_probe: fixtureMcpTool() }),
-    prompts: () => Effect.succeed({}),
-    resources: () => Effect.succeed({}),
-    add: () => Effect.succeed({ status: { status: "disabled" as const } }),
-    connect: () => Effect.void,
-    disconnect: () => Effect.void,
-    getPrompt: () => Effect.succeed(undefined),
-    readResource: () => Effect.succeed(undefined),
-    startAuth: () => Effect.die("unexpected MCP auth in prompt-effect tests"),
-    authenticate: () => Effect.die("unexpected MCP auth in prompt-effect tests"),
-    finishAuth: () => Effect.die("unexpected MCP auth in prompt-effect tests"),
-    removeAuth: () => Effect.void,
-    supportsOAuth: () => Effect.succeed(false),
-    hasStoredTokens: () => Effect.succeed(false),
-    getAuthStatus: () => Effect.succeed("not_authenticated" as const),
-  }),
-)
+// MCP stub 工厂:无关方法固定,只注入 tools/toolsForAgent 返回的工具集(两方法同集,
+// prompt.ts 两条路径都消费)。key 遵循 sanitize 前缀约定:{服务端名}_{工具名}。
+const mcpStub = (tools: () => Record<string, ReturnType<typeof fixtureMcpTool>>) =>
+  Layer.succeed(
+    MCP.Service,
+    MCP.Service.of({
+      status: () => Effect.succeed({}),
+      clients: () => Effect.succeed({}),
+      tools: () => Effect.succeed(tools()),
+      toolsForAgent: () => Effect.succeed(tools()),
+      prompts: () => Effect.succeed({}),
+      resources: () => Effect.succeed({}),
+      add: () => Effect.succeed({ status: { status: "disabled" as const } }),
+      connect: () => Effect.void,
+      disconnect: () => Effect.void,
+      getPrompt: () => Effect.succeed(undefined),
+      readResource: () => Effect.succeed(undefined),
+      startAuth: () => Effect.die("unexpected MCP auth in prompt-effect tests"),
+      authenticate: () => Effect.die("unexpected MCP auth in prompt-effect tests"),
+      finishAuth: () => Effect.die("unexpected MCP auth in prompt-effect tests"),
+      removeAuth: () => Effect.void,
+      supportsOAuth: () => Effect.succeed(false),
+      hasStoredTokens: () => Effect.succeed(false),
+      getAuthStatus: () => Effect.succeed("not_authenticated" as const),
+    }),
+  )
 
-// 保留名冲突降级测试用 stub:MCP 工具 key 撞上元工具名 search_tools(prompt.ts 应整体
+// MCP defer 测试用:暴露一个假的用户 MCP 工具(前缀不在任何白名单,应进 defer 桶)。
+const mcpWithTools = mcpStub(() => ({ testfixture_probe: fixtureMcpTool() }))
+
+// 保留名冲突降级测试用:MCP 工具 key 撞上元工具名 search_tools(prompt.ts 应整体
 // 降级为直传,不建元工具也不注入公告)。tools / toolsForAgent 两个方法都携带撞名 key。
-const mcpColliding = Layer.succeed(
-  MCP.Service,
-  MCP.Service.of({
-    status: () => Effect.succeed({}),
-    clients: () => Effect.succeed({}),
-    tools: () =>
-      Effect.succeed({ search_tools: fixtureMcpTool(), testfixture_probe: fixtureMcpTool() }),
-    toolsForAgent: () =>
-      Effect.succeed({ search_tools: fixtureMcpTool(), testfixture_probe: fixtureMcpTool() }),
-    prompts: () => Effect.succeed({}),
-    resources: () => Effect.succeed({}),
-    add: () => Effect.succeed({ status: { status: "disabled" as const } }),
-    connect: () => Effect.void,
-    disconnect: () => Effect.void,
-    getPrompt: () => Effect.succeed(undefined),
-    readResource: () => Effect.succeed(undefined),
-    startAuth: () => Effect.die("unexpected MCP auth in prompt-effect tests"),
-    authenticate: () => Effect.die("unexpected MCP auth in prompt-effect tests"),
-    finishAuth: () => Effect.die("unexpected MCP auth in prompt-effect tests"),
-    removeAuth: () => Effect.void,
-    supportsOAuth: () => Effect.succeed(false),
-    hasStoredTokens: () => Effect.succeed(false),
-    getAuthStatus: () => Effect.succeed("not_authenticated" as const),
-  }),
-)
+const mcpColliding = mcpStub(() => ({ search_tools: fixtureMcpTool(), testfixture_probe: fixtureMcpTool() }))
+
+// BUILTIN_DIRECT_MCP(uxr-tool)直传验证用:key 前缀用真实内置服务端名 —— prompt.ts
+// 的 provider 推导从 cfg.mcp(builtin MCP 由 config.ts 合入)按前缀命中 "uxr-tool",
+// 应命中直传白名单直接下发,不进 defer 桶、不走 execute_tool 信封。
+const mcpUxrDirect = mcpStub(() => ({ "uxr-tool_probe": fixtureMcpTool() }))
 
 const lsp = Layer.succeed(
   LSP.Service,
@@ -298,6 +285,7 @@ const eofLLM = Layer.succeed(
 const itEOF = testEffect(makeHttp(mcp, eofLLM))
 const itMcp = testEffect(makeHttp(mcpWithTools))
 const itMcpCollide = testEffect(makeHttp(mcpColliding))
+const itMcpUxr = testEffect(makeHttp(mcpUxrDirect))
 const unix = process.platform !== "win32" ? it.live : it.live.skip
 
 // Config that registers a custom "test" provider with a "test-model" model
@@ -3427,7 +3415,7 @@ const withToolSearch = <A, E, R>(self: Effect.Effect<A, E, R>) =>
   })
 
 it.live(
-  "tool search defers all non-core tools and announces the deferred pool",
+  "tool search defers only non-basic tools and announces the deferred pool",
   () =>
     provideTmpdirServer(
       Effect.fnUntraced(function* ({ llm }) {
@@ -3456,13 +3444,14 @@ it.live(
             const names = ((request["tools"] ?? []) as any[]).map((entry) =>
               String(entry?.function?.name ?? entry?.name ?? ""),
             )
-            // 全局 defer:工作类工具一律进桶(不再有 per-agent 白名单)
-            expect(names).not.toContain("bash")
-            expect(names).not.toContain("webfetch")
-            expect(names).not.toContain("read")
-            expect(names).not.toContain("write")
+            // 基础工作工具直传:高频工具不再走 search→execute 两步链路
+            expect(names).toContain("bash")
+            expect(names).toContain("read")
+            expect(names).toContain("webfetch")
+            // 业务/长尾工具仍然 defer(schedule 对所有 agent 可见且未 deny)
+            expect(names).not.toContain("schedule_list")
             // invalid 也留在 tools map(失败调用的重映射目标)但 activeTools 从不下发,
-            // 模型侧可见的直传工具只剩交互协议层
+            // 模型侧不可见
             expect(names).not.toContain("invalid")
             expect(names).toContain("question")
             expect(names).toContain("task")
@@ -3473,9 +3462,12 @@ it.live(
               ((request["messages"] ?? []) as any[]).find((message) => message?.role === "system"),
             )
             expect(system).toContain("<available-deferred-tools>")
-            expect(system).toContain("- bash")
-            expect(system).toContain("- webfetch")
-            expect(system).toContain("- read")
+            expect(system).toContain("- schedule_create")
+            expect(system).toContain("- schedule_list")
+            expect(system).toContain("- schedule_delete")
+            // 基础工具已直传,不再出现在 defer 公告名单里
+            expect(system).not.toContain("- bash")
+            expect(system).not.toContain("- read")
           }),
         )
       }),
@@ -3537,7 +3529,7 @@ it.live(
 )
 
 it.live(
-  "tool search two-step workflow executes a deferred bash tool",
+  "tool search two-step workflow executes a deferred schedule_list tool",
   () =>
     provideTmpdirServer(
       Effect.fnUntraced(function* ({ llm }) {
@@ -3554,12 +3546,12 @@ it.live(
               agent: "octo_make",
               model: ref,
               noReply: true,
-              parts: [{ type: "text", text: "run echo" }],
+              parts: [{ type: "text", text: "list schedules" }],
             })
-            yield* llm.tool("search_tools", { query: "select:bash" })
+            yield* llm.tool("search_tools", { query: "select:schedule_list" })
             yield* llm.tool("execute_tool", {
-              tool_name: "bash",
-              params: { command: "echo octo-tool-search", description: "echo test value" },
+              tool_name: "schedule_list",
+              params: {},
             })
             yield* llm.text("done")
 
@@ -3573,19 +3565,19 @@ it.live(
               (part): part is CompletedToolPart =>
                 part.type === "tool" && part.tool === "search_tools" && part.state.status === "completed",
             )
-            expect(search?.state.output).toContain("### bash")
+            expect(search?.state.output).toContain("### schedule_list")
             expect(search?.state.output).toContain("Parameters (JSON Schema)")
 
             const execute = parts.find(
               (part): part is CompletedToolPart =>
                 part.type === "tool" && part.tool === "execute_tool" && part.state.status === "completed",
             )
-            expect(execute?.state.output).toContain("octo-tool-search")
+            expect(execute?.state.output).toContain("scheduled task")
             // part input 必须保持元工具外层形态:重放历史把它作为 tool-call 参数回传模型,
-            // 若被内层 bash 的 ctx.metadata 覆写成扁平参数,模型会学错调用形态。
+            // 若被内层工具的 ctx.metadata 覆写成扁平参数,模型会学错调用形态。
             expect(execute?.state.input).toMatchObject({
-              tool_name: "bash",
-              params: { command: "echo octo-tool-search", description: "echo test value" },
+              tool_name: "schedule_list",
+              params: {},
             })
             expect(result.parts.some((part) => part.type === "text" && part.text === "done")).toBe(true)
           }),
@@ -3609,7 +3601,7 @@ it.live(
               title: "Tool search deny",
               permission: [
                 { permission: "*", pattern: "*", action: "allow" },
-                { permission: "bash", pattern: "*", action: "deny" },
+                { permission: "schedule_list", pattern: "*", action: "deny" },
               ],
             })
             yield* prompt.prompt({
@@ -3617,9 +3609,9 @@ it.live(
               agent: "octo_make",
               model: ref,
               noReply: true,
-              parts: [{ type: "text", text: "run a shell command" }],
+              parts: [{ type: "text", text: "list schedules" }],
             })
-            yield* llm.tool("search_tools", { query: "select:bash" })
+            yield* llm.tool("search_tools", { query: "select:schedule_list" })
             yield* llm.text("done")
 
             const result = yield* prompt.loop({ sessionID: chat.id })
@@ -3633,8 +3625,8 @@ it.live(
                   part.type === "tool" && part.tool === "search_tools" && part.state.status === "completed",
               )
             // deny 的工具在进桶前已剔除:search 不可见、select 报未找到
-            expect(search?.state.output).toContain('No deferred tool named "bash"')
-            expect(search?.state.output).not.toContain("### bash")
+            expect(search?.state.output).toContain('No deferred tool named "schedule_list"')
+            expect(search?.state.output).not.toContain("### schedule_list")
           }),
         )
       }),
@@ -3679,9 +3671,9 @@ itMcp.live(
               String(entry?.function?.name ?? entry?.name ?? ""),
             )
             expect(names).not.toContain("testfixture_probe")
-            // 全局 defer:非核心内置工具对其他 agent 同样进桶(build 无 defer 配置);
+            // 基础工作工具直传对其他 agent 同样生效(build 无任何特殊配置);
             // invalid 留在 tools map 但不下发(activeTools 过滤)
-            expect(names).not.toContain("bash")
+            expect(names).toContain("bash")
             expect(names).not.toContain("invalid")
             expect(names).toContain("question")
             expect(names).toContain("task")
@@ -3718,9 +3710,70 @@ itMcp.live(
   30_000,
 )
 
-// 保留名冲突降级:MCP key 撞上元工具名 search_tools → 本次请求整体回到 flag-off 形态:
-// 全局 defer 失效(bash 直传)、元工具不创建、公告不注入,撞名 MCP 工具本身走既有直传分支
-// (其 wire description 与元工具的可区分:元工具 description 引用 <available-deferred-tools>)。
+// BUILTIN_DIRECT_MCP 直传(uxr-tool):key 前缀是真实内置服务端名,prompt.ts 的 provider
+// 推导从 cfg.mcp(builtin MCP 由 config.ts 合入)按前缀命中 "uxr-tool" → 白名单直传,
+// 不进 defer 桶、不走 execute_tool 信封,模型以真实 API 工具形态直调执行。
+itMcpUxr.live(
+  "tool search keeps BUILTIN_DIRECT_MCP (uxr-tool) tools direct on the wire",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        yield* withToolSearch(
+          Effect.gen(function* () {
+            const prompt = yield* SessionPrompt.Service
+            const sessions = yield* Session.Service
+            const chat = yield* sessions.create({
+              title: "Tool search UXR direct",
+              permission: [{ permission: "*", pattern: "*", action: "allow" }],
+            })
+            yield* prompt.prompt({
+              sessionID: chat.id,
+              agent: "build",
+              model: ref,
+              noReply: true,
+              parts: [{ type: "text", text: "use the uxr tool" }],
+            })
+            yield* llm.tool("uxr-tool_probe", { mode: "success" })
+            yield* llm.text("done")
+
+            const result = yield* prompt.loop({ sessionID: chat.id })
+            expect(yield* llm.calls).toBe(2)
+            expect(result.info.role).toBe("assistant")
+
+            const inputs = yield* llm.inputs
+            const request: Record<string, unknown> = inputs[0] ?? {}
+            const names = ((request["tools"] ?? []) as any[]).map((entry) =>
+              String(entry?.function?.name ?? entry?.name ?? ""),
+            )
+            // 直传:白名单 MCP 工具以真实 API 工具形态进 tools 数组
+            expect(names).toContain("uxr-tool_probe")
+            // defer 桶非空(业务/长尾内置工具)→ 元工具仍创建
+            expect(names).toContain("execute_tool")
+
+            const system = JSON.stringify(
+              ((request["messages"] ?? []) as any[]).find((message) => message?.role === "system"),
+            )
+            // 不在 defer 公告名单里
+            expect(system).not.toContain("uxr-tool_probe")
+
+            // 直调执行:part.tool 是工具本身而非 execute_tool 信封
+            const msgs = yield* MessageV2.filterCompactedEffect(chat.id)
+            const execute = msgs
+              .flatMap((msg) => msg.parts)
+              .find(
+                (part): part is CompletedToolPart =>
+                  part.type === "tool" && part.tool === "uxr-tool_probe" && part.state.status === "completed",
+              )
+            expect(execute?.state.output).toContain("fixture result: success")
+            expect(result.parts.some((part) => part.type === "text" && part.text === "done")).toBe(true)
+          }),
+        )
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
 it.live(
   "auto slash command executes on a new session with request candidates",
   () =>
@@ -6326,6 +6379,9 @@ it.live(
   30_000,
 )
 
+// 保留名冲突降级:MCP key 撞上元工具名 search_tools → 本次请求整体回到 flag-off 形态:
+// 全局 defer 失效(bash 直传)、元工具不创建、公告不注入,撞名 MCP 工具本身走既有直传分支
+// (其 wire description 与元工具的可区分:元工具 description 引用 <available-deferred-tools>)。
 itMcpCollide.live(
   "tool search degrades when an MCP tool collides with a reserved meta-tool name",
   () =>
@@ -6356,7 +6412,7 @@ itMcpCollide.live(
             const tools = (request["tools"] ?? []) as any[]
             const nameOf = (entry: any) => String(entry?.function?.name ?? entry?.name ?? "")
             const names = tools.map(nameOf)
-            // 全局 defer 被降级回直传:工作类工具直接出现在 tools 数组
+            // 降级 = 回到 flag-off 形态:bash 直传(基础工具常态,不足以证明降级,见下)
             expect(names).toContain("bash")
             // 元工具未创建(execute_tool 无 MCP 撞名,出现即元工具泄漏)
             expect(names).not.toContain("execute_tool")
@@ -6365,7 +6421,7 @@ itMcpCollide.live(
             expect(String(collide?.function?.description ?? collide?.description ?? "")).not.toContain(
               "<available-deferred-tools>",
             )
-            // 普通 MCP 工具同样直传
+            // 普通 MCP 工具同样直传(非降级时 MCP 应 defer——这才是降级的证据)
             expect(names).toContain("testfixture_probe")
 
             const system = JSON.stringify(
