@@ -361,13 +361,13 @@ async function consumeForDebug(stream: ReadableStream<Uint8Array>, seq: number, 
 // 在某些用户机器上（系统代理 / ClashX 增强模式 / Surge / TUN 模式 / 公司网关）会出现
 // 6 秒规律 fetch failed with "Request was cancelled." code: 0（signal 全程未 abort），
 // 参见 https://github.com/nodejs/undici/issues/2161。
-// 解决方案：针对本地 provider 强制使用无代理 dispatcher，禁用所有 timeout，绕过系统代理。
+// 解决方案：针对本地 provider 强制使用无代理 dispatcher，并保留有限的 header/body/connect timeout，绕过系统代理。
 //
 // 可通过环境变量关闭：OPENCODE_DISABLE_BYPASS_DISPATCHER=1
 const LOCAL_PROVIDER_IDS = new Set(["bpit-beta"])
 const REMOVED_PROVIDER_IDS = new Set(["opencode", "bpit"])
 const LOCAL_PROVIDER_HOST_PATTERNS = [/\.huawei\.com$/i, /^localhost$/i, /^127\.0\.0\.\d+$/, /^::1$/]
-const LOCAL_PROVIDER_DISPATCHER_TIMEOUT_MS = 5 * 60 * 1000
+const LOCAL_PROVIDER_DISPATCHER_TIMEOUT_MS = 10 * 60 * 1000
 
 let _bypassDispatcher: any = null
 let _bypassDispatcherInited = false
@@ -380,7 +380,7 @@ async function getBypassDispatcher(): Promise<any | null> {
   try {
     const mod = await import("undici")
     _bypassDispatcher = new mod.Agent({
-      // Undici dispatcher 超时（不是本地 SSE idle fallback）：覆盖上游长时间不返回 header/body 的情况。
+      // Undici dispatcher 超时（当前 10 分钟；不是本地 SSE idle fallback）：覆盖上游长时间不返回 header/body 的情况。
       headersTimeout: LOCAL_PROVIDER_DISPATCHER_TIMEOUT_MS,
       bodyTimeout: LOCAL_PROVIDER_DISPATCHER_TIMEOUT_MS,
       // 连接建立仍给 30s 兜底
