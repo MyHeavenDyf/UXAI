@@ -48,6 +48,7 @@ import * as BuiltinMCP from "@/config/builtin-mcp"
 import { ConfigMarkdown } from "@/config/markdown"
 import { SessionSummary } from "./summary"
 import { NamedError } from "@opencode-ai/core/util/error"
+import { errorMessage } from "@/util/error"
 import { SessionProcessor } from "./processor"
 import { Tool } from "@/tool/tool"
 import { Permission } from "@/permission"
@@ -217,6 +218,11 @@ export interface Interface {
   readonly cancel: (sessionID: SessionID, expectedGeneration?: string) => Effect.Effect<boolean>
   readonly prompt: (input: PromptInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts>
   readonly loop: (input: LoopInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts>
+  /** 「继续生成」:错误中断后续跑前注入错误分析与重做指令的合成 user 消息(见实现注释)。 */
+  readonly continue: (
+    input: { sessionID: SessionID },
+    identity?: SessionRunState.TaskIdentity,
+  ) => Effect.Effect<MessageV2.WithParts>
   readonly shell: (input: ShellInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts>
   readonly command: (input: CommandInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts>
   readonly resolvePromptParts: (
@@ -797,11 +803,11 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       const run = yield* runner()
       const promptOps = yield* ops()
 
-      // 渐进式披露(Flag.OPENCODE_TOOL_SEARCH):除交互协议核心工具(invalid/question/
-      // task/plan_exit/skill,见 CORE_DIRECT_TOOLS)外的全部内置工具与全部 MCP 工具
-      // 不进 API tools 数组,改由 search_tools/execute_tool 元工具按需发现与执行,长描述
-      // 从每轮固定成本变为用则支付,对所有 agent 全局生效。被 Permission deny 或用户
-      // 按消息关闭的工具在进桶前剔除,元工具无法触达,不存在绕过权限的路径。
+      // 渐进式披露(Flag.OPENCODE_TOOL_SEARCH):除 CORE_DIRECT_TOOLS(交互协议工具 +
+      // 基础工作工具 bash/read/write/edit 等,见 tool-search.ts)外的内置工具与全部
+      // MCP 工具不进 API tools 数组,改由 search_tools/execute_tool 元工具按需发现与执行,
+      // 长描述从每轮固定成本变为用则支付,对所有 agent 全局生效。被 Permission deny 或
+      // 用户按消息关闭的工具在进桶前剔除,元工具无法触达,不存在绕过权限的路径。
       const toolSearch = Flag.OPENCODE_TOOL_SEARCH
       const deferred: Record<string, ToolSearch.DeferredTool> = {}
       // execute_tool 委托执行时,借 options 携带元工具的原始入参({tool_name, params})。
@@ -888,10 +894,10 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         toolCount: Object.keys(mcpTools).length,
         tools: Object.keys(mcpTools).join(","),
       })
-      // 全局 defer:flag on 时除 CORE_DIRECT_TOOLS(交互协议工具)与保留名外的全部
-      // 内置工具进桶。defer 集合从 registry 实际可见清单派生,天然继承模型级工具
-      // 过滤(gpt 的 apply_patch/edit/write 互斥、insight 专属工具的 agent 过滤)。
-      // Studio 生图轮例外:生图工具保持直传(见 isStudioImageGeneration 注释)。
+      // 全局 defer:flag on 时除 CORE_DIRECT_TOOLS(交互协议 + 基础工作工具)与保留名
+      // 外的内置工具进桶(业务/长尾工具)。defer 集合从 registry 实际可见清单派生,天然
+      // 继承模型级工具过滤(gpt 的 apply_patch/edit/write 互斥、insight 专属工具的
+      // agent 过滤)。Studio 生图轮例外:生图工具保持直传(见 isStudioImageGeneration 注释)。
       const deferBuiltin = toolSearch && !metaBlocked
         ? new Set(
             items
@@ -3119,6 +3125,53 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         )
       })
 
+    const continueSession = Effect.fn("SessionPrompt.continue")(function* (
+      input: { sessionID: SessionID },
+      identity?: SessionRunState.TaskIdentity,
+    ) {
+      // 「继续生成」(session.continue 路由):错误中断后的续跑不能只回放残缺历史——
+      // 失败原因只写在 assistant.info.error 里,模型在下一次请求中看不到;且中断前
+      // 参数残缺的工具调用会以 {} 占位形状回放(见 message-v2.toModelMessages),模型
+      // 容易模仿坏形状(内网事故:继续生成后子代理调用参数错误)。这里在续跑前注入
+      // 一条 synthetic user 提示,镜像自动压缩续跑的消息形态(compaction.ts 的
+      // compaction_continue),携带错误摘要与「分析错误、重新执行、不要沿用残缺参数」
+      // 的指令;metadata.continue_recovery 供前端隐藏用户气泡(make 页 visible-message)。
+      // 无 error 的续跑(如未完成的 tool-calls 轮)保持原语义,直接 loop。
+      const messages = yield* sessions.messages({ sessionID: input.sessionID })
+      const last = messages.at(-1)
+      const error = last?.info.role === "assistant" ? last.info.error : undefined
+      if (error !== undefined) {
+        const lastUser = messages.findLast((message) => message.info.role === "user")
+        if (lastUser?.info.role === "user") {
+          const continueMsg = yield* sessions.updateMessage({
+            id: MessageID.ascending(),
+            role: "user",
+            sessionID: input.sessionID,
+            time: { created: Date.now() },
+            agent: lastUser.info.agent,
+            model: lastUser.info.model,
+          })
+          yield* sessions.updatePart({
+            id: PartID.ascending(),
+            messageID: continueMsg.id,
+            sessionID: input.sessionID,
+            type: "text",
+            metadata: { continue_recovery: true },
+            synthetic: true,
+            text: [
+              "上一轮生成因以下错误中断：",
+              errorMessage(error),
+              "",
+              "请先简要分析该错误的原因，结合上下文中已保留的部分产出与已完成的工具调用，从中断处继续完成原任务。",
+              "重新调用工具或派发子代理时，必须给出完整且结构正确的参数；中断前的残缺调用参数不可参考，不要沿用其形状。",
+            ].join("\n"),
+            time: { start: Date.now(), end: Date.now() },
+          } satisfies MessageV2.TextPart)
+        }
+      }
+      return yield* loop({ sessionID: input.sessionID }, identity)
+    })
+
     const shell: (input: ShellInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts> =
       Effect.fn("SessionPrompt.shell")(function* (input: ShellInput, identity?: SessionRunState.TaskIdentity) {
         const ready = yield* Latch.make()
@@ -3377,6 +3430,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       cancel,
       prompt,
       loop,
+      continue: continueSession,
       shell,
       command,
       resolvePromptParts,

@@ -1,7 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron"
-// jk-j60099994-replace-with-dyf-bridge-preload-import-start
 import type { AsrResultEvent, DownloadSavePathInfo, ElectronAPI, InitStep, SessionTransferProgress, SqliteMigrationProgress } from "./types"
-// jk-j60099994-replace-with-dyf-bridge-preload-import-end
 
 const api: ElectronAPI = {
   killSidecar: () => ipcRenderer.invoke("kill-sidecar"),
@@ -146,8 +144,6 @@ const api: ElectronAPI = {
     ipcRenderer.on("app-reopen", callback)
     return () => ipcRenderer.removeListener("app-reopen", callback)
   },
-  // jk-j60099994-replace-with-dyf-bridge-preload-api-start
-  // jk-j60099994-replace-with-dyf-bridge-preload-api-end
   setBackgroundColor: (color: string) => ipcRenderer.invoke("set-background-color", color),
   getSkillsConfig: () => ipcRenderer.invoke("get-skills-config"),
   setSkillsConfig: (config) => ipcRenderer.invoke("set-skills-config", config),
@@ -248,9 +244,10 @@ const api: ElectronAPI = {
   // jk-j60099994-replace-with-yjt-pixso-preload-index-1-end
 }
 
-// 打包流水线可能向上面的 dyf-bridge 标记块注入 API 定义,其中可能已包含
-// mcpConfigWrite。字面量内重复定义同一 key 会让 esbuild 报 duplicate key,
-// 因此这里改为对象创建后按需补齐:注入块已提供则跳过,未提供则兜底。
+// mcpConfigWrite 按需兜底(原 dyf-bridge 标记块注入时代的历史遗留:流水线可能注入
+// 同名定义,字面量内重复 key 会让 esbuild 报 duplicate key,故改为创建后按需补齐)。
+// 标记块已于 2026-12-26 删除(记录见 opencode_modify/dyf-bridge-markers.md),
+// 此兜底保留为唯一定义,防御写法维持不变。
 if (!api.mcpConfigWrite) {
   api.mcpConfigWrite = (input) => ipcRenderer.invoke("mcp-config-write", input)
 }

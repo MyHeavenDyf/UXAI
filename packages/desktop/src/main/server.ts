@@ -1,11 +1,7 @@
 import { dirname, join } from "node:path"
-// jk-j60099994-replace-with-dyf-bridge-server-import-url-start
 import { fileURLToPath } from "node:url"
-// jk-j60099994-replace-with-dyf-bridge-server-import-url-end
 import { app, utilityProcess } from "electron"
 import type { Details } from "electron"
-// jk-j60099994-replace-with-dyf-bridge-server-import-fs-start
-// jk-j60099994-replace-with-dyf-bridge-server-import-fs-end
 import { DEFAULT_SERVER_URL_KEY, WSL_ENABLED_KEY } from "./constants"
 import { getUserShell, loadShellEnv, mergeShellEnv } from "./shell-env"
 import { maskProxyUrl, proxyConfigFile } from "./proxy-config"
@@ -327,8 +323,6 @@ function createSidecarEnv(proxyEnv: ResolvedProxyEnv | null): Record<string, str
   // 重启都会重新走到这里)一律生效,不依赖用户或系统设置环境变量。显式值保留为现场
   // 逃生阀——系统 env 设 OCTO_TOOL_SEARCH=0/false 时关闭,排查两步链路问题无需发版。
   if (!env.OCTO_TOOL_SEARCH) env.OCTO_TOOL_SEARCH = "1"
-  // jk-j60099994-replace-with-dyf-bridge-server-env-start
-  // jk-j60099994-replace-with-dyf-bridge-server-env-end
   // 捆绑 rg 二进制的绝对路径。~/.cache/opencode/bin 不可写时(如曾用 sudo 跑 CLI 留下
   // root 属主目录),deployRipgrep 的预装拷贝与服务端 GitHub 兜底下载都会 EACCES 失败,
   // skill/glob/grep 全部不可用。显式告知路径让服务端跳过 which/缓存/下载三级解析。
@@ -340,8 +334,6 @@ function createSidecarEnv(proxyEnv: ResolvedProxyEnv | null): Record<string, str
   const bundledSdk = bundledPluginSdkPath()
   if (bundledSdk) env.OPENCODE_PLUGIN_SDK_DIR = bundledSdk
 
-  // jk-j60099994-replace-with-dyf-bridge-server-config-start
-  // jk-j60099994-replace-with-dyf-bridge-server-config-end
 
   return env
 }
