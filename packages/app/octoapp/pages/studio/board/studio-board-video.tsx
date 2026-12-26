@@ -148,7 +148,7 @@ export function StudioBoardVideo(props: {
       files.length + references().filter((ref) => role === "reference" || ref.role !== role).length >
       BOARD_VIDEO_REFERENCE_LIMIT
     ) {
-      props.onError("参考图数量超过当前模型上限")
+      props.onError(`上传失败：最多上传 ${BOARD_VIDEO_REFERENCE_LIMIT} 张参考图。`)
       return
     }
     setState({ menuTab: "", uploading: true })
@@ -201,6 +201,10 @@ export function StudioBoardVideo(props: {
       onDropUpload={(files, role) => void upload(files, role)}
       onPickUpload={(role) => {
         if (blocked() || !uploadInput) return
+        if (role === "reference" && references().length >= BOARD_VIDEO_REFERENCE_LIMIT) {
+          props.onError(`上传失败：最多上传 ${BOARD_VIDEO_REFERENCE_LIMIT} 张参考图。`)
+          return
+        }
         setState("menuTab", "")
         uploadRole = role
         uploadInput.multiple = role === "reference"

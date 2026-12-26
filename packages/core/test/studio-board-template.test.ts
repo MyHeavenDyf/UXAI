@@ -5,6 +5,8 @@ import {
   BoardSnapshot,
   boardEdgeError,
   boardGenerationError,
+  boardReferenceSlots,
+  boardDraftReferences,
   emptyBoard,
   newBoardCard,
 } from "../src/studio-board"
@@ -43,6 +45,20 @@ const reference = {
   image: "ref.png",
   role: "reference" as const,
 }
+
+test("template reference limits include empty upstream slots and model changes retain only available capacity", () => {
+  const sources = Array.from({ length: 4 }, (_, index) => newBoardCard(`source-${index}`, "image"))
+  const target = newBoardCard("target", "image")
+  target.draft.settings.styleModel = "seedream-5-pro"
+  target.draft.styleTemplate = { definition: { ...style, reference_image_count: 2 }, input: { custom: "", mainPrompt: "", extraPrompt: "" } }
+  const document = BoardDocument.parse({ ...emptyBoard(), cards: [...sources, target], draftEdges:
+    sources.slice(0, 2).map((source, index) => ({ id: `edge-${index}`, sourceID: source.id, targetID: target.id, role: "reference" })) })
+  expect(boardEdgeError(document, sources[2].id, target.id)).toBe("参考图数量超过当前模板上限")
+  const changed = changeBoardTemplate(document, target.id, [], { ...style, reference_image_count: 1 })
+  expect(boardReferenceSlots(changed, target.id, boardDraftReferences(changed, target.id, () => undefined))).toHaveLength(1)
+  expect(changed.draftEdges).toHaveLength(1)
+  expect(changed.cards).toHaveLength(5)
+})
 
 test.each(["seedream-5-pro", "Seedream 5.0 Pro", "qwen", "Qwen-Image", "千问"])(
   "template support recognizes %s",

@@ -944,25 +944,27 @@ test.each(["image", "video"] as const)(
       expect(node.querySelector("foreignObject")?.getAttribute("width")).toBe("450")
       expect(node.querySelector("foreignObject")?.getAttribute("height")).toBe("300")
       expect(node.querySelector(".x6-port-input")?.getAttribute("transform")).toBe("matrix(1,0,0,1,-21,150)")
-      const cover = (index: number) => {
+      const cover = async (index: number) => {
         node.querySelector<HTMLButtonElement>("footer button")!.click()
         const figure = value.container.querySelectorAll<HTMLElement>(".studio-board-results figure")[index]
         if (kind === "video") {
           figure.querySelector("video")!.click()
+          await Bun.sleep(180)
           expect(value.container.querySelector(".studio-board-results")).toBeNull()
           return
         }
         button(figure, "选择当前图片").click()
+        await Bun.sleep(180)
         expect(value.container.querySelector(".studio-board-results")).toBeNull()
       }
-      cover(1)
+      await cover(1)
       expect(node.querySelector(kind === "image" ? "img" : "video")?.getAttribute("src")).toContain("/tall.")
       decode(800, 1200)
       await Bun.sleep(30)
       expect(node.querySelector("foreignObject")?.getAttribute("width")).toBe("300")
       expect(node.querySelector("foreignObject")?.getAttribute("height")).toBe("450")
       expect(Number.parseFloat(value.container.querySelector<HTMLDivElement>(".studio-board-composer")!.style.top)).toBeGreaterThanOrEqual(76)
-      cover(0)
+      await cover(0)
       await Bun.sleep(30)
       expect(node.querySelector("foreignObject")?.getAttribute("width")).toBe("450")
       expect(node.querySelector("foreignObject")?.getAttribute("height")).toBe("300")
@@ -1018,6 +1020,25 @@ test("history layout packs earlier mixed ratios in order and keeps the final row
   expect(layout.rows[1].sizes.reduce((sum, size) => sum + size.width, 16)).toBeCloseTo(600)
   expect(layout.rows[1].sizes[1].width / layout.rows[1].sizes[1].height).toBe(0.5)
   expect(layout.rows[2].sizes).toEqual([{ width: 200, height: 200 }])
+})
+
+test.each([2, 4, 6])("history preview shows two rows and a third-row peek with %s recent results", (recent) => {
+  const layout = boardResultsLayout(Array.from({ length: 8 }, (_, index) => ({
+    generationID: index < recent ? "latest" : "earlier", width: 1000, height: 1000,
+  })))
+  expect(layout.rows).toHaveLength(4)
+  // Include the earlier label when it precedes either the second or the third row.
+  expect(layout.previewHeight).toBe(recent <= 4 ? 712 : 676)
+  expect(layout.previewHeight!).toBeLessThan(900)
+})
+
+test("history preview leaves short histories intact and accommodates two tall rows", () => {
+  const media = Array.from({ length: 6 }, () => ({ generationID: "latest", width: 900, height: 1600 }))
+  const layout = boardResultsLayout(media)
+  expect(layout.previewHeight!).toBeGreaterThan(layout.rows[0].sizes[0].height * 2)
+  expect(layout.previewHeight!).toBeLessThan(layout.rows[0].sizes[0].height * 3)
+  expect(boardResultsLayout(media.slice(0, 2)).previewHeight).toBeCloseTo(1600 / 3)
+  expect(boardResultsLayout([]).previewHeight).toBeUndefined()
 })
 
 test("history layout keeps two single-result generations in separate single rows", () => {
@@ -1262,10 +1283,12 @@ test.each(["image", "video"] as const)(
         expect(figures[1].querySelector(".studio-video-player-center-play")).not.toBeNull()
         expect(figures[1].querySelector(".studio-video-player-card-controls")).toBeNull()
         figures[1].querySelector("video")!.click()
+        await Bun.sleep(180)
         expect(value.container.querySelector(".studio-board-results")).toBeNull()
       }
       if (kind === "image") {
         button(figures[1], "选择当前图片").click()
+        await Bun.sleep(180)
         expect(value.container.querySelector(".studio-board-results")).toBeNull()
       }
       expect(cardMedia().getAttribute("src")).toContain("/second.")
@@ -1978,7 +2001,8 @@ test.each([false, true])("exit waits for every reference upload, including when 
       transfer.items.add(new File(["second"], "second.png", { type: "image/png" }))
       input.files = transfer.files
       input.dispatchEvent(new Event("change", { bubbles: true }))
-      await Bun.sleep(30)
+      const deadline = Date.now() + 2000
+      while (value.uploads.length < 2 && Date.now() < deadline) await Bun.sleep(10)
       expect(value.uploads).toHaveLength(2)
       expect(value.container.textContent).toContain("上传中")
       const exit = button(value.container, "退出画布")
@@ -2091,6 +2115,7 @@ test("full-screen preview preserves failure until choosing a historical cover re
     button(value.container, "关闭全屏").click()
     value.container.querySelector(".studio-board-results")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
     button(value.container, "选择当前图片").click()
+    await Bun.sleep(180)
     expect(value.container.querySelector(".studio-board-results")).toBeNull()
     expect(value.container.querySelector(".studio-board-card-media img")).not.toBeNull()
     expect(value.container.textContent).not.toContain("原任务失败原因")
@@ -2138,6 +2163,7 @@ test.each((["image", "video"] as const).flatMap((kind) =>
     const choice = value.container.querySelectorAll<HTMLElement>(".studio-board-history-grid figure")[count - 1]
     if (kind === "image") button(choice, "选择当前图片").querySelector("img")!.click()
     if (kind === "video") choice.querySelector("video")!.click()
+    await Bun.sleep(180)
     expect(value.container.querySelector(".studio-board-results")).toBeNull()
     expect(value.container.querySelector(".studio-board-card-task-actions")).toBeNull()
     expect(value.container.querySelector(".studio-board-card-task")).toBeNull()
@@ -5265,7 +5291,7 @@ test("dragging group whitespace moves its members together without snapping to e
   } finally { value.dispose() }
 })
 
-test("a video last-frame plus keeps its preview edge and creates an upstream last-frame reference", async () => {
+test("a video last-frame plus creates a connected upstream draft with a pending frame", async () => {
   const video = newBoardCard("frame-video", "video", { x: 500, y: 200 })
   video.draft.settings.videoInputMode = "first-last-frame"
   const value = await setup({ document: { ...emptyBoard(), cards: [video] } })
@@ -5283,7 +5309,14 @@ test("a video last-frame plus keeps its preview edge and creates an upstream las
     expect(value.stored.document.cards).toHaveLength(2)
     expect(value.stored.document.draftEdges).toHaveLength(1)
     expect(value.stored.document.draftEdges[0]).toMatchObject({ targetID: video.id, role: "lastFrame" })
-    expect(value.stored.document.draftEdges[0].sourceID).not.toBe(video.id)
+    expect(document.querySelector(".floating-notice-message")).toBeNull()
+    const node = value.container.querySelector(`[data-cell-id="${video.id}"]`)!
+    node.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
+    node.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
+    expect(value.container.querySelector(".studio-composer-video-label")?.textContent).toContain("首帧")
+    expect(value.container.textContent).toContain("尾帧 · 待生成")
+    button(value.container, "删除尾帧").click()
+    expect(value.container.textContent).not.toContain("尾帧 · 待生成")
   } finally { value.dispose() }
 })
 
@@ -5375,6 +5408,7 @@ test("history fullscreen traps focus and returns through image preview; adding a
     button(value.container,"历史记录更多操作").click()
     button(value.container,"全部添加至画布").click()
     await Bun.sleep(30)
+    await Bun.sleep(180)
     expect(value.container.querySelector(".studio-board-results")).toBeNull()
     expect(value.container.querySelectorAll(".studio-board-card")).toHaveLength(3)
     expect(value.container.querySelectorAll(".studio-board-card.selected")).toHaveLength(0)
@@ -5706,12 +5740,235 @@ test.each(["Delete", "Backspace", " ", "c", "v", "z", "Enter"])("NC-030 text edi
   expect(promptText(input)).toBe("输入法测试")
 })
 
+test.each(["click", "drag", "reverse", "x6", "blank-edge"] as const)("empty output allows %s connections without a premature notice", async (action) => {
+  const source = newBoardCard("empty-source", "image", { x: 100, y: 100 })
+  const target = newBoardCard("empty-target", "image", { x: 600, y: 500 })
+  using value = await canvasReview({ document: { ...emptyBoard(), cards: [source, target] } })
+  Object.defineProperty(value.board, "getBoundingClientRect", { value: () => new DOMRect(0, 0, 1600, 2400) })
+  if (action === "x6") {
+    expect(Reflect.apply(value.graph!.options.connecting.validateMagnet!, value.graph, [{
+      cell: value.graph!.getCellById(source.id), magnet: value.node(source.id).querySelector('[port="output"] circle'),
+    }])).toBe(true)
+    const edge = value.graph!.addEdge({ source: { cell: source.id, port: "output" }, target: { cell: target.id, port: "reference" } })
+    value.graph!.trigger("edge:connected", { edge })
+  }
+  if (action === "blank-edge") {
+    const edge = value.graph!.addEdge({ source: { cell: source.id, port: "output" }, target: { x: 500, y: 500 } })
+    value.graph!.trigger("edge:mouseup", { edge })
+    await Bun.sleep(10)
+  }
+  if (action === "click" || action === "drag" || action === "reverse") {
+    const start = action === "reverse" ? target : source
+    const end = action === "reverse" ? source : target
+    const point = value.graph!.localToClient(end.position.x + 150, end.position.y + 150)
+    value.node(start.id).querySelector(`[port="${action === "reverse" ? "reference" : "output"}"] circle`)!
+      .dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, clientX: 20, clientY: 20 }))
+    if (action !== "click") document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: point.x, clientY: point.y }))
+    document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0, clientX: point.x, clientY: point.y }))
+  }
+  expect(document.querySelector(".floating-notice-message")).toBeNull()
+  if (action === "click" || action === "blank-edge") {
+    expect(value.container.querySelector(".studio-board-create-menu")).not.toBeNull()
+    value.key("Escape")
+    expect(value.graph!.getEdges()).toHaveLength(0)
+    return
+  }
+  expect(value.graph!.getEdges()).toHaveLength(1)
+  expect(value.container.querySelector(".studio-composer-ref-placeholder")?.textContent).toBe("待生成")
+  expect(value.container.querySelector(".studio-composer-ref-image")).toBeNull()
+  expect(button(value.container, "发送新任务").disabled).toBe(false)
+  button(value.container, "发送新任务").click()
+  await Bun.sleep(30)
+  expect(document.querySelector(".floating-notice-message")?.textContent).toBe("请完成上游生成")
+  expect(value.requests).toHaveLength(0)
+  await value.save()
+  expect(value.stored.document.draftEdges).toHaveLength(1)
+  button(value.container, "删除参考图 图片").click()
+  expect(value.graph!.getEdges()).toHaveLength(0)
+  expect(value.container.querySelector(".studio-composer-ref-placeholder")).toBeNull()
+})
+
+test.each(["firstFrame", "lastFrame"] as const)("canvas rejects duplicate card connections across %s and the other frame port", async (role) => {
+  const source = newBoardCard("duplicate-source", "image", { x: 100, y: 100 })
+  const target = newBoardCard("duplicate-target", "video", { x: 600, y: 100 })
+  target.draft.settings.videoInputMode = "first-last-frame"
+  using value = await canvasReview({ document: { ...emptyBoard(), cards: [source, target],
+    draftEdges: [{ id: "existing-frame", sourceID: source.id, targetID: target.id, role }] } })
+  const deadline = Date.now() + 2000
+  while (!value.container.querySelector('[data-cell-id="duplicate-target"]') && Date.now() < deadline) await Bun.sleep(10)
+  value.select(target.id)
+  const next = role === "firstFrame" ? "lastFrame" : "firstFrame"
+  expect(Reflect.apply(value.graph!.options.connecting.validateConnection!, value.graph, [{
+    sourceCell: value.graph!.getCellById(source.id), targetCell: value.graph!.getCellById(target.id), sourcePort: "output", targetPort: next,
+  }])).toBe(false)
+  const edge = value.graph!.addEdge({ source: { cell: source.id, port: "output" }, target: { cell: target.id, port: next } })
+  value.graph!.trigger("edge:connected", { edge })
+  expect(value.graph!.getCellById(edge.id)).toBeNull()
+  expect(value.graph!.getEdges()).toHaveLength(1)
+  expect(document.querySelector(".floating-notice-message")?.textContent).toBe("参考连接已存在")
+  await value.save()
+  expect(value.stored.document.draftEdges).toMatchObject([{ id: "existing-frame", role }])
+})
+
+test.each(["missing", "invalid"] as const)("template size inputs recover from %s values when the settings menu closes", async (scenario) => {
+  const card = newBoardCard("template-size-input", "image")
+  card.draft.settings.styleModel = "qwen"
+  card.draft.styleTemplate = { definition: boardStyleTemplate, input: { custom: "主体", mainPrompt: "", extraPrompt: "" } }
+  using value = await canvasReview({ document: { ...emptyBoard(), cards: [card] } })
+  value.select(card.id)
+  button(value.container, "图片设置").click()
+  button(value.container, "自定义").click()
+  const width = value.container.querySelector<HTMLInputElement>('input[placeholder="宽"]')!
+  const height = value.container.querySelector<HTMLInputElement>('input[placeholder="高"]')!
+  width.value = scenario === "missing" ? "1200" : "1"
+  width.dispatchEvent(new Event("input", { bubbles: true }))
+  height.value = scenario === "missing" ? "" : "1"
+  height.dispatchEvent(new Event("input", { bubbles: true }))
+  expect(button(value.container, "发送新任务").disabled).toBe(false)
+  button(value.container, "图片设置").click()
+  expect(button(value.container, "发送新任务").disabled).toBe(false)
+  await value.save()
+  expect(value.stored.document.cards[0].draft.settings.isCustom).toBe(false)
+})
+
+test.each(["image", "video"] as const)("pending %s references occupy upload and connection capacity", async (kind) => {
+  const sources = Array.from({ length: 5 }, (_, index) => {
+    const card = newBoardCard(`pending-${index}`, "image", { x: 100, y: index * 400 })
+    card.title = `上游 ${index}`
+    return card
+  })
+  const target = newBoardCard("pending-capacity", kind, { x: 600, y: 100 })
+  target.draft.settings.styleModel = "seedream-5-pro"
+  target.draft.settings.videoInputMode = "multi-reference"
+  using value = await canvasReview({ document: { ...emptyBoard(), cards: [...sources, target],
+    draftEdges: sources.slice(0, 4).map((source, index) => ({ id: `pending-edge-${index}`, sourceID: source.id, targetID: target.id, role: "reference" })) } })
+  value.select(target.id)
+  expect(value.container.querySelectorAll(".studio-composer-ref-placeholder")).toHaveLength(4)
+  expect(value.container.querySelector('[aria-label="继续上传参考图"]')).toBeNull()
+  const transfer = new DataTransfer()
+  transfer.items.add(new File(["image"], "extra.png", { type: "image/png" }))
+  const drop = new Event("drop", { bubbles: true, cancelable: true })
+  Object.defineProperty(drop, "dataTransfer", { value: transfer })
+  value.container.querySelector(".studio-board-composer")!.dispatchEvent(drop)
+  expect(document.querySelector(".floating-notice-message")?.textContent).toBe("上传失败：最多上传 4 张参考图。")
+  expect(value.uploads).toHaveLength(0)
+  const extra = value.graph!.addEdge({ source: { cell: sources[4].id, port: "output" }, target: { cell: target.id, port: "reference" } })
+  value.graph!.trigger("edge:connected", { edge: extra })
+  expect(value.graph!.getCellById(extra.id)).toBeNull()
+  expect(document.querySelector(".floating-notice-message")?.textContent).toBe("参考图数量超过当前模型上限")
+  button(value.container, "删除参考图 上游 0").click()
+  expect(value.container.querySelectorAll(".studio-composer-ref-placeholder")).toHaveLength(3)
+  expect(value.container.querySelector('[aria-label="继续上传参考图"]')).not.toBeNull()
+  const allowedDrop = new Event("drop", { bubbles: true, cancelable: true })
+  Object.defineProperty(allowedDrop, "dataTransfer", { value: transfer })
+  value.container.querySelector(".studio-board-composer")!.dispatchEvent(allowedDrop)
+  const deadline = Date.now() + 2000
+  while (!value.container.querySelector(".studio-composer-ref-image") && Date.now() < deadline) await Bun.sleep(10)
+  expect(value.uploads).toHaveLength(1)
+  expect(value.container.querySelectorAll(".studio-composer-ref-placeholder")).toHaveLength(3)
+  expect(value.container.querySelectorAll(".studio-composer-ref-image")).toHaveLength(1)
+  expect(value.container.querySelector('[aria-label="继续上传参考图"]')).toBeNull()
+  button(value.container, "发送新任务").click()
+  await Bun.sleep(30)
+  expect(document.querySelector(".floating-notice-message")?.textContent).toBe("请完成上游生成")
+  expect(value.requests).toHaveLength(0)
+  if (kind === "image") {
+    button(value.container, "Seedream 5.0 Pro").click()
+    button(value.container, "千问").click()
+    expect(value.container.querySelectorAll(".studio-composer-ref-placeholder")).toHaveLength(2)
+    expect(value.container.querySelectorAll(".studio-composer-ref-image")).toHaveLength(1)
+  }
+})
+
+test("pending reference thumbnails become real images when the upstream generation succeeds", async () => {
+  const source = newBoardCard("pending-success", "image", { x: 100, y: 100 })
+  source.draft.prompt = "生成上游"
+  const target = newBoardCard("pending-success-target", "image", { x: 600, y: 100 })
+  using value = await canvasReview({ document: { ...emptyBoard(), cards: [source, target],
+    draftEdges: [{ id: "pending-success-edge", sourceID: source.id, targetID: target.id, role: "reference" }] },
+    accepted: true, acceptedResult: { id: "accepted-new", status: "succeeded", capability: "image.generate", provider: "internel", model: "seedream-5-pro",
+      prompt: "生成上游", aspectRatio: "1:1", createdAt: 1, images: [{ id: "new-image", url: "https://example.test/new-image.png" }] } })
+  value.select(target.id)
+  expect(value.container.querySelectorAll(".studio-composer-ref-placeholder")).toHaveLength(1)
+  button(value.container, "引用参考").click()
+  expect(value.container.querySelectorAll(".studio-at-menu-item")).toHaveLength(0)
+  value.select(source.id)
+  button(value.container, "发送新任务").click()
+  const deadline = Date.now() + 2000
+  while (!value.requests.length && Date.now() < deadline) await Bun.sleep(10)
+  await Bun.sleep(100)
+  value.select(target.id)
+  expect(!!value.container.querySelector(".studio-composer-ref-placeholder")).toBe(false)
+  expect(value.container.querySelectorAll(".studio-composer-ref-image")).toHaveLength(1)
+  expect(value.container.querySelector(".studio-composer-ref-image")?.getAttribute("src")).toBe("https://example.test/new-image.png")
+})
+
+test.each((["running", "failed", "succeeded"] as const).flatMap((status) =>
+  (["image", "video"] as const).map((kind) => ({ status, kind })),
+))("connected $kind references survive source regeneration as $status and reopening", async ({ status, kind }) => {
+  const source = newBoardCard("retained-source", "image", { x: 100, y: 100 })
+  source.draft.prompt = "重新生成上游"
+  source.cover = { generationID: "retained-success", mediaID: "retained-image" }
+  source.preview = source.cover
+  source.currentGenerationID = "retained-success"
+  source.taskLinks = [{ generationID: "retained-success", submissionID: "retained-submission", visible: true,
+    snapshot: { prompt: "原成功图片", settings: source.draft.settings, references: [] } }]
+  const target = newBoardCard("retained-target", kind, { x: 600, y: 100 })
+  target.draft.prompt = "使用上游成功图片"
+  const role = kind === "video" ? "firstFrame" : "reference"
+  const thumbnail = kind === "video" ? ".studio-composer-video-image" : ".studio-composer-ref-image"
+  const success: StudioGenerationResult = {
+    id: "retained-success", status: "succeeded", capability: "image.generate", provider: "internel", model: "seedream-5-pro",
+    prompt: "原成功图片", aspectRatio: "1:1", createdAt: 1,
+    images: [{ id: "retained-image", url: "https://example.test/retained.png" }],
+  }
+  const latest: StudioGenerationResult = {
+    ...success, id: "accepted-new", status, createdAt: 2, error: status === "failed" ? "再次生成失败" : undefined,
+    images: status === "succeeded" ? [{ id: "updated-image", url: "https://example.test/updated.png" }] : [],
+  }
+  let value = await canvasReview({ document: { ...emptyBoard(), cards: [source, target],
+    draftEdges: [{ id: "retained-edge", sourceID: source.id, targetID: target.id, role }] },
+    results: { [success.id]: success, [latest.id]: latest }, accepted: true,
+    acceptedResult: status === "succeeded" ? { ...latest, status: "running", images: [] } : latest })
+  try {
+    const readyDeadline = Date.now() + 2000
+    while (!value.container.querySelector('[data-cell-id="retained-source"]') && Date.now() < readyDeadline) await Bun.sleep(10)
+    value.select(source.id)
+    button(value.container, "发送新任务").click()
+    await Bun.sleep(100)
+    expect(value.requests).toHaveLength(1)
+    if (status === "failed") expect(value.node(source.id).querySelector(".studio-board-card-placeholder.failure")).not.toBeNull()
+    value.select(target.id)
+    const expected = status === "succeeded"
+      ? { generationID: latest.id, mediaID: "updated-image", image: "https://example.test/updated.png" }
+      : { generationID: success.id, mediaID: "retained-image", image: "https://example.test/retained.png" }
+    expect(value.container.querySelector(thumbnail)?.getAttribute("src")).toBe(expected.image)
+    expect(button(value.container, "发送新任务").disabled).toBe(false)
+    await value.save()
+    const saved = structuredClone(value.stored.document)
+    value.dispose()
+    value = await canvasReview({ document: saved, results: { [success.id]: success, [latest.id]: latest },
+      accepted: true, acceptedResults: [{ ...latest, id: "downstream-new", status: "succeeded", images: [] }] })
+    const reopenDeadline = Date.now() + 2000
+    while (!value.container.querySelector('[data-cell-id="retained-target"]') && Date.now() < reopenDeadline) await Bun.sleep(10)
+    value.select(target.id)
+    expect(value.container.querySelector(thumbnail)?.getAttribute("src")).toBe(expected.image)
+    expect(button(value.container, "发送新任务").disabled).toBe(false)
+    button(value.container, "发送新任务").click()
+    await Bun.sleep(100)
+    expect(value.requests).toHaveLength(1)
+    expect(value.requests[0].board.snapshot.references).toMatchObject([{ sourceID: source.id, role, ...expected }])
+    expect(value.graph!.getCellById("retained-edge")).not.toBeNull()
+  } finally { value.dispose() }
+})
+
 test.each(
   [100, 450, 800].flatMap((x) => ["output", "reference"].flatMap((port) =>
     (["image", "video"] as const).map((kind) => ({ x, port, kind })),
   )),
 )("dragging $port with source x=$x to $kind preserves endpoint direction", async ({ x, port, kind }) => {
   const source = newBoardCard("direction-source", "image", { x, y: 100 })
+  source.uploadedImage = { id: "direction-image", name: "source.png", mime: "image/png", width: 300, height: 300, url: "https://example.test/source.png" }
   const target = newBoardCard("direction-target", kind, { x: 450, y: 500 })
   if (kind === "video") target.draft.settings.videoInputMode = "multi-reference"
   using value = await canvasReview({ document: { ...emptyBoard(), cards: [source, target] } })
@@ -5741,6 +5998,7 @@ test.each(
 
 test.each([false, true])("right-to-left video connection fills the next frame slot (first occupied: %s)", async (occupied) => {
   const source = newBoardCard("frame-source", "image", { x: 800, y: 100 })
+  source.uploadedImage = { id: "frame-image", name: "source.png", mime: "image/png", width: 300, height: 300, url: "https://example.test/source.png" }
   const target = newBoardCard("frame-target", "video", { x: 100, y: 500 })
   target.draft.settings.videoInputMode = "first-last-frame"
   using value = await canvasReview({ document: {
@@ -5782,7 +6040,11 @@ test("NC-032 moving an upstream card past its target preserves the rendered edge
 })
 
 test.each(["reference", "output"])("NC-033 NC-034 clicking %s creates a preview that Escape removes", async (port) => {
-  using value = await canvasReview()
+  const source = newBoardCard("review-a", "image", { x: 100, y: 100 })
+  source.cover = { generationID: "source-success", mediaID: "source-image" }
+  source.taskLinks = [{ generationID: "source-success", submissionID: "source-submission", visible: true,
+    snapshot: { prompt: "来源图片", settings: source.draft.settings, references: [] } }]
+  using value = await canvasReview({ document: { ...emptyBoard(), cards: [source, newBoardCard("review-b", "image", { x: 450, y: 400 })] } })
   value.board.getBoundingClientRect = () => new DOMRect(0, 0, 1000, 800)
   const circle = value.node("review-a").querySelector(`[port="${port}"] circle`)!
   circle.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, clientX: 200, clientY: 200 }))
@@ -5822,11 +6084,47 @@ test("NC-051 NC-052 NC-053 NC-057 groups are single-level and ungrouping preserv
   button(value.container, "创建编组").click()
   value.select("review-a")
   value.select("review-b", true)
-  button(value.container, "创建编组").click()
+  const regroup = button(value.container, "创建编组")
+  expect(regroup.disabled).toBe(true)
+  // Bypass the disabled UI to verify the action also protects group membership.
+  regroup.disabled = false
+  regroup.click()
   await value.save()
-  expect(value.stored.document.groups).toHaveLength(2)
-  expect(value.stored.document.groups.filter((item) => item.cardIDs.length === 0)).toHaveLength(1)
-  expect(new Set(value.stored.document.groups.flatMap((item) => item.cardIDs)).size).toBe(2)
+  expect(value.stored.document.groups).toHaveLength(1)
+  expect(value.stored.document.groups[0].cardIDs).toEqual(["review-a", "review-b"])
+})
+
+test.each(["whole", "partial", "mixed", "cross", "free"] as const)("marquee grouping respects existing membership for %s selections", async (scenario) => {
+  const ids = scenario === "whole" ? ["a", "b", "c"] : scenario === "partial" ? ["a", "c"] : scenario === "mixed" ? ["a", "free"] : scenario === "cross" ? ["a", "d"] : ["free", "other"]
+  const groups = [
+    { id: "first", title: "原编组", cardIDs: ["a", "b", "c"] },
+    { id: "second", title: "其他编组", cardIDs: ["d"] },
+  ]
+  using value = await canvasReview({ document: {
+    ...emptyBoard(),
+    cards: ["a", "b", "c", "d", "free", "other"].map((id, index) => newBoardCard(id, "image", {
+      x: ids.includes(id) ? 100 + ids.indexOf(id) * 400 : 2000 + index * 400,
+      y: 100,
+    })),
+    groups,
+  } })
+  await value.save()
+  const before = structuredClone(value.stored.document.groups)
+  const canvas = value.container.querySelector(".studio-board-graph")!
+  canvas.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: 80, clientY: 80 }))
+  document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 1250, clientY: 450 }))
+  document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))
+  await Bun.sleep(10)
+  expect(Array.from(value.container.querySelectorAll(".studio-board-card.selected")).map((card) => card.closest("[data-cell-id]")!.getAttribute("data-cell-id")).sort()).toEqual([...ids].sort())
+  const create = button(value.container, "创建编组")
+  expect(create.disabled).toBe(scenario !== "free")
+  expect(button(value.container, "整理").disabled).toBe(scenario !== "whole" && scenario !== "free")
+  create.disabled = false
+  create.click()
+  await value.save()
+  expect(value.stored.document.groups.slice(0, 2)).toEqual(before)
+  expect(value.stored.document.groups).toHaveLength(scenario === "free" ? 3 : 2)
+  if (scenario === "free") expect(value.stored.document.groups[2].cardIDs).toEqual(ids)
 })
 
 test("viewport transforms reuse world geometry and member changes preserve fixed group frames", async () => {
@@ -5884,6 +6182,9 @@ test.each(["水平排列", "垂直排列"])("NC-058 NC-059 NC-066 arranging %s u
   using value = await canvasReview({ document: { ...emptyBoard(), cards: [a, b] } })
   value.select(a.id)
   value.select(b.id, true)
+  value.graph!.zoomTo(1.5)
+  value.graph!.translate(130, -70)
+  const viewport = { zoom: value.graph!.zoom(), translation: value.graph!.translate() }
   button(value.container, "整理").click()
   button(value.container, direction).click()
   await value.save()
@@ -5896,10 +6197,163 @@ test.each(["水平排列", "垂直排列"])("NC-058 NC-059 NC-066 arranging %s u
     expect(boxes[0].y - boxes[1].bottom).toBe(36)
     expect(boxes[0].x).toBe(boxes[1].x)
   }
-  expect(value.graph!.zoom()).toBeLessThanOrEqual(1)
+  expect(value.graph!.zoom()).toBe(viewport.zoom)
+  expect(value.graph!.translate()).toEqual(viewport.translation)
   value.key("z", true)
   await Bun.sleep(50)
   expect(value.stored.document.cards.map((card) => card.position)).toEqual([a.position, b.position])
+})
+
+test.each([
+  ["水平排列", false], ["垂直排列", false], ["水平排列", true], ["垂直排列", true],
+] as const)("marquee %s moves complete groups atomically with free cards (multiple groups: %s)", async (direction, multiple) => {
+  const initial = {
+    ...emptyBoard(),
+    cards: [
+      newBoardCard("a", "image", { x: 100, y: 100 }),
+      newBoardCard("b", "image", { x: 500, y: 100 }),
+      newBoardCard("free", "image", { x: 1100, y: 450 }),
+      ...(multiple ? [newBoardCard("c", "image", { x: 100, y: 650 }), newBoardCard("d", "image", { x: 500, y: 650 })] : []),
+      newBoardCard("distant", "image", { x: 10000, y: 10000 }),
+    ],
+    groups: [
+      { id: "first", title: "第一组", cardIDs: ["a", "b"], bounds: { x: 80, y: 80, width: 740, height: 360 } },
+      ...(multiple ? [{ id: "second", title: "第二组", cardIDs: ["c", "d"], bounds: { x: 80, y: 630, width: 740, height: 360 } }] : []),
+      { id: "empty", title: "远处空组", cardIDs: [], bounds: { x: 12000, y: 12000, width: 500, height: 500 } },
+    ],
+    draftEdges: [{ id: "internal", sourceID: "a", targetID: "b", role: "reference" as const }],
+  }
+  const value = await canvasReview({ document: initial })
+  try {
+    const canvas = value.container.querySelector(".studio-board-graph")!
+    canvas.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: 40, clientY: 40 }))
+    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 1500, clientY: 1100 }))
+    document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))
+    await Bun.sleep(10)
+    expect(value.container.querySelectorAll(".studio-board-card.selected")).toHaveLength(multiple ? 5 : 3)
+    expect(button(value.container, "整理").disabled).toBe(false)
+    value.graph!.zoomTo(1.5)
+    value.graph!.translate(130, -70)
+    const viewport = { zoom: value.graph!.zoom(), translation: value.graph!.translate() }
+    button(value.container, "整理").click()
+    button(value.container, direction).click()
+    await value.save()
+    const saved = BoardDocument.parse(value.stored.document)
+    expect(value.graph!.zoom()).toBe(viewport.zoom)
+    expect(value.graph!.translate()).toEqual(viewport.translation)
+    initial.groups.filter((group) => group.cardIDs.length).forEach((group) => {
+      const updated = saved.groups.find((item) => item.id === group.id)!
+      expect(updated.cardIDs).toEqual(group.cardIDs)
+      expect(updated.bounds!.width).toBe(group.bounds.width)
+      expect(updated.bounds!.height).toBe(group.bounds.height)
+      group.cardIDs.forEach((id) => {
+        const card = saved.cards.find((card) => card.id === id)!
+        const before = initial.cards.find((card) => card.id === id)!
+        expect(card.position.x - updated.bounds!.x).toBe(before.position.x - group.bounds.x)
+        expect(card.position.y - updated.bounds!.y).toBe(before.position.y - group.bounds.y)
+      })
+      expect(value.graph!.getCellById(`group:${group.id}`)!.getBBox().toJSON()).toEqual(updated.bounds!)
+    })
+    const boxes = [
+      ...saved.groups.filter((group) => group.cardIDs.length).map((group) => group.bounds!),
+      value.graph!.getCellById("free")!.getBBox().toJSON(),
+    ].sort((a, b) => direction === "水平排列" ? a.x - b.x : a.y - b.y)
+    boxes.slice(1).forEach((box, index) => {
+      expect(direction === "水平排列" ? box.x - boxes[index].x - boxes[index].width : box.y - boxes[index].y - boxes[index].height).toBe(direction === "水平排列" ? 40 : 36)
+      expect(direction === "水平排列" ? box.y : box.x).toBe(direction === "水平排列" ? boxes[0].y : boxes[0].x)
+    })
+    expect(saved.groups.at(-1)).toEqual(initial.groups.at(-1))
+    expect(saved.cards.find((card) => card.id === "distant")!.position).toEqual({ x: 10000, y: 10000 })
+    expect(saved.draftEdges).toEqual(initial.draftEdges)
+    value.key("z", true)
+    await Bun.sleep(80)
+    expect(value.stored.document.cards.map((card) => card.position)).toEqual(initial.cards.map((card) => card.position))
+    expect(value.stored.document.groups).toEqual(initial.groups)
+    value.dispose()
+    using reopened = await canvasReview({ document: saved })
+    expect(reopened.stored.document.groups).toEqual(saved.groups)
+    saved.groups.forEach((group) => expect(reopened.graph!.getCellById(`group:${group.id}`)!.getBBox().toJSON()).toEqual(group.bounds!))
+  } finally { value.dispose() }
+})
+
+test.each(["水平排列", "垂直排列"])("%s reserves protruding group members while preserving a shrunken frame", async (direction) => {
+  const a = newBoardCard("overhang-a", "image", { x: 100, y: 100 })
+  a.draft.settings.aspectRatio = "16:9"
+  const b = newBoardCard("overhang-b", "image", { x: 320, y: 320 })
+  b.draft.settings.aspectRatio = "9:16"
+  const initial = { ...emptyBoard(), cards: [
+    newBoardCard("before", "image", { x: -400, y: -400 }), a, b,
+    newBoardCard("after", "image", { x: 1000, y: 1000 }),
+  ], groups: [{ id: "small", title: "缩小组框", cardIDs: [a.id, b.id], bounds: { x: 300, y: 300, width: 64, height: 64 } }] }
+  using value = await canvasReview({ document: initial })
+  initial.cards.forEach((card, index) => value.select(card.id, index > 0))
+  value.graph!.zoomTo(1.5)
+  value.graph!.translate(130, -70)
+  const viewport = { zoom: value.graph!.zoom(), translation: value.graph!.translate() }
+  button(value.container, "整理").click()
+  button(value.container, direction).click()
+  await value.save()
+  const frame = value.graph!.getCellById("group:small")!.getBBox()
+  const members = [a, b].map((card) => value.graph!.getCellById(card.id)!.getBBox())
+  const before = value.graph!.getCellById("before")!.getBBox()
+  const after = value.graph!.getCellById("after")!.getBBox()
+  // Members protrude on every side, so both neighbors must clear the entire group.
+  expect(Math.min(...members.map((box) => box.x))).toBeLessThan(frame.x)
+  expect(Math.min(...members.map((box) => box.y))).toBeLessThan(frame.y)
+  expect(Math.max(...members.map((box) => box.right))).toBeGreaterThan(frame.right)
+  expect(Math.max(...members.map((box) => box.bottom))).toBeGreaterThan(frame.bottom)
+  if (direction === "水平排列") {
+    expect(Math.min(...members.map((box) => box.x)) - before.right).toBe(40)
+    expect(after.x - Math.max(...members.map((box) => box.right))).toBe(40)
+    expect(before.y).toBe(after.y)
+    expect(Math.min(...members.map((box) => box.y))).toBe(before.y)
+  }
+  if (direction === "垂直排列") {
+    expect(Math.min(...members.map((box) => box.y)) - before.bottom).toBe(36)
+    expect(after.y - Math.max(...members.map((box) => box.bottom))).toBe(36)
+    expect(before.x).toBe(after.x)
+    expect(Math.min(...members.map((box) => box.x))).toBe(before.x)
+  }
+  expect(frame.width).toBe(64)
+  expect(frame.height).toBe(64)
+  members.forEach((box, index) => {
+    expect(box.x - frame.x).toBe([a, b][index].position.x - 300)
+    expect(box.y - frame.y).toBe([a, b][index].position.y - 300)
+  })
+  expect(value.stored.document.groups[0]).toEqual({ ...initial.groups[0], bounds: frame.toJSON() })
+  expect(value.graph!.zoom()).toBe(viewport.zoom)
+  expect(value.graph!.translate()).toEqual(viewport.translation)
+  value.key("z", true)
+  await Bun.sleep(80)
+  expect(value.stored.document.groups).toEqual(initial.groups)
+  expect(value.stored.document.cards.map((card) => card.position)).toEqual(initial.cards.map((card) => card.position))
+})
+
+test.each(["水平排列", "垂直排列"])("partial group selection rejects %s even when disabled controls are bypassed", async (direction) => {
+  const initial = { ...emptyBoard(), cards: [
+    newBoardCard("a", "image", { x: 100, y: 100 }),
+    newBoardCard("b", "image", { x: 500, y: 400 }),
+    newBoardCard("free", "image", { x: 1000, y: 100 }),
+  ], groups: [{ id: "original", title: "原组", cardIDs: ["a", "b"], bounds: { x: 80, y: 80, width: 740, height: 640 } }] }
+  using value = await canvasReview({ document: initial })
+  const canvas = value.container.querySelector(".studio-board-graph")!
+  canvas.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: 90, clientY: 90 }))
+  document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 1350, clientY: 390 }))
+  document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))
+  await Bun.sleep(10)
+  expect(value.container.querySelectorAll(".studio-board-card.selected")).toHaveLength(2)
+  const arrange = button(value.container, "整理")
+  expect(arrange.disabled).toBe(true)
+  arrange.disabled = false
+  arrange.click()
+  // Both the menu and action protect membership if disabled controls are bypassed.
+  const action = button(value.container, direction)
+  expect(action.disabled).toBe(true)
+  action.disabled = false
+  action.click()
+  await value.save()
+  expect(value.stored.document.cards.map((card) => card.position)).toEqual(initial.cards.map((card) => card.position))
+  expect(value.stored.document.groups).toEqual(initial.groups)
 })
 
 test("NC-060 deleting a group removes its nodes and internal edges", async () => {
@@ -6010,6 +6464,7 @@ test("history results preserve individual media ratios and cover the card from i
   value.select("history-review")
   await Bun.sleep(40)
   button(value.container, "查看结果 3").click()
+  await Bun.sleep(40)
   const images = value.container.querySelectorAll<HTMLImageElement>(".studio-board-history-image img")
   expect(images[0].style.aspectRatio).toBe("900 / 1600")
   expect(images[1].style.aspectRatio).toBe("1600 / 1600")
@@ -6019,7 +6474,129 @@ test("history results preserve individual media ratios and cover the card from i
   const panel = value.container.querySelector<HTMLElement>(".studio-board-results")!
   const top = value.graph!.localToClient(value.graph!.getCellById("history-review")!.getBBox().topCenter)
   const bounds = value.container.querySelector<HTMLElement>(".studio-board")!.getBoundingClientRect()
-  expect(Number.parseFloat(panel.style.top)).toBe(Math.max(76, Math.min(bounds.height - 176, top.y - bounds.top)))
+  expect(Number.parseFloat(panel.style.top)).toBe(Math.max(76, top.y - bounds.top))
+})
+
+test("history replaces the entire node, fits once at high zoom and restores after its exit transition", async () => {
+  using value = await canvasReview(canvasReviewHistory(4))
+  value.board.getBoundingClientRect = () => new DOMRect(100, 50, 1200, 800)
+  const graph = value.graph!
+  const screen = spyOn(graph.view.stage, "getScreenCTM").mockImplementation(() =>
+    new DOMMatrix([graph.zoom(), 0, 0, graph.zoom(), graph.translate().tx + 100, graph.translate().ty + 50]),
+  )
+  using restore = { [Symbol.dispose]: () => screen.mockRestore() }
+  graph.zoomTo(3)
+  graph.translate(1800, 1600)
+  value.select("history-review")
+  button(value.container, "查看结果 4").click()
+  await Bun.sleep(60)
+  const node = graph.findViewByCell("history-review")!.container
+  expect(node.classList.contains("studio-board-history-replaced")).toBe(true)
+  expect(node.querySelector(".studio-board-card-title")).not.toBeNull()
+  const panel = value.container.querySelector<HTMLElement>(".studio-board-results")!
+  const zoom = graph.zoom()
+  expect(zoom).toBeLessThan(3)
+  expect(panel.style.transform).toBe(`scale(${zoom})`)
+  const width = Number.parseFloat(panel.style.width)
+  const left = Number.parseFloat(panel.style.left)
+  const top = Number.parseFloat(panel.style.top)
+  expect(left).toBeGreaterThanOrEqual(16)
+  expect(left + width * zoom).toBeLessThanOrEqual(1184.001)
+  expect(top).toBeGreaterThanOrEqual(76)
+  const height = Number.parseFloat(panel.querySelector<HTMLElement>(".studio-board-history-body")!.style.maxHeight) + 68
+  expect(top + height * zoom).toBeLessThanOrEqual(720.001)
+  graph.zoomTo(2)
+  graph.translate(-1500, -1000)
+  await Bun.sleep(40)
+  expect(graph.zoom()).toBe(2)
+  expect(graph.translate()).toEqual({ tx: -1500, ty: -1000 })
+  expect(panel.style.transform).toBe("scale(2)")
+  button(value.container, "全屏查看").click()
+  expect(panel.style.transform).toBe("")
+  panel.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+  expect(panel.style.transform).toBe("scale(2)")
+  button(value.container, "关闭历史记录").click()
+  expect(panel.classList.contains("closing")).toBe(true)
+  expect(node.classList.contains("studio-board-history-replaced")).toBe(false)
+  // Reopening during the exit must cancel removal and perform a fresh fit.
+  button(value.container, "查看结果 4").click()
+  await Bun.sleep(180)
+  expect(panel.isConnected).toBe(true)
+  expect(panel.classList.contains("closing")).toBe(false)
+  expect(Number.parseFloat(panel.style.left)).toBeGreaterThanOrEqual(16)
+  button(value.container, "全屏查看").click()
+  button(value.container, "关闭历史记录").click()
+  button(value.container, "查看结果 4").click()
+  await Bun.sleep(40)
+  expect(panel.classList.contains("fullscreen")).toBe(false)
+  button(value.container, "关闭历史记录").click()
+  await Bun.sleep(180)
+  expect(value.container.querySelector(".studio-board-results")).toBeNull()
+})
+
+test.each([
+  { kind: "image", width: 1600, height: 900, navigation: "none" },
+  { kind: "image", width: 900, height: 1600, navigation: "none" },
+  { kind: "video", width: 1600, height: 900, navigation: "none" },
+  { kind: "image", width: 1600, height: 900, navigation: "pan" },
+  { kind: "image", width: 1600, height: 900, navigation: "zoom" },
+  { kind: "image", width: 1600, height: 900, navigation: "fullscreen" },
+] as const)("history late metadata fits $kind $width/$height without overriding $navigation navigation", async (scenario) => {
+  const options = canvasReviewHistory(4)
+  options.document.cards[0].kind = scenario.kind
+  options.results["history-review-task"].capability = scenario.kind === "video" ? "video.generate" : "image.generate"
+  options.results["history-review-task"].images.forEach((image) => {
+    image.width = 0
+    image.height = 0
+    image.kind = scenario.kind
+  })
+  using value = await canvasReview(options)
+  value.board.getBoundingClientRect = () => new DOMRect(0, 0, 1200, 800)
+  const graph = value.graph!
+  const screen = spyOn(graph.view.stage, "getScreenCTM").mockImplementation(() =>
+    new DOMMatrix([graph.zoom(), 0, 0, graph.zoom(), graph.translate().tx, graph.translate().ty]),
+  )
+  using restore = { [Symbol.dispose]: () => screen.mockRestore() }
+  graph.translate(1000, 100)
+  value.select("history-review")
+  button(value.container, "查看结果 4").click()
+  await Bun.sleep(60)
+  const panel = value.container.querySelector<HTMLElement>(".studio-board-results")!
+  if (scenario.navigation === "pan") graph.translate(-800, -600)
+  if (scenario.navigation === "zoom") graph.zoomTo(2)
+  if (scenario.navigation === "fullscreen") button(value.container, "全屏查看").click()
+  await Bun.sleep(40)
+  const position = graph.translate()
+  const zoom = graph.zoom()
+  const images = panel.querySelectorAll<HTMLImageElement | HTMLVideoElement>(".studio-board-history-image img, figure video")
+  for (const image of images) {
+    Object.defineProperties(image, scenario.kind === "image"
+      ? { naturalWidth: { value: scenario.width }, naturalHeight: { value: scenario.height } }
+      : { videoWidth: { value: scenario.width }, videoHeight: { value: scenario.height } })
+    image.dispatchEvent(new Event(scenario.kind === "image" ? "load" : "loadedmetadata"))
+    // Metadata can arrive in separate frames, rather than as one synchronous batch.
+    await Bun.sleep(40)
+  }
+  if (scenario.navigation === "fullscreen") {
+    expect(graph.translate()).toEqual(position)
+    expect(graph.zoom()).toBe(zoom)
+    panel.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+    await Bun.sleep(60)
+  }
+  if (scenario.navigation === "pan" || scenario.navigation === "zoom") {
+    expect(graph.translate()).toEqual(position)
+    expect(graph.zoom()).toBe(zoom)
+    button(value.container, "关闭历史记录").click()
+    button(value.container, "查看结果 4").click()
+    await Bun.sleep(60)
+  }
+  const left = Number.parseFloat(panel.style.left)
+  const top = Number.parseFloat(panel.style.top)
+  const height = Number.parseFloat(panel.querySelector<HTMLElement>(".studio-board-history-body")!.style.maxHeight) + 68
+  expect(left).toBeGreaterThanOrEqual(16 - 0.001)
+  expect(left + Number.parseFloat(panel.style.width) * graph.zoom()).toBeLessThanOrEqual(1184.001)
+  expect(top).toBeGreaterThanOrEqual(76 - 0.001)
+  expect(top + height * graph.zoom()).toBeLessThanOrEqual(720.001)
 })
 
 test.each([1, 2, 4])("NC-041 NC-042 history count %s and composer are mutually exclusive", async (count) => {
@@ -6032,6 +6609,7 @@ test.each([1, 2, 4])("NC-041 NC-042 history count %s and composer are mutually e
   expect(value.container.querySelector<HTMLElement>(".studio-board-composer")!.style.visibility).toBe("hidden")
   expect(value.container.querySelectorAll(".studio-board-history-grid figure")).toHaveLength(count)
   button(value.container, "关闭历史记录").click()
+  await Bun.sleep(180)
   expect(value.container.querySelector(".studio-board-results")).toBeNull()
   expect(value.container.querySelectorAll(".studio-board-composer")).toHaveLength(1)
   expect(value.container.querySelector<HTMLElement>(".studio-board-composer")!.style.visibility).toBe("")
@@ -6091,6 +6669,7 @@ test.each(["image", "video"] as const)("%s history stays attached to its card wh
   expect(Number.parseFloat(panel.style.top)).toBeCloseTo(position.top - 600)
   graph.zoomTo(1.5)
   await Bun.sleep(40)
+  expect(panel.style.transform).toBe("scale(1.5)")
   const expected = graph.localToClient(localPosition)
   expect(Number.parseFloat(panel.style.left)).toBeCloseTo(expected.x)
   expect(Number.parseFloat(panel.style.top)).toBeCloseTo(expected.y)
@@ -6100,6 +6679,43 @@ test.each(["image", "video"] as const)("%s history stays attached to its card wh
   await Bun.sleep(40)
   const reopened = value.container.querySelector<HTMLElement>(".studio-board-results")!
   expect(Number.parseFloat(reopened.style.top)).toBeGreaterThanOrEqual(76)
+})
+
+test.each(["image", "video"] as const)("%s history near the bottom fits the viewport once and then follows its card", async (kind) => {
+  const options = canvasReviewHistory(2)
+  options.document.cards[0].kind = kind
+  options.results["history-review-task"].capability = kind === "video" ? "video.generate" : "image.generate"
+  options.results["history-review-task"].images.forEach((media) => { media.kind = kind })
+  using value = await canvasReview(options)
+  value.board.getBoundingClientRect = () => new DOMRect(0, 0, 1200, 800)
+  const graph = value.graph!
+  // Happy DOM does not include the canvas transform in SVG screen coordinates.
+  const screen = spyOn(graph.view.stage, "getScreenCTM").mockImplementation(() =>
+    new DOMMatrix([graph.zoom(), 0, 0, graph.zoom(), graph.translate().tx, graph.translate().ty]),
+  )
+  using restore = { [Symbol.dispose]: () => screen.mockRestore() }
+  for (const top of [100, 740]) {
+    graph.translate(0, top - 100)
+    value.select("history-review")
+    button(value.container, "查看结果 2").click()
+    await Bun.sleep(40)
+    const panel = value.container.querySelector<HTMLElement>(".studio-board-results")!
+    const fittedTop = Number.parseFloat(panel.style.top)
+    expect(fittedTop).toBeGreaterThanOrEqual(76)
+    expect(fittedTop + 368 * graph.zoom()).toBeLessThanOrEqual(720)
+    expect(panel.querySelector<HTMLElement>(".studio-board-history-body")!.style.maxHeight).toBe("300px")
+    button(value.container, "全屏查看").click()
+    expect(panel.classList.contains("fullscreen")).toBe(true)
+    expect(panel.querySelector<HTMLElement>(".studio-board-history-body")!.style.maxHeight).toBe("")
+    panel.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+    expect(Number.parseFloat(panel.style.top)).toBeCloseTo(fittedTop)
+    expect(panel.querySelector<HTMLElement>(".studio-board-history-body")!.style.maxHeight).toBe("300px")
+    graph.translate(0, top - 300)
+    await Bun.sleep(40)
+    expect(Number.parseFloat(panel.style.top)).toBeCloseTo(top - 200)
+    expect(panel.querySelector<HTMLElement>(".studio-board-history-body")!.style.maxHeight).toBe("300px")
+    button(value.container, "关闭历史记录").click()
+  }
 })
 
 test("NC-043 NC-050 NC-078 choosing current media preserves historical input and manual canvas cover", async () => {
@@ -6113,6 +6729,7 @@ test("NC-043 NC-050 NC-078 choosing current media preserves historical input and
   const choices = value.container.querySelectorAll<HTMLButtonElement>('[aria-label="选择当前图片"]')
   choices[2].querySelector("img")!.click()
   expect(value.container.querySelector<HTMLImageElement>(".studio-board-card-media img")!.src).toContain("history-2.png")
+  await Bun.sleep(180)
   expect(value.container.querySelector(".studio-board-results")).toBeNull()
   button(value.container, "查看结果 4").click()
   expect(value.container.querySelectorAll(".studio-board-history-grid figure.current")).toHaveLength(1)
@@ -6502,6 +7119,124 @@ function setPrompt(element: HTMLElement, text: string) {
   if (element instanceof HTMLTextAreaElement) { element.value = text; return }
   element.textContent = text
 }
+
+test.each(["image", "video"] as const)("canvas %s multi-reference batches reject overflow before upload and hide the full upload entry", async (kind) => {
+  const card = newBoardCard("reference-batch", kind)
+  card.draft.settings.styleModel = "seedream-5-pro"
+  card.draft.settings.videoInputMode = "multi-reference"
+  card.draft.assets = [0, 1].map((index) => ({
+    id: `existing-${index}`, name: `existing-${index}.png`, url: `https://example.test/${index}.png`, role: "reference",
+  }))
+  using value = await canvasReview({ document: { ...emptyBoard(), cards: [card] } })
+  value.select(card.id)
+  button(value.container, "继续上传参考图").click()
+  const input = value.container.querySelector<HTMLInputElement>('input[type="file"]')!
+  expect(input.multiple).toBe(true)
+  const overflow = new DataTransfer()
+  Array.from({ length: 3 }, (_, index) => overflow.items.add(new File(["image"], `new-${index}.png`, { type: "image/png" })))
+  input.files = overflow.files
+  input.dispatchEvent(new Event("change", { bubbles: true }))
+  await Bun.sleep(30)
+  expect(document.querySelector(".floating-notice-message")?.textContent).toBe("上传失败：最多上传 4 张参考图。")
+  expect(value.uploads).toHaveLength(0)
+  expect(value.container.querySelectorAll(".studio-composer-ref-image")).toHaveLength(2)
+  expect(value.container.querySelector(".studio-board-reference-warning")).toBeNull()
+  const allowed = new DataTransfer()
+  Array.from({ length: 2 }, (_, index) => allowed.items.add(new File(["image"], `new-${index}.png`, { type: "image/png" })))
+  input.files = allowed.files
+  input.dispatchEvent(new Event("change", { bubbles: true }))
+  await Bun.sleep(80)
+  expect(value.uploads).toHaveLength(2)
+  expect(value.container.querySelectorAll(".studio-composer-ref-image")).toHaveLength(4)
+  expect(value.container.querySelector('[aria-label="继续上传参考图"]')).toBeNull()
+})
+
+test("canvas model changes trim references to the conversation limit", async () => {
+  const card = newBoardCard("reference-model", "image")
+  card.draft.settings.styleModel = "seedream-5-pro"
+  card.draft.prompt = "保留提示词"
+  card.draft.assets = [0, 1, 2, 3].map((index) => ({
+    id: `reference-${index}`, name: `reference-${index}.png`, url: `https://example.test/${index}.png`, role: "reference",
+  }))
+  using value = await canvasReview({ document: { ...emptyBoard(), cards: [card] } })
+  value.select(card.id)
+  button(value.container, "Seedream 5.0 Pro").click()
+  button(value.container, "千问").click()
+  expect(value.container.querySelectorAll(".studio-composer-ref-image")).toHaveLength(3)
+  expect(button(value.container, "发送新任务").disabled).toBe(false)
+  button(value.container, "千问").click()
+  button(value.container, "BDIcon").click()
+  expect(value.container.querySelectorAll(".studio-composer-ref-image")).toHaveLength(1)
+  expect(value.container.querySelector('[aria-label="继续上传参考图"]')).toBeNull()
+  expect(value.container.querySelector<HTMLTextAreaElement>('[aria-label="生成提示词"]')?.value).toBe("保留提示词")
+})
+
+test("canvas video shortcut rejects overflowing multi-reference batches before upload", async () => {
+  const source = newBoardCard("shortcut-reference-batch", "image")
+  source.uploadedImage = { id: "source", name: "source.png", mime: "image/png", width: 1200, height: 800, url: "/test/source.png" }
+  using value = await canvasReview({ document: { ...emptyBoard(), cards: [source] } })
+  createBoardSettings({ url: "http://board.test", directory: "/test", userIdx: "current-user" })
+    .write("video", { ...source.draft.settings, videoInputMode: "multi-reference" })
+  value.select(source.id)
+  button(value.container, "视频生成").click()
+  button(value.container, "继续上传参考图").click()
+  const input = value.container.querySelector<HTMLInputElement>('input[type="file"]')!
+  expect(input.multiple).toBe(true)
+  const transfer = new DataTransfer()
+  Array.from({ length: 4 }, (_, index) => transfer.items.add(new File(["image"], `new-${index}.png`, { type: "image/png" })))
+  input.files = transfer.files
+  input.dispatchEvent(new Event("change", { bubbles: true }))
+  await Bun.sleep(30)
+  expect(document.querySelector(".floating-notice-message")?.textContent).toBe("上传失败：最多上传 4 张参考图。")
+  expect(value.uploads).toHaveLength(0)
+  expect(value.container.querySelectorAll(".studio-composer-ref-image")).toHaveLength(1)
+})
+
+test("canvas unsupported template uploads use the conversation notice before opening the picker", async () => {
+  const card = newBoardCard("template-upload-disabled", "image")
+  card.draft.settings.styleModel = "seedream-5-pro"
+  card.draft.styleTemplate = {
+    definition: { ...boardStyleTemplate, reference_image_setting: "not_supported", reference_image_count: 0 },
+    input: { custom: "", mainPrompt: "", extraPrompt: "" },
+  }
+  using value = await canvasReview({ document: { ...emptyBoard(), cards: [card] } })
+  value.select(card.id)
+  const input = value.container.querySelector<HTMLInputElement>('input[type="file"]')!
+  const click = spyOn(input, "click")
+  using restore = { [Symbol.dispose]: () => click.mockRestore() }
+  expect(button(value.container, "上传参考图").classList.contains("disabled")).toBe(true)
+  button(value.container, "上传参考图").click()
+  expect(click).not.toHaveBeenCalled()
+  expect(document.querySelector(".floating-notice-message")?.textContent).toBe("该风格模板不支持上传参考图")
+  expect(value.uploads).toHaveLength(0)
+  const transfer = new DataTransfer()
+  transfer.items.add(new File(["image"], "paste.png", { type: "image/png" }))
+  const drop = new Event("drop", { bubbles: true, cancelable: true })
+  Object.defineProperty(drop, "dataTransfer", { value: transfer })
+  value.container.querySelector(".studio-board-composer")!.dispatchEvent(drop)
+  await Bun.sleep(30)
+  expect(value.uploads).toHaveLength(0)
+  expect(value.container.querySelectorAll(".studio-composer-ref-image")).toHaveLength(0)
+})
+
+test.each(["prompt", "reference"] as const)("canvas template missing required %s keeps generation disabled without an inline warning", async (required) => {
+  const card = newBoardCard("template-input-required", "image")
+  card.draft.settings.styleModel = "seedream-5-pro"
+  card.draft.styleTemplate = {
+    definition: {
+      ...boardStyleTemplate,
+      prompt_setting: required === "prompt" ? "required" : "optional",
+      reference_image_setting: required === "reference" ? "fixed" : "optional",
+      reference_image_count: 1,
+    },
+    input: { custom: "", mainPrompt: "", extraPrompt: "" },
+  }
+  using value = await canvasReview({ document: { ...emptyBoard(), cards: [card] } })
+  value.select(card.id)
+  expect(button(value.container, "发送新任务").disabled).toBe(true)
+  expect(value.container.querySelector(".studio-board-reference-warning")).toBeNull()
+  expect(value.requests).toHaveLength(0)
+})
 
 const boardStyleTemplate = {
   idx: 501, title: "水彩测试", usage_instructions: "描述主体", example_images: [],
@@ -7336,9 +8071,14 @@ test.each([
   try {
     await groupFrames()
     value.select("group:arranged")
+    value.graph!.zoomTo(1.5)
+    value.graph!.translate(130, -70)
+    const viewport = { zoom: value.graph!.zoom(), translation: value.graph!.translate() }
     button(value.container, "整理").click()
     button(value.container, direction).click()
     await value.save()
+    expect(value.graph!.zoom()).toBe(viewport.zoom)
+    expect(value.graph!.translate()).toEqual(viewport.translation)
     const boxes = [a, b].map((card) => value.graph!.getCellById(card.id)!.getBBox())
     const frame = value.graph!.getCellById("group:arranged")!.getBBox()
     expect(frame.x).toBe(initial.x)

@@ -8,6 +8,7 @@ import {
   BOARD_CUTOUT_PROMPT,
   boardEdgeError,
   boardDraftReferences,
+  boardReferenceSlots,
   boardFrameSourceCount,
   boardGenerationError,
   uniqueBoardReferences,
@@ -17,6 +18,42 @@ import {
   boardImageUploadError,
 } from "../src/studio-board"
 import { copyBoardCards, boardEdit, undoBoardEdit } from "../src/studio-board-edit"
+
+test.each(["image", "video"] as const)("empty %s reference connections count towards capacity and resolve without duplicate slots", (kind) => {
+  const sources = Array.from({ length: 5 }, (_, index) => newBoardCard(`source-${index}`, "image"))
+  const target = newBoardCard("target", kind)
+  target.draft.settings.styleModel = "seedream-5-pro"
+  target.draft.settings.videoInputMode = "multi-reference"
+  target.draft.assets = [{ id: "uploaded", name: "uploaded.png", url: "/uploaded.png", role: "reference" }]
+  const document = BoardDocument.parse({ ...emptyBoard(), cards: [...sources, target], draftEdges:
+    sources.slice(0, 3).map((source, index) => ({ id: `edge-${index}`, sourceID: source.id, targetID: target.id, role: "reference" })) })
+  expect(boardReferenceSlots(document, target.id, boardDraftReferences(document, target.id, () => undefined))).toHaveLength(4)
+  expect(boardEdgeError(document, sources[3].id, target.id)).toBe("参考图数量超过当前模型上限")
+  document.cards[0].cover = { generationID: "success", mediaID: "image" }
+  const ready = boardDraftReferences(document, target.id, (source) => source?.id === sources[0].id ? "/success.png" : undefined)
+  const slots = boardReferenceSlots(document, target.id, ready)
+  expect(ready).toHaveLength(2)
+  expect(slots).toHaveLength(4)
+  expect(slots.filter((slot) => "pending" in slot)).toHaveLength(2)
+  expect(boardEdgeError(document, sources[3].id, target.id)).toBe("参考图数量超过当前模型上限")
+  document.draftEdges = document.draftEdges.slice(1)
+  expect(boardEdgeError(document, sources[3].id, target.id)).toBeUndefined()
+})
+
+test.each(["firstFrame", "lastFrame"] as const)("a %s connection prevents a second connection between the same cards on another port", (role) => {
+  const source = newBoardCard("source", "image")
+  const other = newBoardCard("other", "image")
+  const target = newBoardCard("target", "video")
+  target.draft.settings.videoInputMode = "first-last-frame"
+  const document = BoardDocument.parse({ ...emptyBoard(), cards: [source, other, target],
+    draftEdges: [{ id: "existing", sourceID: source.id, targetID: target.id, role }] })
+  const next = role === "firstFrame" ? "lastFrame" : "firstFrame"
+  expect(boardEdgeError(document, source.id, target.id, next)).toBe("参考连接已存在")
+  expect(boardEdgeError(document, other.id, target.id, next)).toBeUndefined()
+  document.cards[2].draft.settings.videoInputMode = "multi-reference"
+  expect(boardEdgeError(document, source.id, target.id, "reference")).toBe("参考连接已存在")
+  expect(boardEdgeError(document, other.id, target.id, "reference")).toBeUndefined()
+})
 
 test("legacy material continuation survives parsing, recovery, copying, archives and undo", () => {
   const card = newBoardCard("legacy", "image")
