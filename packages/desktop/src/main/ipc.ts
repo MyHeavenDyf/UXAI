@@ -9,6 +9,7 @@ import { dirname, extname, join, basename, resolve as resolvePath, sep, isAbsolu
 import { homedir, tmpdir, networkInterfaces } from "node:os"
 import { pathToFileURL, fileURLToPath } from "node:url"
 import archiver from "archiver"
+import { shellPath } from "shell-path"
 // jk-j60099994-replace-with-dyf-bridge-ipc-import-jsonc-start
 import { applyEdits, modify } from "jsonc-parser"
 // jk-j60099994-replace-with-dyf-bridge-ipc-import-jsonc-end
@@ -249,6 +250,35 @@ function readZipComment(zipPath: string): string {
   const commentLen = buf.readUInt16LE(eocdOffset + 20)
   if (commentLen === 0) return ""
   return buf.subarray(eocdOffset + 22, eocdOffset + 22 + commentLen).toString("utf-8")
+}
+
+// 「拉取/提交代码」git 可执行文件解析。main/index.ts 对 process.env.PATH 的
+// shellPath 修正是 fire-and-forget,App 启动早期赶不上;打包版经 Finder/Dock 启动时
+// PATH 仅 launchd 的 /usr/bin:/bin:/usr/sbin:/sbin,Homebrew git 永远找不到——
+// 典型表现是 DesignFilesPanel 切 Session 时 git remote -v 报 spawn git ENOENT。
+// 首次调用等待一次 shell PATH(2s 超时兜底)并顺序探测常见安装位置,结果缓存。
+let gitExecutablePromise: Promise<string | undefined> | undefined
+
+function gitExecutable(): Promise<string | undefined> {
+  gitExecutablePromise ??= (async () => {
+    try {
+      const pathFromShell = await Promise.race([
+        shellPath(),
+        new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 2000)),
+      ])
+      if (pathFromShell) process.env.PATH = pathFromShell
+    } catch {
+      // shell 不可达:退回当前 PATH
+    }
+    for (const cmd of ["git", "/usr/bin/git", "/opt/homebrew/bin/git", "/usr/local/bin/git"]) {
+      const found = await new Promise<boolean>((resolve) => {
+        execFile(cmd, ["--version"], { windowsHide: true }, (err) => resolve(!err))
+      })
+      if (found) return cmd
+    }
+    return undefined
+  })()
+  return gitExecutablePromise
 }
 
 export function registerIpcHandlers(deps: Deps) {
@@ -878,14 +908,24 @@ export function registerIpcHandlers(deps: Deps) {
       if (typeof rest[0] !== "string" || !allowed.has(rest[0])) {
         throw new Error(`GIT_ARGS_REJECTED: ${JSON.stringify(args)}`)
       }
+      if (!existsSync(cwd)) {
+        // Node 对「cwd 不存在」与「二进制不存在」都报 spawn ENOENT,先校验 cwd 避免误诊
+        log.error("[octo:git] cwd missing", { cwd })
+        throw new Error(`GIT_CWD_MISSING: ${cwd}`)
+      }
+      const gitBin = await gitExecutable()
+      if (!gitBin) {
+        log.error("[octo:git] git executable not found", { cwd })
+        throw new Error("GIT_NOT_FOUND: git 可执行文件未找到，请安装 git 后重试")
+      }
       return await new Promise((resolve, reject) => {
         execFile(
-          "git",
+          gitBin,
           args,
           { cwd, encoding: "utf-8", windowsHide: true, maxBuffer: 10 * 1024 * 1024 },
           (err, stdout, stderr) => {
             if (err && typeof err.code !== "number") {
-              log.error("[octo:git] spawn failed", { cwd, args: args.join(" "), reason: err.message })
+              log.error("[octo:git] spawn failed", { git: gitBin, cwd, args: args.join(" "), code: err.code, reason: err.message })
               reject(err)
               return
             }
