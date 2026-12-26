@@ -45,6 +45,7 @@ type PartLike = {
   state?: {
     status?: unknown
     raw?: unknown
+    input?: unknown
     metadata?: Record<string, unknown>
   }
 }
@@ -75,6 +76,18 @@ type ErrorLike = {
 
 function toolState(part: PartLike) {
   return part.state && typeof part.state === "object" ? part.state : undefined
+}
+
+function isInterruptedPlaceholder(part: unknown) {
+  const value = part as PartLike
+  if (value?.type !== "tool") return false
+  const state = toolState(value)
+  if (state?.status !== "error" || state.metadata?.interrupted !== true) return false
+  if (state.metadata?.resultUnknown === true) return false
+  if (state.metadata?.output !== undefined && state.metadata?.output !== null) return false
+  const input = state.input
+  if (input === undefined || input === null) return true
+  return typeof input === "object" && !Array.isArray(input) && Object.keys(input).length === 0
 }
 
 export function hasUnconfirmedTool(parts: readonly unknown[]) {
@@ -108,6 +121,7 @@ export function hasReusableContent(parts: readonly unknown[]) {
     const part = value as PartLike
     if (part?.type === "text") return typeof part.text === "string" && part.text.trim().length > 0
     if (part?.type !== "tool") return false
+    if (isInterruptedPlaceholder(part)) return false
     const state = toolState(part)
     if (!state) return false
     if (state.status === "completed") return true

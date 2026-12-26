@@ -1032,6 +1032,7 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
           origins?.push({ messageID: msg.info.id, partID: part.id, partType: "step-start" })
         }
         if (part.type === "tool") {
+          if (SessionRecovery.isInterruptedPlaceholder(part)) continue
           toolNames.add(part.tool)
           if (part.state.status === "completed") {
             const outputText = part.state.time.compacted

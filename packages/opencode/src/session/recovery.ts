@@ -54,6 +54,7 @@ type PartLike = {
   state?: {
     status?: unknown
     raw?: unknown
+    input?: unknown
     metadata?: Record<string, unknown>
   }
 }
@@ -128,6 +129,22 @@ function toolState(part: PartLike) {
   return part.state && typeof part.state === "object" ? part.state : undefined
 }
 
+/**
+ * 流在工具参数形成前中断、随后被 cleanup 标记为 error 的占位记录。
+ * 它既不是可复用成果，也不能作为完整工具调用回放给模型。
+ */
+export function isInterruptedPlaceholder(part: unknown) {
+  const value = part as PartLike
+  if (value?.type !== "tool") return false
+  const state = toolState(value)
+  if (state?.status !== "error" || state.metadata?.interrupted !== true) return false
+  if (state.metadata?.resultUnknown === true) return false
+  if (state.metadata?.output !== undefined && state.metadata?.output !== null) return false
+  const input = state.input
+  if (input === undefined || input === null) return true
+  return typeof input === "object" && !Array.isArray(input) && Object.keys(input).length === 0
+}
+
 /** running 或清理后标记 resultUnknown 的工具，不能自动重新执行。 */
 export function hasUnconfirmedTool(parts: readonly unknown[]) {
   return parts.some((value) => {
@@ -146,6 +163,7 @@ export function hasReusableContent(parts: readonly unknown[]) {
     const part = value as PartLike
     if (part?.type === "text") return typeof part.text === "string" && part.text.trim().length > 0
     if (part?.type !== "tool") return false
+    if (isInterruptedPlaceholder(part)) return false
     const state = toolState(part)
     if (!state) return false
     if (state.status === "completed") return true
@@ -158,7 +176,8 @@ export function hasReplayableContent(parts: readonly unknown[]) {
   return parts.some((value) => {
     const part = value as PartLike
     if (part?.type === "text" || part?.type === "reasoning") return typeof part.text === "string" && part.text.length > 0
-    return part?.type === "tool"
+    if (part?.type !== "tool") return false
+    return !isInterruptedPlaceholder(part)
   })
 }
 
