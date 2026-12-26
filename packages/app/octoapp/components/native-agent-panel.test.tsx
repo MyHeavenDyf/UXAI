@@ -42,6 +42,17 @@ let goalActionHook: ((input: { action: string; ref?: unknown; objective?: string
 const calls: Array<{ action: string; ref: unknown }> = []
 const [sessionSlug, setSessionSlug] = createSignal<string | undefined>("dsh-test")
 const eventSignals: AbortSignal[] = []
+let teamEnabled: Record<string, boolean> = {}
+let teamWrites: Array<{ sessionID: string; enabled: boolean }> = []
+let teamReadHook: ((sessionID: string) => Promise<{ live: boolean; enabled: boolean }> | undefined) | undefined
+let teamWriteHook: ((sessionID: string, enabled: boolean) => Promise<unknown> | undefined) | undefined
+let planProjection = {
+  live: true,
+  units: ["plan"],
+  values: { plan: { active: false, pending: false } },
+  asOfSeq: 1,
+}
+const planCommands: Array<Record<string, unknown>> = []
 
 if (process.env.OCTO_M13_UI_TEST) {
   mock.module("@/utils/runtime-composition", () => ({
@@ -54,6 +65,19 @@ if (process.env.OCTO_M13_UI_TEST) {
         return { live: true, goal }
       },
       goals: async () => ({ items: [] }),
+      teamTasks: async (id: string) => {
+        const custom = teamReadHook?.(id)
+        if (custom) return custom
+        return { live: true, enabled: teamEnabled[id] ?? false }
+      },
+      projection: async () => planProjection,
+      teamTaskEnabled: async (id: string, enabled: boolean) => {
+        teamWrites.push({ sessionID: id, enabled })
+        const custom = teamWriteHook?.(id, enabled)
+        if (custom) return custom
+        teamEnabled[id] = enabled
+        return { live: true, enabled }
+      },
       events: (_id: string, onEvent: () => void, signal?: AbortSignal) =>
         new Promise<void>((resolve) => {
           onGoalEvent = onEvent
@@ -73,11 +97,28 @@ if (process.env.OCTO_M13_UI_TEST) {
   mock.module("@/context/language", () => ({
     useLanguage: () => ({ t: (key: string) => key }),
   }))
-  mock.module("@/context/sdk", () => ({ useSDK: () => ({}) }))
+  mock.module("@/context/sdk", () => ({
+    useSDK: () => ({
+      client: {
+        session: {
+          command: async (input: Record<string, unknown>) => {
+            planCommands.push(input)
+            if (String(input.command) === "plan" && String(input.arguments) === "off") {
+              planProjection = {
+                ...planProjection,
+                values: { plan: { active: false, pending: false } },
+              }
+            }
+            return { data: {} }
+          },
+        },
+      },
+    }),
+  }))
 
 }
 
-const { NativeGoalBar } = await import("./native-agent-panel")
+const { NativeGoalBar, NativePlanStatus, NativeTeamToggle } = await import("./native-agent-panel")
 
 afterAll(() => mock.restore())
 
@@ -303,4 +344,209 @@ describeM13("M13 native goal bar", () => {
       root.remove()
     }
   })
+  test("shows an unknown/loading team mode until the metadata and read arrive", async () => {
+    teamEnabled = {}
+    teamWrites = []
+    let release: ((value: { live: boolean; enabled: boolean }) => void) | undefined
+    teamReadHook = (id) =>
+      id === "ses_team"
+        ? new Promise((resolve) => {
+            release = resolve
+          })
+        : undefined
+    setSessionSlug("dsh-test")
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(() => createComponent(NativeTeamToggle, { sessionID: "ses_team" }), root)
+    try {
+      for (let attempt = 0; attempt < 50 && !root.querySelector("[data-native-team-toggle]"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(root.querySelector("[data-native-team-toggle]")).not.toBeNull()
+      const main = root.querySelector("[data-native-team-toggle] > button") as HTMLButtonElement | null
+      expect(main?.disabled).toBe(true)
+      expect(root.textContent).toContain("common.loading")
+      for (let attempt = 0; attempt < 50 && release === undefined; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      release?.({ live: true, enabled: false })
+      for (let attempt = 0; attempt < 50 && (main?.disabled ?? true); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(root.textContent).toContain("native.team.off")
+      expect(main?.disabled).toBe(false)
+    } finally {
+      teamReadHook = undefined
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("cancels a team confirmation when the target session changes", async () => {
+    teamEnabled = { ses_team_a: false, ses_team_b: false }
+    teamWrites = []
+    teamReadHook = undefined
+    teamWriteHook = undefined
+    const [target, setTarget] = createSignal("ses_team_a")
+    setSessionSlug("dsh-test")
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(
+      () =>
+        createComponent(NativeTeamToggle, {
+          get sessionID() {
+            return target()
+          },
+        }),
+      root,
+    )
+    try {
+      for (let attempt = 0; attempt < 50; attempt++) {
+        const candidate = root.querySelector("[data-native-team-toggle] > button") as HTMLButtonElement | null
+        if (candidate && !candidate.disabled) break
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      const main = root.querySelector("[data-native-team-toggle] > button") as HTMLButtonElement | null
+      expect(main?.disabled).toBe(false)
+      main?.click()
+      for (let attempt = 0; attempt < 50 && !root.querySelector("[data-native-team-confirm]"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(root.querySelector("[data-native-team-confirm]")).not.toBeNull()
+      setTarget("ses_team_b")
+      for (let attempt = 0; attempt < 50 && root.querySelector("[data-native-team-confirm]"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(root.querySelector("[data-native-team-confirm]")).toBeNull()
+      for (let attempt = 0; attempt < 50 && !root.textContent?.includes("native.team.off"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(root.textContent).toContain("native.team.off")
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("an in-flight team write from the old session does not affect the new one", async () => {
+    teamEnabled = { ses_team_a: false, ses_team_b: false }
+    teamWrites = []
+    teamReadHook = undefined
+    let release: ((value: unknown) => void) | undefined
+    teamWriteHook = (id) =>
+      id === "ses_team_a"
+        ? new Promise((resolve) => {
+            release = resolve
+          })
+        : undefined
+    const [target, setTarget] = createSignal("ses_team_a")
+    setSessionSlug("dsh-test")
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(
+      () =>
+        createComponent(NativeTeamToggle, {
+          get sessionID() {
+            return target()
+          },
+        }),
+      root,
+    )
+    try {
+      for (let attempt = 0; attempt < 50; attempt++) {
+        const candidate = root.querySelector("[data-native-team-toggle] > button") as HTMLButtonElement | null
+        if (candidate && !candidate.disabled) break
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      const main = root.querySelector("[data-native-team-toggle] > button") as HTMLButtonElement | null
+      main?.click()
+      for (let attempt = 0; attempt < 50 && !root.querySelector("[data-native-team-confirm]"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      const confirm = root.querySelector("[data-native-team-confirm] button") as HTMLButtonElement | null
+      expect(confirm).not.toBeNull()
+      confirm?.click()
+      for (let attempt = 0; attempt < 50 && release === undefined; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(release).toBeDefined()
+      setTarget("ses_team_b")
+      for (let attempt = 0; attempt < 50 && root.querySelector("[data-native-team-confirm]"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      release?.({ live: true, enabled: true })
+      for (let attempt = 0; attempt < 50 && !root.textContent?.includes("native.team.off"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(root.querySelector("[data-native-team-confirm]")).toBeNull()
+      expect(root.textContent).toContain("native.team.off")
+      expect(teamWrites.map((item) => item.sessionID)).not.toContain("ses_team_b")
+    } finally {
+      teamWriteHook = undefined
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("shows the DSH plan projection and exits through /plan off", async () => {
+    planProjection = { live: true, units: ["plan"], values: { plan: { active: true, pending: false } }, asOfSeq: 1 }
+    planCommands.length = 0
+    setSessionSlug("dsh-test")
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(() => createComponent(NativePlanStatus, { sessionID: "ses_plan" }), root)
+    try {
+      for (let attempt = 0; attempt < 50 && !root.querySelector("[data-native-plan-status]"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(root.querySelector("[data-native-plan-status]")).not.toBeNull()
+      expect(root.textContent).toContain("native.plan.active")
+      const exit = root.querySelector("[data-native-plan-status] button") as HTMLButtonElement | null
+      expect(exit).not.toBeNull()
+      exit?.click()
+      for (let attempt = 0; attempt < 50 && planCommands.length === 0; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(planCommands[0]).toMatchObject({ sessionID: "ses_plan", command: "plan", arguments: "off" })
+      for (let attempt = 0; attempt < 50 && root.querySelector("[data-native-plan-status]"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(root.querySelector("[data-native-plan-status]")).toBeNull()
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("shows a durable plan state from a cold session and marks a pending transition", async () => {
+    planProjection = { live: false, units: ["plan"], values: { plan: { active: true, pending: false } }, asOfSeq: 4 }
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(() => createComponent(NativePlanStatus, { sessionID: "ses_cold_plan" }), root)
+    try {
+      for (let attempt = 0; attempt < 50 && !root.querySelector("[data-native-plan-status]"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(root.querySelector("[data-native-plan-status]")).not.toBeNull()
+      expect(root.textContent).toContain("native.plan.active")
+    } finally {
+      dispose()
+      root.remove()
+    }
+
+    planProjection = { live: true, units: ["plan"], values: { plan: { active: false, pending: true } }, asOfSeq: 5 }
+    const pendingRoot = document.createElement("div")
+    document.body.appendChild(pendingRoot)
+    const disposePending = render(() => createComponent(NativePlanStatus, { sessionID: "ses_pending_plan" }), pendingRoot)
+    try {
+      for (let attempt = 0; attempt < 50 && !pendingRoot.querySelector("[data-native-plan-status]"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(pendingRoot.textContent).toContain("native.plan.pending")
+    } finally {
+      disposePending()
+      pendingRoot.remove()
+    }
+  })
+
 })

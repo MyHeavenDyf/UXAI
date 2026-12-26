@@ -14,6 +14,7 @@ import {
   type RuntimeInboxMessage,
 } from "@/utils/runtime-inbox"
 import { showOctoToast } from "@/pages/make/components/octo-toast"
+import { pendingQueueReceipts } from "@/utils/queue-receipt-match"
 import "./native-queue-dock.css"
 
 type QueueMutation = {
@@ -59,6 +60,7 @@ export function NativeQueueDock(props: { sessionID: string }): JSX.Element {
   const [runtimeRunning, setRuntimeRunning] = createSignal<boolean>()
 
   const [items, setItems] = createSignal<RuntimeInboxMessage[]>([])
+  const [consumed, setConsumed] = createSignal<Record<string, true>>({})
   const [collapsed, setCollapsed] = createSignal(true)
   const [editing, setEditing] = createSignal<{ id: string; text: string; original: string }>()
   const [busy, setBusy] = createSignal<string>()
@@ -132,25 +134,9 @@ export function NativeQueueDock(props: { sessionID: string }): JSX.Element {
   // polls the live agent family and falls back to sync data.
   const running = createMemo(() => runtimeRunning() ?? syncRunning())
 
-  const pendingRows = createMemo(() => {
-    // Match each host item to at most one local receipt. A Set of texts used
-    // to hide every same-text pending row behind a single host item.
-    const remaining = [...items()]
-    const normalize = (text: string) => text.replace(/\s+/g, " ").trim()
-    return pending().filter((item) => {
-      const index = remaining.findIndex(
-        (host) =>
-          (item.messageId !== undefined && host.id === item.messageId) ||
-          host.id === item.messageID ||
-          (host.source?.rpcId !== undefined && host.source.rpcId === item.messageID) ||
-          normalize(inboxItemText(host.content)) === normalize(item.text ?? ""),
-      )
-      if (index < 0) return true
-      remaining.splice(index, 1)
-      return false
-    })
-  })
-  const rowCount = createMemo(() => items().length + pendingRows().length)
+  const pendingRows = createMemo(() => pendingQueueReceipts(items(), pending()))
+  const visibleItems = createMemo(() => items().filter((item) => consumed()[item.id] !== true))
+  const rowCount = createMemo(() => visibleItems().length + pendingRows().length)
   const expanded = createMemo(() => !collapsed() || editing() !== undefined || busy() !== undefined)
   const listVisible = createMemo(() => rowCount() === 1 || expanded())
 
@@ -159,6 +145,7 @@ export function NativeQueueDock(props: { sessionID: string }): JSX.Element {
       () => [props.sessionID, runtime()] as const,
       ([sessionID, onRuntime]) => {
         setItems([])
+        setConsumed({})
         setEditing(undefined)
         setBusy(undefined)
         setCollapsed(true)
@@ -231,6 +218,12 @@ export function NativeQueueDock(props: { sessionID: string }): JSX.Element {
     setBusy(input.itemId)
     try {
       await composition.queueAction(props.sessionID, input)
+      // M14 T5: remove/steer consume the host row. Hide it immediately so a
+      // second click cannot act on an item the host already accepted.
+      if (input.action === "remove" || input.action === "steer") {
+        setConsumed((prev) => ({ ...prev, [input.itemId]: true }))
+        if (editing()?.id === input.itemId) setEditing(undefined)
+      }
       succeeded?.()
       await refresh()
     } catch (error) {
@@ -296,7 +289,7 @@ export function NativeQueueDock(props: { sessionID: string }): JSX.Element {
           </div>
           <ul class="octo-queue-list" hidden={!listVisible()}>
             <Show when={listVisible()}>
-              <For each={items()}>
+              <For each={visibleItems()}>
                 {(item) => {
                   const attachments = () => inboxItemAttachments(item.content)
                   const text = () => inboxItemText(item.content)

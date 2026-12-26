@@ -12,6 +12,10 @@ describe("insight slash command parser", () => {
       name: "goal",
       args: "edit\nnew objective",
     })
+    expect(parseInsightSlashCommand("/goal line\n  indented\n- item")).toEqual({
+      name: "goal",
+      args: "line\n  indented\n- item",
+    })
     expect(parseInsightSlashCommand("/plan")).toEqual({ name: "plan", args: "" })
     expect(parseInsightSlashCommand("/plan off")).toEqual({ name: "plan", args: "off" })
     expect(parseInsightSlashCommand("/plan investigate the cache")).toEqual({

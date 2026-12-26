@@ -90,6 +90,15 @@ describe("DSH approvals (P0-06)", () => {
     expect(await listPending(directory)).toHaveLength(0)
   }, 60_000)
 
+  test("the runtime bridge answers its pending approval", async () => {
+    const decision = Approvals.request({ sessionId: "dsh-approval", toolName: "bash" })
+    const pending = await waitForPending(directory, 1)
+
+    await expect(Approvals.reply(pending[0].id, "once")).resolves.toBe(true)
+    await expect(decision).resolves.toBe("allowed-once")
+    await expect(Approvals.reply(pending[0].id, "once")).resolves.toBe(false)
+  }, 60_000)
+
   test("a rejected approval resolves as rejected", async () => {
     const decision = Approvals.request({ sessionId: "dsh-approval", toolName: "bash" })
     const pending = await waitForPending(directory, 1)

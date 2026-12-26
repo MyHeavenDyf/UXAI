@@ -454,6 +454,21 @@ export function QuestionDockView(props: {
         }
       >
         <div data-slot="question-text">{question()?.question}</div>
+        <Show when={question()?.detail}>
+          <pre
+            data-slot="question-detail"
+            style={{
+              "white-space": "pre-wrap",
+              "word-break": "break-word",
+              "max-height": "240px",
+              "overflow": "auto",
+              margin: "8px 0",
+              "font-size": "12px",
+            }}
+          >
+            {question()?.detail}
+          </pre>
+        </Show>
         <div data-slot="question-hint">{multi() ? props.labels.multiHint : props.labels.singleHint}</div>
         <div data-slot="question-options">
           <For each={options()}>

@@ -54,6 +54,7 @@ import {
   promptRuntimeSession,
   commandRuntimeSession,
   commandRuntimeNative,
+  setRuntimeCommandContext,
   nativeCommandMessage,
   RUNTIME_SUPPORTED_OPERATIONS,
   readRuntimeMessages,
@@ -1640,9 +1641,13 @@ export const SessionRoutes = lazy(() =>
               const template = cmd?.template
               const resolved = typeof template === "string" ? template : template ? yield* Effect.promise(() => template) : ""
               const text = resolved.replaceAll("$ARGUMENTS", body.arguments ?? "")
-              const message = yield* Effect.promise(() =>
-                promptRuntimeSession(sessionID, [{ type: "text", text }, ...parts] as never),
+              const promptParts = parts.filter(
+                (part) => !("metadata" in part && part.metadata?.context === true),
               )
+              const message = yield* Effect.promise(async () => {
+                await setRuntimeCommandContext(sessionID, parts)
+                return promptRuntimeSession(sessionID, [{ type: "text", text }, ...promptParts] as never)
+              })
               if (message) {
                 c.header(RUNTIME_HEADER, "dsh")
                 return c.json(message)

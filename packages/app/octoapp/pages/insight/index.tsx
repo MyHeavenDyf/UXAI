@@ -1,5 +1,5 @@
 import "./octo-tokens.css"
-import type { Message, Part, Session, SessionStatus, UserMessage } from "@opencode-ai/sdk/v2/client"
+import type { FilePartInput, Message, Part, Session, SessionStatus, TextPartInput, UserMessage } from "@opencode-ai/sdk/v2/client"
 import { DataProvider } from "@opencode-ai/ui/context/data"
 import { unwrapMetaTool } from "@opencode-ai/ui/message-part"
 import { createAutoScroll } from "@opencode-ai/ui/hooks"
@@ -27,6 +27,7 @@ import { SDKProvider, useSDK } from "@/context/sdk"
 import { SyncProvider, useSync } from "@/context/sync"
 import { TerminalProvider } from "@/context/terminal"
 import { INSIGHT_AGENT } from "@/constants/agent"
+import { encodeFilePath } from "@/context/file/path"
 import { Identifier } from "@/utils/id"
 import { same } from "@/utils/same"
 import { Icon } from "@opencode-ai/ui/icon"
@@ -80,7 +81,7 @@ import { IllustrationInsightEmpty, IconSendBlue, IconStopBlue } from "./icons/il
 import { NewSessionView } from "@/components/session"
 import { SessionLoadErrorGate, SessionLoadErrorPanel } from "@/components/session-load-error"
 import { SessionTaskPlanDock } from "@/components/agent-task-center/session-task-plan"
-import { NativeCollabPanel, NativeGoalBar, NativeTeamToggle, useSessionEngine } from "@/components/native-agent-panel"
+import { NativeCollabPanel, NativeGoalBar, NativePlanStatus, NativeTeamToggle, useSessionEngine } from "@/components/native-agent-panel"
 import { SessionTodoPanel } from "@/components/session-todo-panel"
 import { SubmitReceiptStatus } from "@/components/submit-receipt-status"
 import { QueuedModelSwitchHint } from "@/components/queued-model-switch-hint"
@@ -88,6 +89,7 @@ import { TerminalPanel } from "@/pages/session/terminal-panel"
 import { useTerminalCommands } from "@/pages/session/use-terminal-commands"
 import { TerminalToggleButton } from "@/components/terminal-toggle-button"
 import { isRuntimeSession, reasoningEffortRefusalOf } from "@/utils/runtime-capability"
+import { isPureControlCommand, modelSupportsCommandImages } from "@/utils/command-dispatch"
 import { validateInsightFile, validateFileForExternal, externalUploadErrorMessage, insightUploadErrorMessage, formatUploadsForPrompt, formatMentionedFilesForPrompt, formatDispatchNote, parseUploadedFiles, isImageFile, imageMimeFor, getExt, MENTION_BLOCK_HEADER } from "./lib/upload"
 import { importFileToWorktree } from "./utils/worktree-import"
 import { installInsightDebug, type SendRecord } from "./lib/debug-observer"
@@ -793,8 +795,13 @@ function InsightContent() {
     void compactContext(sessionID)
   }
 
-  async function executeInsightCommand(sessionID: string, command: "goal" | "plan", args: string) {
-    const model = local.model.current()
+  async function executeInsightCommand(
+    sessionID: string,
+    command: "goal" | "plan",
+    args: string,
+    parts?: Array<TextPartInput | FilePartInput>,
+  ) {
+    const request = local.model.request()
     setContextCommandPending(true)
     try {
       const result = await sdk.client.session.command({
@@ -802,7 +809,9 @@ function InsightContent() {
         command,
         arguments: args,
         agent: sync.session.get(sessionID)?.agent ?? INSIGHT_AGENT,
-        model: model ? `${model.provider.id}/${model.id}` : undefined,
+        model: request.model ? `${request.model.providerID}/${request.model.modelID}` : undefined,
+        variant: request.variant,
+        ...(parts && parts.length > 0 ? { parts } : {}),
       })
       const data = result.data as { info?: { error?: unknown } } | undefined
       const error = result.error ?? data?.info?.error
@@ -2199,20 +2208,147 @@ function InsightContent() {
 
     const slashCommand = parseInsightSlashCommand(text)
     if (slashCommand) {
+      // M14 T2: the DSH command plane can carry images but not arbitrary files
+      // or @ references. Keep those in the composer and explain; never drop
+      // them silently or pretend a filename was read.
+      const commandAttachments = attachments().filter((a) => a.status === "done")
+      const commandImages = commandAttachments.filter((a) => isImageFile(a.filename) && a.path)
+      const commandFiles = commandAttachments.filter((a) => !isImageFile(a.filename))
+      if (mentionSkills.length > 0 || mentionFileRefs.length > 0) {
+        showToast({
+          title: "命令暂不支持引用",
+          description: "请先移除 @引用或技能后重试，目标与规划命令不会消费这些引用",
+          variant: "error",
+        })
+        return
+      }
+      if (commandFiles.length > 0) {
+        showToast({
+          title: "命令暂不支持该附件",
+          description: `${commandFiles.map((a) => a.filename).join("、")} 未发送，请先移除或改用普通消息发送`,
+          variant: "error",
+        })
+        return
+      }
+      if (isPureControlCommand(slashCommand.name, slashCommand.args) && commandImages.length > 0) {
+        showToast({
+          title: "控制命令不消费附件",
+          description: "请先移除图片，或将图片作为普通消息发送",
+          variant: "error",
+        })
+        return
+      }
+      // DSH advertises image input through the provider model's `attachment`
+      // capability. A text-only model would silently omit the image, so keep
+      // the command input in place and ask for an image-capable model.
+      if (commandImages.length > 0 && !modelSupportsCommandImages(local.model.current())) {
+        showToast({
+          title: "当前模型不支持图像输入",
+          description: "请切换到支持图像输入的模型后再发送命令，输入已保留",
+          variant: "error",
+        })
+        return
+      }
+
+      // M14 T2: snapshot the full composer before clearing it, so a rejected
+      // command can be restored while a new message typed during the request is
+      // never overwritten.
+      const commandDraft = {
+        text: prompt(),
+        doc: promptDoc(),
+        mentions: mentionSelections(),
+        skills: mentionSkills,
+        files: mentionFileRefs,
+        images: commandImages.map((image) => ({ ...image })),
+      }
+      const commandImageIDs = new Set(commandImages.map((image) => image.id))
+      const commandEditor = pmRefWelcome?.isAlive() ? pmRefWelcome : pmRefConv?.isAlive() ? pmRefConv : undefined
+      const discardCommandImages = () => {
+        for (const image of commandDraft.images) {
+          if (image.previewUrl) URL.revokeObjectURL(image.previewUrl)
+          filesById.delete(image.id)
+        }
+      }
+      const restoreCommandDraft = () => {
+        if (prompt().trim().length > 0 || attachments().length > 0) {
+          discardCommandImages()
+          return
+        }
+        if (commandDraft.doc && commandEditor?.isAlive()) commandEditor.replaceDoc(commandDraft.doc)
+        else
+          setComposerContent(
+            commandDraft.text,
+            queuedMentions({
+              text: commandDraft.text,
+              skills: commandDraft.skills,
+              files: commandDraft.files,
+            }),
+          )
+        setPrompt(commandDraft.text)
+        if (commandDraft.doc) setPromptDoc(commandDraft.doc)
+        setMentionSelections(commandDraft.mentions)
+        if (commandDraft.images.length > 0) setAttachments([...commandDraft.images])
+      }
+
+      // Clear the submitted input now so the next message can be typed while
+      // the command is in flight.
+      clearComposers()
+      setMentionSelections([])
+      if (commandImageIDs.size > 0) {
+        setAttachments((prev) => prev.filter((attachment) => !commandImageIDs.has(attachment.id)))
+      }
+
       let sid = params.id
       if (!sid) {
         sendingNavigation = true
         sid = await createAndNavigate()
         if (!sid) {
           sendingNavigation = false
+          restoreCommandDraft()
           return
         }
       }
-      const ok = await executeInsightCommand(sid, slashCommand.name, slashCommand.args)
-      if (ok) {
-        clearComposers()
-        setMentionSelections([])
+
+      // M14 T2: reuse the normal attachment move so a pending image points at
+      // the session's durable upload before the command reads it.
+      const movedPaths = new Map<string, string>()
+      if (commandImages.length > 0) {
+        const api = getDesktopApi()
+        const baseDir = projectDir()
+        if (api?.movePendingUploadToSession && baseDir) {
+          await Promise.all(
+            commandImages
+              .filter((a) => a.path && isPendingUploadPath(a.path))
+              .map(async (a) => {
+                try {
+                  const next = await api.movePendingUploadToSession!(a.path!, baseDir, sid)
+                  movedPaths.set(a.id, next)
+                } catch (err) {
+                  console.warn("[octo:command] upload-move failed, keep pending path", { id: a.id, path: a.path, err })
+                }
+              }),
+          )
+          if (movedPaths.size > 0) {
+            for (const image of commandDraft.images) {
+              const next = movedPaths.get(image.id)
+              if (next !== undefined) image.path = next
+            }
+            setFilesRefreshKey((k) => k + 1)
+          }
+        }
       }
+      const parts: Array<TextPartInput | FilePartInput> = commandImages.map((a) => ({
+        type: "file" as const,
+        mime: a.mime || imageMimeFor(a.filename),
+        filename: a.filename,
+        url: `file://${encodeFilePath(movedPaths.get(a.id) ?? a.path!)}`,
+      }))
+      const ok = await executeInsightCommand(sid, slashCommand.name, slashCommand.args, parts)
+      if (!ok) {
+        restoreCommandDraft()
+        return
+      }
+      discardCommandImages()
       return
     }
 
@@ -3349,6 +3485,7 @@ function InsightContent() {
                 <ImageCompressNotice />
 
                 <NativeGoalBar sessionID={params.id ?? ""} />
+                <NativePlanStatus sessionID={params.id ?? ""} />
                 <Show when={nativeEngine() === "native"}>
                   <NativeCollabPanel
                     sessionID={params.id ?? ""}

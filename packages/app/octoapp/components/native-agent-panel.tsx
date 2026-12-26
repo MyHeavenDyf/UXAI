@@ -3,6 +3,7 @@ import type { JSX } from "solid-js"
 import { useSDK } from "@/context/sdk"
 import { useSync } from "@/context/sync"
 import { useLanguage } from "@/context/language"
+import { showToast } from "@opencode-ai/ui/toast"
 import {
   downloadArtifact,
   useRuntimeComposition,
@@ -659,30 +660,65 @@ export function NativeTeamToggle(props: { sessionID: string }): JSX.Element {
   const [team, setTeam] = createSignal<RuntimeTeamTasks>()
   const [busy, setBusy] = createSignal(false)
   const [confirming, setConfirming] = createSignal(false)
+  const [confirmSessionID, setConfirmSessionID] = createSignal<string>()
   const [error, setError] = createSignal<string>()
+  const [notice, setNotice] = createSignal<string>()
+
+  let read = 0
+  let write = 0
 
   const refresh = async () => {
+    const sessionID = props.sessionID
     if (!runtime()) return
+    const ticket = ++read
     try {
-      setTeam(await composition.teamTasks(props.sessionID))
+      const next = await composition.teamTasks(sessionID)
+      if (ticket !== read || sessionID !== props.sessionID || !runtime()) return
+      setTeam(next)
     } catch (cause) {
+      if (ticket !== read || sessionID !== props.sessionID) return
       setError(message(cause))
     }
   }
 
-  createEffect(on(() => props.sessionID, () => void refresh()))
+  // M14 T4: session metadata can arrive after the page mounts. Read once it is
+  // available, and reset every pending confirmation/error when the target
+  // session changes so an in-flight answer can never land on another task.
+  createEffect(
+    on(
+      () => [props.sessionID, runtime()] as const,
+      ([sessionID, onRuntime]) => {
+        read += 1
+        write += 1
+        setTeam(undefined)
+        setBusy(false)
+        setConfirming(false)
+        setConfirmSessionID(undefined)
+        setError(undefined)
+        setNotice(undefined)
+        if (sessionID && onRuntime) void refresh()
+      },
+    ),
+  )
 
   const setEnabled = async (enabled: boolean) => {
+    const sessionID = props.sessionID
+    const ticket = ++write
     setBusy(true)
     setError(undefined)
+    setNotice(undefined)
     try {
-      await composition.teamTaskEnabled(props.sessionID, enabled)
+      await composition.teamTaskEnabled(sessionID, enabled)
+      if (ticket !== write || sessionID !== props.sessionID) return
       setConfirming(false)
+      setConfirmSessionID(undefined)
       await refresh()
+      if (!enabled) setNotice(language.t("native.team.closedImpact"))
     } catch (cause) {
+      if (ticket !== write || sessionID !== props.sessionID) return
       setError(message(cause))
     } finally {
-      setBusy(false)
+      if (ticket === write) setBusy(false)
     }
   }
 
@@ -695,29 +731,51 @@ export function NativeTeamToggle(props: { sessionID: string }): JSX.Element {
         <button
           type="button"
           aria-pressed={team()?.enabled === true}
-          disabled={busy() || team()?.live === false}
+          disabled={busy() || team() === undefined || team()?.live === false}
           onClick={() => {
+            if (busy() || team() === undefined) return
             if (team()?.enabled === true) {
               void setEnabled(false)
               return
             }
             setConfirming(true)
+            setConfirmSessionID(props.sessionID)
           }}
           style={{ display: "flex", width: "100%", "align-items": "center", "justify-content": "space-between" }}
         >
           <span>{language.t("native.team.toggle")}</span>
           <span data-native-team-state>
-            {team()?.enabled === true ? language.t("native.team.on") : language.t("native.team.off")}
+            {team() === undefined
+              ? error()
+                ? language.t("common.unknown")
+                : language.t("common.loading")
+              : team()?.enabled === true
+                ? language.t("native.team.on")
+                : language.t("native.team.off")}
           </span>
         </button>
-        <Show when={confirming()}>
+        <Show when={confirming() && confirmSessionID() === props.sessionID}>
           <div data-native-team-confirm style={{ "margin-top": "6px", "font-size": "11px" }}>
             <div>{language.t("native.team.warning")}</div>
             <div style={{ display: "flex", gap: "6px", "margin-top": "4px" }}>
-              <button type="button" disabled={busy()} onClick={() => void setEnabled(true)}>
+              <button
+                type="button"
+                disabled={busy()}
+                onClick={() => {
+                  if (confirmSessionID() !== props.sessionID) return
+                  void setEnabled(true)
+                }}
+              >
                 {language.t("native.team.enable")}
               </button>
-              <button type="button" disabled={busy()} onClick={() => setConfirming(false)}>
+              <button
+                type="button"
+                disabled={busy()}
+                onClick={() => {
+                  setConfirming(false)
+                  setConfirmSessionID(undefined)
+                }}
+              >
                 {language.t("common.cancel")}
               </button>
             </div>
@@ -728,6 +786,139 @@ export function NativeTeamToggle(props: { sessionID: string }): JSX.Element {
             {error()}
           </div>
         </Show>
+        <Show when={notice()}>
+          <div role="status" style={{ "margin-top": "4px" }}>
+            {notice()}
+          </div>
+        </Show>
+      </div>
+    </Show>
+  )
+}
+
+/**
+ * M14 T6: the native plan-mode status shown in the composer. The value comes
+ * from DSH's `plan` session projection, not from local intent: it is the same
+ * folded state the runtime uses, so a reload, resume or fork shows the real
+ * mode. Exiting uses the runtime's own `/plan off` command.
+ */
+export function NativePlanStatus(props: { sessionID: string }): JSX.Element {
+  const composition = useRuntimeComposition()
+  const sync = useSync()
+  const sdk = useSDK()
+  const language = useLanguage()
+  const runtime = createMemo(() => runtimeSession(sync, props.sessionID))
+  const [plan, setPlan] = createSignal<{ active: boolean; pending: boolean }>()
+  const [busy, setBusy] = createSignal(false)
+
+  let read = 0
+  let refreshTimer: ReturnType<typeof setTimeout> | undefined
+
+  const refresh = async () => {
+    const sessionID = props.sessionID
+    if (!sessionID || !runtime()) return
+    const ticket = ++read
+    try {
+      const projection = await composition.projection(sessionID, "plan")
+      if (ticket !== read || sessionID !== props.sessionID || !runtime()) return
+      const value = projection.values.plan as { active?: unknown; pending?: unknown } | undefined
+      if (value === undefined || typeof value.active !== "boolean") {
+        setPlan(undefined)
+        return
+      }
+      setPlan({ active: value.active, pending: value.pending === true })
+    } catch {
+      if (ticket === read) setPlan(undefined)
+    }
+  }
+
+  const scheduleRefresh = (event?: string) => {
+    if (event === "part.delta" || event === "attempt.start" || event === "attempt.end") return
+    if (refreshTimer !== undefined) return
+    refreshTimer = setTimeout(() => {
+      refreshTimer = undefined
+      void refresh()
+    }, 250)
+  }
+
+  createEffect(
+    on(
+      () => [props.sessionID, runtime()] as const,
+      ([sessionID, onRuntime]) => {
+        read += 1
+        setPlan(undefined)
+        if (sessionID && onRuntime) void refresh()
+      },
+    ),
+  )
+
+  createEffect(
+    on(
+      () => [props.sessionID, runtime()] as const,
+      ([sessionID, onRuntime]) => {
+        if (!sessionID || !onRuntime) return
+        const controller = new AbortController()
+        void composition.events(sessionID, scheduleRefresh, controller.signal).catch(() => {})
+        onCleanup(() => {
+          controller.abort()
+          if (refreshTimer !== undefined) {
+            clearTimeout(refreshTimer)
+            refreshTimer = undefined
+          }
+        })
+      },
+    ),
+  )
+
+  const exitPlan = async () => {
+    const sessionID = props.sessionID
+    if (busy() || !sessionID) return
+    setBusy(true)
+    try {
+      const agent = sync.session.get(sessionID)?.agent
+      const result = await sdk.client.session.command({
+        sessionID,
+        command: "plan",
+        arguments: "off",
+        ...(agent === undefined ? {} : { agent }),
+      })
+      if (result.error) throw result.error
+      await refresh()
+    } catch (cause) {
+      showToast({
+        title: language.t("native.plan.exitFailed"),
+        description: cause instanceof Error ? cause.message : String(cause),
+      })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Show when={plan()?.active === true || plan()?.pending === true}>
+      <div
+        data-native-plan-status
+        style={{
+          display: "flex",
+          "align-items": "center",
+          "justify-content": "space-between",
+          gap: "8px",
+          margin: "0 0 8px",
+          padding: "6px 10px",
+          "border-radius": "8px",
+          background: "var(--octo-surface-subtle, rgba(0,0,0,0.04))",
+          "font-size": "12px",
+        }}
+      >
+        <span>{plan()?.pending ? language.t("native.plan.pending") : language.t("native.plan.active")}</span>
+        <button
+          type="button"
+          disabled={busy()}
+          onClick={() => void exitPlan()}
+          style={{ cursor: busy() ? "default" : "pointer" }}
+        >
+          {language.t("native.plan.exit")}
+        </button>
       </div>
     </Show>
   )
@@ -1097,8 +1288,11 @@ export function NativeCollabPanel(props: {
     ),
   )
 
-  // The runtime event stream stays closed while collapsed; a status change is
-  // the cheap cue that a turn may have created tasks, members, jobs or files.
+  // A status change is the cheap cue that a turn may have created tasks,
+  // members, jobs or files. While a turn is running it can also create them
+  // without changing status, so keep one root-session structural listener
+  // while collapsed and busy. It only probes structure (never diffs or logs),
+  // is debounced, and is aborted as soon as the panel expands or the turn ends.
   createEffect(
     on(
       () => status(),
@@ -1107,6 +1301,42 @@ export function NativeCollabPanel(props: {
         void probe()
       },
       { defer: true },
+    ),
+  )
+
+  let collapsedController: AbortController | undefined
+  let collapsedProbeTimer: ReturnType<typeof setTimeout> | undefined
+  createEffect(
+    on(
+      () => [props.sessionID, expanded(), runtime(), status()] as const,
+      ([id, open, onRuntime, state]) => {
+        collapsedController?.abort()
+        collapsedController = undefined
+        if (collapsedProbeTimer !== undefined) {
+          clearTimeout(collapsedProbeTimer)
+          collapsedProbeTimer = undefined
+        }
+        if (!id || open || !onRuntime || state !== "busy") return
+        const controller = new AbortController()
+        collapsedController = controller
+        const scheduleProbe = (event?: string) => {
+          if (event === "part.delta" || event === "attempt.start" || event === "attempt.end") return
+          if (collapsedProbeTimer !== undefined) return
+          collapsedProbeTimer = setTimeout(() => {
+            collapsedProbeTimer = undefined
+            void probe()
+          }, 300)
+        }
+        void composition.events(id, scheduleProbe, controller.signal).catch(() => {})
+        onCleanup(() => {
+          controller.abort()
+          if (collapsedController === controller) collapsedController = undefined
+          if (collapsedProbeTimer !== undefined) {
+            clearTimeout(collapsedProbeTimer)
+            collapsedProbeTimer = undefined
+          }
+        })
+      },
     ),
   )
 

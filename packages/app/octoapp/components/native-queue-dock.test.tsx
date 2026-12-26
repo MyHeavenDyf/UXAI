@@ -208,7 +208,7 @@ describe("M13 native queue dock", () => {
     }
   })
 
-  skip("matches same-text pending receipts one-to-one and shows the stop hint", async () => {
+  skip("keeps ambiguous same-text receipts pending instead of guessing by order", async () => {
     queue = [{ id: "host-1", source: { kind: "user" }, content: [{ type: "text", text: "same" }] }]
     SubmitReceipts.start("ses_q", "msg-1", undefined, "same")
     SubmitReceipts.start("ses_q", "msg-2", undefined, "same")
@@ -225,7 +225,7 @@ describe("M13 native queue dock", () => {
         await new Promise((resolve) => setTimeout(resolve, 20))
       }
       expect(root.querySelector('[data-queue-item="host-1"]')).not.toBeNull()
-      expect(root.querySelectorAll("[data-submission-echo]").length).toBe(1)
+      expect(root.querySelectorAll("[data-submission-echo]").length).toBe(2)
       expect(root.querySelector("[data-native-queue-stop-hint]")?.textContent).toContain("native.queue.stopHint")
     } finally {
       dispose()

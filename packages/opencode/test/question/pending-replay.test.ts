@@ -7,6 +7,7 @@ import { QuestionID } from "../../src/question/schema"
 import {
   clearPendingAsks,
   emitPendingAsks,
+  pendingAsks,
   pendingAskCount,
   trackPendingAsk,
   untrackPendingAsk,
@@ -129,6 +130,18 @@ test("emitPendingAsks is a no-op when nothing is pending", () => {
     expect(seen).toHaveLength(0)
   } finally {
     GlobalBus.off("event", listener)
+  }
+})
+
+test("pendingAsks returns only the asks tracked for one directory", () => {
+  const info = sampleRequest()
+  try {
+    trackPendingAsk(info.id, { directory: "/tmp/replay-test", info })
+    expect(pendingAsks("/tmp/replay-test")).toEqual([info])
+    expect(pendingAsks("/tmp/other")).toEqual([])
+    expect(pendingAsks()).toHaveLength(1)
+  } finally {
+    untrackPendingAsk(info.id)
   }
 })
 

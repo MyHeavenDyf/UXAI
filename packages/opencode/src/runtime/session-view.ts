@@ -688,6 +688,7 @@ type CommandContentPart = {
   filename?: string
   url?: string
   mime?: string
+  synthetic?: boolean
   metadata?: Record<string, unknown>
 }
 
@@ -699,9 +700,29 @@ const commandImageFromData = (url: string | undefined) => {
 }
 
 /**
+ * M14 T1: the composer's workspace / artifact-folder declaration travels as a
+ * text part marked `metadata.context`. It is model context, not command input:
+ * DSH receives it through the runtime prompt context and the command line stays
+ * exactly the user's instruction.
+ */
+function commandContext(parts: readonly CommandContentPart[] = []) {
+  return parts
+    .filter(
+      (part) =>
+        part.type === "text" &&
+        typeof part.text === "string" &&
+        part.metadata !== undefined &&
+        part.metadata.context === true,
+    )
+    .map((part) => part.text!.trim())
+    .filter((text) => text.length > 0)
+    .join("\n\n")
+}
+
+/**
  * M14 T2: DSH's session/query command entry accepts exactly one text block and
- * optional encoded images. Text context (artifact folder, file manifest) stays
- * in command input; images are passed as attachments. A file the command plane
+ * optional encoded images. Workspace context is set on the runtime session
+ * separately (T1); images are passed as attachments. A file the command plane
  * cannot carry is refused before dispatch instead of silently becoming a
  * placeholder or a plain prompt.
  */
@@ -713,6 +734,8 @@ async function toCommandContentBlocks(line: string, parts: readonly CommandConte
       // Skill chip metadata duplicates the command arguments; it is display
       // information, not a second model input.
       if (part.metadata !== undefined && "command" in part.metadata) continue
+      // M14 T1: workspace context goes through the session prompt context.
+      if (part.metadata !== undefined && part.metadata.context === true) continue
       if (part.text.trim().length > 0) extraText.push(part.text)
       continue
     }
@@ -741,6 +764,20 @@ async function toCommandContentBlocks(line: string, parts: readonly CommandConte
     })
   }
   return [{ type: "text", text: [line, ...extraText].join("\n\n") }, ...images]
+}
+
+/**
+ * M14 T1: apply the composer's workspace-context parts to the runtime session.
+ * Both the native command path and the legacy goal-template path use this so
+ * the context reaches the model without being appended to the goal text.
+ */
+export async function setRuntimeCommandContext(octoSessionID: string, parts: readonly CommandContentPart[] = []) {
+  const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
+  if (!mapping) return
+  const context = commandContext(parts)
+  if (context.length === 0) return
+  const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  await runtime.control.setContext(mapping.dshSessionID, context)
 }
 
 /**
@@ -2399,6 +2436,8 @@ export async function commandRuntimeSession(
   if (!mapping) return undefined
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
   const text = `/${command}${args ? ` ${args}` : ""}`
+  const context = commandContext(parts)
+  if (context.length > 0) await runtime.control.setContext(mapping.dshSessionID, context)
   const blocks = await toCommandContentBlocks(text, parts)
   return runtime.query(mapping.dshSessionID, blocks)
 }
@@ -2457,6 +2496,8 @@ export async function commandRuntimeNative(
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  const context = commandContext(parts)
+  if (context.length > 0) await runtime.control.setContext(mapping.dshSessionID, context)
   const blocks = await toCommandContentBlocks(line, parts)
   const result = await runtime.query(mapping.dshSessionID, blocks)
   if (result.kind !== "command") {

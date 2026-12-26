@@ -23,6 +23,13 @@ export function pendingAskCount() {
   return pending.size
 }
 
+/** Pending request infos for one instance directory, or all when omitted. */
+export function pendingAsks(directory?: string) {
+  return [...pending.values()]
+    .filter((ask) => directory === undefined || ask.directory === directory)
+    .map((ask) => ask.info)
+}
+
 export function clearPendingAsks() {
   pending.clear()
 }

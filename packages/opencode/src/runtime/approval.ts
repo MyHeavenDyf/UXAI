@@ -64,6 +64,26 @@ export function maxInflight() {
   return envNumber("OCTO_APPROVAL_MAX_INFLIGHT", DEFAULT_MAX_INFLIGHT)
 }
 
+/**
+ * Run one operation on the product Permission service through AppRuntime.
+ *
+ * The runtime bridge asks through AppRuntime while the HTTP reply routes use
+ * their own Effect layer; under the effect-httpapi backend those layers build
+ * separate Permission services. Resolving through AppRuntime keeps the pending
+ * ask answerable no matter which layer mounts the route.
+ */
+const withPermission = <A>(directory: string, run: (permission: Permission.Interface) => Effect.Effect<A>) =>
+  WithInstance.provide({
+    directory,
+    fn: () =>
+      AppRuntime.runPromise(
+        Effect.gen(function* () {
+          const permission = yield* Permission.Service
+          return yield* run(permission)
+        }),
+      ),
+  })
+
 /** Marker for an ask that reached its limit without an answer. */
 class ApprovalTimeoutError extends Error {}
 
@@ -256,6 +276,20 @@ export const Approvals = {
   },
 
   /**
+   * Answer a pending runtime approval through the AppRuntime service.
+   * Returns false when this request is not a runtime approval, so the HTTP
+   * route can fall through to its own layer's pending table.
+   */
+  async reply(requestID: PermissionID, reply: Permission.Reply, message?: string) {
+    const entry = inflight.get(requestID)
+    if (!entry) return false
+    await withPermission(entry.directory, (permission) =>
+      permission.reply({ requestID, reply, ...(message === undefined ? {} : { message }) }),
+    )
+    return true
+  },
+
+  /**
    * Fail every pending approval of a DSH session closed. Used when the session
    * is cancelled or the runtime is disposed, so a dead process never leaves the
    * UI waiting on a decision.
@@ -264,16 +298,9 @@ export const Approvals = {
     for (const [id, entry] of inflight) {
       if (entry.dshSessionID !== dshSessionID) continue
       entry.cancelled = outcome
-      void WithInstance.provide({
-        directory: entry.directory,
-        fn: () =>
-          AppRuntime.runPromise(
-            Effect.gen(function* () {
-              const permission = yield* Permission.Service
-              yield* permission.reply({ requestID: id, reply: "reject", message: "runtime closed" })
-            }),
-          ),
-      }).catch((error) => {
+      void withPermission(entry.directory, (permission) =>
+        permission.reply({ requestID: id, reply: "reject", message: "runtime closed" }),
+      ).catch((error) => {
         // With the set-up race closed, a failed reply is a real anomaly.
         log.warn("approval reply after cancel failed", { id: String(id), error: String(error) })
       })

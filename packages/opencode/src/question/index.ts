@@ -28,6 +28,9 @@ const base = {
   question: Schema.String.annotate({
     description: "Complete question",
   }),
+  detail: Schema.optional(Schema.String).annotate({
+    description: "Supporting detail rendered with the question, kept out of option labels",
+  }),
   header: Schema.String.annotate({
     description: "Very short label (max 30 chars)",
   }),

@@ -298,6 +298,7 @@ export type QuestionInfo = {
    * Complete question
    */
   question: string
+  detail?: string
   /**
    * Very short label (max 30 chars)
    */

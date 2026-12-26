@@ -29,6 +29,7 @@ let jobStatus: "running" | "killed" = "running"
 let eventsAborted = false
 let eventSubscribeCalls = 0
 let teamTaskCalls = 0
+const [root2Status, setRoot2Status] = createSignal<"busy" | "idle">("idle")
 let jobsError = false
 let largeOutput = false
 let includeLateChild = false
@@ -89,7 +90,21 @@ if (process.env.OCTO_M13_UI_TEST) {
           return {
             rootID: "dsh:root2",
             requestedID: "dsh:root2",
-            instances: [{ id: "dsh:root2", productSessionID: "ses_root2", status: "idle" }],
+            instances: [
+              { id: "dsh:root2", productSessionID: "ses_root2", status: "idle" },
+              ...(includeLateChild
+                ? [
+                    {
+                      id: "dsh:late2",
+                      productSessionID: "ses_late2",
+                      parentDSHSessionID: "root2",
+                      title: "late agent 2",
+                      status: "idle",
+                      running: false,
+                    },
+                  ]
+                : []),
+            ],
           }
         }
         return {
@@ -184,9 +199,11 @@ if (process.env.OCTO_M13_UI_TEST) {
     useSync: () => ({
       session: { get: () => ({ slug: "dsh-root" }) },
       data: {
-        session_status: {
-          ses_root: { type: "idle" },
-          ses_root2: { type: "idle" },
+        get session_status() {
+          return {
+            ses_root: { type: "idle" },
+            ses_root2: { type: root2Status() },
+          }
         },
       },
     }),
@@ -587,4 +604,26 @@ describeM13("M13 native collaboration panel", () => {
       root.remove()
     }
   })
+  test("discovers a late member while busy and collapsed", async () => {
+    includeLateChild = false
+    setRoot2Status("busy")
+    const before = eventSubscribeCalls
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(() => createComponent(NativeCollabPanel, { sessionID: "ses_root2" }), root)
+    try {
+      expect(await waitFor(() => eventSubscribeCalls > before, 3000)).toBe(true)
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      expect(root.querySelector("[data-native-collab-toggle]")).toBeNull()
+      includeLateChild = true
+      eventCallback?.("raw")
+      expect(await waitFor(() => root.querySelector("[data-native-collab-toggle]") !== null, 3000)).toBe(true)
+    } finally {
+      includeLateChild = false
+      setRoot2Status("idle")
+      dispose()
+      root.remove()
+    }
+  })
+
 })

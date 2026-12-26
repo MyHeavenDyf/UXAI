@@ -90,6 +90,79 @@ describe("DSH user questions (P1-08)", () => {
     await expect(pending).resolves.toEqual({ answers: [{ id: "target", selected: ["staging"] }] })
   }, 60_000)
 
+  test("the runtime bridge answers its own pending question", async () => {
+    const pending = Questions.request({
+      sessionId: "dsh-question",
+      questions: [
+        {
+          id: "target",
+          question: "Which environment?",
+          options: [{ label: "staging" }],
+        },
+      ],
+    })
+    const items = await waitForPending(1)
+
+    await expect(Questions.reply(items[0].id, [["staging"]])).resolves.toBe(true)
+    await expect(pending).resolves.toEqual({ answers: [{ id: "target", selected: ["staging"] }] })
+    await expect(Questions.reply(items[0].id, [["staging"]])).resolves.toBe(false)
+  }, 60_000)
+
+  test("the runtime bridge rejects its pending question", async () => {
+    const pending = Questions.request({
+      sessionId: "dsh-question",
+      questions: [{ id: "q1", question: "Continue?" }],
+    })
+    const items = await waitForPending(1)
+
+    await expect(Questions.reject(items[0].id)).resolves.toBe(true)
+    await expect(pending).resolves.toEqual({ cancelled: true })
+  }, 60_000)
+
+  test("carries the plan detail and maps custom feedback to DSH custom", async () => {
+    const pending = Questions.request({
+      sessionId: "dsh-question",
+      questions: [
+        {
+          id: "plan-review",
+          question: "Approve this plan and leave plan mode?",
+          header: "Plan review",
+          detail: "# Plan\n\n- step one\n- step two",
+          options: [{ label: "Approve plan" }, { label: "Keep planning" }],
+        },
+      ],
+    })
+    const items = await waitForPending(1)
+    expect(items[0]!.questions[0]).toMatchObject({
+      header: "Plan review",
+      detail: "# Plan\n\n- step one\n- step two",
+    })
+
+    await reply(items[0]!.id, [["Keep planning", "Add a rollback step"]])
+    await expect(pending).resolves.toEqual({
+      answers: [{ id: "plan-review", selected: ["Keep planning"], custom: "Add a rollback step" }],
+    })
+  }, 60_000)
+
+  test("maps a typed custom answer to DSH custom without a selected option", async () => {
+    const pending = Questions.request({
+      sessionId: "dsh-question",
+      questions: [
+        {
+          id: "plan-review",
+          question: "Approve this plan and leave plan mode?",
+          options: [{ label: "Approve plan" }, { label: "Keep planning" }],
+        },
+      ],
+    })
+    const items = await waitForPending(1)
+
+    await reply(items[0]!.id, [["Add a rollback step"]])
+    await expect(pending).resolves.toEqual({
+      answers: [{ id: "plan-review", selected: [], custom: "Add a rollback step" }],
+    })
+  }, 60_000)
+
   test("an unanswered question of a cancelled session is dismissed", async () => {
     const pending = Questions.request({
       sessionId: "dsh-question",

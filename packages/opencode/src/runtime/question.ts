@@ -34,6 +34,26 @@ const inflight = new Map<QuestionID, Inflight>()
 const text = (value: unknown) => (typeof value === "string" ? value : undefined)
 
 /**
+ * Run one operation on the product Question service through AppRuntime.
+ *
+ * The runtime bridge asks through AppRuntime while the HTTP reply routes use
+ * their own Effect layer; under the effect-httpapi backend those layers build
+ * separate Question services. Resolving through AppRuntime keeps the pending
+ * ask answerable no matter which layer mounts the route.
+ */
+const withQuestion = <A>(directory: string, run: (question: Question.Interface) => Effect.Effect<A>) =>
+  WithInstance.provide({
+    directory,
+    fn: () =>
+      AppRuntime.runPromise(
+        Effect.gen(function* () {
+          const question = yield* Question.Service
+          return yield* run(question)
+        }),
+      ),
+  })
+
+/**
  * DSH user questions (fifth review P1-08).
  *
  * A runtime question is published through the product's own `Question` service,
@@ -66,6 +86,7 @@ export const Questions = {
       prompt: {
         question: text(item.question) ?? "Question from the assistant",
         header: (text(item.header) ?? text(item.question) ?? "Question").slice(0, 30),
+        ...(text(item.detail) === undefined ? {} : { detail: text(item.detail) }),
         // The product option schema requires a description; DSH options may omit
         // it, so fall back to the label instead of failing the schema decode
         // (a decode failure used to make the question silently vanish).
@@ -105,10 +126,20 @@ export const Questions = {
           ),
       })
       return {
-        answers: questions.map((entry, index) => ({
-          id: entry.id,
-          selected: [...(answers[index] ?? [])],
-        })),
+        answers: questions.map((entry, index) => {
+          const chosen = answers[index] ?? []
+          const labels = new Set(entry.prompt.options.map((option) => option.label))
+          const selected = chosen.filter((value) => labels.has(value))
+          const custom = chosen
+            .filter((value) => !labels.has(value))
+            .join("\n")
+            .trim()
+          return {
+            id: entry.id,
+            selected,
+            ...(custom.length > 0 ? { custom } : {}),
+          }
+        }),
       }
     } catch (error) {
       if (inflight.get(id)?.cancelled === true) return { cancelled: true }
@@ -119,21 +150,32 @@ export const Questions = {
     }
   },
 
+  /**
+   * Answer a pending runtime question through the AppRuntime service.
+   * Returns false when this request is not a runtime question, so the HTTP
+   * route can fall through to its own layer's pending table.
+   */
+  async reply(requestID: QuestionID, answers: ReadonlyArray<Question.Answer>) {
+    const entry = inflight.get(requestID)
+    if (!entry) return false
+    await withQuestion(entry.directory, (question) => question.reply({ requestID, answers }))
+    return true
+  },
+
+  /** Reject a pending runtime question through the AppRuntime service. */
+  async reject(requestID: QuestionID) {
+    const entry = inflight.get(requestID)
+    if (!entry) return false
+    await withQuestion(entry.directory, (question) => question.reject(requestID))
+    return true
+  },
+
   /** Reject every pending question of a session (turn cancelled / runtime gone). */
   cancelSession(dshSessionID: string) {
     for (const [id, entry] of inflight) {
       if (entry.dshSessionID !== dshSessionID) continue
       entry.cancelled = true
-      void WithInstance.provide({
-        directory: entry.directory,
-        fn: () =>
-          AppRuntime.runPromise(
-            Effect.gen(function* () {
-              const question = yield* Question.Service
-              yield* question.reject(id)
-            }),
-          ),
-      }).catch(() => {})
+      void withQuestion(entry.directory, (question) => question.reject(id)).catch(() => {})
     }
   },
 

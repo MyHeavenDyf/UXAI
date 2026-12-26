@@ -721,6 +721,18 @@ export function apply(ctx, config = {}) {
   /** Host-owned dispatch jobs that settle through POST /session/jobs/complete. */
   const pendingDispatchJobs = new Map()
 
+  /**
+   * M14 T1: session-scoped model context supplied by the product. It carries
+   * the workspace / artifact-folder declaration that used to be prepended to
+   * command text, and is exposed as a DSH prompt context instead so a `/goal`
+   * objective or `/plan` message stays exactly what the user typed.
+   *
+   * Entries are process-local: the live Agent is the only reader, and a cold
+   * session re-reads its durable context snapshots from the log. The product
+   * re-sends the declaration with each command that starts a model turn.
+   */
+  const sessionContexts = new Map()
+
   /** Per-agent path masks; a mask is lifted and replaced when the engine is corrected. */
   const engineMasks = new WeakMap()
   /** Retry timers for an engine lookup that failed or has not been bound yet. */
@@ -843,6 +855,23 @@ export function apply(ctx, config = {}) {
     const current = engineMasks.get(agent)
     if (current === undefined || current.known !== true) await applyEngineMask(agent, true)
     return next()
+  })
+
+  // M14 T1: expose the product-supplied workspace context as DSH dynamic
+  // prompt context. This is model-visible without becoming part of the command
+  // input, so control commands keep their exact raw text and `/goal` objectives
+  // do not acquire directory instructions.
+  ctx.inject(['systemPrompt'], (scope) => {
+    scope.systemPrompt.context({
+      name: 'octo:session-context',
+      order: scope.systemPrompt.getContextOrder('WORKING_DIRECTORY') + 5,
+      interpolate: false,
+      required: true,
+      text: (context) => {
+        const sessionId = context?.agent?.session?.id ?? context?.session?.id
+        return typeof sessionId === 'string' ? (sessionContexts.get(sessionId) ?? '') : ''
+      },
+    })
   })
 
   // M14 T1: tools.restrict() hides schema entries, but it can be missing or
@@ -1066,10 +1095,46 @@ export function apply(ctx, config = {}) {
       if (registry === undefined || typeof registry.snapshot !== 'function') {
         throw Object.assign(new Error('this composition mounts no session-projection registry'), { code: 'NOT_MOUNTED' })
       }
-      const session = ctx.sessions.get(sessionId)
-      if (session === undefined) return { live: false, units: [], values: {}, asOfSeq: -1 }
       const unit = url.searchParams.get('unit')
       const keys = unit === null || unit.length === 0 ? undefined : unit.split(',').map((name) => name.trim()).filter(Boolean)
+      const session = ctx.sessions.get(sessionId)
+      if (session === undefined) {
+        // A cold session has no in-memory projection, but plan mode is durable:
+        // it is the last `plan/mode` event in the log. Read only that unit so a
+        // reload/restart still shows the real mode before the next step starts.
+        if (keys === undefined || keys.includes('plan')) {
+          try {
+            const handle = await ctx.sessionPersistence.open(sessionId, 'read')
+            try {
+              let active = false
+              let asOfSeq = -1
+              let from = 0
+              for (;;) {
+                const page = await handle.read(from, 5000)
+                const events = Array.isArray(page?.events) ? page.events : []
+                for (const event of events) {
+                  if (event?.type === 'plan/mode' && typeof event?.data?.active === 'boolean') active = event.data.active
+                  if (typeof event?.seq === 'number' && event.seq > asOfSeq) asOfSeq = event.seq
+                }
+                const last = events.at(-1)
+                if (events.length < 5000 || typeof last?.seq !== 'number') break
+                from = last.seq + 1
+              }
+              return {
+                live: false,
+                units: ['plan'],
+                values: { plan: { active, pending: false } },
+                asOfSeq,
+              }
+            } finally {
+              await handle.close()
+            }
+          } catch {
+            // A missing/unreadable log stays an honest empty answer.
+          }
+        }
+        return { live: false, units: [], values: {}, asOfSeq: -1 }
+      }
       const snapshot = registry.snapshot(session, keys)
       const values = snapshot?.values ?? {}
       return {
@@ -1411,6 +1476,17 @@ export function apply(ctx, config = {}) {
       } catch (error) {
         throw bridgeError(error)
       }
+    },
+    // M14 T1: store the product's workspace / artifact-folder declaration for
+    // one session. The system-prompt provider above reads it; an empty text
+    // removes the declaration. The host calls this before executing a command
+    // that can start a model turn.
+    'POST /session/context': async (_url, body) => {
+      const sessionId = sessionIdOf(body?.sessionId)
+      const text = typeof body?.text === 'string' ? body.text : ''
+      if (text.length === 0) sessionContexts.delete(sessionId)
+      else sessionContexts.set(sessionId, text)
+      return { accepted: true }
     },
     // M13: commands executed through the SDK's `session/query` entry append the
     // same log-only lifecycle events. Flush them so the product's history read

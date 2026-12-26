@@ -165,6 +165,14 @@ describeM13("M13 native Goal lifecycle", () => {
         answer(res, null, "M13 goal lifecycle")
         return
       }
+      if (bodyText.includes("M14 pure goal body") && bodyText.includes("<goal_round>")) {
+        answer(res, goalCompleteScript(readState(body), "m14ctx"), "done")
+        return
+      }
+      if (bodyText.includes("M14 image goal") && bodyText.includes("<goal_round>")) {
+        answer(res, goalCompleteScript(readState(body), "m14img"), "done")
+        return
+      }
       const lastUser = ((body.messages ?? []) as Array<Record<string, unknown>>)
         .filter((message) => message.role === "user")
         .at(-1)
@@ -214,7 +222,13 @@ describeM13("M13 native Goal lifecycle", () => {
             npm: "@ai-sdk/openai-compatible",
             name: "Octo M13",
             options: { baseURL: `http://127.0.0.1:${port}/v1`, apiKey: "m13-key" },
-            models: { "m13-model": { name: "M13 Model" } },
+            models: {
+              "m13-model": {
+                name: "M13 Model",
+                attachment: true,
+                modalities: { input: ["text", "image"], output: ["text"] },
+              },
+            },
           },
         },
       }),
@@ -467,6 +481,143 @@ describeM13("M13 native Goal lifecycle", () => {
     expect(completed?.id).toBe(goalId)
     expect(completed?.objective).toBe("M13 goal edited")
     expect(completed?.phase).toBe("complete")
+  }, 600_000)
+
+  test("a context part stays out of a /goal objective and reaches the model", async () => {
+    const { getRuntime } = await import("../../src/runtime/service")
+    const { createRuntimeSession, commandRuntimeNative, getRuntimeGoal } = await import("../../src/runtime/session-view")
+
+    await getRuntime(workspace, { provider: "octo-m13", model: "m13-model" }, { explicit: true })
+    const root = await createRuntimeSession({ directory: workspace, title: "m14 command context" })
+    const objective = "M14 pure goal body\n  indented line"
+    const before = requests.length
+
+    const execution = await commandRuntimeNative(root.id, `/goal ${objective}`, [
+      { type: "text", text: "[M14_CONTEXT] /tmp/artifacts\n---", synthetic: true, metadata: { context: true } },
+    ])
+    expect(execution?.kind).toBe("command")
+    const created = (await getRuntimeGoal(root.id))?.goal as Record<string, unknown> | undefined
+    expect(created?.objective).toBe(objective)
+
+    for (let attempt = 0; attempt < 120; attempt++) {
+      if (
+        requests
+          .slice(before)
+          .some(
+            (bodyText) =>
+              bodyText.includes("M14 pure goal body") &&
+              bodyText.includes("[M14_CONTEXT]") &&
+              bodyText.includes("<goal_round>"),
+          )
+      ) {
+        break
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250))
+    }
+    const goalRequests = requests
+      .slice(before)
+      .filter((bodyText) => bodyText.includes("M14 pure goal body") && bodyText.includes("<goal_round>"))
+    expect(goalRequests.some((bodyText) => bodyText.includes("[M14_CONTEXT]"))).toBe(true)
+    for (const bodyText of goalRequests) {
+      const body = asRecord(JSON.parse(bodyText))
+      const goalMessage = ((body.messages ?? []) as Array<Record<string, unknown>>)
+        .filter((message) => asRecord(message).role === "user")
+        .map(asRecord)
+        .find((message) => textOf(message).includes("<goal_round>"))
+      expect(goalMessage).toBeDefined()
+      expect(textOf(goalMessage!)).not.toContain("[M14_CONTEXT]")
+      expect(textOf(goalMessage!)).toContain("M14 pure goal body")
+      expect(textOf(goalMessage!)).toContain("  indented line")
+    }
+
+    let completed: Record<string, unknown> | undefined
+    for (let attempt = 0; attempt < 120; attempt++) {
+      completed = (await getRuntimeGoal(root.id))?.goal as Record<string, unknown> | undefined
+      if (completed?.phase === "complete") break
+      await new Promise((resolve) => setTimeout(resolve, 250))
+    }
+    expect(completed?.objective).toBe(objective)
+    expect(completed?.phase).toBe("complete")
+  }, 600_000)
+
+  test("a command image reaches the model while the /goal objective stays clean", async () => {
+    const { getRuntime } = await import("../../src/runtime/service")
+    const { createRuntimeSession, commandRuntimeNative, getRuntimeGoal } = await import("../../src/runtime/session-view")
+
+    await getRuntime(workspace, { provider: "octo-m13", model: "m13-model" }, { explicit: true })
+    const root = await createRuntimeSession({ directory: workspace, title: "m14 command image" })
+    const objective = "M14 image goal"
+    const before = requests.length
+
+    const execution = await commandRuntimeNative(root.id, `/goal ${objective}`, [
+      { type: "text", text: "[M14_CONTEXT] /tmp/artifacts\n---", synthetic: true, metadata: { context: true } },
+      {
+        type: "file",
+        mime: "image/png",
+        filename: "pixel.png",
+        url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      },
+    ])
+    expect(execution?.kind).toBe("command")
+    const created = (await getRuntimeGoal(root.id))?.goal as Record<string, unknown> | undefined
+    expect(created?.objective).toBe(objective)
+
+    for (let attempt = 0; attempt < 120; attempt++) {
+      const seen = requests.slice(before)
+      const hasImage = seen.some((bodyText) => bodyText.includes("iVBORw0KGgo") || bodyText.includes("image_url"))
+      const hasGoalRound = seen.some(
+        (bodyText) => bodyText.includes(objective) && bodyText.includes("<goal_round>"),
+      )
+      if (hasImage && hasGoalRound) break
+      await new Promise((resolve) => setTimeout(resolve, 250))
+    }
+    const goalRequests = requests
+      .slice(before)
+      .filter((bodyText) => bodyText.includes(objective) && bodyText.includes("<goal_round>"))
+    expect(goalRequests.length).toBeGreaterThan(0)
+    const imageRequest = requests
+      .slice(before)
+      .find((bodyText) => bodyText.includes("iVBORw0KGgo") || bodyText.includes("image_url"))
+    expect(imageRequest).toBeDefined()
+    expect(imageRequest).toContain("Reference attachments for the goal objective.")
+    for (const bodyText of goalRequests) {
+      const body = asRecord(JSON.parse(bodyText))
+      const goalMessage = ((body.messages ?? []) as Array<Record<string, unknown>>)
+        .filter((message) => asRecord(message).role === "user")
+        .map(asRecord)
+        .find((message) => textOf(message).includes("<goal_round>"))
+      expect(goalMessage).toBeDefined()
+      expect(textOf(goalMessage!)).not.toContain("[M14_CONTEXT]")
+      expect(textOf(goalMessage!)).toContain(objective)
+    }
+
+    let completed: Record<string, unknown> | undefined
+    for (let attempt = 0; attempt < 120; attempt++) {
+      completed = (await getRuntimeGoal(root.id))?.goal as Record<string, unknown> | undefined
+      if (completed?.phase === "complete") break
+      await new Promise((resolve) => setTimeout(resolve, 250))
+    }
+    expect(completed?.objective).toBe(objective)
+    expect(completed?.phase).toBe("complete")
+  }, 600_000)
+
+  test("plan mode is readable from the DSH plan projection", async () => {
+    const { getRuntime } = await import("../../src/runtime/service")
+    const { createRuntimeSession, commandRuntimeNative } = await import("../../src/runtime/session-view")
+    const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
+
+    await getRuntime(workspace, { provider: "octo-m13", model: "m13-model" }, { explicit: true })
+    const root = await createRuntimeSession({ directory: workspace, title: "m14 plan projection" })
+    const runtime = await getRuntime()
+    const mapping = RuntimeSessionMap.byOctoSession(root.id)!
+
+    await commandRuntimeNative(root.id, "/plan", [])
+    const on = await runtime.control.projection(mapping.dshSessionID, "plan")
+    expect((on.values.plan as { active?: boolean } | undefined)?.active).toBe(true)
+
+    await commandRuntimeNative(root.id, "/plan off", [])
+    const off = await runtime.control.projection(mapping.dshSessionID, "plan")
+    expect((off.values.plan as { active?: boolean } | undefined)?.active).toBe(false)
   }, 600_000)
 
 })

@@ -536,6 +536,15 @@ export class ControlPlane {
     return this.request<{ live: boolean; execution: unknown }>("POST", "/session/command", { sessionId, line })
   }
 
+  /**
+   * M14 T1: set the model-facing workspace context for one session. The DSH
+   * plugin exposes it as a dynamic prompt context; it never becomes part of the
+   * command text (`/goal` objectives, `/plan` messages, control commands).
+   */
+  setContext(sessionId: string, text: string) {
+    return this.request<{ accepted: true }>("POST", "/session/context", { sessionId, text })
+  }
+
   /** Flush a live session's log after a command the SDK ran outside this route. */
   flush(sessionId: string) {
     return this.request<{ live: boolean }>("POST", "/session/flush", { sessionId })

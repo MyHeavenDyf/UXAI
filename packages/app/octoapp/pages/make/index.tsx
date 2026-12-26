@@ -102,6 +102,8 @@ import { getMappingStore } from "@/hooks/use-session-groups"
 import { DialogPreviewUnavailable } from "./components/dialog-preview-unavailable"
 import { DialogSessionInsights } from "@/pages/insight/components/session-insights"
 import { isRuntimeSession, reasoningEffortRefusalOf } from "@/utils/runtime-capability"
+import { commandContextPart, isPureControlCommand, modelSupportsCommandImages, stripHostCommand } from "@/utils/command-dispatch"
+import { clearForkBoundary as clearStoredForkBoundary, loadForkBoundary as loadStoredForkBoundary, saveForkBoundary as saveStoredForkBoundary } from "./utils/fork-boundary"
 import { directoryHeader, serverAuthHeaders } from "@/utils/headers"
 import { AttachmentBar, type Attachment, type AttachmentStatus, type AttachmentSource } from "./components/attachment-bar"
 import { validateFile, validateFileForExternal, formatUploadsForPrompt, isImageFile, imageMimeFor, getExt } from "../insight/lib/upload"
@@ -110,7 +112,7 @@ import { isBlockedLocalFile, isPreviewableMedia } from "../insight/utils/output-
 import { encodeFilePath } from "@/context/file/path"
 import { InsightTurn, type OutputCard, type OutputCardType, type DeltaLogEntry, type UserAttachment } from "./components/insight-turn"
 import { SessionTaskPlanDock } from "@/components/agent-task-center/session-task-plan"
-import { NativeCollabPanel, NativeGoalBar, NativeTeamToggle, useSessionEngine } from "@/components/native-agent-panel"
+import { NativeCollabPanel, NativeGoalBar, NativePlanStatus, NativeTeamToggle, useSessionEngine } from "@/components/native-agent-panel"
 import { NativeQueueDock } from "@/components/native-queue-dock"
 import { SessionTodoPanel } from "@/components/session-todo-panel"
 import { SubmitReceiptStatus } from "@/components/submit-receipt-status"
@@ -2368,6 +2370,16 @@ const sessionMessagesLoaded = createMemo(() => {
 
   const PROMPT_KEY_PREFIX = "octo:make:prompt:"
 
+  /**
+   * M14 T3: a revert boundary must survive a reload or a session switch. It is
+   * the only piece of the "continue from here in a new fork" state that used
+   * to live solely in the component signal.
+   */
+  const loadForkBoundary = (sessionId: string | undefined) => loadStoredForkBoundary(localStorage, sessionId)
+  const saveForkBoundary = (sessionId: string, messageID: string) =>
+    saveStoredForkBoundary(localStorage, sessionId, messageID)
+  const clearForkBoundary = (sessionId: string | undefined) => clearStoredForkBoundary(localStorage, sessionId)
+
   createEffect(on(() => params.id, (id) => {
     if (!id) return
     // 代码工作区:session 不隔离产物,不预建 .octo/<id>/ 空目录,避免遗留垃圾 session 目录
@@ -2437,6 +2449,35 @@ const sessionMessagesLoaded = createMemo(() => {
     }
   }
 
+  /**
+   * M14 T2: restore a rejected command's complete composer draft (text and
+   * mention chips) only when the user has not started a new message. The
+   * attachments were not cleared for commands, so they stay in place.
+   */
+  function restoreSubmittedDraft(docJSON: any, mentions: MentionAttrs[]) {
+    const ref = proseMirrorRef2?.isAlive() ? proseMirrorRef2 : (proseMirrorRef1?.isAlive() ? proseMirrorRef1 : undefined)
+    const currentText = ref?.getText?.() ?? prompt()
+    if (currentText.trim().length > 0) return false
+    if (ref) ref.replaceDoc(docJSON)
+    else setPromptDoc(docJSON)
+    setMentionSelections(
+      mentions.flatMap((sel): MentionSelection[] => {
+        if (sel.type === "skill") return [{ type: "skill", name: sel.name, label: sel.label }]
+        if (!sel.path) return []
+        return [
+          {
+            type: "file",
+            filename: sel.label || sel.name,
+            path: sel.path,
+            ...(sel.id ? { id: sel.id } : {}),
+            ...(sel.type === "folder" ? { isFolder: true } : {}),
+          },
+        ]
+      }),
+    )
+    return true
+  }
+
   // ── 对话回退（回退到本轮对话前）──
   const [revertPanelID, setRevertPanelID] = createSignal<string | null>(null)
   const [pendingNewChatAttachments, setPendingNewChatAttachments] = createSignal<Attachment[] | null>(null)
@@ -2463,9 +2504,12 @@ const sessionMessagesLoaded = createMemo(() => {
       setPendingSessionAttachments(null)
       setAttachments(pending.attachments)
     }
-    const boundary = pendingForkBoundary()
-    if (boundary && boundary.sessionID !== id) setPendingForkBoundary(null)
+    setPendingForkBoundary(loadForkBoundary(id))
   }, { defer: true }))
+
+  // The deferred effect above skips the first run; load a persisted boundary on
+  // the initial mount too, so reloading a session does not lose it.
+  createEffect(on(() => params.id, (id) => setPendingForkBoundary(loadForkBoundary(id))))
 
   async function forkBeforeMessage(sessionID: string, messageID: string): Promise<Session | undefined> {
     try {
@@ -2653,21 +2697,16 @@ const sessionMessagesLoaded = createMemo(() => {
       const draft = await executeRevert(msg)
       if (!draft) return
       tracker.interaction({ module: "design", name: "revert-session-restart" })
-      const ok = await removeSession(sdk.client, sid)
-      if (!ok) return
-      sync.set(
-        produce((draftState) => {
-          const i = draftState.session.findIndex((s) => s.id === sid)
-          if (i !== -1) draftState.session.splice(i, 1)
-        }),
-      )
+      // M14 T3: reverting to before the first message continues in a new chat
+      // but must not delete the source session or its history. Only an explicit
+      // delete action may do that.
+      clearForkBoundary(sid)
       if (layout.lastSessionPerTab.make(sdk.directory) === sid) layout.lastSessionPerTab.setMake(sdk.directory, "")
-      localStorage.removeItem(PROMPT_KEY_PREFIX + sid)
       saveDocJSONToStorage(undefined, draft.docJSON)
       setPendingNewChatAttachments(draft.attachments.length > 0 ? draft.attachments : null)
       setRevertPanelID(null)
       navigate("/make", { replace: true })
-      showOctoToast({ title: "已回退并删除当前会话，消息已恢复到输入框" })
+      showOctoToast({ title: "已回退，消息已恢复到输入框；原会话保留" })
       // 兜底：rAF 时序上晚于路由切换提交的全部 effect（含 :733 清空附件与上面的 pending effect），
       // pending effect 因任何时序问题未消费时由此直接应用；两者幂等（都先置 null 再应用，先到先得）
       requestAnimationFrame(() => {
@@ -2684,7 +2723,12 @@ const sessionMessagesLoaded = createMemo(() => {
     if (!draft) return
 
     const runtimeSession = (sync.session.get(sid)?.slug ?? "").startsWith("dsh-")
-    if (runtimeSession) setPendingForkBoundary({ sessionID: sid, messageID: msg.id })
+    if (runtimeSession) {
+      setPendingForkBoundary({ sessionID: sid, messageID: msg.id })
+      saveForkBoundary(sid, msg.id)
+    } else {
+      clearForkBoundary(sid)
+    }
 
     const ref = proseMirrorRef2?.isAlive() ? proseMirrorRef2 : (proseMirrorRef1?.isAlive() ? proseMirrorRef1 : undefined)
     if (ref) ref.replaceDoc(draft.docJSON)
@@ -2747,7 +2791,7 @@ const sessionMessagesLoaded = createMemo(() => {
       }
       tracker.interaction({ module: "design", name: "regenerate-message" })
       const mentions = extractMentionsFromDoc(docFromJSON(draft0.docJSON))
-      const ok = await sendMessage(fork.id, text, modelKey, mentions, undefined, draft0.attachments, fork.id)
+      const ok = await sendMessage(fork.id, text, modelKey, mentions, undefined, draft0.attachments, fork.id, draft0.docJSON)
       if (!ok) {
         // The branch exists but the replay was rejected. Keep the message and
         // attachments in that branch's composer instead of dropping the draft.
@@ -4516,7 +4560,7 @@ const sessionMessagesLoaded = createMemo(() => {
   }
 
   /** 发送消息：组装上下文前缀（[Artifact Folder] 等），调用 session.prompt */
-  async function sendMessage(sessionId: string, text: string, modelKey: { providerID: string; modelID: string; variant?: string }, mentions?: MentionAttrs[], designSystem?: string, attachmentSnapshot?: Attachment[], timingSessionID?: string) {
+  async function sendMessage(sessionId: string, text: string, modelKey: { providerID: string; modelID: string; variant?: string }, mentions?: MentionAttrs[], designSystem?: string, attachmentSnapshot?: Attachment[], timingSessionID?: string, submittedDraft?: any) {
     try {
       // For file chips whose path is in tmps (new-conversation pending downloads), rename the
       // local file into the session's uploads directory and update the chip path before processing.
@@ -4601,14 +4645,19 @@ const sessionMessagesLoaded = createMemo(() => {
           processedText = processedText.replace(`@${sel.name}`, ` 读取${sel.path} ${noun} `)
         }
       }
-      // Clean up extra spaces and strip zero-width space (​) used as chip boundary marker
-      // (see getDocTextWithMentions in schema.ts — chip 前后插入 ​ 作为边界,送给模型前要剥离)
-      processedText = processedText.replace(/​/g, '').replace(/  +/g, ' ').trim()
+      // Strip zero-width space (​) used as the chip boundary. Keep a raw copy for
+      // command bodies: DSH stores `/goal <objective>` verbatim and indentation
+      // must survive, so command arguments must not go through the normal prompt
+      // whitespace cleanup below.
+      const commandText = processedText.replace(/​/g, "")
+      processedText = commandText.replace(/  +/g, ' ').trim()
       
       console.log("[sendMessage] displayText:", displayText)
       console.log("[sendMessage] processedText:", processedText)
-      
-      // Clear mention selections after processing
+
+      // The editor is cleared on submit; clear the submitted mention selection
+      // synchronously too. New selections typed while the request is in flight
+      // are therefore never cleared by its response (M14 T2).
       setMentionSelections([])
       
       const done = (attachmentSnapshot ?? attachments()).filter(a => a.status === "done")
@@ -4652,9 +4701,9 @@ const sessionMessagesLoaded = createMemo(() => {
         url: `file://${encodeFilePath(resolvedPath(a))}`,
       }))
 
-      // 附件已快照到 fileParts/localManifest，立即清空 UI；
-      // 否则要等 await session.prompt 完成才会清空，造成"附件要等模型回复完成才消失"的现象
-      setAttachments([])
+      // The attachments stay in the composer until the command/prompt outcome is
+      // known. Command callers clear them only after every command was accepted;
+      // the normal prompt path clears just before the request below (M14 T2).
 
       // ── Artifact folder context（无论命令还是 prompt 路径，都在最开头注入） ──
       // 规划子会话不注入:octo_make_plan 不产文件(write/edit 均 deny),code 工作区的
@@ -4699,17 +4748,11 @@ const sessionMessagesLoaded = createMemo(() => {
         return undefined
       })()
 
-      let cleanPrompt = processedText
-      if (hostMatch) {
-        const prefix = `/${hostMatch.cmd.name}`
-        if (cleanPrompt.startsWith(prefix)) {
-          cleanPrompt = cleanPrompt.slice(prefix.length)
-          if (cleanPrompt.startsWith(" ")) cleanPrompt = cleanPrompt.slice(1)
-        }
-      }
-      cleanPrompt = cleanPrompt.replace(/​/g, '').replace(/  +/g, ' ').trim()
+      // M14 T1: command bodies keep the raw newlines, indentation and repeated
+      // spaces. Only the command name and its single separator are removed.
+      let cleanPrompt = hostMatch ? stripHostCommand(commandText, hostMatch.cmd.name) : commandText
 
-      const cmdSegments: { cmd: string; args: string }[] = []
+      const cmdSegments: { cmd: string; args: string; source: string }[] = []
       let hasCommand = false
 
       if (hostMatch) {
@@ -4726,7 +4769,7 @@ const sessionMessagesLoaded = createMemo(() => {
             source: hostMatch.cmd.source,
             args: cleanPrompt,
           })
-          cmdSegments.push({ cmd: hostMatch.cmd.name, args: cleanPrompt })
+          cmdSegments.push({ cmd: hostMatch.cmd.name, args: cleanPrompt, source: hostMatch.cmd.source ?? "command" })
           hasCommand = true
         }
       }
@@ -4736,13 +4779,13 @@ const sessionMessagesLoaded = createMemo(() => {
           cmdName: skill.name,
           args: cleanPrompt,
         })
-        cmdSegments.push({ cmd: skill.name, args: cleanPrompt })
+        cmdSegments.push({ cmd: skill.name, args: cleanPrompt, source: "skill" })
         hasCommand = true
       }
 
       // 如果有识别到命令但在规划模式下全部被拦截（或没有可执行命令），则将 processedText 规整为 cleanPrompt 走 prompt 兜底
       if ((hostMatch !== undefined || explicitSkills.length > 0) && !hasCommand) {
-        processedText = cleanPrompt
+        processedText = cleanPrompt.replace(/  +/g, ' ').trim()
       }
 
       console.log("[MakePage] slash-detect result:", { hasCommand, cmdSegments, cleanPrompt })
@@ -4767,30 +4810,56 @@ const sessionMessagesLoaded = createMemo(() => {
         // Save full display text (contains all text and @mentions)
         const fullDisplayText = displayText
         let isFirstSkillCommand = true
-        let artifactFolderInjected = false
-        
-        // 添加本地文件清单
-        const manifestPart = localManifest.length > 0 
-          ? { type: "text" as const, text: formatUploadsForPrompt(localManifest), synthetic: true as const }
-          : null
+        const manifestText = localManifest.length > 0 ? formatUploadsForPrompt(localManifest) : ""
+        const commandContext = [artifactFolderPrefix, manifestText].filter((part) => part.trim().length > 0).join("\n")
+        const commandAttachments = attachmentSnapshot ?? attachments()
+        const hasModelSegment = cmdSegments.some(
+          (seg) => !(seg.source === "command" && isPureControlCommand(seg.cmd, seg.args)),
+        )
+
+        // M14 T2: a pure control command must not consume attachments. If this
+        // submission contains no segment that can start a model turn, keep the
+        // draft and explain instead of silently dropping the attachments.
+        if (!hasModelSegment && commandAttachments.length > 0) {
+          if (submittedDraft) restoreSubmittedDraft(submittedDraft, selections)
+          else restoreComposerText(text)
+          showOctoToast({
+            title: "控制命令不消费附件",
+            description: "请先移除附件，或将附件作为普通消息发送",
+            variant: "warn",
+          })
+          return true
+        }
+
+        const commandImages = done.filter((attachment) => attachment.mime?.startsWith("image/"))
+        if (commandImages.length > 0 && !modelSupportsCommandImages(currentModel())) {
+          if (submittedDraft) restoreSubmittedDraft(submittedDraft, selections)
+          else restoreComposerText(text)
+          showOctoToast({
+            title: "当前模型不支持图像输入",
+            description: "请切换到支持图像输入的模型后重试，输入已保留",
+            variant: "error",
+          })
+          return true
+        }
 
         const failedCmds: string[] = []
         for (const seg of cmdSegments) {
           if (!seg.cmd) continue
+          const control = seg.source === "command" && isPureControlCommand(seg.cmd, seg.args)
 
-          // Build parts: file parts + local manifest + optional text part with metadata for skill chips
-          const cmdParts: Array<FilePartInput | TextPartInput> = [...fileParts]
-          if (manifestPart) cmdParts.push(manifestPart)
-
-          // 注入 artifact folder context（仅注入一次）
-          if (artifactFolderPrefix && !artifactFolderInjected) {
-            cmdParts.unshift({ type: "text", text: artifactFolderPrefix, synthetic: true })
-            artifactFolderInjected = true
+          // M14 T1/T2: attachments and workspace context belong only to a
+          // segment that can run a model turn. Context travels as a separate
+          // session-context part, never as command input.
+          const cmdParts: Array<FilePartInput | TextPartInput> = control ? [] : [...fileParts]
+          if (!control) {
+            const contextPart = commandContextPart(commandContext)
+            if (contextPart) cmdParts.push(contextPart)
           }
           
           // If this command is a skill from @mention, add metadata for chip display
           const isSkillMention = skillMentions.some(s => s.name === seg.cmd)
-          if (isSkillMention) {
+          if (isSkillMention && !control) {
             cmdParts.push({
               type: "text",
               text: seg.args || " ",
@@ -4824,12 +4893,26 @@ const sessionMessagesLoaded = createMemo(() => {
           if (!ok) failedCmds.push(seg.cmd)
         }
 
-        setAttachments([])
         if (failedCmds.length > 0) {
-          restoreComposerText(failedCmds.map((cmd) => `/${cmd}`).join(" ") + (cleanPrompt ? ` ${cleanPrompt}` : ""))
+          // M14 T2: a fully rejected submission restores the complete draft
+          // (including chips and attachments). If earlier commands in the same
+          // submission already ran, restore only the unexecuted names so a
+          // resend cannot replay a successful side effect.
+          if (failedCmds.length === cmdSegments.length) {
+            if (submittedDraft) restoreSubmittedDraft(submittedDraft, selections)
+            else restoreComposerText(failedCmds.map((cmd) => `/${cmd}`).join(" ") + (cleanPrompt ? ` ${cleanPrompt}` : ""))
+          } else {
+            restoreComposerText(failedCmds.map((cmd) => `/${cmd}`).join(" ") + (cleanPrompt ? ` ${cleanPrompt}` : ""))
+          }
+          return true  // Handled above; do not let callers replay the text
         }
+        const submittedAttachments = new Set(done.map((attachment) => attachment.id))
+        for (const attachment of done) {
+          if (attachment.previewUrl) URL.revokeObjectURL(attachment.previewUrl)
+        }
+        setAttachments((prev) => prev.filter((attachment) => !submittedAttachments.has(attachment.id)))
         // 命令已自包含执行（含技能命令流式跑回复）= 发送成功；失败命令已由上方
-        // restoreComposerText + executeSessionCommand 内部 toast 处理。返回 true——
+        // restoreSubmittedDraft + executeSessionCommand 内部 toast 处理。返回 true——
         // 否则 handleRegenerateMessage 的 !ok 会把草稿误回填输入框（命令明明执行了）
         return true  // Commands are self-contained, skip prompt
       }
@@ -4872,10 +4955,7 @@ const sessionMessagesLoaded = createMemo(() => {
         ? { type: "text" as const, text: formatUploadsForPrompt(localManifest), synthetic: true as const }
         : null
       
-      if (!modelKey) {
-        setAttachments([])
-        return
-      }
+      if (!modelKey) return
       tracker.interaction({
         module: "design",
         name: "send-message",
@@ -4888,6 +4968,14 @@ const sessionMessagesLoaded = createMemo(() => {
       const parts: Array<TextPartInput | FilePartInput> = [textPart]
       if (manifestPart) parts.push(manifestPart)
       parts.push(...fileParts)
+      // Normal messages keep the prompt-facing prefix. Clear only the
+      // attachments submitted with this message so anything added while the
+      // request is in flight survives the response.
+      const submittedAttachments = new Set(done.map((attachment) => attachment.id))
+      for (const attachment of done) {
+        if (attachment.previewUrl) URL.revokeObjectURL(attachment.previewUrl)
+      }
+      setAttachments((prev) => prev.filter((attachment) => !submittedAttachments.has(attachment.id)))
       
       // 记录发送开始时间
       // 使用 params.id ?? sessionId 作为 key：plan 子 session 时 params.id 是父 session，
@@ -5008,6 +5096,9 @@ const sessionMessagesLoaded = createMemo(() => {
       text = proseMirrorRef1?.getText?.() || ""
       mentions = proseMirrorRef1?.getMentions?.() || []
     }
+
+    // M14 T2: capture the editable draft before handleSubmit clears the editor.
+    const submittedDraft = (hasSessionView() ? proseMirrorRef2 : proseMirrorRef1)?.getDocJSON?.() ?? promptDoc()
     
     // 注入 specSelector 的 skill
     const specName = selectedSpecName()
@@ -5063,6 +5154,7 @@ const sessionMessagesLoaded = createMemo(() => {
         const fork = await forkBeforeMessage(boundary.sessionID, boundary.messageID)
         if (!fork) return
         setPendingForkBoundary(null)
+        clearForkBoundary(boundary.sessionID)
         const ok = await sendMessage(
           fork.id,
           text,
@@ -5071,6 +5163,7 @@ const sessionMessagesLoaded = createMemo(() => {
           designSystem,
           draftAttachments,
           fork.id,
+          submittedDraft,
         )
         if (!ok) {
           saveDocJSONToStorage(fork.id, draftDoc)
@@ -5306,7 +5399,7 @@ const sessionMessagesLoaded = createMemo(() => {
             setPatternBlockMatching(false)
             // 不清空 lastEnriched*MsgId：跳过历史中已处理过的旧 <pattern-match>/<module-list>，
             // 仅当 agent 本轮输出新的 match/module-list 时才重新触发匹配弹窗
-            await sendMessage(existingChildId, text, capturedModelKey, mentions, designSystem)
+            await sendMessage(existingChildId, text, capturedModelKey, mentions, designSystem, undefined, undefined, submittedDraft)
           } else {
             // 首次进入：创建新的 ict_pattern 子 session
             lastEnrichedPatternMatchMsgId = null
@@ -5322,12 +5415,12 @@ const sessionMessagesLoaded = createMemo(() => {
               setPatternSubPhase("match")
               setPatternMatches(null)
               void syncChildSessionOnce(patternChildSession.id, "pattern-create")
-              await sendMessage(patternChildSession.id, text, capturedModelKey, mentions, designSystem)
+              await sendMessage(patternChildSession.id, text, capturedModelKey, mentions, designSystem, undefined, undefined, submittedDraft)
             }
           }
         }
       } else {
-        await sendMessage(sid, text, capturedModelKey, mentions, designSystem, attachmentSnapshot)
+        await sendMessage(sid, text, capturedModelKey, mentions, designSystem, attachmentSnapshot, undefined, submittedDraft)
       }
     } catch (err) {
       console.error("[MakePage] handleSubmit failed", err)
@@ -7213,6 +7306,7 @@ const sessionMessagesLoaded = createMemo(() => {
                     <ImageCompressNotice />
 
                     <NativeGoalBar sessionID={params.id ?? ""} />
+                <NativePlanStatus sessionID={params.id ?? ""} />
                     <Show when={nativeEngine() === "native"}>
                       <NativeCollabPanel
                         sessionID={params.id ?? ""}
@@ -7748,6 +7842,7 @@ onPreview={(url) => {
                 <ImageCompressNotice />
 
                 <NativeGoalBar sessionID={params.id ?? ""} />
+                <NativePlanStatus sessionID={params.id ?? ""} />
                 <Show when={nativeEngine() === "native"}>
                   <NativeCollabPanel
                     sessionID={params.id ?? ""}
