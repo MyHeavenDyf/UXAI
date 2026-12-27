@@ -73,3 +73,22 @@
   background: rgba(0, 0, 0, 0.06);
   color: var(--text-primary, #1a1a1a);
 }
+.octo-queue-banner-cancel:disabled,
+.octo-queue-banner-steer:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.octo-queue-banner-steer {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--brand, #0A59F7);
+  background: transparent;
+  color: var(--brand, #0A59F7);
+  cursor: pointer;
+  font-size: 10px;
+  line-height: 16px;
+}
+.octo-queue-banner-steer:hover {
+  background: rgba(10, 89, 247, 0.08);
+}

@@ -20,6 +20,8 @@ import { useNavigate, useParams } from "@solidjs/router"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { getMappingStore } from "@/hooks/use-session-groups"
 import { useGlobalSync } from "@/context/global-sync"
+import { useServer } from "@/context/server"
+import { reconcileSubmitReceipt } from "@/context/submit-receipt"
 import { useLayout } from "@/context/layout"
 import { Binary } from "@opencode-ai/core/util/binary"
 import { useProjectDir } from "@/hooks/use-project-dir"
@@ -29,6 +31,8 @@ import { TerminalProvider } from "@/context/terminal"
 import { INSIGHT_AGENT } from "@/constants/agent"
 import { encodeFilePath } from "@/context/file/path"
 import { Identifier } from "@/utils/id"
+import { createAgentTaskClient } from "@/utils/agent-task-client"
+import { useRuntimeComposition } from "@/utils/runtime-composition"
 import { same } from "@/utils/same"
 import { Icon } from "@opencode-ai/ui/icon"
 import { IconNotepad } from "@/pages/_shell/icons"
@@ -83,6 +87,7 @@ import { SessionLoadErrorGate, SessionLoadErrorPanel } from "@/components/sessio
 import { SessionTaskPlanDock } from "@/components/agent-task-center/session-task-plan"
 import { NativeCollabPanel, NativeGoalBar, NativePlanStatus, NativeTeamToggle, useSessionEngine } from "@/components/native-agent-panel"
 import { NativeWorkflowPanel } from "@/components/native-workflow-panel"
+import { NativeQueueDock } from "@/components/native-queue-dock"
 import { NativePermissionControl } from "@/components/native-permission-control"
 import { DialogSettings } from "@/components/dialog-settings"
 import { SessionTodoPanel } from "@/components/session-todo-panel"
@@ -108,7 +113,7 @@ import { sessionQueue, updateSessionQueue } from "./utils/send-queue"
 import { assembleInsightParts, decideInlineStrategy, INLINE_BUDGET, SINGLE_DOC_LIMIT } from "./utils/build-prompt-parts"
 import { currentAccount, currentUserId } from "./utils/account"
 import { artifactTrackingExtra } from "./utils/artifact-tracking"
-import { snapshotAttachmentsForQueue } from "./utils/queue-drain"
+import { sendQueuedItem, snapshotAttachmentsForQueue } from "./utils/queue-drain"
 import { splitMentions, queuedMentions, queuedDoc } from "./utils/mention"
 import { formatPromptLocalDocuments, resolvePromptLocalDocuments } from "./utils/prompt-local-files"
 import { showToast } from "@opencode-ai/ui/toast"
@@ -297,6 +302,8 @@ function InsightContent() {
   const themeCtx = useTheme()
   const globalSDK = useGlobalSDK()
   const globalSync = useGlobalSync()
+  const server = useServer()
+  const composition = useRuntimeComposition()
   const layout = useLayout()
   const groupsCtx = useMakeGroupsContext()
 
@@ -1010,6 +1017,7 @@ function InsightContent() {
   // 导致排队丢失;天然隔离,A 的排队不会错发到 B(SPEC-INS-007 §3.3.5)。
   // 当前所视 session 的队列(空 id 视为空队列)
   const queue = createMemo(() => sessionQueue(params.id))
+  const [steeringQueue, setSteeringQueue] = createSignal(false)
   const setQueueFor = updateSessionQueue
   const [attachments, setAttachments] = createSignal<Attachment[]>([])
   const [isDragOver, setIsDragOver] = createSignal(false)
@@ -2461,6 +2469,7 @@ function InsightContent() {
 
   // 单条移除:剔除该条;输入框为空时回填便于编辑,非空则直接丢弃不覆盖草稿(SPEC-INS-007 §3.3.4)
   function removeQueued(index: number) {
+    if (steeringQueue()) return
     const item = queue()[index]
     if (item === undefined) return
     setQueueFor(params.id, (q) => q.filter((_, i) => i !== index))
@@ -2501,6 +2510,64 @@ function InsightContent() {
       setAttachments(restored)
     }
     console.log("[octo:queue] removed", { index, remaining: queue().length })
+  }
+
+  // M15 T8: turn one local queued item into native guidance. The local row is
+  // removed first so the global queue runner cannot deliver it a second time.
+  // The native runtime's queue is the single delivery party for the steered
+  // message; a failed prompt send puts the original local row back.
+  async function steerQueued(index: number) {
+    const item = queue()[index]
+    const sessionID = params.id
+    if (!item || !sessionID || nativeEngine() !== "native" || !isBusy() || steeringQueue()) return
+    setSteeringQueue(true)
+    setQueueFor(sessionID, (q) => q.filter((_, i) => i !== index))
+    let accepted = false
+    let steerError: unknown
+    try {
+      const currentServer = server.current
+      const reconcileClient = currentServer
+        ? createAgentTaskClient({ ...currentServer.http, directory: sdk.directory })
+        : undefined
+      await sendQueuedItem(globalSDK, sessionID, item, globalSync.data.path.home, async (messageID) => {
+        accepted = true
+        try {
+          if (!reconcileClient) throw new Error(language.t("insight.queue.steerFailed"))
+          let outcome = await reconcileSubmitReceipt(reconcileClient, sessionID, messageID)
+          for (let attempt = 0; attempt < 10 && (outcome.status === "unknown" || outcome.status === "retry"); attempt++) {
+            await new Promise((resolve) => setTimeout(resolve, 200))
+            outcome = await reconcileSubmitReceipt(reconcileClient, sessionID, messageID)
+          }
+          if (outcome.status !== "queued" || !outcome.messageId) {
+            throw new Error(language.t("insight.queue.steerFailed"))
+          }
+          await composition.queueAction(sessionID, { itemId: outcome.messageId, action: "steer" })
+        } catch (error) {
+          steerError = error
+        }
+      })
+    } catch (error) {
+      setQueueFor(sessionID, (q) => {
+        const next = [...q]
+        next.splice(Math.min(index, next.length), 0, item)
+        return next
+      })
+      setSteeringQueue(false)
+      showToast({
+        title: language.t("insight.queue.steerFailed"),
+        description: error instanceof Error ? error.message : String(error),
+      })
+      return
+    }
+    setSteeringQueue(false)
+    if (steerError) {
+      showToast({
+        title: language.t("insight.queue.steerFailed"),
+        description: language.t("insight.queue.steerQueued"),
+      })
+      return
+    }
+    if (accepted) trackInsight("message-queue-steer", { sessionId: sessionID })
   }
 
   async function handleAbort() {
@@ -3464,9 +3531,14 @@ function InsightContent() {
                   {/* 队列提示条:busy 时点了发送会先入队,FIFO 多条逐行列出 (SPEC-INS-007 §3.3.4)。
                       与答题/权限 Dock 同处一个滚动区(6px 细滚动条),总高溢出时随 Dock 一起滚动。
                       列表内部(>12 条)另以 4px 滚动条单独滚动。 */}
+                  <Show when={nativeEngine() === "native"}>
+                    <NativeQueueDock sessionID={params.id ?? ""} />
+                  </Show>
                   <Show when={queue().length > 0}>
                     <div class="octo-queue-banner">
-                      <span class="octo-queue-banner-label">排队中 {queue().length}</span>
+                      <span class="octo-queue-banner-label">
+                        {steeringQueue() ? language.t("insight.queue.steering") : `排队中 ${queue().length}`}
+                      </span>
                       <span
                         data-insight-queue-stop-hint
                         style={{ "font-size": "11px", color: "var(--octo-text-tertiary, #999)" }}
@@ -3479,10 +3551,23 @@ function InsightContent() {
                             <div class="octo-queue-banner-item">
                               <span class="octo-queue-banner-index">{i() + 1}</span>
                               <span class="octo-queue-banner-text">{item.text}</span>
+                              <Show when={nativeEngine() === "native" && isBusy()}>
+                                <button
+                                  type="button"
+                                  onClick={() => void steerQueued(i())}
+                                  class="octo-queue-banner-steer"
+                                  disabled={steeringQueue()}
+                                  title={language.t("insight.queue.steer")}
+                                  aria-label={language.t("insight.queue.steer")}
+                                >
+                                  {language.t("insight.queue.steerShort")}
+                                </button>
+                              </Show>
                               <button
                                 type="button"
                                 onClick={() => removeQueued(i())}
                                 class="octo-queue-banner-cancel"
+                                disabled={steeringQueue()}
                                 title="移除这条(输入框为空时回填,便于编辑)"
                                 aria-label="移除排队项"
                               >

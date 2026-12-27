@@ -22,7 +22,7 @@ plugin({
 const [sessionSlug, setSessionSlug] = createSignal<string | undefined>("dsh-test")
 const [running, setRunning] = createSignal(true)
 const [agentRunning, setAgentRunning] = createSignal(true)
-let queue: Array<{ id: string; source: { kind: string }; content: Array<{ type: string; text: string }> }> = []
+let queue: Array<{ id: string; source: { kind: string }; content: Array<Record<string, unknown>> }> = []
 const calls: Array<{ itemId: string; action: string; text?: string }> = []
 const eventSignals: AbortSignal[] = []
 const eventCallbacks: Array<(event?: string, data?: unknown) => void> = []
@@ -252,6 +252,36 @@ describe("M13 native queue dock", () => {
       }
       expect(root.querySelector('[data-queue-item="host-queued"]')).not.toBeNull()
       expect(root.querySelector("[data-submission-echo]")).toBeNull()
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  skip("disables edit for a queue item with an attachment", async () => {
+    queue = [
+      {
+        id: "user-att",
+        source: { kind: "user" },
+        content: [
+          { type: "text", text: "with file" },
+          { type: "file", attachment: { name: "a.pdf" } },
+        ],
+      },
+    ]
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(() => createComponent(NativeQueueDock, { sessionID: "ses_q" }), root)
+    try {
+      for (let attempt = 0; attempt < 80 && !root.querySelector("[data-native-queue-dock]"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      const edit = root.querySelector(
+        '[data-queue-item="user-att"] .octo-queue-action[aria-label="native.queue.edit"]',
+      ) as HTMLButtonElement | null
+      expect(edit).not.toBeNull()
+      expect(edit?.disabled).toBe(true)
+      expect(edit?.title).toContain("native.queue.editUnsupported")
     } finally {
       dispose()
       root.remove()

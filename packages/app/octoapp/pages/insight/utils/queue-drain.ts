@@ -73,7 +73,8 @@ export async function sendQueuedItem(
   sessionID: string,
   item: QueuedSend,
   home?: string,
-): Promise<void> {
+  afterSend?: (messageID: string) => Promise<void>,
+): Promise<string | undefined> {
   const directory = item.directory
   if (!directory) {
     // 入队时未固化 directory（理论不该发生）——无法建 scoped client，跳过本次 drain，保留队列可见。
@@ -227,4 +228,6 @@ export async function sendQueuedItem(
     // 同样每轮都传(字段都没有时为空对象)，否则服务端沿用上一轮的 sessionExtras，见 index.tsx 同处注释。
     extra: { ...promptExtra, ...artifactTrackingExtra() },
   })
+  if (afterSend) await afterSend(messageID)
+  return messageID
 }

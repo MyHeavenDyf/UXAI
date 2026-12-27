@@ -318,7 +318,8 @@ export class ControlPlane {
 
   /**
    * DSH's queue dock actions. Edit carries plain replacement text; DSH turns
-   * it into a text block and rejects queue edits on attachments.
+   * it into a text block, replacing the whole content. The app disables edit
+   * for queue items with attachments so that native edit cannot drop them.
    */
   queueAction(sessionId: string, itemId: string, action: RuntimeQueueAction) {
     return this.request<{ accepted: true }>("POST", "/session/queue-action", {

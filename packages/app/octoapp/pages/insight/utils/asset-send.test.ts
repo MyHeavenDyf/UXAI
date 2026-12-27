@@ -35,9 +35,15 @@ function sender(api: { readFileBuffer: (path: string) => Promise<ArrayBuffer> })
   const declaration = source.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === "sendQueuedItem")!
   const code = ts.transpileModule(declaration.getText(source).replace(/^export\s+/, ""), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
   const send = new Function(...Object.keys(dependencies), `${code}; return sendQueuedItem`)(...Object.values(dependencies)) as typeof sendQueuedItem
-  const sent: { sessionID: string; model?: { providerID: string; modelID: string }; variant?: string; parts: ReturnType<typeof assembleInsightParts>["parts"]; tools?: Record<string, boolean> }[] = []
+  const sent: { sessionID: string; messageID?: string; model?: { providerID: string; modelID: string }; variant?: string; parts: ReturnType<typeof assembleInsightParts>["parts"]; tools?: Record<string, boolean> }[] = []
   const sdk = { createClient: () => ({ session: { promptAsync: async (input: typeof sent[number]) => { sent.push(input) } } }) } as unknown as Parameters<typeof sendQueuedItem>[0]
-  return { dependencies, toasts, sent, send: (item: Parameters<typeof sendQueuedItem>[2]) => send(sdk, "asset-session", item) }
+  return {
+    dependencies,
+    toasts,
+    sent,
+    send: (item: Parameters<typeof sendQueuedItem>[2], afterSend?: Parameters<typeof sendQueuedItem>[4]) =>
+      send(sdk, "asset-session", item, undefined, afterSend),
+  }
 }
 
 async function asset() {
@@ -64,6 +70,19 @@ describe("产品资产按地址发送", () => {
       { model, variant: "high" },
       { model, variant: "none" },
     ])
+  })
+
+  test("排队发送在原生接收后回调客户端消息 id", async () => {
+    const source = await asset()
+    const result = sender(source.api)
+    const seen: string[] = []
+    await result.send({ directory: source.directory, text: "hello" }, async (messageID) => {
+      seen.push(messageID)
+    })
+    expect(seen).toHaveLength(1)
+    const sentID = result.sent[0]?.messageID
+    if (!sentID) throw new Error("messageID missing")
+    expect(seen[0]).toBe(sentID)
   })
 
   test("普通发送与排队发送采用相同路径指令和显示元数据", async () => {
