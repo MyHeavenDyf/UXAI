@@ -5859,7 +5859,9 @@ const sessionMessagesLoaded = createMemo(() => {
         onToggle={() => ctx.togglePanel()}
         onSelect={(selection) => setPluginToolSelection(selection)}
         onClear={() => setPluginToolSelection(null)}
-        onOpenPlugins={() => dialog.show(() => <DialogSettings initialTab="plugins" />)}
+        onOpenPlugins={(pluginTab) =>
+          dialog.show(() => <DialogSettings initialTab="plugins" initialPluginTab={pluginTab} />)
+        }
         onClose={() => ctx.closeMenu()}
       />
     ),

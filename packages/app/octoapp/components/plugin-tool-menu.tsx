@@ -34,7 +34,7 @@ export function PluginToolMenu(props: {
   onToggle: () => void
   onSelect: (selection: PluginToolSelection) => void
   onClear: () => void
-  onOpenPlugins?: () => void
+  onOpenPlugins?: (tab?: "installed" | "discover") => void
   onClose?: () => void
 }): JSX.Element {
   const language = useLanguage()
@@ -241,6 +241,11 @@ export function PluginToolMenu(props: {
             </Show>
           </Show>
           <Show when={!loading()}>
+            <Show when={!(tools() ?? []).includes("plugin_market")}>
+              <div data-plugin-market-missing class="px-2 py-1 text-11-regular" style={{ color: "var(--octo-text-tertiary, #999)" }}>
+                {language.t("prompt.plugins.marketMissing")}
+              </div>
+            </Show>
             <button
               type="button"
               class="addon-menu-item"
@@ -254,6 +259,17 @@ export function PluginToolMenu(props: {
                 <Icon name="settings-gear" size="small" />
               </span>
               <span class="addon-menu-item-text">{language.t("prompt.plugins.manage")}</span>
+            </button>
+            <button
+              type="button"
+              class="addon-menu-item"
+              data-plugin-market-discover
+              onClick={() => {
+                props.onOpenPlugins?.("discover")
+                props.onClose?.()
+              }}
+            >
+              <span class="addon-menu-item-text">{language.t("prompt.plugins.discover")}</span>
             </button>
           </Show>
         </div>

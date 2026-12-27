@@ -3278,7 +3278,9 @@ function InsightContent() {
         maxAttachments={maxAttachments()} onAttachment={() => { if (!maxAttachments()) fileInputRef.click() }}
         onPending={pending => setAddonState("pending", pending)}
         mcpSelection={mcpSelection()} onMcpSelect={handleMcpSelect} onMcpClear={handleMcpClear}
-        onOpenPlugins={() => dialog.show(() => <DialogSettings initialTab="plugins" />)}
+        onOpenPlugins={(pluginTab) =>
+          dialog.show(() => <DialogSettings initialTab="plugins" initialPluginTab={pluginTab} />)
+        }
         pluginToolSelection={pluginToolSelection()}
         onPluginToolSelect={(selection) => setPluginToolSelection(selection)}
         onPluginToolClear={() => setPluginToolSelection(null)}

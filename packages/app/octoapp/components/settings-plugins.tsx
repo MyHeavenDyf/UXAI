@@ -96,13 +96,13 @@ const smallButton =
   "rounded-[4px]! border-0! bg-[#F3F3F3]! font-normal! text-[#191919]! shadow-none! hover:bg-[#E8E8E8]!"
 const card = "flex flex-col gap-2 rounded-lg bg-[rgba(0,0,0,0.03)] px-4 py-3"
 
-export const SettingsPlugins: Component = () => {
+export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" }> = (props) => {
   const language = useLanguage()
   const platform = usePlatform()
   const projectDir = useProjectDir()
   const runtime = useRuntimeComposition()
 
-  const [tab, setTab] = createSignal<"installed" | "discover">("installed")
+  const [tab, setTab] = createSignal<"installed" | "discover">(props.initialTab ?? "installed")
   const [busy, setBusy] = createSignal<string | undefined>()
   const [restartRequired, setRestartRequired] = createSignal(false)
   const [expanded, setExpanded] = createSignal<Set<string>>(new Set())

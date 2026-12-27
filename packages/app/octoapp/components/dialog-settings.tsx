@@ -127,7 +127,10 @@ const iconBase: Record<string, string> = {
   "-webkit-mask-position": "center",
 }
 
-export const DialogSettings: Component<{ initialTab?: string }> = (props) => {
+export const DialogSettings: Component<{
+  initialTab?: string
+  initialPluginTab?: "installed" | "discover"
+}> = (props) => {
   const language = useLanguage()
   const dialog = useDialog()
 
@@ -399,7 +402,7 @@ export const DialogSettings: Component<{ initialTab?: string }> = (props) => {
             value="plugins"
             style={{ flex: 1, "min-height": 0, "min-width": 0, overflow: "hidden", padding: "8px 20px" }}
           >
-            <SettingsPlugins />
+            <SettingsPlugins initialTab={props.initialPluginTab} />
           </TabsContent>
           {/* jk-j60099994-replace-with-dyf-bridge-settings-content-start*/}
           {/* jk-j60099994-replace-with-dyf-bridge-settings-content-end*/}

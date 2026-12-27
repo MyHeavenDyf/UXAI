@@ -70,6 +70,7 @@ const mountMenu = () => {
   const [active, setActive] = createSignal(false)
   const [selection, setSelection] = createSignal<PluginToolSelection | null>(null)
   let manageCalls = 0
+  const pluginTabs: Array<string | undefined> = []
   const dispose = render(
     () =>
       createComponent(PluginToolMenu, {
@@ -83,13 +84,14 @@ const mountMenu = () => {
         onToggle: () => setActive((value) => !value),
         onSelect: (next) => setSelection(next),
         onClear: () => setSelection(null),
-        onOpenPlugins: () => {
+        onOpenPlugins: (tab) => {
           manageCalls += 1
+          pluginTabs.push(tab)
         },
       }),
     root,
   )
-  return { root, dispose, selection, manageCalls: () => manageCalls }
+  return { root, dispose, selection, manageCalls: () => manageCalls, pluginTabs: () => pluginTabs }
 }
 
 beforeEach(() => {
@@ -139,6 +141,20 @@ describeM15("M15 T2.2 plugin tool menu", () => {
     try {
       ;(mounted.root.querySelector("[data-plugin-tool-menu]") as HTMLButtonElement).click()
       expect(await waitFor(() => mounted.root.querySelector("[data-plugin-tools-empty]") !== null)).toBe(true)
+    } finally {
+      mounted.dispose()
+      mounted.root.remove()
+    }
+  })
+
+  test("guides to plugin settings discovery when the session lacks plugin_market", async () => {
+    const mounted = mountMenu()
+    try {
+      ;(mounted.root.querySelector("[data-plugin-tool-menu]") as HTMLButtonElement).click()
+      expect(await waitFor(() => mounted.root.querySelector("[data-plugin-market-discover]") !== null)).toBe(true)
+      expect(mounted.root.querySelector("[data-plugin-market-missing]")).not.toBeNull()
+      ;(mounted.root.querySelector("[data-plugin-market-discover]") as HTMLButtonElement).click()
+      expect(mounted.pluginTabs()).toEqual(["discover"])
     } finally {
       mounted.dispose()
       mounted.root.remove()

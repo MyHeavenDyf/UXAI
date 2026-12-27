@@ -35,4 +35,14 @@ describe("M15 T2.3 prefilled plugin install", () => {
     expect(dock).toContain("hideAlways")
     expect(dock).toContain("perm.permission === \"plugin_manager\"")
   })
+
+  test("a missing plugin_market guides to the settings discover tab", async () => {
+    const menu = await read("../../components/plugin-tool-menu.tsx")
+    const dialog = await read("../../components/dialog-settings.tsx")
+    const settings = await read("../../components/settings-plugins.tsx")
+    expect(menu).toContain("data-plugin-market-discover")
+    expect(menu).toContain('onOpenPlugins?.("discover")')
+    expect(dialog).toContain("initialPluginTab")
+    expect(settings).toContain("props.initialTab ??")
+  })
 })

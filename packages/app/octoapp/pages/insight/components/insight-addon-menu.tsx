@@ -37,7 +37,7 @@ export function InsightAddonMenu(props: {
   mcpSelection: McpSelection | null
   onMcpSelect: (selection: McpSelection) => void
   onMcpClear: () => void
-  onOpenPlugins?: () => void
+  onOpenPlugins?: (tab?: "installed" | "discover") => void
   pluginToolSelection: PluginToolSelection | null
   onPluginToolSelect: (selection: PluginToolSelection) => void
   onPluginToolClear: () => void

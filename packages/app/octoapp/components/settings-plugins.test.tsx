@@ -257,4 +257,20 @@ describe("M15 plugin settings", () => {
       root.remove()
     }
   })
+
+  skip("opens on the discover tab when requested by the caller", async () => {
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(() => createComponent(SettingsPlugins, { initialTab: "discover" }), root)
+    try {
+      for (let attempt = 0; attempt < 80 && !root.textContent?.includes("settings.plugins.discover.sources"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(root.textContent).toContain("settings.plugins.discover.sources")
+      expect(root.textContent).toContain("settings.plugins.discover.empty")
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
 })

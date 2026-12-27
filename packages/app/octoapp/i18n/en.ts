@@ -366,6 +366,8 @@ export const dict = {
   "prompt.plugins.menu": "Plugins",
   "prompt.plugins.description": "Manage plugins",
   "prompt.plugins.manage": "Manage plugins",
+  "prompt.plugins.discover": "Discover plugins",
+  "prompt.plugins.marketMissing": "This session did not provide plugin_market; use Discover plugins to search from settings.",
   "prompt.plugins.tools.menu": "Plugin tools",
   "prompt.plugins.tools.selected": "Plugin tool selected",
   "prompt.plugins.tools.loading": "Loading tools available to this session...",

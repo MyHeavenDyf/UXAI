@@ -380,6 +380,8 @@ export const dict = {
   "prompt.plugins.menu": "插件",
   "prompt.plugins.description": "管理插件",
   "prompt.plugins.manage": "管理插件",
+  "prompt.plugins.discover": "发现插件",
+  "prompt.plugins.marketMissing": "当前会话未提供 plugin_market；可前往「发现插件」在设置中搜索。",
   "prompt.plugins.tools.menu": "插件工具",
   "prompt.plugins.tools.selected": "已选择插件工具",
   "prompt.plugins.tools.loading": "正在读取当前会话可用工具…",
