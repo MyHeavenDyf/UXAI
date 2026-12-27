@@ -1018,6 +1018,104 @@ it.live("creates a summary after completed tools without summary text", () =>
   30_000,
 )
 
+it.live("does not let a model complete marker override a pending subtask result", () =>
+  provideTmpdirServer(
+    ({ dir, llm }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        yield* llm.push(reply().text(" ").streamError("connection reset"))
+        yield* llm.text("summary\n<!-- octo-recovery-status: complete -->")
+
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "summarize child report")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        msg.finish = undefined
+        yield* session.updatePart({
+          id: PartID.ascending(),
+          messageID: msg.id,
+          sessionID: chat.id,
+          type: "tool",
+          tool: "task",
+          callID: "call_task",
+          state: {
+            status: "completed",
+            input: { description: "write report", prompt: "write report", subagent_type: "general" },
+            output: `<task_result status="partial">\npartial report\n</task_result>`,
+            title: "write report",
+            metadata: { sessionId: "ses_child", recoveryStatus: "pending" },
+            time: { start: 1, end: 2 },
+          },
+        })
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+        const handle = yield* processors.create({
+          assistantMessage: msg,
+          sessionID: chat.id,
+          model: mdl,
+        })
+
+        yield* handle.process({
+          ...streamIncompleteInput(parent, msg, chat.id, mdl),
+          interaction: "manual",
+          recoveryDelayMs: 0,
+        })
+        const texts = MessageV2.parts(msg.id).filter(
+          (part): part is MessageV2.TextPart => part.type === "text",
+        )
+
+        expect(yield* llm.calls).toBe(2)
+        expect(texts.map((part) => part.text).join("").trim()).toBe("summary")
+        expect(texts.at(-1)?.metadata?.recovery).toMatchObject({
+          status: "pending",
+          reason: "task_pending",
+        })
+        expect(handle.message.error).toBeDefined()
+      }),
+    { git: true, config: (url) => providerCfg(url) },
+  ),
+  30_000,
+)
+
+it.live("resets continuation text on a bare thinking close without losing the original body", () =>
+  provideTmpdirServer(
+    ({ dir, llm }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        yield* llm.push(reply().text("partial").streamError("connection reset"))
+        yield* llm.text("thinking</think>answer-final-response-0123456789")
+
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "write report")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        msg.finish = undefined
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+        const handle = yield* processors.create({
+          assistantMessage: msg,
+          sessionID: chat.id,
+          model: mdl,
+        })
+
+        yield* handle.process({
+          ...streamIncompleteInput(parent, msg, chat.id, mdl),
+          interaction: "manual",
+          recoveryDelayMs: 0,
+        })
+        const parts = MessageV2.parts(msg.id)
+        const texts = parts.filter((part): part is MessageV2.TextPart => part.type === "text")
+
+        expect(yield* llm.calls).toBe(2)
+        expect(texts.map((part) => part.text).join("")).toBe("partialanswer-final-response-0123456789")
+        expect(texts.map((part) => part.text).join("")).not.toContain("thinking")
+        expect(
+          parts
+            .filter((part): part is MessageV2.ReasoningPart => part.type === "reasoning")
+            .map((part) => part.text),
+        ).toContain("thinking")
+      }),
+    { git: true, config: (url) => providerCfg(url) },
+  ),
+  30_000,
+)
+
 it.live("preserves new text when the continuation is interrupted again", () =>
   provideTmpdirServer(
     ({ dir, llm }) =>
@@ -1050,6 +1148,288 @@ it.live("preserves new text when the continuation is interrupted again", () =>
         expect(texts.map((part) => part.text)).toEqual(["partial continued"])
         expect(handle.message.error).toBeDefined()
         expect(texts.at(-1)?.metadata?.recovery).toMatchObject({ status: "unknown", reason: "interrupted" })
+      }),
+    { git: true, config: (url) => providerCfg(url) },
+  ),
+  30_000,
+)
+
+it.live("parses the recovery status marker split across arbitrary SSE chunks", () =>
+  provideTmpdirServer(
+    ({ dir, llm }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        yield* llm.push(reply().text("partial").streamError("connection reset"))
+        yield* llm
+          .push(
+            reply()
+              .text(" continued\n<!-- octo-")
+              .text("recovery-status: ")
+              .text("complete -->")
+              .stop(),
+          )
+
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "write report")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        msg.finish = undefined
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+        const handle = yield* processors.create({
+          assistantMessage: msg,
+          sessionID: chat.id,
+          model: mdl,
+        })
+
+        yield* handle.process({
+          ...streamIncompleteInput(parent, msg, chat.id, mdl),
+          interaction: "manual",
+          recoveryDelayMs: 0,
+        })
+        const texts = MessageV2.parts(msg.id).filter(
+          (part): part is MessageV2.TextPart => part.type === "text",
+        )
+
+        expect(yield* llm.calls).toBe(2)
+        expect(texts.map((part) => part.text).join("")).toBe("partial continued")
+        expect(texts.map((part) => part.text).join("")).not.toContain("octo-recovery-status")
+        expect(handle.message.error).toBeUndefined()
+        expect(texts.at(-1)?.metadata?.recovery).toMatchObject({
+          autoContinue: true,
+          status: "complete",
+          reason: "marker",
+        })
+      }),
+    { git: true, config: (url) => providerCfg(url) },
+  ),
+  30_000,
+)
+
+it.live("keeps all valid text when both initial and continuation streams reset without text-end", () =>
+  provideTmpdirServer(
+    ({ dir, llm }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        const first = "a".repeat(3000)
+        const second = "b".repeat(1800)
+        const content = (value: string) => ({
+          id: "chatcmpl-reset",
+          object: "chat.completion.chunk",
+          choices: [{ delta: { content: value } }],
+        })
+        const roleChunk = {
+          id: "chatcmpl-reset",
+          object: "chat.completion.chunk",
+          choices: [{ delta: { role: "assistant" } }],
+        }
+        yield* llm.push(raw({ head: [roleChunk, content(first)], error: "connection reset" }))
+        yield* llm.push(raw({ head: [roleChunk, content(second)], hang: true }))
+
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "write report")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        msg.finish = undefined
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+        const handle = yield* processors.create({
+          assistantMessage: msg,
+          sessionID: chat.id,
+          model: mdl,
+        })
+
+        const run = yield* handle
+          .process({
+            ...streamIncompleteInput(parent, msg, chat.id, mdl),
+            interaction: "manual",
+            recoveryDelayMs: 0,
+          })
+          .pipe(Effect.forkChild)
+        yield* llm.wait(2)
+        yield* Effect.promise(async () => {
+          const deadline = Date.now() + 3000
+          while (Date.now() < deadline) {
+            const saved = MessageV2.parts(msg.id)
+              .filter((part): part is MessageV2.TextPart => part.type === "text")
+              .map((part) => part.text)
+              .join("")
+            if (saved.length >= first.length + second.length - 10) return
+            await Bun.sleep(10)
+          }
+          throw new Error("continuation content was not streamed")
+        })
+        yield* Fiber.interrupt(run)
+        yield* Fiber.await(run)
+        const texts = MessageV2.parts(msg.id).filter(
+          (part): part is MessageV2.TextPart => part.type === "text",
+        )
+        const saved = texts.map((part) => part.text).join("")
+
+        expect(yield* llm.calls).toBe(2)
+        expect(saved).toBe(first + second)
+        expect(saved.length).toBe(4800)
+        expect(texts.at(-1)?.metadata?.recovery).toMatchObject({
+          autoContinue: true,
+          status: "unknown",
+          reason: "interrupted",
+        })
+      }),
+    { git: true, config: (url) => providerCfg(url) },
+  ),
+  30_000,
+)
+
+it.live("keeps the full first-generation tail when the stream stops without text-end", () =>
+  provideTmpdirServer(
+    ({ dir, llm }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        const first = "z".repeat(1800)
+        yield* llm.push(reply().text(first).hang())
+
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "write report")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        msg.finish = undefined
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+        const handle = yield* processors.create({
+          assistantMessage: msg,
+          sessionID: chat.id,
+          model: mdl,
+        })
+
+        const run = yield* handle
+          .process(streamIncompleteInput(parent, msg, chat.id, mdl))
+          .pipe(Effect.forkChild)
+        yield* llm.wait(1)
+        yield* Effect.promise(() => Bun.sleep(200))
+        yield* Fiber.interrupt(run)
+        yield* Fiber.await(run)
+
+        const saved = MessageV2.parts(msg.id)
+          .filter((part): part is MessageV2.TextPart => part.type === "text")
+          .map((part) => part.text)
+          .join("")
+        expect(yield* llm.calls).toBe(1)
+        expect(saved).toBe(first)
+      }),
+    { git: true, config: (url) => providerCfg(url) },
+  ),
+  30_000,
+)
+
+it.live("keeps a seven-character continuation when the stream resets without text-end", () =>
+  provideTmpdirServer(
+    ({ dir, llm }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        const content = (value: string) => ({
+          id: "chatcmpl-short",
+          object: "chat.completion.chunk",
+          choices: [{ delta: { content: value } }],
+        })
+        const roleChunk = {
+          id: "chatcmpl-short",
+          object: "chat.completion.chunk",
+          choices: [{ delta: { role: "assistant" } }],
+        }
+        yield* llm.push(raw({ head: [roleChunk, content("partial")], error: "connection reset" }))
+        yield* llm.push(raw({ head: [roleChunk, content("1234567")], hang: true }))
+
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "write report")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        msg.finish = undefined
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+        const handle = yield* processors.create({
+          assistantMessage: msg,
+          sessionID: chat.id,
+          model: mdl,
+        })
+
+        const run = yield* handle
+          .process({
+            ...streamIncompleteInput(parent, msg, chat.id, mdl),
+            interaction: "manual",
+            recoveryDelayMs: 0,
+          })
+          .pipe(Effect.forkChild)
+        yield* llm.wait(2)
+        yield* Effect.promise(() => Bun.sleep(100))
+        yield* Fiber.interrupt(run)
+        yield* Fiber.await(run)
+        const saved = MessageV2.parts(msg.id)
+          .filter((part): part is MessageV2.TextPart => part.type === "text")
+          .map((part) => part.text)
+          .join("")
+
+        expect(yield* llm.calls).toBe(2)
+        expect(saved).toBe("partial1234567")
+      }),
+    { git: true, config: (url) => providerCfg(url) },
+  ),
+  30_000,
+)
+
+it.live("preserves recovery metadata while continuation text is persisted incrementally", () =>
+  provideTmpdirServer(
+    ({ dir, llm }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        const content = (value: string) => ({
+          id: "chatcmpl-incremental",
+          object: "chat.completion.chunk",
+          choices: [{ delta: { content: value } }],
+        })
+        const roleChunk = {
+          id: "chatcmpl-incremental",
+          object: "chat.completion.chunk",
+          choices: [{ delta: { role: "assistant" } }],
+        }
+        yield* llm.push(reply().text("partial").streamError("connection reset"))
+        yield* llm.push(raw({ head: [roleChunk, content("x".repeat(600))], hang: true }))
+
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "write report")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        msg.finish = undefined
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+        const handle = yield* processors.create({
+          assistantMessage: msg,
+          sessionID: chat.id,
+          model: mdl,
+        })
+
+        const run = yield* handle
+          .process({
+            ...streamIncompleteInput(parent, msg, chat.id, mdl),
+            interaction: "manual",
+            recoveryDelayMs: 0,
+          })
+          .pipe(Effect.forkChild)
+        yield* llm.wait(2)
+        yield* Effect.promise(async () => {
+          const deadline = Date.now() + 3000
+          while (Date.now() < deadline) {
+            const part = MessageV2.parts(msg.id).find(
+              (item): item is MessageV2.TextPart => item.type === "text" && item.text.length > "partial".length,
+            )
+            if (part?.metadata?.recovery?.status === "continuing") return
+            await Bun.sleep(10)
+          }
+          throw new Error("continuation metadata was not preserved during incremental persistence")
+        })
+        yield* Fiber.interrupt(run)
+        yield* Fiber.await(run)
+
+        const texts = MessageV2.parts(msg.id).filter(
+          (part): part is MessageV2.TextPart => part.type === "text",
+        )
+        const saved = texts.map((part) => part.text).join("")
+        expect(saved.startsWith("partial")).toBe(true)
+        expect(saved.length).toBeGreaterThan("partial".length)
+        expect(texts.at(-1)?.metadata?.recovery).toMatchObject({
+          autoContinue: true,
+          status: "unknown",
+          reason: "interrupted",
+        })
       }),
     { git: true, config: (url) => providerCfg(url) },
   ),
@@ -1388,6 +1768,60 @@ it.live("does not auto-continue a second assistant message for the same user mes
 
         yield* handle.process({
           ...streamIncompleteInput(parent, msg, chat.id, mdl),
+          interaction: "manual",
+          recoveryDelayMs: 0,
+        })
+
+        expect(yield* llm.calls).toBe(1)
+        expect(handle.message.error).toBeDefined()
+      }),
+    { git: true, config: (url) => providerCfg(url) },
+  ),
+  30_000,
+)
+
+it.live("keeps the auto-continue budget across a synthetic continue user message", () =>
+  provideTmpdirServer(
+    ({ dir, llm }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        yield* llm.push(reply().text("partial").streamError("connection reset"))
+
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "write report")
+        const prior = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        yield* session.updatePart({
+          id: PartID.ascending(),
+          messageID: prior.id,
+          sessionID: chat.id,
+          type: "text",
+          text: "prior recovery",
+          metadata: { recovery: { autoContinue: true, at: Date.now(), status: "complete" } },
+        })
+        const synthetic = yield* user(chat.id, "continue")
+        const syntheticPart = MessageV2.parts(synthetic.id).find(
+          (part): part is MessageV2.TextPart => part.type === "text",
+        )
+        if (syntheticPart) {
+          yield* session.updatePart({
+            ...syntheticPart,
+            metadata: {
+              continue_recovery: true,
+              [MessageV2.RECOVERY_ROOT_USER_MESSAGE_ID]: parent.id,
+            },
+          })
+        }
+        const msg = yield* assistant(chat.id, synthetic.id, path.resolve(dir))
+        msg.finish = undefined
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+        const handle = yield* processors.create({
+          assistantMessage: msg,
+          sessionID: chat.id,
+          model: mdl,
+        })
+
+        yield* handle.process({
+          ...streamIncompleteInput(synthetic, msg, chat.id, mdl),
           interaction: "manual",
           recoveryDelayMs: 0,
         })
@@ -2457,6 +2891,23 @@ const findStreamIncompleteLog = (sessionID: SessionID) =>
     return undefined
   })
 
+const findStreamLogs = (sessionID: SessionID) =>
+  Effect.gen(function* () {
+    const deadline = Date.now() + 2000
+    while (Date.now() < deadline) {
+      const lines: string[] = []
+      for (const file of new Bun.Glob("*.log").scanSync(Global.Path.log)) {
+        const log = yield* Effect.promise(() => Bun.file(path.join(Global.Path.log, file)).text())
+        for (const line of log.split("\n")) {
+          if (line.includes("[OCTO-DIAG][STREAM") && line.includes(`sessionID=${sessionID}`)) lines.push(line)
+        }
+      }
+      if (lines.length > 0) return lines
+      yield* Effect.sleep("20 millis")
+    }
+    return []
+  })
+
 it.live("stream incomplete before first content retries and recovers without duplicate output", () =>
   provideTmpdirServer(
     ({ dir, llm }) =>
@@ -2522,7 +2973,8 @@ it.live("stream incomplete retry budget stops after one retry and reports exhaus
         expect(yield* llm.calls).toBe(2)
         expect(handle.message.error?.name).toBe("StreamIncompleteError")
         expect(line).toContain("retrying=false")
-        expect(line).toContain("recoveryResult=exhausted")
+        expect(line).toContain("recoveryResult=failed")
+        expect(line).toContain("blockedReason=retry_exhausted")
       }),
     { git: true, config: (url) => providerCfg(url) },
   ),
@@ -2802,7 +3254,8 @@ itFinishStep.live("finish-step without content retries once and reports exhausti
         expect(value).toBe("stop")
         expect(finishStepSequence.calls()).toBe(2)
         expect(handle.message.error?.name).toBe("StreamIncompleteError")
-        expect(line).toContain("recoveryResult=exhausted")
+        expect(line).toContain("recoveryResult=failed")
+        expect(line).toContain("blockedReason=retry_exhausted")
       }),
     { git: true, config: (url) => providerCfg(url) },
   ),
@@ -2850,7 +3303,41 @@ itNoFinalFinish.live("natural EOF without a final finish becomes StreamIncomplet
         expect(handle.message.error?.name).toBe("StreamIncompleteError")
         expect(texts.map((part) => part.text)).toEqual(["partial"])
         expect(line).toContain("retrying=false")
-        expect(line).toContain("recoveryResult=blocked_progress")
+        expect(line).toContain("recoveryResult=skipped")
+        expect(line).toContain("blockedReason=not_eligible")
+      }),
+    { git: true, config: (url) => providerCfg(url) },
+  ),
+  30_000,
+)
+
+it.live("logs one recovered result after auto-continuation succeeds", () =>
+  provideTmpdirServer(
+    ({ dir, llm }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        yield* llm.push(reply().text("partial").streamError("connection reset"))
+        yield* llm.text(" continued\n<!-- octo-recovery-status: complete -->")
+
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "write report")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        msg.finish = undefined
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+        const handle = yield* processors.create({ assistantMessage: msg, sessionID: chat.id, model: mdl })
+
+        yield* handle.process({
+          ...streamIncompleteInput(parent, msg, chat.id, mdl),
+          interaction: "manual",
+          recoveryDelayMs: 0,
+        })
+        const logs = yield* findStreamLogs(chat.id)
+
+        expect(yield* llm.calls).toBe(2)
+        expect(handle.message.error).toBeUndefined()
+        expect(logs).toHaveLength(1)
+        expect(logs[0]).toContain("recoveryResult=recovered")
+        expect(logs[0]).not.toContain("recoveryResult=terminal")
       }),
     { git: true, config: (url) => providerCfg(url) },
   ),

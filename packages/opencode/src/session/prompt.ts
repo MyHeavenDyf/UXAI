@@ -829,7 +829,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         abort: options.abortSignal!,
         messageID: input.processor.message.id,
         callID: options.toolCallId,
-        extra: { model: input.model, bypassAgentCheck: input.bypassAgentCheck, promptOps, recoveryPropagate: input.recoveryPropagate === true, ...sessionExtras.get(input.session.id), autoCandidates: input.autoCandidates },
+        extra: { model: input.model, bypassAgentCheck: input.bypassAgentCheck, promptOps, ...sessionExtras.get(input.session.id), autoCandidates: input.autoCandidates, recoveryPropagate: input.recoveryPropagate === true },
         agent: input.agent.name,
         onExecute: artifactTracking
           ? (decoded) => ToolCalls.safely(() => {
@@ -1420,6 +1420,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       sessionID: SessionID
       session: Session.Info
       msgs: MessageV2.WithParts[]
+      recoveryPropagate?: boolean
     }) {
       const { task, model, lastUser, sessionID, session, msgs } = input
       const ctx = yield* InstanceState.context
@@ -1517,7 +1518,12 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           sessionID,
           abort: taskAbort.signal,
           callID: part.callID,
-          extra: { bypassAgentCheck: true, promptOps, autoCandidates: taskAutoCandidatesSnapshot },
+          extra: {
+            bypassAgentCheck: true,
+            promptOps,
+            autoCandidates: taskAutoCandidatesSnapshot,
+            ...(input.recoveryPropagate === true ? { recoveryPropagate: true } : {}),
+          },
           messages: msgs,
           metadata: (val: { title?: string; metadata?: Record<string, any> }) =>
             Effect.gen(function* () {
@@ -2649,9 +2655,12 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         }
 
         const recoveryPropagate =
-          interaction === "manual" &&
           message.info.role === "user" &&
-          !ModelRouting.isAuto(message.info.model)
+          recoveryPropagationAllowed({
+            interaction,
+            recoveryEligible,
+            model: message.info.model,
+          })
         if (input.noReply === true) return message
         return yield* loop({ sessionID: input.sessionID }, identity, interaction, recoveryEligible, recoveryPropagate)
       },
@@ -2779,7 +2788,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           const task = tasks.pop()
 
           if (task?.type === "subtask") {
-            yield* handleSubtask({ task, model, lastUser, sessionID, session, msgs })
+            yield* handleSubtask({ task, model, lastUser, sessionID, session, msgs, recoveryPropagate })
             continue
           }
 
@@ -3191,6 +3200,10 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       const lastUser = messages.findLast((message) => message.info.role === "user")
       if (error !== undefined) {
         if (lastUser?.info.role === "user") {
+          const rootUserMessageID = MessageV2.recoveryRootUserMessageID({
+            sessionID: input.sessionID,
+            userMessageID: lastUser.info.id,
+          })
           const continueMsg = yield* sessions.updateMessage({
             id: MessageID.ascending(),
             role: "user",
@@ -3204,7 +3217,10 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             messageID: continueMsg.id,
             sessionID: input.sessionID,
             type: "text",
-            metadata: { continue_recovery: true },
+            metadata: {
+              continue_recovery: true,
+              [MessageV2.RECOVERY_ROOT_USER_MESSAGE_ID]: rootUserMessageID,
+            },
             synthetic: true,
             text: [
               "上一轮生成因以下错误中断：",
@@ -3218,10 +3234,12 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         }
       }
       const recoveryPropagate =
-        interaction === "manual" &&
         lastUser !== undefined &&
         lastUser.info.role === "user" &&
-        !ModelRouting.isAuto(lastUser.info.model)
+        recoveryPropagationAllowed({
+          interaction,
+          model: lastUser.info.model,
+        })
       return yield* loop({ sessionID: input.sessionID }, identity, interaction, false, recoveryPropagate)
     })
 
@@ -3626,6 +3644,22 @@ export function readManualInteraction(extra: PromptInput["extra"]): "manual" | u
 /** task 链显式传递的直接子会话自动续写资格。 */
 export function readRecoveryEligibility(extra: PromptInput["extra"]): boolean {
   return (extra as Record<string, unknown> | undefined)?.["octoRecovery"] === "manual-task"
+}
+
+/**
+ * 恢复资格只沿已授权的 Make/Insight 手动选模任务链传递。
+ * 子会话继承的是 recoveryEligible（而非 interaction），因此两者都要检查；
+ * Auto 请求永远不因资格传递改变原有路由策略。
+ *
+ * @internal Exported for testing
+ */
+export function recoveryPropagationAllowed(input: {
+  interaction?: "manual"
+  recoveryEligible?: boolean
+  model: { providerID: string; modelID: string }
+}): boolean {
+  if (input.interaction !== "manual" && input.recoveryEligible !== true) return false
+  return !ModelRouting.isAuto(input.model)
 }
 
 /**

@@ -445,6 +445,108 @@ describe("tool.task", () => {
     }),
   )
 
+  it.instance("execute task_id resume returns the latest complete report after a changed recovery prompt", () =>
+    Effect.gen(function* () {
+      const sessions = yield* Session.Service
+      const { chat, assistant } = yield* seed()
+      const child = yield* sessions.create({ parentID: chat.id, title: "Existing child" })
+      const tool = yield* TaskTool
+      const def = yield* tool.init()
+      let calls = 0
+      const promptOps: TaskPromptOps = {
+        cancel: () => Effect.void,
+        resolvePromptParts: (template) => Effect.succeed([{ type: "text" as const, text: template }]),
+        autoCandidates: () => Effect.succeed(undefined),
+        prompt: (input) =>
+          Effect.sync(() => {
+            calls += 1
+            return calls === 1 ? reply(input, "partial report", "pending") : reply(input, "full report", "complete")
+          }),
+      }
+      const exec = (prompt: string) =>
+        def.execute(
+          {
+            description: "write report",
+            prompt,
+            subagent_type: "general",
+            task_id: child.id,
+          },
+          {
+            sessionID: chat.id,
+            messageID: assistant.id,
+            agent: "build",
+            abort: new AbortController().signal,
+            extra: { promptOps, bypassAgentCheck: true },
+            messages: [],
+            metadata: () => Effect.void,
+            ask: () => Effect.void,
+          },
+        )
+
+      const first = yield* exec("generate the full report")
+      expect(first.output).toContain("partial report")
+      expect(first.metadata.recoveryStatus).toBe("pending")
+
+      const second = yield* exec("continue the remaining chapters")
+      expect(second.output).toContain("full report")
+      expect(second.output).not.toContain("partial report")
+      expect(second.metadata.recoveryStatus).toBe("complete")
+      expect(calls).toBe(2)
+      expect(yield* sessions.children(chat.id)).toHaveLength(1)
+    }),
+  )
+
+  it.instance(
+    "execute propagates recovery eligibility to child tasks only for non-auto models",
+    () =>
+      Effect.gen(function* () {
+        const { chat, assistant } = yield* seed()
+        const tool = yield* TaskTool
+        const def = yield* tool.init()
+        const seen: SessionPrompt.PromptInput[] = []
+        const promptOps = stubOps({ onPrompt: (input) => seen.push(input) })
+        const exec = (subagent_type: string, recoveryPropagate: boolean) =>
+          def.execute(
+            {
+              description: "inspect",
+              prompt: "inspect the code",
+              subagent_type,
+            },
+            {
+              sessionID: chat.id,
+              messageID: assistant.id,
+              agent: "build",
+              abort: new AbortController().signal,
+              extra: {
+                promptOps,
+                bypassAgentCheck: true,
+                recoveryPropagate,
+                ...(subagent_type === "auto_agent" ? { autoCandidates: ["test/test-model"] } : {}),
+              },
+              messages: [],
+              metadata: () => Effect.void,
+              ask: () => Effect.void,
+            },
+          )
+
+        yield* exec("general", true)
+        yield* exec("general", false)
+        yield* exec("auto_agent", true)
+
+        expect(seen).toHaveLength(3)
+        expect(seen[0]?.extra?.octoRecovery).toBe("manual-task")
+        expect(seen[1]?.extra?.octoRecovery).toBeUndefined()
+        expect(seen[2]?.extra?.octoRecovery).toBeUndefined()
+      }),
+    {
+      config: {
+        agent: {
+          auto_agent: { model: "auto/auto", mode: "subagent" },
+        },
+      },
+    },
+  )
+
   it.instance(
     "execute surfaces a subagent failure instead of an empty task_result",
     () =>
@@ -579,7 +681,7 @@ describe("tool.task", () => {
     }),
   )
 
-  it.instance("execute reuses a prior partial task instead of dispatching again", () =>
+  it.instance("execute dispatches a new task instead of reusing a prior partial result", () =>
     Effect.gen(function* () {
       const { chat, assistant } = yield* seed()
       const sessions = yield* Session.Service
@@ -632,14 +734,14 @@ describe("tool.task", () => {
         },
       )
 
-      expect(result.output).toContain(`<task_result status="partial">`)
-      expect(result.output).toContain("partial report")
-      expect(result.metadata.sessionId).toBe(SessionID.make("ses_prior"))
-      expect(yield* sessions.children(chat.id)).toHaveLength(0)
+      expect(result.output).toContain("done")
+      expect(result.output).not.toContain("partial report")
+      expect(result.metadata.sessionId).not.toBe(SessionID.make("ses_prior"))
+      expect(yield* sessions.children(chat.id)).toHaveLength(1)
     }),
   )
 
-  it.instance("execute reuses the latest successful task result over an older partial", () =>
+  it.instance("execute dispatches a new task instead of reusing completed history", () =>
     Effect.gen(function* () {
       const { chat, assistant } = yield* seed()
       const sessions = yield* Session.Service
@@ -701,10 +803,11 @@ describe("tool.task", () => {
         ask: () => Effect.void,
       })
 
-      expect(result.output).toContain("full report")
+      expect(result.output).toContain("done")
+      expect(result.output).not.toContain("full report")
       expect(result.output).not.toContain("partial report")
-      expect(result.metadata.sessionId).toBe(SessionID.make("ses_new"))
-      expect(yield* sessions.children(chat.id)).toHaveLength(0)
+      expect(result.metadata.sessionId).not.toBe(SessionID.make("ses_new"))
+      expect(yield* sessions.children(chat.id)).toHaveLength(1)
     }),
   )
 
@@ -760,7 +863,7 @@ describe("tool.task", () => {
     }),
   )
 
-  it.instance("execute waits for a running task instead of creating a duplicate", () =>
+  it.instance("execute does not block a new dispatch on an unrelated running history entry", () =>
     Effect.gen(function* () {
       const { chat, assistant } = yield* seed()
       const sessions = yield* Session.Service
@@ -801,10 +904,45 @@ describe("tool.task", () => {
         ask: () => Effect.void,
       })
 
-      expect(result.output).toContain(`task_id: ses_running`)
-      expect(result.output).toContain(`<task_result status="partial">`)
-      expect(result.output).toContain("子代理仍在执行")
-      expect(yield* sessions.children(chat.id)).toHaveLength(0)
+      expect(result.output).toContain("done")
+      expect(result.output).not.toContain(`task_id: ses_running`)
+      expect(result.output).not.toContain("子代理仍在执行")
+      expect(yield* sessions.children(chat.id)).toHaveLength(1)
+    }),
+  )
+
+  it.instance("execute dispatches the same task parameters again for a later normal request", () =>
+    Effect.gen(function* () {
+      const { chat, assistant } = yield* seed()
+      const sessions = yield* Session.Service
+      const tool = yield* TaskTool
+      const def = yield* tool.init()
+      let calls = 0
+      const promptOps = stubOps({ onPrompt: () => void (calls += 1) })
+      const exec = () =>
+        def.execute(
+          {
+            description: "recheck files",
+            prompt: "inspect the project files",
+            subagent_type: "general",
+          },
+          {
+            sessionID: chat.id,
+            messageID: assistant.id,
+            agent: "build",
+            abort: new AbortController().signal,
+            extra: { promptOps },
+            messages: [],
+            metadata: () => Effect.void,
+            ask: () => Effect.void,
+          },
+        )
+
+      yield* exec()
+      yield* exec()
+
+      expect(calls).toBe(2)
+      expect(yield* sessions.children(chat.id)).toHaveLength(2)
     }),
   )
 

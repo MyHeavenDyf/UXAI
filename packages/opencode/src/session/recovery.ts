@@ -50,6 +50,8 @@ function isLocalInterruptionMessage(error: unknown) {
 
 type PartLike = {
   type?: unknown
+  tool?: unknown
+  callID?: unknown
   text?: unknown
   synthetic?: unknown
   ignored?: unknown
@@ -203,8 +205,85 @@ export function hasConfirmedToolResult(parts: readonly unknown[]) {
     if (part?.type !== "tool") return false
     if (hasUnsafeToolForContinuation([part])) return false
     const state = toolState(part)
+    if (state?.status === "error") return true
+    if (state?.status !== "completed") return false
+    const taskStatus = taskRecoveryStatus(part)
+    return taskStatus !== "pending" && taskStatus !== "unknown"
+  })
+}
+
+/** 已完成工具（含子任务 partial 报告）是否可作为自动续写的安全上下文。 */
+export function hasReusableToolResult(parts: readonly unknown[]) {
+  return parts.some((value) => {
+    const part = value as PartLike
+    if (part?.type !== "tool") return false
+    if (hasUnsafeToolForContinuation([part])) return false
+    const state = toolState(part)
     return state?.status === "completed" || state?.status === "error"
   })
+}
+
+/** 子 Agent 业务状态：工具调用 completed 不等于子任务目标已完成。 */
+export function taskRecoveryStatus(part: unknown): ContinuationStatus | undefined {
+  const value = part as PartLike
+  if (value?.type !== "tool" || value.tool !== "task") return undefined
+  const state = toolState(value)
+  if (!state) return undefined
+  if (state.status === "error") return "unknown"
+  if (state.status !== "completed") return undefined
+  const status = state.metadata?.recoveryStatus
+  if (status === "complete" || status === "pending" || status === "unknown") return status
+  return "complete"
+}
+
+/**
+ * 同一逻辑子任务（优先按 childSessionID/task_id 关联）以最新一次工具结果为准；
+ * 旧 partial/error 不能覆盖之后已经成功的报告。不同子任务仍各自保留状态。
+ */
+export function latestTaskStatus(parts: readonly unknown[]): ContinuationStatus | undefined {
+  const latest = new Map<string, ContinuationStatus>()
+  let anonymous = 0
+  for (const value of parts) {
+    const part = value as PartLike
+    if (part?.type !== "tool" || part.tool !== "task") continue
+    const state = toolState(part)
+    if (!state) continue
+    if (state.status !== "completed" && state.status !== "error") continue
+    const status = taskRecoveryStatus(part)
+    if (!status) continue
+    const sessionId = state.metadata?.sessionId
+    const identity =
+      typeof sessionId === "string" && sessionId.length > 0
+        ? `session:${sessionId}`
+        : typeof part.callID === "string" && part.callID.length > 0
+          ? `call:${part.callID}`
+          : `anonymous:${anonymous++}`
+    latest.set(identity, status)
+  }
+  const statuses = [...latest.values()]
+  if (statuses.includes("unknown")) return "unknown"
+  if (statuses.includes("pending")) return "pending"
+  if (statuses.includes("complete")) return "complete"
+  return undefined
+}
+
+/** 是否存在仍需后续处理的子任务结果（partial/unknown）。 */
+export function hasUnfinishedTaskResult(parts: readonly unknown[]) {
+  const status = latestTaskStatus(parts)
+  return status === "pending" || status === "unknown"
+}
+
+/**
+ * 综合正文恢复标记、子任务业务状态与未确认工具，得到对外可报告的状态。
+ * 模型自己输出的 complete 标记不能覆盖未完成的子任务或未知副作用。
+ */
+export function effectiveRecoveryStatusFromParts(parts: readonly unknown[]): ContinuationStatus | undefined {
+  const textStatus = recoveryStatusFromParts(parts)
+  if (hasUnconfirmedTool(parts)) return "unknown"
+  const taskStatus = latestTaskStatus(parts)
+  if (taskStatus === "unknown") return "unknown"
+  if (taskStatus === "pending") return textStatus === "unknown" ? "unknown" : "pending"
+  return textStatus
 }
 
 /** 自动续写允许回放的 part 类型；逐项判断语义，不简单放开所有 part。 */
@@ -340,59 +419,108 @@ export function isContinuationFailure(error: unknown) {
 export type ContinuationStatus = "complete" | "pending" | "unknown"
 
 const RECOVERY_STATUS_LINE = /^<!--\s*octo-recovery-status:\s*(complete|pending|unknown)\s*-->$/
-const RECOVERY_STATUS_LIKE_LINE = /^<!--\s*octo-recovery-status:.*-->$/
-const RECOVERY_MARKER_START = "<!-- octo-recovery-status:"
-const RECOVERY_MARKER_PREFIX = "<!-- octo-recovery-status"
+const RECOVERY_STATUS_START = /<!--\s*octo-recovery-status/
+const RECOVERY_MARKER_NAME = "octo-recovery-status"
+const RECOVERY_MARKER_OPEN = "<!--"
+const RECOVERY_MARKER_MAX = 256
 
-/** 解析并移除续写响应末尾的内部状态标记；缺失或非法按 unknown。 */
+function markerWhitespace(ch: string | undefined) {
+  return ch === " " || ch === "\t"
+}
+
+/** 解析并移除续写响应中的内部状态标记；缺失或非法按 unknown。 */
 export function parseContinuationStatus(value: string) {
-  const lines = value.replace(/\r\n/g, "\n").split("\n")
-  const markerIndexes: number[] = []
+  const lines = value.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n")
+  const output: string[] = []
   let status: ContinuationStatus = "unknown"
   let exact = false
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]?.trim() ?? ""
-    if (!RECOVERY_STATUS_LIKE_LINE.test(line)) continue
-    markerIndexes.push(i)
-    const match = line.match(RECOVERY_STATUS_LINE)
-    if (match) {
-      status = match[1] as ContinuationStatus
-      exact = true
+  let markerCount = 0
+  let markerSeen = false
+  let trailing = false
+  for (const rawLine of lines) {
+    let line = rawLine
+    let removed = false
+    for (;;) {
+      const match = RECOVERY_STATUS_START.exec(line)
+      if (!match) break
+      markerSeen = true
+      markerCount += 1
+      removed = true
+      const start = match.index
+      const end = line.indexOf("-->", start + match[0].length)
+      if (end < 0) {
+        // 未闭合的标记行：丢弃标记前缀及该行剩余内容，避免进入正文。
+        line = line.slice(0, start)
+        status = "unknown"
+        exact = false
+        trailing = false
+        break
+      }
+      const raw = line.slice(start, end + 3)
+      const parsed = raw.match(RECOVERY_STATUS_LINE)
+      if (parsed) {
+        status = parsed[1] as ContinuationStatus
+        exact = true
+      } else {
+        status = "unknown"
+        exact = false
+      }
+      const after = line.slice(end + 3)
+      line = line.slice(0, start) + after
+      trailing = after.trim().length > 0
+    }
+    if (removed) {
+      // 与既有逐行移除语义保持一致：整行只有标记时连行一起移除。
+      if (line.trim().length > 0) output.push(line)
       continue
     }
-    status = "unknown"
-    exact = false
+    if (markerSeen && line.trim().length > 0) trailing = true
+    output.push(line)
   }
-  const last = markerIndexes.at(-1)
-  const trailing = last !== undefined && lines.slice(last + 1).some((line) => line.trim().length > 0)
-  const validMarker = markerIndexes.length === 1 && exact && !trailing
+  const validMarker = markerCount === 1 && exact && !trailing
   return {
-    text: lines
-      .filter((_, index) => !markerIndexes.includes(index))
-      .join("\n")
-      .replace(/\s+$/, ""),
+    text: output.join("\n").replace(/\s+$/, ""),
     status: validMarker ? status : "unknown",
-    marker: markerIndexes.length > 0,
+    marker: markerSeen,
     validMarker,
   }
 }
 
+function markerStartAt(text: string, index: number) {
+  if (!text.startsWith(RECOVERY_MARKER_OPEN, index)) return -1
+  let cursor = index + RECOVERY_MARKER_OPEN.length
+  while (cursor < text.length && markerWhitespace(text[cursor])) cursor += 1
+  return text.startsWith(RECOVERY_MARKER_NAME, cursor) ? cursor + RECOVERY_MARKER_NAME.length : -1
+}
+
+function isMarkerStartPrefix(value: string) {
+  if (!value) return false
+  if (value.length < RECOVERY_MARKER_OPEN.length) return RECOVERY_MARKER_OPEN.startsWith(value)
+  if (!value.startsWith(RECOVERY_MARKER_OPEN)) return false
+  let cursor = RECOVERY_MARKER_OPEN.length
+  while (cursor < value.length && markerWhitespace(value[cursor])) cursor += 1
+  if (cursor === value.length) return true
+  const rest = value.slice(cursor)
+  return rest.length < RECOVERY_MARKER_NAME.length && RECOVERY_MARKER_NAME.startsWith(rest)
+}
+
 /** 返回缓冲区里第一个已确认是内部状态标记的起始位置。 */
 export function recoveryMarkerStart(text: string) {
-  let index = text.indexOf("<!--")
+  let index = text.indexOf(RECOVERY_MARKER_OPEN)
   while (index >= 0) {
-    const tail = text.slice(index)
-    if (tail.startsWith(RECOVERY_MARKER_PREFIX) || /^<!--\s*octo-recovery-status/.test(tail)) return index
-    index = text.indexOf("<!--", index + 4)
+    if (markerStartAt(text, index) >= 0) return index
+    index = text.indexOf(RECOVERY_MARKER_OPEN, index + RECOVERY_MARKER_OPEN.length)
   }
   return -1
 }
 
 /** 返回缓冲区末尾可能正在形成的内部标记前缀起始位置，供流式阶段暂存。 */
 export function partialRecoveryMarkerStart(text: string) {
-  const index = text.lastIndexOf("<!--")
-  if (index < 0) return -1
-  return RECOVERY_MARKER_START.startsWith(text.slice(index)) ? index : -1
+  const max = Math.min(text.length, RECOVERY_MARKER_MAX)
+  for (let length = max; length > 0; length--) {
+    if (isMarkerStartPrefix(text.slice(text.length - length))) return text.length - length
+  }
+  return -1
 }
 
 /** 流中断时丢弃末尾尚未闭合的状态标记，避免把内部标记写进正文。 */
@@ -404,6 +532,115 @@ export function stripPartialRecoveryMarkerSuffix(text: string) {
   }
   const partial = partialRecoveryMarkerStart(text)
   return partial >= 0 ? text.slice(0, partial) : text
+}
+
+export type RecoveryMarkerEnd = {
+  status: ContinuationStatus
+  validMarker: boolean
+  markerSeen: boolean
+  markerCount: number
+}
+
+/**
+ * 流式内部状态标记过滤器：按任意 SSE 分片识别 `<!-- octo-recovery-status: ... -->`。
+ *
+ * - 只保留可能是标记前缀的尾部，已确认属于正文的内容立即释放。
+ * - 标记未闭合或无法确认时丢弃残片，正文照常保留。
+ * - 普通 HTML 注释不匹配，随正文原样输出。
+ */
+export function createRecoveryMarkerFilter() {
+  let pending = ""
+  let markers: string[] = []
+  let afterMarkerText = false
+  let droppedMarker = false
+  let markerSeen = false
+
+  const visible = (text: string) => {
+    if (!text) return ""
+    if (markers.length > 0 && text.trim().length > 0) afterMarkerText = true
+    return text
+  }
+
+  const push = (delta: string) => {
+    pending += delta
+    let result = ""
+    for (;;) {
+      if (!pending) break
+      const start = recoveryMarkerStart(pending)
+      if (start >= 0) {
+        if (start > 0) {
+          result += visible(pending.slice(0, start))
+          pending = pending.slice(start)
+        }
+        markerSeen = true
+        const newline = pending.indexOf("\n")
+        const end = pending.indexOf("-->")
+        if (end >= 0 && (newline < 0 || end < newline)) {
+          markers.push(pending.slice(0, end + 3))
+          pending = pending.slice(end + 3)
+          afterMarkerText = false
+          continue
+        }
+        if (newline >= 0) {
+          // 内部标记应位于单行注释中；换行前仍未闭合按非法标记丢弃该行。
+          pending = pending.slice(newline + 1)
+          droppedMarker = true
+          afterMarkerText = false
+          continue
+        }
+        if (pending.length > RECOVERY_MARKER_MAX) {
+          pending = pending.slice(RECOVERY_MARKER_MAX)
+          droppedMarker = true
+          afterMarkerText = false
+          continue
+        }
+        break
+      }
+      const partial = partialRecoveryMarkerStart(pending)
+      if (partial >= 0) {
+        if (partial > 0) {
+          result += visible(pending.slice(0, partial))
+          pending = pending.slice(partial)
+        }
+        break
+      }
+      result += visible(pending)
+      pending = ""
+      break
+    }
+    return result
+  }
+
+  const end = (): RecoveryMarkerEnd => {
+    if (pending) {
+      if (recoveryMarkerStart(pending) >= 0 || (pending.startsWith(RECOVERY_MARKER_OPEN) && isMarkerStartPrefix(pending))) {
+        markerSeen = true
+        droppedMarker = true
+      }
+      pending = ""
+    }
+    const markerCount = markers.length
+    let status: ContinuationStatus = "unknown"
+    let validMarker = false
+    if (markerCount === 1 && !droppedMarker && !afterMarkerText) {
+      const match = markers[0]!.match(RECOVERY_STATUS_LINE)
+      if (match) {
+        status = match[1] as ContinuationStatus
+        validMarker = true
+      }
+    }
+    return { status, validMarker, markerSeen, markerCount }
+  }
+
+  const reset = () => {
+    pending = ""
+    markers = []
+    afterMarkerText = false
+    droppedMarker = false
+    markerSeen = false
+  }
+
+  return { push, end, reset }
 }
 
 function commonPrefixLength(left: string, right: string) {

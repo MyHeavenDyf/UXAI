@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { APICallError } from "ai"
 import { SessionRecovery } from "../../src/session/recovery"
+import { createThinkingSplitter, type ThinkingSplitterEvent } from "../../src/session/thinking-splitter"
 import { ModelRouting } from "../../src/session/model-routing"
 import { ProviderError } from "../../src/provider/error"
 import { MessageV2 } from "../../src/session/message-v2"
@@ -407,6 +408,9 @@ describe("continuation helpers", () => {
     expect(SessionRecovery.recoveryMarkerStart("text\n<!-- ordinary comment -->")).toBe(-1)
     expect(SessionRecovery.partialRecoveryMarkerStart("text\n<!-- octo-recovery-statu")).toBeGreaterThan(0)
     expect(SessionRecovery.partialRecoveryMarkerStart("text\n<!-- ordinary")).toBe(-1)
+    for (const prefix of ["<", "<!", "<!-", "<!--", "<!-- ", "<!-- o", "<!-- octo-", "<!-- octo-recovery-"]) {
+      expect(SessionRecovery.partialRecoveryMarkerStart(`text${prefix}`)).toBe(4)
+    }
     expect(SessionRecovery.stripPartialRecoveryMarkerSuffix("text\n<!-- octo-recovery-statu")).toBe("text\n")
     expect(
       SessionRecovery.stripPartialRecoveryMarkerSuffix("text\n<!-- octo-recovery-status: complete -->"),
@@ -474,5 +478,252 @@ describe("continuation helpers", () => {
         state: { status: "running", input: {} },
       }),
     ).toBe(false)
+  })
+})
+
+describe("recovery marker streaming", () => {
+  const runFilter = (chunks: string[]) => {
+    const filter = SessionRecovery.createRecoveryMarkerFilter()
+    let visible = ""
+    for (const chunk of chunks) visible += filter.push(chunk)
+    return { visible, ...filter.end() }
+  }
+
+  const runWithSplitter = (chunks: string[]) => {
+    const splitter = createThinkingSplitter()
+    const filter = SessionRecovery.createRecoveryMarkerFilter()
+    let visible = ""
+    const apply = (events: ThinkingSplitterEvent[]) => {
+      for (const event of events) {
+        if (event.type === "text") visible += filter.push(event.delta)
+        else if (event.type === "text-rewrite") {
+          visible = ""
+          filter.reset()
+        }
+      }
+    }
+    for (const chunk of chunks) apply(splitter.push(chunk))
+    apply(splitter.endTextPart())
+    return { visible, ...filter.end() }
+  }
+
+  const statuses = ["complete", "pending", "unknown"] as const
+  const marker = (status: (typeof statuses)[number]) => `<!-- octo-recovery-status: ${status} -->`
+
+  test("recognizes every legal marker at every split position, per char, and with mixed content", () => {
+    for (const status of statuses) {
+      const full = `正文\n${marker(status)}`
+      for (let index = 0; index <= full.length; index++) {
+        for (const run of [runFilter, runWithSplitter]) {
+          const result = run([full.slice(0, index), full.slice(index)])
+          expect(result.visible.trim()).toBe("正文")
+          expect(result.status).toBe(status)
+          expect(result.validMarker).toBe(true)
+        }
+      }
+      for (const run of [runFilter, runWithSplitter]) {
+        const result = run([...full])
+        expect(result.visible.trim()).toBe("正文")
+        expect(result.status).toBe(status)
+        expect(result.validMarker).toBe(true)
+      }
+      for (const run of [runFilter, runWithSplitter]) {
+        const result = run(["正文", "\n<!-- octo-", "recovery-", "status: ", status, " -->"])
+        expect(result.visible.trim()).toBe("正文")
+        expect(result.status).toBe(status)
+        expect(result.validMarker).toBe(true)
+      }
+      for (const run of [runFilter, runWithSplitter]) {
+        const result = run(["正文\n<!-- ordinary comment -->\n更多\n", marker(status)])
+        expect(result.visible).toContain("<!-- ordinary comment -->")
+        expect(result.visible).toContain("更多")
+        expect(result.visible).not.toContain("octo-recovery-status")
+        expect(result.status).toBe(status)
+        expect(result.validMarker).toBe(true)
+      }
+    }
+  })
+
+  test("supports CRLF and allowed whitespace inside the marker", () => {
+    const result = runFilter(["正文\r\n<!--\tocto-recovery-status:\tcomplete\t-->\r\n"])
+    expect(result.visible.trim()).toBe("正文")
+    expect(result.status).toBe("complete")
+    expect(result.validMarker).toBe(true)
+    const split = runWithSplitter(["正文\r\n<!--", "\tocto-recovery-status:", "\tcomplete", "\t-->", "\r\n"])
+    expect(split.visible.trim()).toBe("正文")
+    expect(split.status).toBe("complete")
+    expect(split.validMarker).toBe(true)
+  })
+
+  test("handles deterministic pseudo-random multi-chunk splits", () => {
+    const split = (text: string, initial: number) => {
+      let seed = initial
+      const random = () => {
+        seed = (seed * 1103515245 + 12345) & 0x7fffffff
+        return seed / 0x7fffffff
+      }
+      const chunks: string[] = []
+      let index = 0
+      while (index < text.length) {
+        const size = 1 + Math.floor(random() * 7)
+        chunks.push(text.slice(index, index + size))
+        index += size
+      }
+      return chunks
+    }
+    for (const status of statuses) {
+      const full = `正文\n<!-- ordinary comment -->\n更多\n${marker(status)}`
+      for (const run of [runFilter, runWithSplitter]) {
+        const result = run(split(full, 123456789 + status.length))
+        expect(result.visible).toContain("<!-- ordinary comment -->")
+        expect(result.visible).not.toContain("octo-recovery-status")
+        expect(result.status).toBe(status)
+        expect(result.validMarker).toBe(true)
+      }
+    }
+  })
+
+  test("drops every unclosed marker prefix at every cut position without leaking fragments", () => {
+    const body = "正文\n"
+    const full = `${body}${marker("complete")}`
+    for (let index = body.length; index < full.length; index++) {
+      for (const run of [runFilter, runWithSplitter]) {
+        const result = run([full.slice(0, index)])
+        expect(result.visible.trim()).toBe("正文")
+        expect(result.visible).not.toContain("octo-recovery-status")
+        expect(result.visible).not.toContain("<!--")
+        expect(result.validMarker).toBe(false)
+      }
+    }
+  })
+
+  test("handles missing, invalid, duplicate, trailing and ordinary comments", () => {
+    expect(runFilter(["正文没有标记"])).toMatchObject({
+      visible: "正文没有标记",
+      status: "unknown",
+      markerSeen: false,
+      validMarker: false,
+    })
+    const invalid = runFilter(["正文\n<!-- octo-recovery-status: maybe -->"])
+    expect(invalid.visible.trim()).toBe("正文")
+    expect(invalid).toMatchObject({ status: "unknown", markerSeen: true, validMarker: false })
+
+    const duplicate = runFilter(["正文\n", marker("complete"), "\n", marker("pending")])
+    expect(duplicate.visible.trim()).toBe("正文")
+    expect(duplicate).toMatchObject({ status: "unknown", markerSeen: true, validMarker: false })
+
+    const trailing = runFilter(["正文\n", marker("complete"), "\n额外正文"])
+    expect(trailing.visible).toContain("额外正文")
+    expect(trailing.visible).not.toContain("octo-recovery-status")
+    expect(trailing).toMatchObject({ status: "unknown", markerSeen: true, validMarker: false })
+
+    const ordinary = runFilter(["<div>正文</div>\n<!-- ordinary html comment -->\n```html\n<!-- code comment -->\n```"])
+    expect(ordinary.visible).toContain("<!-- ordinary html comment -->")
+    expect(ordinary.visible).toContain("<!-- code comment -->")
+    expect(ordinary).toMatchObject({ status: "unknown", markerSeen: false, validMarker: false })
+  })
+
+  test("parseContinuationStatus also strips an unclosed marker suffix", () => {
+    expect(
+      SessionRecovery.parseContinuationStatus("正文\n<!-- octo-recovery-status: complete"),
+    ).toMatchObject({
+      text: "正文",
+      status: "unknown",
+      marker: true,
+      validMarker: false,
+    })
+  })
+})
+
+describe("recovery task status", () => {
+  const taskPart = (recoveryStatus?: "complete" | "pending" | "unknown") => ({
+    type: "tool",
+    tool: "task",
+    state: {
+      status: "completed",
+      output: "partial report",
+      time: {},
+      metadata: recoveryStatus ? { recoveryStatus } : {},
+    },
+  })
+
+  test("does not treat a completed task tool with partial business status as confirmed", () => {
+    for (const status of ["pending", "unknown"] as const) {
+      const parts = [taskPart(status)]
+      expect(SessionRecovery.hasConfirmedToolResult(parts)).toBe(false)
+      expect(SessionRecovery.hasReusableToolResult(parts)).toBe(true)
+      expect(SessionRecovery.hasUnfinishedTaskResult(parts)).toBe(true)
+      expect(SessionRecovery.taskRecoveryStatus(parts[0])).toBe(status)
+    }
+    expect(SessionRecovery.hasConfirmedToolResult([taskPart("complete")])).toBe(true)
+    expect(SessionRecovery.hasConfirmedToolResult([taskPart()])).toBe(true)
+  })
+
+  test("model complete marker cannot override a pending or unknown subtask", () => {
+    for (const status of ["pending", "unknown"] as const) {
+      const parts = [
+        { type: "text", text: "summary", metadata: { recovery: { autoContinue: true, status: "complete" } } },
+        taskPart(status),
+      ]
+      expect(SessionRecovery.effectiveRecoveryStatusFromParts(parts)).toBe(status)
+    }
+    expect(
+      SessionRecovery.effectiveRecoveryStatusFromParts([
+        { type: "text", text: "summary", metadata: { recovery: { autoContinue: true, status: "complete" } } },
+        { type: "tool", state: { status: "running", input: {} } },
+      ]),
+    ).toBe("unknown")
+  })
+
+  test("uses the latest result for the same child session instead of an older partial", () => {
+    const task = (callID: string, recoveryStatus: "complete" | "pending") => ({
+      type: "tool",
+      tool: "task",
+      callID,
+      state: {
+        status: "completed",
+        output: "report",
+        time: {},
+        metadata: { sessionId: "ses_child", recoveryStatus },
+      },
+    })
+    const older = task("call_old", "pending")
+    const latest = task("call_new", "complete")
+    const text = {
+      type: "text",
+      text: "summary",
+      metadata: { recovery: { autoContinue: true, status: "complete" } },
+    }
+    expect(SessionRecovery.latestTaskStatus([older, latest])).toBe("complete")
+    expect(SessionRecovery.hasUnfinishedTaskResult([older, latest])).toBe(false)
+    expect(SessionRecovery.effectiveRecoveryStatusFromParts([text, older, latest])).toBe("complete")
+    expect(SessionRecovery.latestTaskStatus([latest, older])).toBe("pending")
+  })
+})
+
+describe("thinking splitter interrupted end", () => {
+  const textOf = (events: ThinkingSplitterEvent[]) =>
+    events
+      .filter((event): event is Extract<ThinkingSplitterEvent, { type: "text" }> => event.type === "text")
+      .map((event) => event.delta)
+      .join("")
+
+  test("drops a partial thinking tag suffix when the stream is interrupted", () => {
+    const splitter = createThinkingSplitter()
+    const events = [...splitter.push("答案<thi"), ...splitter.endTextPart({ interrupted: true })]
+    expect(textOf(events)).toBe("答案")
+    expect(splitter.endTextPart({ interrupted: true })).toEqual([])
+  })
+
+  test("drops a partial close tag from unclosed thinking instead of polluting text", () => {
+    const splitter = createThinkingSplitter()
+    const events = [...splitter.push("<think>思考</thi"), ...splitter.endTextPart({ interrupted: true })]
+    expect(textOf(events)).toBe("")
+    expect(events.some((event) => event.type === "thinking" && event.text === "思考")).toBe(true)
+  })
+
+  test("normal end still releases literal trailing text", () => {
+    const splitter = createThinkingSplitter()
+    expect(textOf([...splitter.push("答案<"), ...splitter.endTextPart()])).toBe("答案<")
   })
 })

@@ -1445,6 +1445,76 @@ export function taskMessages(input: { sessionID: SessionID; parentID: MessageID;
   return collected.reverse()
 }
 
+/** synthetic 继续生成消息携带的原始用户任务关联字段。 */
+export const RECOVERY_ROOT_USER_MESSAGE_ID = "recovery_root_user_message_id"
+
+/**
+ * 跟随 session.continue 注入的 synthetic 用户消息，找到原始逻辑用户任务。
+ * 只读取消息 part 上的内部 metadata，不做全量历史扫描，最多回溯 8 层。
+ */
+export function recoveryRootUserMessageID(input: { sessionID: SessionID; userMessageID: MessageID }): MessageID {
+  let current = input.userMessageID
+  for (let depth = 0; depth < 8; depth++) {
+    const marker = parts(current).find((part) => {
+      if (part.type !== "text") return false
+      const metadata = part.metadata as Record<string, unknown> | undefined
+      return metadata?.continue_recovery === true && typeof metadata?.[RECOVERY_ROOT_USER_MESSAGE_ID] === "string"
+    })
+    if (!marker || marker.type !== "text") return current
+    const metadata = marker.metadata as Record<string, unknown> | undefined
+    const next = MessageID.make(metadata?.[RECOVERY_ROOT_USER_MESSAGE_ID] as string)
+    if (next === current) return current
+    current = next
+  }
+  return current
+}
+
+/**
+ * 读取同一原始用户任务链（原始消息 + 其后的 synthetic 继续生成消息）下的
+ * assistant 消息。仅恢复路径调用，分页上限与 taskMessages 一致。
+ */
+export function logicalTaskMessages(input: { sessionID: SessionID; userMessageID: MessageID; pageSize?: number }) {
+  const root = recoveryRootUserMessageID({ sessionID: input.sessionID, userMessageID: input.userMessageID })
+  const chain = new Set<string>([root])
+  const candidates: WithParts[] = []
+  const limit = input.pageSize ?? 100
+  let before: string | undefined
+  let done = false
+  for (let scanned = 0; scanned < 20 && !done; scanned++) {
+    const next = page({ sessionID: input.sessionID, limit, before })
+    for (let i = next.items.length - 1; i >= 0; i--) {
+      const message = next.items[i]
+      if (message.info.role === "user") {
+        if (message.info.id === root) {
+          done = true
+          break
+        }
+        const continued = message.parts.some((part) => {
+          if (part.type !== "text") return false
+          const metadata = part.metadata as Record<string, unknown> | undefined
+          return (
+            metadata?.continue_recovery === true &&
+            metadata?.[RECOVERY_ROOT_USER_MESSAGE_ID] === root
+          )
+        })
+        if (continued) {
+          chain.add(message.info.id)
+          continue
+        }
+        // 更新后的真实用户任务不属于当前逻辑链，跳过继续向前查找 root；
+        // 收集到的 assistant 消息最终按 chain 过滤，不会跨任务复用。
+        continue
+      }
+      candidates.push(message)
+    }
+    if (!next.more || !next.cursor) break
+    before = next.cursor
+  }
+  return candidates
+    .reverse()
+    .filter((message) => message.info.role === "assistant" && chain.has(message.info.parentID))
+}
+
 export function parts(message_id: MessageID) {
   const rows = Database.use((db) =>
     db.select().from(PartTable).where(eq(PartTable.message_id, message_id)).orderBy(PartTable.id).all(),

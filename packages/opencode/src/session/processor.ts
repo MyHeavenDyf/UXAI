@@ -62,7 +62,6 @@ const CONTINUATION_INSTRUCTION = [
 const CONTINUATION_STARTUP_CHARS = 256
 const CONTINUATION_PERSIST_CHARS = 512
 const CONTINUATION_PERSIST_MS = 1_000
-const CONTINUATION_MARKER_MAX = 256
 
 /** 手动高峰重试只适用于用户选定的具体模型，Auto 路由不领取该预算。 */
 export function manualInteractiveForRequest(input: {
@@ -308,7 +307,6 @@ export const layer: Layer.Layer<
       }
       let aborted = false
       let autoRouting = false
-      let recoveryAttempted = false
       // 模型状态追踪：一次 process() = 一个逻辑请求（DECISIONS D-08）。
       let activeModelRequestID: string | undefined
       const slog = log.clone().tag("session.id", input.sessionID).tag("messageID", input.assistantMessage.id)
@@ -946,6 +944,9 @@ export const layer: Layer.Layer<
         }
 
         if (ctx.currentText) {
+          // SSE 超时/连接重置/主动停止时没有 text-end：先安全释放 ThinkingSplitter
+          // 尾部缓冲（丢弃残缺思考标签），再持久化，避免固定丢失最后 HOLDBACK 个字符。
+          yield* applyThinkingSplitterEvents(ctx, ctx.splitter.endTextPart({ interrupted: !ctx.streamProgress.finish }))
           if (ctx.currentTextPersisted) {
             const end = Date.now()
             ctx.currentText.time = { start: ctx.currentText.time?.start ?? end, end }
@@ -953,6 +954,8 @@ export const layer: Layer.Layer<
           }
           ctx.currentText = undefined
           ctx.currentTextPersisted = false
+        } else {
+          yield* applyThinkingSplitterEvents(ctx, ctx.splitter.endTextPart({ interrupted: !ctx.streamProgress.finish }))
         }
 
         for (const [id, part] of Object.entries(ctx.reasoningMap)) {
@@ -1115,21 +1118,23 @@ export const layer: Layer.Layer<
         yield* status.set(ctx.sessionID, { type: "idle" })
       })
 
-      const recoveryCandidate = (streamInput: LLM.StreamInput) =>
-        !Flag.OPENCODE_DISABLE_AUTO_CONTINUE &&
-        (manualInteractiveForRequest(streamInput) || streamInput.recoveryEligible === true) &&
-        !ModelRouting.isAuto(streamInput.user.model) &&
-        !aborted &&
-        !ctx.blocked &&
-        !ctx.needsCompaction &&
-        !ctx.assistantMessage.summary &&
-        !ctx.assistantMessage.error &&
-        ctx.attempt === 1 &&
-        !ctx.streamProgress.finish &&
-        ctx.streamProgress.committed &&
-        streamInput.user.format?.type !== "json_schema" &&
-        streamInput.toolChoice !== "required" &&
-        ctx.model.api.npm === "@ai-sdk/openai-compatible"
+      const recoveryCandidateSkipReason = (streamInput: LLM.StreamInput) => {
+        if (Flag.OPENCODE_DISABLE_AUTO_CONTINUE) return "disabled"
+        if (ModelRouting.isAuto(streamInput.user.model)) return "auto_routing"
+        if (!manualInteractiveForRequest(streamInput) && streamInput.recoveryEligible !== true) return "not_eligible"
+        if (aborted) return "cancelled"
+        if (ctx.blocked) return "blocked"
+        if (ctx.needsCompaction) return "compaction"
+        if (ctx.assistantMessage.summary) return "summary"
+        if (ctx.assistantMessage.error) return "assistant_error"
+        if (ctx.attempt !== 1) return "retry_attempt"
+        if (ctx.streamProgress.finish) return "already_finished"
+        if (!ctx.streamProgress.committed) return "no_content"
+        if (streamInput.user.format?.type === "json_schema") return "structured_output"
+        if (streamInput.toolChoice === "required") return "tool_choice_required"
+        if (ctx.model.api.npm !== "@ai-sdk/openai-compatible") return "unsupported_adapter"
+        return undefined
+      }
 
       const tryContinue = Effect.fn("SessionProcessor.tryContinue")(function* (input: {
         error: unknown
@@ -1138,40 +1143,45 @@ export const layer: Layer.Layer<
         authorizationGeneration: number
       }) {
         const streamInput = input.streamInput
-        const skip = { continued: false as const }
-        if (!recoveryCandidate(streamInput)) return skip
-        if (!SessionRecovery.isContinuationFailure(input.error)) return skip
+        const skip = (reason: string) =>
+          aborted
+            ? { continued: false as const, recoveryResult: "cancelled" as const, reason: "cancelled" }
+            : { continued: false as const, recoveryResult: "skipped" as const, reason }
+        const candidateReason = recoveryCandidateSkipReason(streamInput)
+        if (candidateReason) return skip(candidateReason)
+        if (SessionRecovery.isDeterministicAssistantError(input.error)) return skip("deterministic_error")
+        if (!SessionRecovery.isContinuationFailure(input.error)) return skip("not_continuation_failure")
         const delay =
           streamInput.recoveryDelayMs ??
           SessionRetry.continuationDelay(parse(input.error))
-        if (delay === undefined) return skip
+        if (delay === undefined) return skip("no_delay")
 
         // 先保存可见正文和工具终态，再基于真实落库 parts 决定是否续写。
         yield* persist()
 
         const currentParts = MessageV2.parts(ctx.assistantMessage.id)
-        if (!currentParts.every((part) => SessionRecovery.isContinuationPartSafe(part))) return skip
+        if (!currentParts.every((part) => SessionRecovery.isContinuationPartSafe(part))) return skip("unsafe_parts")
         const texts = currentParts.filter(
           (part): part is MessageV2.TextPart => part.type === "text" && !part.synthetic && !part.ignored,
         )
         const currentText = texts.map((part) => part.text).join("")
-        if (SessionRecovery.hasOpenCodeFence(currentText)) return skip
-        if (SessionRecovery.hasProviderPrivateReasoning(currentParts)) return skip
+        if (SessionRecovery.hasOpenCodeFence(currentText)) return skip("open_code_fence")
+        if (SessionRecovery.hasProviderPrivateReasoning(currentParts)) return skip("provider_reasoning")
 
-        const taskMessages = MessageV2.taskMessages({
+        const taskMessages = MessageV2.logicalTaskMessages({
           sessionID: ctx.sessionID,
-          parentID: ctx.assistantMessage.parentID,
+          userMessageID: ctx.assistantMessage.parentID,
         })
-        if (taskMessages.some((message) => SessionRecovery.hasUnconfirmedTool(message.parts))) return skip
-        if (taskMessages.some((message) => SessionRecovery.hasCompactedTool(message.parts))) return skip
-        if (taskMessages.some((message) => SessionRecovery.hasAutoContinueMarker(message.parts))) return skip
+        if (taskMessages.some((message) => SessionRecovery.hasUnconfirmedTool(message.parts))) return skip("unconfirmed_tool")
+        if (taskMessages.some((message) => SessionRecovery.hasCompactedTool(message.parts))) return skip("compacted_tool")
+        if (taskMessages.some((message) => SessionRecovery.hasAutoContinueMarker(message.parts))) return skip("budget_used")
 
         const existingTarget = texts.findLast((part) => part.text.trim().length > 0)
-        const hasConfirmedTools =
-          SessionRecovery.hasConfirmedToolResult(currentParts) ||
-          taskMessages.some((message) => SessionRecovery.hasConfirmedToolResult(message.parts))
-        if (!existingTarget && !hasConfirmedTools) return skip
-        if (!currentText.trim() && !hasConfirmedTools) return skip
+        const hasReusableTools =
+          SessionRecovery.hasReusableToolResult(currentParts) ||
+          taskMessages.some((message) => SessionRecovery.hasReusableToolResult(message.parts))
+        if (!existingTarget && !hasReusableTools) return skip("no_content")
+        if (!currentText.trim() && !hasReusableTools) return skip("no_content")
         const target: MessageV2.TextPart =
           existingTarget ?? {
             id: PartID.ascending(),
@@ -1198,8 +1208,6 @@ export const layer: Layer.Layer<
           ...currentModel,
           { role: "user", content: CONTINUATION_INSTRUCTION },
         ]
-        recoveryAttempted = true
-
         if (delay > 0) {
           yield* status.set(ctx.sessionID, {
             type: "retry",
@@ -1208,15 +1216,15 @@ export const layer: Layer.Layer<
             next: Date.now() + delay,
             recovery: "backoff",
           })
+          slog.info("recovery", { result: "backoff" })
           yield* Effect.sleep(Duration.millis(delay))
         }
-        if (aborted) return skip
+        if (aborted) return skip("cancelled")
 
-        const markRecovery = (recovery: Record<string, unknown>) =>
-          session.updatePart({
-            ...target,
-            metadata: { ...(target.metadata ?? {}), recovery },
-          })
+        const markRecovery = (recovery: Record<string, unknown>) => {
+          target.metadata = { ...(target.metadata ?? {}), recovery }
+          return session.updatePart(target)
+        }
         const at = Date.now()
         yield* markRecovery({ autoContinue: true, at, status: "continuing" })
         yield* status.set(ctx.sessionID, { type: "busy", recovery: "continuing" })
@@ -1256,17 +1264,14 @@ export const layer: Layer.Layer<
         let toolCallDetected = false
         let outputChars = 0
         let startup = ""
-        let pending = ""
         let addedText = ""
         let invalidReason: string | undefined
         let validated = false
-        let markerSeen = false
-        let markerText = ""
-        let markerOverflow = false
         let finalized = false
         let dirtyChars = 0
         let lastPersistAt = Date.now()
         const splitter = createThinkingSplitter()
+        const markerFilter = SessionRecovery.createRecoveryMarkerFilter()
 
         const persistTarget = Effect.fnUntraced(function* () {
           target.text = baseText + addedText
@@ -1344,49 +1349,25 @@ export const layer: Layer.Layer<
         })
         const handleRewrite = Effect.fnUntraced(function* (text: string) {
           startup = text
-          pending = ""
           addedText = ""
           validated = false
           invalidReason = undefined
-          markerSeen = false
-          markerText = ""
-          markerOverflow = false
+          markerFilter.reset()
           target.text = baseText
           dirtyChars = 0
+          // 让前端用服务端快照替换已流出的思考内容，同时保留 recovery 元数据。
+          target.metadata = { ...(target.metadata ?? {}), thinking_cleared: true }
           yield* session.updatePart(target)
+          if (target.metadata) {
+            const { thinking_cleared: _cleared, ...rest } = target.metadata
+            target.metadata = Object.keys(rest).length ? rest : undefined
+          }
           lastPersistAt = Date.now()
         })
         const processStreamText = Effect.fnUntraced(function* (delta: string) {
           if (!delta) return
-          if (markerSeen) {
-            if (markerOverflow) return
-            markerText += delta
-            if (markerText.length > CONTINUATION_MARKER_MAX) {
-              markerOverflow = true
-              markerText = markerText.slice(0, CONTINUATION_MARKER_MAX)
-            }
-            return
-          }
-          pending += delta
-          const start = SessionRecovery.recoveryMarkerStart(pending)
-          if (start >= 0) {
-            const before = pending.slice(0, start)
-            markerSeen = true
-            markerText = pending.slice(start)
-            pending = ""
-            yield* processVisible(before)
-            return
-          }
-          const partial = SessionRecovery.partialRecoveryMarkerStart(pending)
-          if (partial >= 0) {
-            const before = pending.slice(0, partial)
-            pending = pending.slice(partial)
-            yield* processVisible(before)
-            return
-          }
-          const text = pending
-          pending = ""
-          yield* processVisible(text)
+          const visible = markerFilter.push(delta)
+          if (visible) yield* processVisible(visible)
         })
         const applySplitterEvents = Effect.fnUntraced(function* (events: ThinkingSplitterEvent[]) {
           for (const event of events) {
@@ -1396,31 +1377,19 @@ export const layer: Layer.Layer<
           }
         })
         const finalize = Effect.fnUntraced(function* (streamFailed: boolean, forceUnknownReason?: string) {
-          if (!streamFailed) yield* applySplitterEvents(splitter.endTextPart())
-          let markerStatus: "complete" | "pending" | "unknown" = "unknown"
-          let markerValid = false
-          if (markerSeen) {
-            if (markerText.includes("-->")) {
-              const parsed = SessionRecovery.parseContinuationStatus(markerText)
-              markerStatus = parsed.validMarker ? parsed.status : "unknown"
-              markerValid = parsed.validMarker
-              if (parsed.text.trim()) yield* processVisible(parsed.text)
-            }
-          } else {
-            const visible = SessionRecovery.stripPartialRecoveryMarkerSuffix(pending)
-            pending = ""
-            if (visible) yield* processVisible(visible)
-          }
+          // 正常结束与异常断流都必须释放 ThinkingSplitter 尾部；异常时丢弃残缺标签。
+          yield* applySplitterEvents(splitter.endTextPart({ interrupted: streamFailed }))
+          const marker = markerFilter.end()
           if (!validated && !invalidReason) yield* validateStartup()
           addedText = addedText.replace(/\s+$/, "")
           const appended = !invalidReason && addedText.trim().length > 0
-          const finalStatus: "complete" | "pending" | "unknown" =
+          let finalStatus: "complete" | "pending" | "unknown" =
             streamFailed || forceUnknownReason || invalidReason || !appended
               ? "unknown"
-              : markerValid
-                ? markerStatus
+              : marker.validMarker
+                ? marker.status
                 : "unknown"
-          const reason = streamFailed
+          let reason = streamFailed
             ? "interrupted"
             : forceUnknownReason
               ? forceUnknownReason
@@ -1428,11 +1397,31 @@ export const layer: Layer.Layer<
                 ? invalidReason
                 : !appended
                   ? "empty"
-                  : markerSeen
-                    ? markerValid
+                  : marker.markerSeen
+                    ? marker.validMarker
                       ? "marker"
                       : "marker_invalid"
                     : "marker_missing"
+          if (finalStatus !== "unknown") {
+            const seen = new Set<string>()
+            const taskParts = [...taskMessages.flatMap((message) => message.parts), ...currentParts].filter(
+              (part) => {
+                const id = (part as { id?: unknown }).id
+                if (typeof id !== "string") return true
+                if (seen.has(id)) return false
+                seen.add(id)
+                return true
+              },
+            )
+            const taskStatus = SessionRecovery.latestTaskStatus(taskParts)
+            if (taskStatus === "unknown") {
+              finalStatus = "unknown"
+              reason = "task_unknown"
+            } else if (taskStatus === "pending" && finalStatus === "complete") {
+              finalStatus = "pending"
+              reason = "task_pending"
+            }
+          }
           target.text = baseText + addedText
           target.time = { start: target.time?.start ?? Date.now(), end: Date.now() }
           target.metadata = {
@@ -1440,7 +1429,7 @@ export const layer: Layer.Layer<
             recovery: { autoContinue: true, at: Date.now(), status: finalStatus, reason },
           }
           yield* session.updatePart(target)
-          return { status: finalStatus, reason, appended, markerValid }
+          return { status: finalStatus, reason, appended, markerValid: marker.validMarker }
         })
         const finalizeOnce = Effect.fnUntraced(function* (streamFailed: boolean, forceUnknownReason?: string) {
           if (finalized) return undefined
@@ -1514,22 +1503,27 @@ export const layer: Layer.Layer<
           const continuationError = Cause.squash(exit.cause)
           const final = yield* finalizeOnce(true)
           slog.info("recovery", { result: "failed", status: final?.status })
-          return { continued: false, error: continuationError }
+          return {
+            continued: false,
+            error: continuationError,
+            recoveryResult: final?.appended ? ("partial" as const) : ("failed" as const),
+            reason: "continuation_error",
+          }
         }
         if (toolCallDetected || finishReason !== "stop") {
           const final = yield* finalizeOnce(false, toolCallDetected ? "tool_call" : "finish_reason")
           slog.info("recovery", { result: "unknown", reason: final?.reason })
-          return { continued: false }
+          return { continued: false, recoveryResult: "partial" as const, reason: final?.reason }
         }
         const final = yield* finalizeOnce(false)
         if (final?.status === "complete") {
           slog.info("recovery", { result: "complete" })
           ctx.assistantMessage.error = undefined
           ctx.assistantMessage.finish = "stop"
-          return { continued: true }
+          return { continued: true, recoveryResult: "recovered" as const, reason: final?.reason }
         }
         slog.info("recovery", { result: final?.status, reason: final?.reason })
-        return { continued: false }
+        return { continued: false, recoveryResult: "partial" as const, reason: final?.reason }
       })
 
       const process = Effect.fn("SessionProcessor.process")(function* (streamInput: LLM.StreamInput) {
@@ -1573,7 +1567,6 @@ export const layer: Layer.Layer<
         let incompleteOutcome: StreamIncomplete.Outcome | undefined
         let streamIncompleteRetries = 0
         let failureHandled = false
-        recoveryAttempted = false
         const streamObservation = (error: unknown): StreamIncomplete.Observation => ({
           sessionID: ctx.sessionID,
           messageID: ctx.assistantMessage.id,
@@ -1592,6 +1585,40 @@ export const layer: Layer.Layer<
           attempt: Math.max(ctx.attempt, 1),
           ...StreamIncomplete.summary(ctx.streamProgress),
         })
+
+        /** 记录逻辑请求唯一的最终恢复结果；自动续写决策完成后调用。 */
+        const logFailureOutcome = (error: unknown, recoveryResult: string, reason?: string) => {
+          const observation = incomplete ?? streamObservation(error)
+          const baseOutcome = incompleteOutcome ?? { retrying: false, recoveryResult: "terminal" }
+          const parsed = parse(error)
+          const retryable = SessionRetry.retryable(parsed, ctx.model.providerID)
+          const maxExtraRetries = SessionRecovery.maxExtraRetries(parsed)
+          const blockedReason = aborted
+            ? "cancelled"
+            : autoRouting
+              ? "auto_routing"
+              : !retryable
+                ? "not_retryable"
+                : ctx.streamProgress.committed
+                  ? "committed"
+                  : maxExtraRetries <= 0
+                    ? "no_retry_budget"
+                    : "retry_exhausted"
+          const outcome: StreamIncomplete.Outcome = {
+            ...baseOutcome,
+            retrying: false,
+            recoveryResult,
+            retryable: retryable !== undefined,
+            maxExtraRetries,
+            aborted,
+            blockedReason: reason ?? blockedReason,
+            ...failureDiagnostics(parsed),
+          }
+          if (incomplete) StreamIncomplete.log(slog, observation, outcome)
+          else StreamIncomplete.logSummary(slog, observation, outcome)
+          incomplete = undefined
+          incompleteOutcome = undefined
+        }
 
         return yield* Effect.gen(function* () {
           yield* Effect.gen(function* () {
@@ -1737,38 +1764,10 @@ export const layer: Layer.Layer<
             ),
             Effect.onExit((exit) =>
               Effect.sync(() => {
-                if (!incomplete) {
-                  if (Exit.isSuccess(exit) || Cause.hasInterruptsOnly(exit.cause)) return
-                  const error = Cause.squash(exit.cause)
-                  const parsed = parse(error)
-                  const retryable = SessionRetry.retryable(parsed, ctx.model.providerID)
-                  const maxExtraRetries = SessionRecovery.maxExtraRetries(parsed)
-                  const blockedReason = aborted
-                    ? "cancelled"
-                    : autoRouting
-                      ? "auto_routing"
-                      : !retryable
-                        ? "not_retryable"
-                        : ctx.streamProgress.committed
-                          ? "committed"
-                          : maxExtraRetries <= 0
-                            ? "no_retry_budget"
-                            : "retry_exhausted"
-                  const continuationPending = recoveryAttempted
-                  StreamIncomplete.logSummary(slog, streamObservation(error), {
-                    retrying: false,
-                    recoveryResult: continuationPending ? "recovery_pending" : "terminal",
-                    retryable: retryable !== undefined,
-                    maxExtraRetries,
-                    aborted,
-                    blockedReason,
-                    ...failureDiagnostics(parsed),
-                  })
-                  return
-                }
-                const outcome = incompleteOutcome ?? { retrying: false, recoveryResult: "unknown" }
-                let recoveryResult = outcome.recoveryResult
                 if (Exit.isSuccess(exit)) {
+                  if (!incomplete) return
+                  const outcome = incompleteOutcome ?? { retrying: false, recoveryResult: "unknown" }
+                  let recoveryResult = outcome.recoveryResult
                   if (outcome.retrying) {
                     recoveryResult =
                       !ctx.assistantMessage.error &&
@@ -1777,60 +1776,82 @@ export const layer: Layer.Layer<
                         ? "recovered"
                         : "unconfirmed"
                   }
-                } else if (Cause.hasInterruptsOnly(exit.cause)) {
-                  recoveryResult = "cancelled"
-                } else if (outcome.retrying) {
-                  recoveryResult = MessageV2.StreamIncompleteError.isInstance(parse(Cause.squash(exit.cause)))
+                  StreamIncomplete.log(slog, incomplete, { ...outcome, recoveryResult })
+                  incomplete = undefined
+                  incompleteOutcome = undefined
+                  return
+                }
+                if (Cause.hasInterruptsOnly(exit.cause)) {
+                  if (!incomplete) return
+                  const outcome = incompleteOutcome ?? { retrying: false, recoveryResult: "unknown" }
+                  StreamIncomplete.log(slog, incomplete, {
+                    ...outcome,
+                    retrying: false,
+                    recoveryResult: "cancelled",
+                    aborted: true,
+                  })
+                  incomplete = undefined
+                  incompleteOutcome = undefined
+                  return
+                }
+                if (Cause.hasFails(exit.cause)) {
+                  // 非中断失败：等待 catch 中 tryContinue 完成恢复资格判断后，
+                  // 再记录这个逻辑请求唯一的最终恢复结果。
+                  return
+                }
+                const error = Cause.squash(exit.cause)
+                const fallback = incompleteOutcome?.retrying
+                  ? MessageV2.StreamIncompleteError.isInstance(parse(error))
                     ? "exhausted"
                     : "failed"
-                }
-                if (
-                  !Exit.isSuccess(exit) &&
-                  !Cause.hasInterruptsOnly(exit.cause) &&
-                  !outcome.retrying &&
-                  recoveryAttempted
-                ) {
-                  recoveryResult = "recovery_pending"
-                }
-                const logged: StreamIncomplete.Outcome = { ...outcome, recoveryResult }
-                if (!Exit.isSuccess(exit) && !Cause.hasInterruptsOnly(exit.cause)) {
-                  const parsed = parse(Cause.squash(exit.cause))
-                  const retryable = SessionRetry.retryable(parsed, ctx.model.providerID)
-                  Object.assign(logged, {
-                    retryable: retryable !== undefined,
-                    maxExtraRetries: SessionRecovery.maxExtraRetries(parsed),
-                    aborted,
-                    ...failureDiagnostics(parsed),
-                  })
-                }
-                StreamIncomplete.log(slog, incomplete, logged)
-                incomplete = undefined
-                incompleteOutcome = undefined
+                  : (incompleteOutcome?.recoveryResult ?? "terminal")
+                logFailureOutcome(error, fallback)
               }),
             ),
             Effect.catch((error) =>
               Effect.gen(function* () {
                 if (aborted) {
                   failureHandled = true
+                  logFailureOutcome(error, "cancelled")
                   return
                 }
                 const result = yield* Effect.exit(
                   tryContinue({ error, streamInput, requestID: modelRequestID, authorizationGeneration }),
                 )
                 if (Exit.isFailure(result)) {
-                  if (Cause.hasInterruptsOnly(result.cause)) return yield* Effect.interrupt
+                  if (Cause.hasInterruptsOnly(result.cause)) {
+                    logFailureOutcome(error, "cancelled")
+                    return yield* Effect.interrupt
+                  }
+                  logFailureOutcome(error, "failed", "continuation_error")
                   yield* halt(error)
                   return
                 }
                 if (aborted) {
                   failureHandled = true
+                  logFailureOutcome(error, "cancelled")
                   return
                 }
+                const retryFailed =
+                  incompleteOutcome?.retrying === true ||
+                  incompleteOutcome?.recoveryResult === "exhausted" ||
+                  incompleteOutcome?.recoveryResult === "failed"
+                const recoveryResult =
+                  result.value.recoveryResult === "skipped"
+                    ? retryFailed
+                      ? "failed"
+                      : "skipped"
+                    : result.value.recoveryResult
+                const reason =
+                  result.value.recoveryResult === "skipped" && retryFailed
+                    ? "retry_exhausted"
+                    : result.value.reason
+                logFailureOutcome(error, recoveryResult, reason)
                 if (result.value.continued) {
                   failureHandled = true
                   return
                 }
-                yield* halt(result.value.error ?? error)
+                yield* halt(("error" in result.value ? result.value.error : undefined) ?? error)
               }),
             ),
             Effect.ensuring(cleanup()),

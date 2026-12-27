@@ -1,7 +1,8 @@
 import type { AssistantMessage, Message } from "@opencode-ai/sdk/v2/client"
 import type { SessionStatus } from "@opencode-ai/sdk/v2"
 import { useData, useI18n } from "@opencode-ai/ui/context"
-import { latestAssistantError, resolveErrorPresentation } from "@opencode-ai/ui/error-presentation"
+import { isRecoveryContinuing, latestAssistantError, resolveErrorPresentation } from "@opencode-ai/ui/error-presentation"
+import { Spinner } from "@opencode-ai/ui/spinner"
 import { SessionRecoveryNotice } from "@opencode-ai/ui/session-recovery-notice"
 import { SessionRetry } from "@opencode-ai/ui/session-retry"
 import { Markdown } from "@opencode-ai/ui/markdown"
@@ -2346,6 +2347,16 @@ const stateStatus = state.status as string | undefined
         status={props.status}
         show={showGenerating() && !props.hasQuestionRequest && !props.hasRunningTool}
       />
+
+      <Show when={isRecoveryContinuing(props.status) && showGenerating()}>
+        <div
+          data-slot="session-turn-continuing"
+          class="mx-3 mt-2 flex items-center gap-2 text-13-regular text-text-weak"
+        >
+          <Spinner class="size-4" />
+          <span>正在继续生成…</span>
+        </div>
+      </Show>
 
       {/* 长时间无响应提示（自动恢复状态由 SessionRetry 负责） */}
       <Show

@@ -50,4 +50,17 @@ describe("manual interaction source", () => {
     ).toBe(false)
     expect(SessionProcessor.manualInteractiveForRequest({ user: { model } })).toBe(false)
   })
+
+  test("propagates recovery eligibility through nested task chains only for non-auto models", () => {
+    const model = { providerID: "test", modelID: "model" }
+    const auto = { providerID: "auto", modelID: "auto" }
+    expect(SessionPrompt.recoveryPropagationAllowed({ interaction: "manual", model })).toBe(true)
+    expect(SessionPrompt.recoveryPropagationAllowed({ recoveryEligible: true, model })).toBe(true)
+    expect(SessionPrompt.recoveryPropagationAllowed({ interaction: "manual", recoveryEligible: true, model })).toBe(
+      true,
+    )
+    expect(SessionPrompt.recoveryPropagationAllowed({ model })).toBe(false)
+    expect(SessionPrompt.recoveryPropagationAllowed({ interaction: "manual", model: auto })).toBe(false)
+    expect(SessionPrompt.recoveryPropagationAllowed({ recoveryEligible: true, model: auto })).toBe(false)
+  })
 })

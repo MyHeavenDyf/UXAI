@@ -81,99 +81,14 @@ export const TaskTool = Tool.define(
 
       const msg = yield* Effect.sync(() => MessageV2.get({ sessionID: ctx.sessionID, messageID: ctx.messageID }))
       if (msg.info.role !== "assistant") return yield* Effect.fail(new Error("Not an assistant message"))
-      const parentUserMessageID = msg.info.parentID
+      const parentUserMessageID = MessageV2.recoveryRootUserMessageID({
+        sessionID: ctx.sessionID,
+        userMessageID: msg.info.parentID,
+      })
 
       const model = next.model ?? {
         modelID: msg.info.modelID,
         providerID: msg.info.providerID,
-      }
-
-      // 同一父用户消息、同一任务标识只复用最新一次结果；不因父会话恢复而重复派发。
-      if (!params.task_id) {
-        const currentParts = MessageV2.parts(ctx.messageID)
-        const historyParts = ctx.messages
-          .filter(
-            (message) =>
-              message.info.role === "assistant" &&
-              message.info.parentID === parentUserMessageID,
-          )
-          .flatMap((message) => message.parts)
-        const previous = [...historyParts, ...currentParts].findLast((part) => {
-          if (part.type !== "tool" || part.tool !== id) return false
-          if (part.callID === ctx.callID) return false
-          const state = part.state
-          if (
-            state.input.description !== params.description ||
-            state.input.prompt !== params.prompt ||
-            state.input.subagent_type !== params.subagent_type
-          )
-            return false
-          const metadata: Record<string, unknown> =
-            "metadata" in state && state.metadata ? state.metadata : {}
-          const userMessageID = metadata.userMessageID
-          return typeof userMessageID !== "string" || userMessageID === parentUserMessageID
-        })
-        if (previous?.type === "tool") {
-          const state = previous.state
-          const metadata: Record<string, unknown> =
-            "metadata" in state && state.metadata ? state.metadata : {}
-          const recordedTaskID = metadata.sessionId
-          const output = state.status === "completed" ? state.output : undefined
-          const taskID =
-            typeof recordedTaskID === "string" && recordedTaskID
-              ? recordedTaskID
-              : output?.match(/task_id:\s*(\S+)/)?.[1]
-          const recordedModel = metadata.model
-          const previousModel =
-            recordedModel &&
-            typeof recordedModel === "object" &&
-            "providerID" in recordedModel &&
-            "modelID" in recordedModel &&
-            typeof recordedModel.providerID === "string" &&
-            typeof recordedModel.modelID === "string"
-              ? { providerID: recordedModel.providerID, modelID: recordedModel.modelID }
-              : model
-          const sessionID = SessionID.make(typeof taskID === "string" ? taskID : "")
-          const resultMetadata = {
-            sessionId: sessionID,
-            model: previousModel,
-            userMessageID: parentUserMessageID,
-            ...(typeof metadata.recoveryStatus === "string"
-              ? { recoveryStatus: metadata.recoveryStatus }
-              : {}),
-          }
-          if (state.status === "pending" || state.status === "running") {
-            return {
-              title: params.description,
-              metadata: { ...resultMetadata, recoveryStatus: "pending" },
-              output: [
-                ...(taskID ? [`task_id: ${taskID} (for resuming to continue this task if needed)`, ""] : []),
-                `<task_result status="partial">`,
-                "子代理仍在执行，请等待原任务完成。",
-                "</task_result>",
-              ].join("\n"),
-            }
-          }
-          if (state.status === "error") {
-            return {
-              title: params.description,
-              metadata: { ...resultMetadata, recoveryStatus: "unknown" },
-              output: [
-                ...(taskID ? [`task_id: ${taskID} (for resuming to continue this task if needed)`, ""] : []),
-                `<task_result status="error">`,
-                `子代理执行失败:${state.error}`,
-                "</task_result>",
-              ].join("\n"),
-            }
-          }
-          if (state.status === "completed") {
-            return {
-              title: params.description,
-              metadata: resultMetadata,
-              output: state.output,
-            }
-          }
-        }
       }
 
       // resume 必须锁定本会话的子会话:task_id 命中其它会话(主会话/别家的子会话)时,
@@ -283,7 +198,9 @@ export const TaskTool = Tool.define(
                 ...(ModelRouting.isAuto(model) && candidates !== undefined ? { candidates } : {}),
               },
               ...(childAutoCandidates !== undefined ? { autoCandidates: childAutoCandidates } : {}),
-              ...(ctx.extra?.recoveryPropagate === true ? { extra: { octoRecovery: "manual-task" } } : {}),
+              ...(ctx.extra?.recoveryPropagate === true && !ModelRouting.isAuto(model)
+                ? { extra: { octoRecovery: "manual-task" } }
+                : {}),
               agent: next.name,
               tools: {
                 ...(canTodo ? {} : { todowrite: false }),
@@ -310,7 +227,7 @@ export const TaskTool = Tool.define(
               )
               .map((item) => item.text)
               .join("")
-            const recoveryStatus = SessionRecovery.recoveryStatusFromParts(result.parts)
+            const recoveryStatus = SessionRecovery.effectiveRecoveryStatusFromParts(result.parts)
             const partial = recoveryStatus === "pending" || recoveryStatus === "unknown"
             return {
               title: params.description,
