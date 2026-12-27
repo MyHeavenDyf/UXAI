@@ -1,9 +1,18 @@
-import { Effect, Schema } from "effect"
+import { Cause, Effect, Schema } from "effect"
+import * as Log from "@opencode-ai/core/util/log"
 import type { MessageV2 } from "../session/message-v2"
-import type { Permission } from "../permission"
+import type { Permission } from "@/permission"
 import type { SessionID, MessageID } from "../session/schema"
 import * as Truncate from "./truncate"
 import { Agent } from "@/agent/agent"
+
+const log = Log.create({ service: "tool" })
+
+// 模型传参可能极长(prompt 全文),日志侧截断防爆
+const loggableArgs = (args: unknown) => {
+  const text = JSON.stringify(args) ?? String(args)
+  return text.length > 2000 ? `${text.slice(0, 2000)}…(${text.length} chars total)` : text
+}
 
 interface Metadata {
   [key: string]: any
@@ -124,7 +133,27 @@ function wrap<Parameters extends Schema.Decoder<unknown>, Result extends Metadat
               ...(truncated.truncated && { outputPath: truncated.outputPath }),
             },
           }
-        }).pipe(Effect.orDie, Effect.withSpan("Tool.execute", { attributes: attrs }))
+        }).pipe(
+          // 模型使用工具失败的统一观测点:参数校验失败(decode)与工具执行失败
+          // (execute 内部 fail/defect)都在此经过。打印模型传递的原始参数原文与
+          // 失败原因,用于排查「子任务调用出错/参数传递问题」类反馈——错误文本
+          // 只回传给模型,不落日志时线上无现场。
+          Effect.tapCause((cause) =>
+            Effect.sync(() => {
+              const error = Cause.squash(cause)
+              log.error("tool execution failed", {
+                tool: id,
+                sessionID: ctx.sessionID,
+                messageID: ctx.messageID,
+                callID: ctx.callID,
+                args: loggableArgs(args),
+                error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+              })
+            }),
+          ),
+          Effect.orDie,
+          Effect.withSpan("Tool.execute", { attributes: attrs }),
+        )
       }
       return toolInfo
     })

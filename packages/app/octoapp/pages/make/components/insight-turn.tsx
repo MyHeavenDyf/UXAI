@@ -780,6 +780,12 @@ export function InsightTurn(props: {
     const last = assistantMsgs().at(-1)
     if (!last?.error || !isLatestTurn()) return false
     if (last.finish && last.finish !== "tool-calls" && last.finish !== "unknown") return false
+    // 子会话(task 子代理)的失败轮不提供「继续生成」:恢复主体是父会话——失败详情已
+    // 透出给父代理(父 busy 期间自行重派),父终态失败后由主会话的「继续生成」入口
+    // 恢复(服务端注入错误分析重派)。在子会话层给按钮,点它会续跑已被父代理放弃的
+    // 孤儿子会话,与父重派双轨竞争。身份判定(而非 active/status)不受状态同步与
+    // 跨会话盲区影响,与 canRevert 的主会话限制同款。
+    if (props.sessionID !== props.mainSessionID) return false
     return errorResolution().action === "continue"
   })
   const errorPresentation = createMemo(() => errorResolution().level)
