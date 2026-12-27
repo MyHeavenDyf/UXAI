@@ -105,6 +105,7 @@ import { isRuntimeSession, reasoningEffortRefusalOf } from "@/utils/runtime-capa
 import { commandContextPart, isPureControlCommand, modelSupportsCommandImages, stripHostCommand } from "@/utils/command-dispatch"
 import { PluginToolChip, PluginToolMenu } from "@/components/plugin-tool-menu"
 import { pluginToolIntentPart, type PluginToolSelection } from "@/utils/plugin-tool-intent"
+import { requestPluginInstall } from "@/utils/plugin-install-intent"
 import { interpretSessionCommandResult, verifyCommandState, type SessionCommandOutcome } from "@/utils/command-receipt"
 import { projectionUnit, useRuntimeComposition } from "@/utils/runtime-composition"
 import { clearForkBoundary as clearStoredForkBoundary, loadForkBoundary as loadStoredForkBoundary, saveForkBoundary as saveStoredForkBoundary } from "./utils/fork-boundary"
@@ -7907,6 +7908,10 @@ onPreview={(url) => {
                         onOpenResult={handleConversationCardOpen}
                         onOpenLocalFile={handleOpenLocalFile}
                         onOpenAttachment={handleOpenAttachment}
+                        onPluginInstall={(intent) => {
+                          requestPluginInstall(intent)
+                          dialog.show(() => <DialogSettings initialTab="plugins" />)
+                        }}
                         projectDir={projectDir()}
                         onContinue={handleContinue}
                         onChildSession={ensureChildSession}
@@ -7956,6 +7961,10 @@ onPreview={(url) => {
                             onOpenResult={handleConversationCardOpen}
                             onOpenLocalFile={handleOpenLocalFile}
                             onOpenAttachment={handleOpenAttachment}
+                            onPluginInstall={(intent) => {
+                              requestPluginInstall(intent)
+                              dialog.show(() => <DialogSettings initialTab="plugins" />)
+                            }}
                             projectDir={projectDir()}
                             onContinue={handleContinue}
                             onChildSession={ensureChildSession}

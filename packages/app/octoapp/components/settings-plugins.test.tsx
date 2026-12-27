@@ -3,6 +3,7 @@ import { plugin } from "bun"
 import solid from "vite-plugin-solid"
 import { createComponent, type JSX } from "solid-js"
 import { render } from "solid-js/web"
+import { clearPluginInstallIntent, requestPluginInstall } from "@/utils/plugin-install-intent"
 
 const transform = solid({ hot: false }).transform
 if (typeof transform !== "function") throw new Error("Solid transform is unavailable")
@@ -228,6 +229,30 @@ describe("M15 plugin settings", () => {
       expect(root.querySelector("[data-plugin-usage]")?.textContent).toContain("settings.plugins.usage.none")
       expect(root.querySelector("[data-plugin-row-diagnostic]")?.textContent).toContain("test load failure")
     } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  skip("opens the manual install form prefilled from a plugin market result", async () => {
+    requestPluginInstall({ spec: "@example/plugin@1.0.0", registry: "https://registry.example" })
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(() => createComponent(SettingsPlugins, {}), root)
+    try {
+      for (let attempt = 0; attempt < 80 && !root.querySelector('[data-settings-plugins]'); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      const spec = root.querySelector(
+        'input[placeholder="settings.plugins.manual.placeholder"]',
+      ) as HTMLInputElement | null
+      const registry = root.querySelector(
+        'input[placeholder="settings.plugins.manual.registry"]',
+      ) as HTMLInputElement | null
+      expect(spec?.value).toBe("@example/plugin@1.0.0")
+      expect(registry?.value).toBe("https://registry.example")
+    } finally {
+      clearPluginInstallIntent()
       dispose()
       root.remove()
     }

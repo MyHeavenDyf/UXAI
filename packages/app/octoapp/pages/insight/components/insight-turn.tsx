@@ -1,7 +1,7 @@
 import type { AssistantMessage, Message } from "@opencode-ai/sdk/v2/client"
 import type { SessionStatus } from "@opencode-ai/sdk/v2"
 import { SessionTurn } from "@opencode-ai/ui/session-turn"
-import { MessageDivider } from "@opencode-ai/ui/message-part"
+import { MessageDivider, unwrapMetaTool } from "@opencode-ai/ui/message-part"
 import { useData, useI18n, I18nProvider, type UiI18n } from "@opencode-ai/ui/context"
 import { DataProvider } from "@opencode-ai/ui/context/data"
 import { displayAssetParts } from "../utils/asset-references"
@@ -26,6 +26,8 @@ import { trackInsight } from "../utils/interaction-tracking"
 import type { OutputCardType } from "../utils/output-type"
 import { isSuccessfulCompaction } from "../utils/context-usage"
 import { MakeErrorNotice } from "../../make/components/insight-turn"
+import type { PluginInstallIntent } from "@/utils/plugin-install-intent"
+import { pluginMarketInstallCandidates as readPluginMarketInstallCandidates } from "@/utils/plugin-market-install"
 
 // OutputCardType 的定义已收进 utils/output-type.ts(SPEC-INS-026 §4.2:类型与判定同源)。
 export type { OutputCardType } from "../utils/output-type"
@@ -200,6 +202,8 @@ export function InsightTurn(props: {
   onMaterialized?: (cardId: string, localPath: string) => void
   /** 点击用户附件(文件卡片/图片缩略图)→ 右侧 ResultViewer tab 预览(对齐 Design 页) */
   onOpenAttachment?: (att: UserAttachment) => void
+  /** M15 T2.3: open native plugin settings confirmation from a plugin_market result. */
+  onPluginInstall?: (intent: PluginInstallIntent) => void
 }): JSX.Element {
   const data = useData()
   const i18n = useI18n()
@@ -286,6 +290,26 @@ export function InsightTurn(props: {
   // 复用 turnAssistantParts 而非只看第一条 assistant 消息 —— 思维链模型会把 reasoning+tool 与最终正文
   // 拆成多条 assistant 消息,工具 part 常落在靠前那条(chat 侧 message-timeline 当年也是为此往后扫)。
   const kbSources = createMemo(() => readKnowledgeSources(turnAssistantParts() as Array<Record<string, unknown>>))
+
+  const pluginMarketInstallCandidates = createMemo(() => {
+    if (!props.onPluginInstall) return []
+    const results = (turnAssistantParts() as Array<Record<string, unknown>>).flatMap((part) => {
+      if (part.type !== "tool") return []
+      const state = part.state as Record<string, unknown> | undefined
+      if (!state || state.status !== "completed") return []
+      const tool = unwrapMetaTool(String(part.tool ?? ""), state.input)?.tool ?? part.tool
+      if (tool !== "plugin_market") return []
+      const output = state.output
+      return [
+        {
+          name: "plugin_market",
+          done: true,
+          ...(typeof output === "string" ? { output } : {}),
+        },
+      ]
+    })
+    return readPluginMarketInstallCandidates(results)
+  })
 
   // 本轮是否是最新的（最后一条）用户消息 —— 仅对最新轮次显示生成中占位
   // 用 time.created 数值比较找最新 user,不依赖 msgStore 数组顺序:
@@ -718,6 +742,46 @@ export function InsightTurn(props: {
             />
           )}
         </For>
+      </Show>
+      <Show when={pluginMarketInstallCandidates().length > 0}>
+        <div
+          data-plugin-market-install
+          style={{
+            display: "flex",
+            "flex-direction": "column",
+            gap: "4px",
+            padding: "8px",
+            "border-radius": "8px",
+            background: "rgba(0,0,0,0.03)",
+          }}
+        >
+          <div style={{ "font-size": "12px", "font-weight": 600 }}>
+            {language.t("plugin.market.install.title")}
+          </div>
+          <div style={{ "font-size": "11px", color: "var(--octo-text-secondary, #666)" }}>
+            {language.t("plugin.market.install.hint")}
+          </div>
+          <For each={pluginMarketInstallCandidates()}>
+            {(candidate) => (
+              <button
+                type="button"
+                data-plugin-market-install-target={candidate.target}
+                style={{ "font-size": "12px", "text-align": "left" }}
+                onClick={() =>
+                  props.onPluginInstall?.({
+                    spec: candidate.target,
+                    ...(candidate.registry === undefined ? {} : { registry: candidate.registry }),
+                  })
+                }
+              >
+                {language.t("plugin.market.install.action", {
+                  name: candidate.name,
+                  version: candidate.version ?? "",
+                })}
+              </button>
+            )}
+          </For>
+        </div>
       </Show>
       </>}>
         <InsightCompactionTurn sessionID={props.sessionID} messageID={props.messageID} active={props.status.type !== "idle" && isLatestTurn()} />

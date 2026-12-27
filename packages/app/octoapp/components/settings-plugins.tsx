@@ -32,6 +32,7 @@ import {
   type RuntimePluginVersionList,
 } from "@/utils/runtime-composition"
 import { SettingsList } from "./settings-list"
+import { clearPluginInstallIntent, pluginInstallIntent } from "@/utils/plugin-install-intent"
 
 /**
  * Octo's own runtime rows are required for the product to work. The native
@@ -123,6 +124,15 @@ export const SettingsPlugins: Component = () => {
   const [manualOpen, setManualOpen] = createSignal(false)
   const [manualSpec, setManualSpec] = createSignal("")
   const [manualRegistry, setManualRegistry] = createSignal("")
+
+  createEffect(() => {
+    const intent = pluginInstallIntent()
+    if (!intent) return
+    setManualOpen(true)
+    setManualSpec(intent.spec)
+    setManualRegistry(intent.registry ?? "")
+    clearPluginInstallIntent()
+  })
   const [inspection, setInspection] = createSignal<{
     spec: string
     registry?: string | null

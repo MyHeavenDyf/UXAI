@@ -100,6 +100,7 @@ import { isRuntimeSession, reasoningEffortRefusalOf } from "@/utils/runtime-capa
 import { isPureControlCommand, modelSupportsCommandImages } from "@/utils/command-dispatch"
 import { PluginToolChip } from "@/components/plugin-tool-menu"
 import { pluginToolIntentPart, pluginToolIntentText, type PluginToolSelection } from "@/utils/plugin-tool-intent"
+import { requestPluginInstall } from "@/utils/plugin-install-intent"
 import { validateInsightFile, validateFileForExternal, externalUploadErrorMessage, insightUploadErrorMessage, formatUploadsForPrompt, formatMentionedFilesForPrompt, formatDispatchNote, parseUploadedFiles, isImageFile, imageMimeFor, getExt, MENTION_BLOCK_HEADER } from "./lib/upload"
 import { importFileToWorktree } from "./utils/worktree-import"
 import { installInsightDebug, type SendRecord } from "./lib/debug-observer"
@@ -3575,6 +3576,10 @@ function InsightContent() {
                           onCompact={confirmCompactContext}
                           onOpenResult={handleOpenResult}
                           onOpenAttachment={handleOpenAttachment}
+                          onPluginInstall={(intent) => {
+                            requestPluginInstall(intent)
+                            dialog.show(() => <DialogSettings initialTab="plugins" />)
+                          }}
                           taskCards={taskCardsByAnchor().get(msgID) ?? []}
                           onTaskRefresh={handleTaskRefresh}
                           onTaskStop={handleTaskStop}

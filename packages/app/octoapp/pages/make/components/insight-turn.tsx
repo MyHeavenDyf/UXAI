@@ -27,6 +27,8 @@ import { parseUploadedFiles } from "../../insight/lib/upload"
 import { ExpandableBubble } from "@/components/expandable-bubble"
 import { useLanguage } from "@/context/language"
 import { displayOnlyNoticeKey } from "@/utils/runtime-capability"
+import type { PluginInstallIntent } from "@/utils/plugin-install-intent"
+import { pluginMarketInstallCandidates as readPluginMarketInstallCandidates } from "@/utils/plugin-market-install"
 
 import { PlanReviewHistoryCard, ToolCallGroupCard, type ToolCallInfo } from "./tool-call-card"
 import { FileOpsSummary } from "./file-ops-summary"
@@ -547,6 +549,8 @@ export function InsightTurn(props: {
   onOpenResult: (card: OutputCard) => void
   onOpenLocalFile?: (filePath: string) => void
   onOpenAttachment?: (att: UserAttachment) => void
+  /** M15 T2.3: open the native plugin settings confirmation prefilled from a market result. */
+  onPluginInstall?: (intent: PluginInstallIntent) => void
   projectDir?: string
   onContinue?: (card: OutputCard) => void
   onChildSession?: (subSessionID: string) => void
@@ -974,6 +978,18 @@ export function InsightTurn(props: {
 
   const otherToolCalls = createMemo(() =>
     toolCalls().filter((c) => c.name !== "skill" && c.name !== "exit_plan_mode" && !/task/i.test(c.name))
+  )
+
+  const pluginMarketInstallCandidates = createMemo(() =>
+    props.onPluginInstall
+      ? readPluginMarketInstallCandidates(
+          toolCalls().map((call) => ({
+            name: call.name,
+            done: call.status === "done",
+            output: call.output,
+          })),
+        )
+      : [],
   )
 
   // 子任务产物去重键：identifier 
@@ -2044,6 +2060,47 @@ const stateStatus = state.status as string | undefined
         {/* 其他工具调用 */}
         <Show when={otherToolCalls().length > 0}>
           <ToolCallGroupCard calls={otherToolCalls()} />
+        </Show>
+
+        <Show when={pluginMarketInstallCandidates().length > 0}>
+          <div
+            data-plugin-market-install
+            style={{
+              display: "flex",
+              "flex-direction": "column",
+              gap: "4px",
+              padding: "8px",
+              "border-radius": "8px",
+              background: "rgba(0,0,0,0.03)",
+            }}
+          >
+            <div style={{ "font-size": "12px", "font-weight": 600 }}>
+              {language.t("plugin.market.install.title")}
+            </div>
+            <div style={{ "font-size": "11px", color: "var(--octo-text-secondary, #666)" }}>
+              {language.t("plugin.market.install.hint")}
+            </div>
+            <For each={pluginMarketInstallCandidates()}>
+              {(candidate) => (
+                <button
+                  type="button"
+                  data-plugin-market-install-target={candidate.target}
+                  style={{ "font-size": "12px", "text-align": "left" }}
+                  onClick={() =>
+                    props.onPluginInstall?.({
+                      spec: candidate.target,
+                      ...(candidate.registry === undefined ? {} : { registry: candidate.registry }),
+                    })
+                  }
+                >
+                  {language.t("plugin.market.install.action", {
+                    name: candidate.name,
+                    version: candidate.version ?? "",
+                  })}
+                </button>
+              )}
+            </For>
+          </div>
         </Show>
 
         {/* 子任务进度（Task tool 调用的子 agent 会话） */}
