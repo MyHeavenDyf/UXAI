@@ -146,6 +146,12 @@ export function InsightPermissionDock(props: { sessionID?: string }) {
     void openFileOrReveal(target, parentDir, language.t)
   }
 
+  const detail = (perm: PermissionRequest) => {
+    if (perm.permission !== "plugin_manager") return undefined
+    const reason = perm.metadata?.reason
+    return typeof reason === "string" ? reason : undefined
+  }
+
   return (
     <Show when={request()} keyed>
       {(perm) => (
@@ -153,6 +159,8 @@ export function InsightPermissionDock(props: { sessionID?: string }) {
           title={language.t("notification.permission.title")}
           source={source(perm)}
           hint={hint(perm)}
+          detail={detail(perm)}
+          hideAlways={perm.permission === "plugin_manager"}
           patterns={perm.patterns}
           busy={responding() === perm.id}
           labels={{
@@ -175,6 +183,8 @@ export function PermissionDockView(props: {
   title: string
   source?: string
   hint?: string
+  detail?: string
+  hideAlways?: boolean
   patterns: string[]
   busy?: boolean
   labels: { deny: string; always: string; once: string }
@@ -217,9 +227,11 @@ export function PermissionDockView(props: {
               <Button variant="ghost" size="normal" onClick={() => props.onDecide("reject")} disabled={props.busy}>
                 {props.labels.deny}
               </Button>
-              <Button variant="secondary" size="normal" onClick={() => props.onDecide("always")} disabled={props.busy}>
-                {props.labels.always}
-              </Button>
+              <Show when={!props.hideAlways}>
+                <Button variant="secondary" size="normal" onClick={() => props.onDecide("always")} disabled={props.busy}>
+                  {props.labels.always}
+                </Button>
+              </Show>
               <Button variant="primary" size="normal" onClick={() => props.onDecide("once")} disabled={props.busy}>
                 {props.labels.once}
               </Button>
@@ -231,6 +243,24 @@ export function PermissionDockView(props: {
           <div data-slot="permission-row">
             <span data-slot="permission-spacer" aria-hidden="true" />
             <div data-slot="permission-hint">{props.hint}</div>
+          </div>
+        </Show>
+
+        <Show when={props.detail}>
+          <div data-slot="permission-row">
+            <span data-slot="permission-spacer" aria-hidden="true" />
+            <div
+              data-slot="permission-detail"
+              style={{
+                "font-size": "12px",
+                "line-height": "18px",
+                color: "var(--octo-text-secondary, #666)",
+                "white-space": "pre-wrap",
+                "word-break": "break-word",
+              }}
+            >
+              {props.detail}
+            </div>
           </div>
         </Show>
 

@@ -21,6 +21,10 @@ export interface PermissionDialogProps {
   onDecide: (response: "once" | "always" | "reject") => void
   /** 自定义描述文本，覆盖默认的 toolDescription */
   hint?: string
+  /** M15 T2.3: native approval reason, e.g. the exact plugin_manager arguments. */
+  detail?: string
+  /** M15 T2: plugin_manager changes require a per-call answer; never persist. */
+  hideAlways?: boolean
   /** 点击某条路径时触发(通常打开对应本地文件);缺省则路径不可点。 */
   onOpenPath?: (pattern: string) => void
   /** M15 T6: source label when a parent view surfaces a subtask's permission request. */
@@ -110,6 +114,22 @@ export function PermissionDialog(props: PermissionDialogProps) {
         </div>
       </Show>
 
+      <Show when={props.detail}>
+        <div
+          data-component="permission-detail"
+          style={{
+            "font-size": "12px",
+            "line-height": "18px",
+            color: "rgba(0, 0, 0, 0.65)",
+            "white-space": "pre-wrap",
+            "word-break": "break-word",
+            "margin-bottom": "12px",
+          }}
+        >
+          {props.detail}
+        </div>
+      </Show>
+
       {/* Description */}
       <div
         style={{
@@ -190,26 +210,28 @@ export function PermissionDialog(props: PermissionDialogProps) {
         >
           {language.t("ui.permission.deny")}
         </button>
-        <button
-          type="button"
-          style={secondaryButtonStyle}
-          onClick={() => props.onDecide("always")}
-          disabled={props.responding}
-          onMouseEnter={(e) => {
-            e.currentTarget.style.setProperty("background-color", "#dfdfdf")
-          }}
-          onMouseLeave={(e) => {
-            e.currentTarget.style.setProperty("background-color", "#f3f3f3")
-          }}
-          onMouseDown={(e) => {
-            e.currentTarget.style.setProperty("background-color", "#dfdfdf")
-          }}
-          onMouseUp={(e) => {
-            e.currentTarget.style.setProperty("background-color", "#dfdfdf")
-          }}
-        >
-          {language.t("ui.permission.allowAlways")}
-        </button>
+        <Show when={!props.hideAlways}>
+          <button
+            type="button"
+            style={secondaryButtonStyle}
+            onClick={() => props.onDecide("always")}
+            disabled={props.responding}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.setProperty("background-color", "#dfdfdf")
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.setProperty("background-color", "#f3f3f3")
+            }}
+            onMouseDown={(e) => {
+              e.currentTarget.style.setProperty("background-color", "#dfdfdf")
+            }}
+            onMouseUp={(e) => {
+              e.currentTarget.style.setProperty("background-color", "#dfdfdf")
+            }}
+          >
+            {language.t("ui.permission.allowAlways")}
+          </button>
+        </Show>
         <button
           type="button"
           style={primaryButtonStyle}

@@ -1258,6 +1258,8 @@ export const dict = {
   "settings.permissions.tool.external_directory.description": "Access files outside the project directory",
   "settings.permissions.tool.doom_loop.title": "Doom Loop",
   "settings.permissions.tool.doom_loop.description": "Detect repeated tool calls with identical input",
+  "settings.permissions.tool.plugin_manager.title": "Manage plugins",
+  "settings.permissions.tool.plugin_manager.description": "The AI is requesting a plugin change. It will be saved to this profile and may affect every session. Check the source and package before allowing; allowing this call does not change the session permission mode.",
 
   "session.delete.failed.title": "Failed to delete session",
   "session.delete.title": "Delete session",

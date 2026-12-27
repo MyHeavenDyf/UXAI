@@ -123,6 +123,10 @@ export const layer = Layer.effect(
         const defaults = Permission.fromConfig({
           "*": "allow",
           doom_loop: "ask",
+          // M15 T2: plugin_manager changes the shared profile. The DSH tool
+          // itself requests danger-full-access; never let the product's
+          // blanket allow settle that request without a per-call answer.
+          plugin_manager: "ask",
           load_components_docs: "deny",
           // SPEC-INS-032 §3:文档抽取默认不给任何 agent,需要的 agent(octo_insight / insight_reader,
           // 以及第三方 skill 自带的 agent md)在自己的配置里显式 allow。

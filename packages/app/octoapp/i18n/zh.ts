@@ -1121,6 +1121,8 @@ export const dict = {
   "settings.permissions.tool.external_directory.description": "访问项目目录之外的文件",
   "settings.permissions.tool.doom_loop.title": "死循环",
   "settings.permissions.tool.doom_loop.description": "检测具有相同输入的重复工具调用",
+  "settings.permissions.tool.plugin_manager.title": "管理插件",
+  "settings.permissions.tool.plugin_manager.description": "AI 请求管理插件：变更会写入当前 profile，并可能影响所有会话。请核对来源和包名后再允许；允许本次调用不会改变会话权限模式。",
 
   "session.delete.failed.title": "删除会话失败",
   "session.delete.title": "删除会话",

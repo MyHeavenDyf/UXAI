@@ -17,10 +17,17 @@ export function SessionPermissionDock(props: {
     const label = session?.title ?? props.request.sessionID
     return `${language.t("native.subtask.source", { source: label })} · ${language.t("native.subtask.waiting")}`
   }
+  const detail = () => {
+    if (props.request.permission !== "plugin_manager") return undefined
+    const reason = props.request.metadata?.reason
+    return typeof reason === "string" ? reason : undefined
+  }
   return (
     <PermissionDialog
       request={props.request}
       source={source()}
+      detail={detail()}
+      hideAlways={props.request.permission === "plugin_manager"}
       responding={props.responding}
       onDecide={props.onDecide}
     />

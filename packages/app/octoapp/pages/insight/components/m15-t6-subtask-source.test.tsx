@@ -85,4 +85,52 @@ describe("M15 T6 subtask source labels", () => {
       root.remove()
     }
   })
+
+  test("the permission dock shows the native plugin_manager approval reason", () => {
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(
+      () =>
+        createComponent(PermissionDockView, {
+          title: "Permission",
+          hint: "Plugin change",
+          detail: 'plugin_manager {"action":"install","spec":"@example/plugin@1.0.0"}',
+          patterns: ["plugin_manager"],
+          labels: { deny: "Deny", always: "Always", once: "Once" },
+          onDecide: () => {},
+        }),
+      root,
+    )
+    try {
+      expect(root.querySelector('[data-slot="permission-detail"]')?.textContent).toContain("@example/plugin@1.0.0")
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("plugin_manager permissions do not offer a persistent always grant", () => {
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(
+      () =>
+        createComponent(PermissionDockView, {
+          title: "Permission",
+          patterns: ["plugin_manager"],
+          hideAlways: true,
+          labels: { deny: "Deny", always: "Always", once: "Once" },
+          onDecide: () => {},
+        }),
+      root,
+    )
+    try {
+      const actions = root.querySelector('[data-slot="permission-footer-actions"]')?.textContent ?? ""
+      expect(actions).toContain("Deny")
+      expect(actions).toContain("Once")
+      expect(actions).not.toContain("Always")
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
 })
