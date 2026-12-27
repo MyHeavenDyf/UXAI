@@ -28,7 +28,7 @@ import { ExpandableBubble } from "@/components/expandable-bubble"
 import { useLanguage } from "@/context/language"
 import { displayOnlyNoticeKey } from "@/utils/runtime-capability"
 
-import { ToolCallGroupCard, type ToolCallInfo } from "./tool-call-card"
+import { PlanReviewHistoryCard, ToolCallGroupCard, type ToolCallInfo } from "./tool-call-card"
 import { FileOpsSummary } from "./file-ops-summary"
 import { getFileIcon } from "../icons/file-type-icons"
 import { kindFromMime, mimeFromFilename } from "./attachment-bar"
@@ -903,6 +903,28 @@ export function InsightTurn(props: {
         if (toolName === "skill" && input && typeof input.name === "string") {
           displayName = lookupDisplayName(skillData, input.name as string)
         }
+
+        const outputValue = state.output
+        const outputApproved =
+          typeof outputValue === "object" &&
+          outputValue !== null &&
+          typeof (outputValue as { approved?: unknown }).approved === "boolean"
+            ? (outputValue as { approved: boolean }).approved
+            : typeof outputValue === "string" && /Plan approved/i.test(outputValue)
+              ? true
+              : typeof outputValue === "string" && /dismissed the plan review/i.test(outputValue)
+                ? false
+                : undefined
+        const metadataApproved = typeof metadata?.approved === "boolean" ? (metadata.approved as boolean) : undefined
+        const approved = outputApproved ?? metadataApproved
+        const decision =
+          toolName === "exit_plan_mode"
+            ? approved === true
+              ? ("approved" as const)
+              : approved === false
+                ? ("declined" as const)
+                : ("pending" as const)
+            : undefined
         
         return {
           name: toolName,
@@ -911,6 +933,7 @@ export function InsightTurn(props: {
           output: hasOutput ? (state.output as string) : undefined,
           filePath: filePath || undefined,
           displayName,
+          decision,
         }
       })
   })
@@ -947,8 +970,10 @@ export function InsightTurn(props: {
     ...toolCalls().filter((c) => c.name === "skill"),
   ])
 
+  const planReviewCalls = createMemo(() => toolCalls().filter((c) => c.name === "exit_plan_mode"))
+
   const otherToolCalls = createMemo(() =>
-    toolCalls().filter((c) => c.name !== "skill" && !/task/i.test(c.name))
+    toolCalls().filter((c) => c.name !== "skill" && c.name !== "exit_plan_mode" && !/task/i.test(c.name))
   )
 
   // 子任务产物去重键：identifier 
@@ -2004,8 +2029,13 @@ const stateStatus = state.status as string | undefined
       </Show>
 
       {/* 工具调用区域 */}
-      <Show when={skillToolCalls().length > 0 || otherToolCalls().length > 0 || subtasks().length > 0}>
+      <Show when={skillToolCalls().length > 0 || planReviewCalls().length > 0 || otherToolCalls().length > 0 || subtasks().length > 0}>
         <div style={{ display: "flex", "flex-direction": "column", gap: "8px" }}>
+        {/* 历史计划复审：只读，批准入口只在实时答题 Dock */}
+        <Show when={planReviewCalls().length > 0}>
+          <For each={planReviewCalls()}>{(call) => <PlanReviewHistoryCard call={call} />}</For>
+        </Show>
+
         {/* 技能调用（单独显示在最前面） */}
         <Show when={skillToolCalls().length > 0}>
           <ToolCallGroupCard calls={skillToolCalls()} />

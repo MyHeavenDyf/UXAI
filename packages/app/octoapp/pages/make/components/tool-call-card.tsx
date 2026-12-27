@@ -1,4 +1,6 @@
 import { createMemo, createSignal, Show, For, type JSX } from "solid-js"
+import { Markdown } from "@opencode-ai/ui/markdown"
+import { useLanguage } from "@/context/language"
 
 export type ToolCallStatus = "running" | "done" | "error"
 
@@ -9,6 +11,7 @@ export type ToolCallInfo = {
   output?: string
   filePath?: string
   displayName?: string
+  decision?: "approved" | "declined" | "pending"
 }
 
 type ToolFamily = "write" | "edit" | "read" | "bash" | "glob" | "grep" | "search" | "task" | "skill" | "other"
@@ -104,6 +107,79 @@ function SingleToolCard(props: { call: ToolCallInfo }): JSX.Element {
         </span>
       </Show>
       <StatusBadge status={props.call.status} extraStyle={{ "margin-left": "auto" }} />
+    </div>
+  )
+}
+
+/**
+ * M15 T7: a historical `exit_plan_mode` call is a read-only plan review. The
+ * plan text is reopened from the tool input, while approval stays exclusively
+ * on the live question dock. An expired review never renders approve buttons.
+ */
+export function PlanReviewHistoryCard(props: { call: ToolCallInfo }): JSX.Element {
+  const language = useLanguage()
+  const [open, setOpen] = createSignal(false)
+  const plan = createMemo(() => {
+    const value = props.call.input?.plan
+    return typeof value === "string" && value.trim().length > 0 ? value : undefined
+  })
+  const label = createMemo(() => {
+    if (props.call.decision === "approved") return language.t("plan.review.approved")
+    if (props.call.decision === "declined") return language.t("plan.review.declined")
+    if (props.call.status === "running") return language.t("plan.review.pending")
+    return language.t("plan.review.history")
+  })
+  return (
+    <div
+      data-plan-review-history
+      style={{
+        margin: "0 12px",
+        border: "1px solid var(--octo-border-default)",
+        "border-radius": "var(--octo-radius-md)",
+        background: "var(--octo-surface-page)",
+      }}
+    >
+      <button
+        type="button"
+        aria-expanded={open()}
+        onClick={() => setOpen(!open())}
+        style={{
+          width: "100%",
+          padding: "8px 16px",
+          display: "flex",
+          "align-items": "center",
+          gap: "8px",
+          "text-align": "left",
+          "font-size": "12px",
+          color: "var(--octo-text-primary)",
+          background: "transparent",
+          cursor: "pointer",
+        }}
+      >
+        <span style={{ color: "var(--octo-text-secondary)" }}>{language.t("plan.review.history")}</span>
+        <span>{label()}</span>
+        <span style={{ flex: 1 }} />
+        <span style={{ color: "var(--octo-text-secondary)" }}>
+          {open() ? language.t("plan.review.hide") : language.t("plan.review.view")}
+        </span>
+      </button>
+      <Show when={open()}>
+        <div style={{ padding: "0 16px 12px", display: "flex", "flex-direction": "column", gap: "8px" }}>
+          <span style={{ "font-size": "11px", color: "var(--octo-text-tertiary)" }}>
+            {language.t("plan.review.readonly")}
+          </span>
+          <Show
+            when={plan()}
+            fallback={
+              <span style={{ "font-size": "12px", color: "var(--octo-text-secondary)" }}>
+                {language.t("plan.review.missing")}
+              </span>
+            }
+          >
+            <Markdown text={plan()!} />
+          </Show>
+        </div>
+      </Show>
     </div>
   )
 }
