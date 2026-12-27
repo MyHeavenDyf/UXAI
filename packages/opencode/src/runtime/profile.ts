@@ -1,5 +1,7 @@
-import { mkdir, readFile, readlink, rm, symlink, writeFile } from "node:fs/promises"
+import { randomUUID } from "node:crypto"
+import { mkdir, open, readFile, readlink, rename, rm, stat, symlink, writeFile } from "node:fs/promises"
 import path from "node:path"
+import { mergeProfilePackage, mergeProfilePatch } from "./profile-merge"
 
 export type ProfilePlugin = {
   /** Package name as written in the patch row. */
@@ -68,6 +70,7 @@ export type EnsureProfileOptions = {
 }
 
 const DEFAULT_BUNDLES = ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-sdk-app"]
+const DEFAULT_BUNDLES_03 = [...DEFAULT_BUNDLES, "@deepseek-ai/dsh-experimental-plugin-market-bundle"]
 
 /**
  * D-12 ①: on DSH 0.3 every session is mounted to an agent preset, so the main
@@ -101,6 +104,69 @@ export function isDsh03(version: string | undefined): boolean {
 
 const slug = (name: string) => name.replace(/^@/, "").replace(/[^a-zA-Z0-9]+/g, "-")
 
+const PROFILE_LOCK = ".octo-profile.lock"
+const PROFILE_BACKUP_DIR = ".octo-backups"
+
+async function readOptional(file: string): Promise<string | undefined> {
+  try {
+    return await readFile(file, "utf8")
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined
+    throw error
+  }
+}
+
+async function writeAtomic(file: string, content: string): Promise<void> {
+  const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`
+  try {
+    await writeFile(temporary, content, { encoding: "utf8", flag: "wx" })
+    await rename(temporary, file)
+  } finally {
+    await rm(temporary, { force: true }).catch(() => {})
+  }
+}
+
+async function backupProfileFile(profileDir: string, file: string, content: string): Promise<void> {
+  const directory = path.join(profileDir, PROFILE_BACKUP_DIR)
+  await mkdir(directory, { recursive: true })
+  await writeFile(path.join(directory, `${Date.now()}-${path.basename(file)}`), content, "utf8")
+}
+
+async function restoreProfileFile(file: string, original: string | undefined): Promise<void> {
+  if (original === undefined) {
+    await rm(file, { force: true }).catch(() => {})
+    return
+  }
+  await writeAtomic(file, original).catch(() => {})
+}
+
+async function acquireProfileLock(profileDir: string, timeoutMs = 10_000): Promise<() => Promise<void>> {
+  const lock = path.join(profileDir, PROFILE_LOCK)
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    try {
+      const handle = await open(lock, "wx")
+      try {
+        await handle.writeFile(JSON.stringify({ pid: process.pid, at: Date.now() }))
+      } finally {
+        await handle.close()
+      }
+      return async () => {
+        await rm(lock, { force: true }).catch(() => {})
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
+      const info = await stat(lock).catch(() => undefined)
+      if (info && Date.now() - info.mtimeMs > 60_000) {
+        await rm(lock, { force: true }).catch(() => {})
+        continue
+      }
+      if (Date.now() > deadline) throw new Error(`timed out waiting for DSH profile lock ${lock}`)
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+  }
+}
+
 /**
  * Materialize the OctoAgent DSH profile inside `dshHome`.
  *
@@ -112,22 +178,26 @@ const slug = (name: string) => name.replace(/^@/, "").replace(/[^a-zA-Z0-9]+/g, 
 export async function ensureProfile(options: EnsureProfileOptions): Promise<{ profileDir: string; patch: string }> {
   const profileDir = path.join(options.dshHome, "profiles", options.profile)
   await mkdir(path.join(profileDir, "node_modules"), { recursive: true })
+  const release = await acquireProfileLock(profileDir)
+  try {
+    return await materializeProfile(options, profileDir)
+  } finally {
+    await release()
+  }
+}
 
-  await writeFile(
-    path.join(profileDir, "package.json"),
-    JSON.stringify(
-      {
-        name: `dsh-profile-${options.profile}`,
-        private: true,
-        dependencies: {},
-        dsh: { profile: { bundles: options.bundles ?? DEFAULT_BUNDLES } },
-      },
-      null,
-      2,
-    ),
-  )
-  await writeFile(path.join(profileDir, "cordis.yml"), "[]\n")
-
+async function materializeProfile(
+  options: EnsureProfileOptions,
+  profileDir: string,
+): Promise<{ profileDir: string; patch: string }> {
+  const dsh03 = isDsh03(options.dshVersion)
+  const bundles = options.bundles ?? (dsh03 ? DEFAULT_BUNDLES_03 : DEFAULT_BUNDLES)
+  const generatedPackage = {
+    name: `dsh-profile-${options.profile}`,
+    private: true,
+    dependencies: {},
+    dsh: { profile: { bundles } },
+  }
   const rows: string[] = [
     "- insert:",
     "    - id: session-controller",
@@ -137,7 +207,6 @@ export async function ensureProfile(options: EnsureProfileOptions): Promise<{ pr
     "      name: '@deepseek-ai/dsh-api-workspace-controller'",
     "",
   ]
-  const dsh03 = isDsh03(options.dshVersion)
   const passthroughId = options.passthroughPresetId ?? PASSTHROUGH_PRESET_ID
 
   // M10-C-1: the composition gap. These four packages exist in DSH 0.2.2 and
@@ -181,6 +250,9 @@ export async function ensureProfile(options: EnsureProfileOptions): Promise<{ pr
       "      config:",
       `        id: ${JSON.stringify(passthroughId)}`,
       "        plugins: []",
+      "",
+      "    - id: tool-plugin-market",
+      "      name: '@deepseek-ai/dsh-plugin-market/tools'",
       "",
     )
   }
@@ -344,7 +416,41 @@ export async function ensureProfile(options: EnsureProfileOptions): Promise<{ pr
   }
 
   const patch = rows.join("\n")
-  await writeFile(path.join(profileDir, "cordis.patch.yml"), patch)
+  const requiredIds = new Set<string>([
+    "session-controller",
+    "workspace-controller",
+    "session-stats",
+    "session-turn-outline",
+    "session-log-export",
+    "workspace-changes",
+  ])
+  if (dsh03) {
+    requiredIds.add("preset-octo-passthrough")
+    requiredIds.add("agent-preset-registry")
+    requiredIds.add("tool-plugin-market")
+  }
+  if (options.agentPresets && !dsh03) requiredIds.add("agent-preset-registry")
+  if (options.mcpManager && !dsh03) requiredIds.add("mcp-manager")
+  for (const plugin of options.plugins) {
+    if (!plugin.mountOnly) requiredIds.add(plugin.id ?? slug(plugin.name))
+  }
+
+  const packagePath = path.join(profileDir, "package.json")
+  const cordisPath = path.join(profileDir, "cordis.yml")
+  const patchPath = path.join(profileDir, "cordis.patch.yml")
+  const existingPackage = await readOptional(packagePath)
+  const existingCordis = await readOptional(cordisPath)
+  const existingPatch = await readOptional(patchPath)
+  const packageResult =
+    existingPackage === undefined
+      ? { text: JSON.stringify(generatedPackage, null, 2), changed: true }
+      : mergeProfilePackage(existingPackage, generatedPackage, bundles)
+  const patchResult =
+    existingPatch === undefined
+      ? { text: patch, changed: true }
+      : mergeProfilePatch(existingPatch, patch, requiredIds)
+  const cordisResult =
+    existingCordis === undefined ? { text: "[]\n", changed: true } : { text: existingCordis, changed: false }
 
   for (const plugin of options.plugins) {
     const target = path.join(profileDir, "node_modules", ...plugin.name.split("/"))
@@ -364,7 +470,29 @@ export async function ensureProfile(options: EnsureProfileOptions): Promise<{ pr
     }
   }
 
-  return { profileDir, patch }
+  if (!packageResult.changed && !cordisResult.changed && !patchResult.changed) {
+    return { profileDir, patch: patchResult.text }
+  }
+
+  if (packageResult.changed && existingPackage !== undefined) {
+    await backupProfileFile(profileDir, packagePath, existingPackage)
+  }
+  if (patchResult.changed && existingPatch !== undefined) {
+    await backupProfileFile(profileDir, patchPath, existingPatch)
+  }
+
+  try {
+    if (packageResult.changed) await writeAtomic(packagePath, packageResult.text)
+    if (cordisResult.changed) await writeAtomic(cordisPath, cordisResult.text)
+    if (patchResult.changed) await writeAtomic(patchPath, patchResult.text)
+  } catch (error) {
+    if (packageResult.changed) await restoreProfileFile(packagePath, existingPackage)
+    if (cordisResult.changed) await restoreProfileFile(cordisPath, existingCordis)
+    if (patchResult.changed) await restoreProfileFile(patchPath, existingPatch)
+    throw error
+  }
+
+  return { profileDir, patch: patchResult.text }
 }
 
 /**

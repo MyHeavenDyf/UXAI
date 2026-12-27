@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { mkdtemp, readFile, stat } from "node:fs/promises"
+import { mkdir, mkdtemp, readdir, readFile, stat, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { ensureProfile, readProfilePatch } from "../../src/runtime/profile"
@@ -111,6 +111,15 @@ describe("runtime profile materialization", () => {
     expect(patch).toContain("    - id: preset-octo-passthrough")
     expect(patch).toContain("      name: '@deepseek-ai/dsh-agent-preset'")
     expect(patch).toContain("        plugins: []")
+    // The plugin market service is provided by the experimental bundle; the
+    // model-facing read tool is a separate profile-level row.
+    expect(patch).toContain("    - id: tool-plugin-market\n      name: '@deepseek-ai/dsh-plugin-market/tools'")
+    const pkg = JSON.parse(await readFile(path.join(result.profileDir, "package.json"), "utf8"))
+    expect(pkg.dsh.profile.bundles).toEqual([
+      "@deepseek-ai/dsh-base",
+      "@deepseek-ai/dsh-sdk-app",
+      "@deepseek-ai/dsh-experimental-plugin-market-bundle",
+    ])
     // D-12-1 ①：sdk-app 的 system-prompt 带 personaPrefix，直通 preset 下会进主会话 prompt。
     expect(patch).toContain("- id: system-prompt")
     expect(patch).toContain("personaPrefix: ''")
@@ -200,5 +209,175 @@ describe("runtime profile materialization", () => {
     const first = await ensureProfile(options)
     const second = await ensureProfile(options)
     expect(second.patch).toBe(first.patch)
+  })
+
+  test("preserves existing package metadata, bundles, user rows and disable records", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "octo-profile-merge-"))
+    const pluginDir = path.join(root, "fake-plugin")
+    await mkdir(pluginDir, { recursive: true })
+    await writeFile(path.join(pluginDir, "package.json"), JSON.stringify({ name: "x" }))
+    const dshHome = path.join(root, "dsh-home")
+    const profileDir = path.join(dshHome, "profiles", "octo")
+    await mkdir(profileDir, { recursive: true })
+    await writeFile(
+      path.join(profileDir, "package.json"),
+      JSON.stringify(
+        {
+          name: "custom-profile",
+          private: true,
+          dependencies: { "third-party": "1.0.0" },
+          dsh: {
+            profile: {
+              bundles: ["third-party-bundle", "@deepseek-ai/dsh-base", "@deepseek-ai/dsh-sdk-app"],
+            },
+          },
+          extra: "keep",
+        },
+        null,
+        2,
+      ),
+    )
+    await writeFile(path.join(profileDir, "cordis.yml"), "user: true\n")
+    await writeFile(
+      path.join(profileDir, "cordis.patch.yml"),
+      [
+        "# user comment",
+        "- insert:",
+        "    - id: user-plugin",
+        '      name: "@user/plugin"',
+        "    - id: session-controller",
+        "      name: '@deepseek-ai/dsh-api-session-controller'",
+        "      disabled: true",
+        "      config:",
+        "        custom: keep",
+        "- id: session-title-llm",
+        "  disabled: true",
+        "- id: octo-agent-ai-dsh-runtime-plugin",
+        "  disabled: true",
+        "- id: user-override",
+        "  disabled: !!js \"ctx.get('x')\"",
+        "",
+      ].join("\n"),
+    )
+    const options = {
+      dshHome,
+      profile: "octo",
+      dshVersion: "0.3.0-rc.2",
+      plugins: [{ name: "@octo-agent-ai/dsh-runtime-plugin", path: pluginDir }],
+      security: { defaultPreset: "workspace-write" as const },
+    }
+
+    const first = await ensureProfile(options)
+    const pkg = JSON.parse(await readFile(path.join(profileDir, "package.json"), "utf8"))
+    expect(pkg.name).toBe("custom-profile")
+    expect(pkg.extra).toBe("keep")
+    expect(pkg.dependencies).toEqual({ "third-party": "1.0.0" })
+    expect(pkg.dsh.profile.bundles).toEqual([
+      "@deepseek-ai/dsh-base",
+      "@deepseek-ai/dsh-sdk-app",
+      "@deepseek-ai/dsh-experimental-plugin-market-bundle",
+      "third-party-bundle",
+    ])
+    expect(await readFile(path.join(profileDir, "cordis.yml"), "utf8")).toBe("user: true\n")
+
+    expect(first.patch).toContain("# user comment")
+    expect(first.patch).toContain("id: user-plugin")
+    expect(first.patch).toContain("id: user-override")
+    expect(first.patch).toContain("disabled: !!js")
+    expect(first.patch).toContain("id: workspace-controller")
+    expect(first.patch).toContain("id: preset-octo-passthrough")
+    expect(first.patch).toMatch(/- id: session-title-llm\n  disabled: true/)
+    expect(first.patch).toMatch(/- id: octo-agent-ai-dsh-runtime-plugin\n  disabled: false/)
+    expect(first.patch).toMatch(
+      /- id: session-controller\n      name: '@deepseek-ai\/dsh-api-session-controller'\n      disabled: false\n      config:\n        custom: keep/,
+    )
+
+    const backups = await readdir(path.join(profileDir, ".octo-backups"))
+    expect(backups.some((name) => name.endsWith("cordis.patch.yml"))).toBe(true)
+
+    const second = await ensureProfile(options)
+    expect(second.patch).toBe(first.patch)
+    expect(second.patch.match(/id: workspace-controller/g)?.length).toBe(1)
+    expect(second.patch).toMatch(/- id: session-title-llm\n  disabled: true/)
+  })
+
+  test("refuses to overwrite a row whose module name conflicts", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "octo-profile-conflict-"))
+    const pluginDir = path.join(root, "fake-plugin")
+    await mkdir(pluginDir, { recursive: true })
+    await writeFile(path.join(pluginDir, "package.json"), JSON.stringify({ name: "x" }))
+    const dshHome = path.join(root, "dsh-home")
+    const profileDir = path.join(dshHome, "profiles", "octo")
+    await mkdir(profileDir, { recursive: true })
+    const patchPath = path.join(profileDir, "cordis.patch.yml")
+    await writeFile(
+      patchPath,
+      ["- insert:", "    - id: session-controller", "      name: '@user/other'", ""].join("\n"),
+    )
+    const before = await readFile(patchPath, "utf8")
+
+    await expect(
+      ensureProfile({
+        dshHome,
+        profile: "octo",
+        dshVersion: "0.3.0-rc.2",
+        plugins: [{ name: "@octo-agent-ai/dsh-runtime-plugin", path: pluginDir }],
+      }),
+    ).rejects.toThrow(/refusing to overwrite/)
+    expect(await readFile(patchPath, "utf8")).toBe(before)
+  })
+
+  test("preserves malformed profile files and reports the parse error", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "octo-profile-invalid-"))
+    const pluginDir = path.join(root, "fake-plugin")
+    await mkdir(pluginDir, { recursive: true })
+    await writeFile(path.join(pluginDir, "package.json"), JSON.stringify({ name: "x" }))
+    const dshHome = path.join(root, "dsh-home")
+    const profileDir = path.join(dshHome, "profiles", "octo")
+    await mkdir(profileDir, { recursive: true })
+    const options = {
+      dshHome,
+      profile: "octo",
+      dshVersion: "0.3.0-rc.2",
+      plugins: [{ name: "@octo-agent-ai/dsh-runtime-plugin", path: pluginDir }],
+    }
+
+    const packagePath = path.join(profileDir, "package.json")
+    await writeFile(packagePath, "{")
+    await expect(ensureProfile(options)).rejects.toThrow(/cannot parse profile package\.json/)
+    expect(await readFile(packagePath, "utf8")).toBe("{")
+
+    await writeFile(packagePath, JSON.stringify({ name: "x" }))
+    const patchPath = path.join(profileDir, "cordis.patch.yml")
+    await writeFile(patchPath, "- insert:\n    - id: [\n")
+    const before = await readFile(patchPath, "utf8")
+    await expect(ensureProfile(options)).rejects.toThrow(/cannot parse profile cordis\.patch\.yml/)
+    expect(await readFile(patchPath, "utf8")).toBe(before)
+  })
+
+  test("merges user skill directories instead of replacing them", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "octo-profile-skills-"))
+    const pluginDir = path.join(root, "fake-plugin")
+    await mkdir(pluginDir, { recursive: true })
+    await writeFile(path.join(pluginDir, "package.json"), JSON.stringify({ name: "x" }))
+    const dshHome = path.join(root, "dsh-home")
+    const profileDir = path.join(dshHome, "profiles", "octo")
+    await mkdir(profileDir, { recursive: true })
+    await writeFile(
+      path.join(profileDir, "cordis.patch.yml"),
+      ["- id: skill-filesystem", "  config:", "    customSkillDirs:", "      - /user/skill", ""].join("\n"),
+    )
+
+    const result = await ensureProfile({
+      dshHome,
+      profile: "octo",
+      dshVersion: "0.3.0-rc.2",
+      plugins: [{ name: "@octo-agent-ai/dsh-runtime-plugin", path: pluginDir }],
+      skillDirs: ["/octo/skill"],
+    })
+
+    expect(result.patch).toContain("/user/skill")
+    expect(result.patch).toContain("/octo/skill")
+    expect(result.patch).toContain("dsh-agent-preset/package.json")
   })
 })

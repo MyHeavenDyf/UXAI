@@ -1,0 +1,88 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises"
+import os from "node:os"
+import path from "node:path"
+
+const DSH_BIN = process.env.OCTO_DSH_BIN
+const describeM15 = DSH_BIN ? describe : describe.skip
+
+describeM15("M15 T1: the DSH market bundle and its model-facing tool are composed", () => {
+  let root: string
+  let workspace: string
+  const previousCwd = process.cwd()
+  const previousEnv = { ...process.env }
+
+  beforeAll(async () => {
+    root = await mkdtemp(path.join(os.tmpdir(), "octo-m15-t1-"))
+    const isolated = path.join(root, "isolated")
+    for (const dir of ["data", "config", "state", "cache", "home"]) {
+      await mkdir(path.join(isolated, dir), { recursive: true })
+    }
+    process.env.XDG_DATA_HOME = path.join(isolated, "data")
+    process.env.XDG_CONFIG_HOME = path.join(isolated, "config")
+    process.env.XDG_STATE_HOME = path.join(isolated, "state")
+    process.env.XDG_CACHE_HOME = path.join(isolated, "cache")
+    process.env.OPENCODE_TEST_HOME = path.join(isolated, "home")
+    process.env.OPENCODE_DB = path.join(isolated, "data", "opencode.db")
+
+    workspace = path.join(root, "ws")
+    await mkdir(workspace, { recursive: true })
+    await writeFile(
+      path.join(workspace, "opencode.json"),
+      JSON.stringify({
+        $schema: "https://opencode.ai/config.json",
+        provider: {
+          "octo-test": {
+            npm: "@ai-sdk/openai-compatible",
+            name: "Octo Test",
+            options: { baseURL: "http://127.0.0.1:9/v1", apiKey: "test-key" },
+            models: {
+              "test-model": {
+                name: "Test Model",
+                attachment: true,
+                modalities: { input: ["text", "image"], output: ["text"] },
+              },
+            },
+          },
+        },
+      }),
+    )
+    process.chdir(workspace)
+    process.env.OPENCODE_RUNTIME = "dsh"
+    process.env.OPENCODE_RUNTIME_DSH_BIN = DSH_BIN!
+    process.env.OPENCODE_RUNTIME_DSH_HOME = path.join(root, "dsh-home")
+    process.env.OPENCODE_RUNTIME_PROFILE = "octo"
+    process.env.OPENCODE_RUNTIME_NODE_BIN = process.env.OCTO_NODE_BIN ?? Bun.which("node") ?? "node"
+    process.env.OPENCODE_RUNTIME_PROVIDER = "octo-test"
+    process.env.OPENCODE_RUNTIME_MODEL = "test-model"
+    process.env.PATH = "/usr/local/bin:/usr/bin:/bin"
+  }, 240_000)
+
+  afterAll(async () => {
+    const { stopRuntime } = await import("../../src/runtime/service")
+    await stopRuntime().catch(() => {})
+    process.chdir(previousCwd)
+    process.env = previousEnv
+  })
+
+  test("the market tool is visible at profile scope and in the passthrough preset", async () => {
+    const { readDshVersion } = await import("../../src/runtime/profile")
+    expect(await readDshVersion(DSH_BIN!)).toBe("0.3.0-rc.2")
+
+    const { getRuntime } = await import("../../src/runtime/service")
+    const runtime = await getRuntime()
+    const tools = (await runtime.control.tools()).tools.map((tool) => tool.name)
+    expect(tools).toContain("plugin_manager")
+    expect(tools).toContain("plugin_market")
+
+    const presetTools = (await runtime.control.tools("octo-passthrough")).tools.map((tool) => tool.name)
+    expect(presetTools).toContain("plugin_market")
+
+    const profileDir = path.join(root, "dsh-home", "profiles", "octo")
+    const pkg = JSON.parse(await readFile(path.join(profileDir, "package.json"), "utf8"))
+    expect(pkg.dsh.profile.bundles).toContain("@deepseek-ai/dsh-experimental-plugin-market-bundle")
+    const patch = await readFile(path.join(profileDir, "cordis.patch.yml"), "utf8")
+    expect(patch).toContain("id: tool-plugin-market")
+    expect(patch).toContain("name: '@deepseek-ai/dsh-plugin-market/tools'")
+  })
+})
