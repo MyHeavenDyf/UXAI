@@ -10,6 +10,7 @@ import { SettingsProviders } from "./settings-providers"
 import { SettingsModels } from "./settings-models"
 import { SettingsMcp } from "./settings-mcp"
 import { SettingsMemory } from "./settings-memory"
+import { SettingsPlugins } from "./settings-plugins"
 // jk-j60099994-replace-with-dyf-bridge-settings-import-start
 // jk-j60099994-replace-with-dyf-bridge-settings-import-end
 // ── Dialog drag-to-move support ──
@@ -341,6 +342,16 @@ export const DialogSettings: Component<{ initialTab?: string }> = (props) => {
                 />
                 {language.t("settings.memory.title")}
               </TabsTrigger>
+              <TabsTrigger value="plugins" style={triggerStyle}>
+                <div
+                  style={{
+                    ...iconBase,
+                    "mask-image": "url(/setting/pluginIcon.svg)",
+                    "-webkit-mask-image": "url(/setting/pluginIcon.svg)",
+                  }}
+                />
+                {language.t("settings.plugins.title")}
+              </TabsTrigger>
               {/* jk-j60099994-replace-with-dyf-bridge-settings-tab-start*/}
               {/* jk-j60099994-replace-with-dyf-bridge-settings-tab-end*/}
             </div>
@@ -383,6 +394,12 @@ export const DialogSettings: Component<{ initialTab?: string }> = (props) => {
           </TabsContent>
           <TabsContent value="memory" style={{ flex: 1, overflow: "auto", padding: "8px 20px" }}>
             <SettingsMemory />
+          </TabsContent>
+          <TabsContent
+            value="plugins"
+            style={{ flex: 1, "min-height": 0, "min-width": 0, overflow: "hidden", padding: "8px 20px" }}
+          >
+            <SettingsPlugins />
           </TabsContent>
           {/* jk-j60099994-replace-with-dyf-bridge-settings-content-start*/}
           {/* jk-j60099994-replace-with-dyf-bridge-settings-content-end*/}

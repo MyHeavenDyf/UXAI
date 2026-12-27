@@ -1,0 +1,1333 @@
+import { Button } from "@opencode-ai/ui/button"
+import { Switch } from "@opencode-ai/ui/switch"
+import { showToast } from "@opencode-ai/ui/toast"
+import {
+  createEffect,
+  createMemo,
+  createResource,
+  createSignal,
+  For,
+  onCleanup,
+  Show,
+  type Component,
+} from "solid-js"
+import { useLanguage } from "@/context/language"
+import { usePlatform } from "@/context/platform"
+import { useProjectDir } from "@/hooks/use-project-dir"
+import {
+  localizedText,
+  useRuntimeComposition,
+  type RuntimeMarketDetail,
+  type RuntimeMarketEntry,
+  type RuntimeMarketIndex,
+  type RuntimeMarketSearchResult,
+  type RuntimeMarketVersion,
+  type RuntimePluginBundle,
+  type RuntimePluginChangeResult,
+  type RuntimePluginInfo,
+  type RuntimePluginInspection,
+  type RuntimePluginInstallLog,
+  type RuntimePluginInstallState,
+  type RuntimePluginUpdateResult,
+  type RuntimePluginVersionList,
+} from "@/utils/runtime-composition"
+import { SettingsList } from "./settings-list"
+
+/**
+ * Octo's own runtime rows are required for the product to work. The native
+ * plugin manager can toggle any row it can address, so the product layer keeps
+ * these read-only while leaving third-party rows and ordinary DSH rows alone.
+ */
+const REQUIRED_MODULES = new Set([
+  "@octo-agent-ai/dsh-runtime-plugin",
+  "@octo-agent-ai/dsh-model-bridge-plugin",
+  "@octo-agent-ai/dsh-tool-bridge-plugin",
+  "@octo-agent-ai/dsh-mcp-bridge-plugin",
+  "@octo-agent-ai/dsh-agent-presets-plugin",
+  "@octo-agent-ai/dsh-agent-persona-plugin",
+  "@octo-agent-ai/dsh-agent-tools-plugin",
+  "@deepseek-ai/dsh-api-session-controller",
+  "@deepseek-ai/dsh-api-workspace-controller",
+  "@deepseek-ai/dsh-session-stats",
+  "@deepseek-ai/dsh-session-turn-outline",
+  "@deepseek-ai/dsh-session-log-export",
+  "@deepseek-ai/dsh-workspace-changes",
+  "@deepseek-ai/dsh-api-settings-controller",
+  "@deepseek-ai/dsh-plugin-market/tools",
+])
+const REQUIRED_ENTRY_SUFFIXES = new Set([
+  "preset-octo-passthrough",
+  "agent-preset-registry",
+  "tool-plugin-market",
+  "settings-controller",
+])
+
+function isRequiredPlugin(plugin: RuntimePluginInfo) {
+  if (REQUIRED_MODULES.has(plugin.moduleName)) return true
+  const suffix = plugin.entryId.split(":").at(-1) ?? plugin.entryId
+  return REQUIRED_ENTRY_SUFFIXES.has(suffix)
+}
+
+function redactLog(text: string) {
+  return text
+    .replace(/(authorization:\s*)(\S+)/gi, "$1[redacted]")
+    .replace(/(_authToken=)[^&\s]+/gi, "$1[redacted]")
+    .replace(/(\/\/[^:\s]+:)[^@\s]+@/g, "$1[redacted]@")
+    .replace(/((?:token|password|secret)[^:=\s]*\s*[:=]\s*)[^\s"']+/gi, "$1[redacted]")
+}
+
+function defaultMarketVersion(entry: RuntimeMarketEntry) {
+  return (
+    entry.versions.find((version) => version.version === entry.defaultVersion) ??
+    entry.versions.find((version) => version.compatibility.compatible) ??
+    entry.versions[0]
+  )
+}
+
+function compatibleMarketVersion(entry: RuntimeMarketEntry) {
+  return (
+    entry.versions.find((version) => version.version === entry.defaultVersion && version.compatibility.compatible) ??
+    entry.versions.find((version) => version.compatibility.compatible)
+  )
+}
+
+const smallButton =
+  "rounded-[4px]! border-0! bg-[#F3F3F3]! font-normal! text-[#191919]! shadow-none! hover:bg-[#E8E8E8]!"
+const card = "flex flex-col gap-2 rounded-lg bg-[rgba(0,0,0,0.03)] px-4 py-3"
+
+export const SettingsPlugins: Component = () => {
+  const language = useLanguage()
+  const platform = usePlatform()
+  const projectDir = useProjectDir()
+  const runtime = useRuntimeComposition()
+
+  const [tab, setTab] = createSignal<"installed" | "discover">("installed")
+  const [busy, setBusy] = createSignal<string | undefined>()
+  const [restartRequired, setRestartRequired] = createSignal(false)
+  const [expanded, setExpanded] = createSignal<Set<string>>(new Set())
+  const [pendingRemove, setPendingRemove] = createSignal<string | undefined>()
+  const [pendingUpdate, setPendingUpdate] = createSignal<{
+    bundle: RuntimePluginBundle
+    versions: RuntimePluginVersionList
+  }>()
+
+  const [installRequestId, setInstallRequestId] = createSignal<string | undefined>()
+  const [installPhase, setInstallPhase] = createSignal<
+    "idle" | "installing" | "cancelling" | "applying" | "done" | "error"
+  >("idle")
+  const [installLogs, setInstallLogs] = createSignal("")
+  const [installResult, setInstallResult] = createSignal<RuntimePluginChangeResult | undefined>()
+  const [installError, setInstallError] = createSignal<string | undefined>()
+  const [installPending, setInstallPending] = createSignal(false)
+
+  const [manualOpen, setManualOpen] = createSignal(false)
+  const [manualSpec, setManualSpec] = createSignal("")
+  const [manualRegistry, setManualRegistry] = createSignal("")
+  const [inspection, setInspection] = createSignal<{
+    spec: string
+    registry?: string | null
+    result: RuntimePluginInspection
+  }>()
+  const [inspectPending, setInspectPending] = createSignal(false)
+
+  const [selectedIndex, setSelectedIndex] = createSignal<RuntimeMarketIndex | undefined>()
+  const [newIndex, setNewIndex] = createSignal("")
+  const [searchText, setSearchText] = createSignal("")
+  const [searchResult, setSearchResult] = createSignal<RuntimeMarketSearchResult | undefined>()
+  const [searching, setSearching] = createSignal(false)
+  const [selectedEntry, setSelectedEntry] = createSignal<RuntimeMarketEntry | undefined>()
+  const [detail, setDetail] = createSignal<RuntimeMarketDetail | undefined>()
+  const [detailPending, setDetailPending] = createSignal(false)
+
+  const [bundles, { refetch: refetchBundles }] = createResource(
+    () => projectDir(),
+    async (directory) => {
+      if (!directory) return { bundles: [] as RuntimePluginBundle[] }
+      return (await runtime.plugins("list-bundles", {}, directory)) as { bundles: RuntimePluginBundle[] }
+    },
+  )
+  const [plugins, { refetch: refetchPlugins }] = createResource(
+    () => projectDir(),
+    async (directory) => {
+      if (!directory) return { plugins: [] as RuntimePluginInfo[] }
+      return (await runtime.plugins("list-plugins", {}, directory)) as { plugins: RuntimePluginInfo[] }
+    },
+  )
+  const [indexes, { refetch: refetchIndexes }] = createResource(
+    () => projectDir(),
+    async (directory) => {
+      if (!directory) return { indexes: [] as RuntimeMarketIndex[] }
+      return (await runtime.plugins("market-list-indexes", {}, directory)) as { indexes: RuntimeMarketIndex[] }
+    },
+  )
+
+  const bundleList = createMemo(() => bundles()?.bundles ?? [])
+  const pluginList = createMemo(() => plugins()?.plugins ?? [])
+  const indexList = createMemo(() => indexes()?.indexes ?? [])
+  const pluginByEntryId = createMemo(() => new Map(pluginList().map((plugin) => [plugin.entryId, plugin])))
+  const requiredPlugins = createMemo(() => pluginList().filter(isRequiredPlugin))
+  const coveredEntryIds = createMemo(() => {
+    const ids = new Set<string>()
+    for (const bundle of bundleList()) {
+      for (const row of bundle.rows) {
+        if (row.entryId) ids.add(row.entryId)
+      }
+    }
+    return ids
+  })
+  const otherPlugins = createMemo(() =>
+    pluginList().filter((plugin) => !coveredEntryIds().has(plugin.entryId) && !isRequiredPlugin(plugin)),
+  )
+  const detailMarkdown = createMemo(() => {
+    const current = detail()
+    return current?.status === "found" ? current.markdown : undefined
+  })
+  const acceptedInspection = createMemo(() => {
+    const current = inspection()
+    if (!current || current.result.status !== "accepted") return undefined
+    return current.result
+  })
+  const inspectionRefusal = createMemo(() => {
+    const current = inspection()
+    if (!current || current.result.status !== "refused") return ""
+    return `${current.result.problem}: ${current.result.reason}`
+  })
+  const listedVersions = createMemo(() => {
+    const current = pendingUpdate()
+    if (!current || current.versions.status !== "listed") return undefined
+    return current.versions
+  })
+  const versionsRefusal = createMemo(() => {
+    const current = pendingUpdate()
+    if (!current || current.versions.status !== "refused") return ""
+    return current.versions.reason
+  })
+
+  const refreshAll = async () => {
+    await Promise.all([refetchBundles(), refetchPlugins(), refetchIndexes()])
+  }
+
+  const showFailure = (error: unknown) => {
+    showToast({
+      variant: "error",
+      icon: "circle-x",
+      title: language.t("settings.plugins.toast.failed.title"),
+      description: error instanceof Error ? error.message : String(error),
+    })
+  }
+
+  const showChangeResult = (result: RuntimePluginChangeResult | undefined) => {
+    if (!result) return
+    if (result.application === "restart-required") setRestartRequired(true)
+    if (result.error) {
+      showToast({
+        variant: "error",
+        icon: "circle-x",
+        title: language.t("settings.plugins.toast.failed.title"),
+        description: `${result.error.code}${result.error.diagnostic ? `: ${result.error.diagnostic}` : ""}`,
+      })
+      return
+    }
+    if (result.application === "cancelled") {
+      showToast({ title: language.t("settings.plugins.toast.cancelled.title") })
+      return
+    }
+    showToast({
+      variant: "success",
+      icon: "circle-check",
+      title: language.t("settings.plugins.toast.saved.title"),
+    })
+  }
+
+  const toggleBundle = async (bundle: RuntimePluginBundle) => {
+    if (busy()) return
+    setBusy(`bundle:${bundle.name}`)
+    try {
+      const result = (await runtime.plugins(
+        "set-bundle-enabled",
+        { name: bundle.name, enabled: !bundle.enabled },
+        projectDir(),
+      )) as RuntimePluginChangeResult
+      showChangeResult(result)
+      await refreshAll()
+    } catch (error) {
+      showFailure(error)
+    } finally {
+      setBusy(undefined)
+    }
+  }
+
+  const togglePlugin = async (plugin: RuntimePluginInfo) => {
+    if (busy() || isRequiredPlugin(plugin) || plugin.readOnlyReason) return
+    setBusy(`plugin:${plugin.entryId}`)
+    try {
+      const result = (await runtime.plugins(
+        "set-plugin-enabled",
+        { id: plugin.entryId, enabled: !plugin.enabled },
+        projectDir(),
+      )) as RuntimePluginChangeResult
+      showChangeResult(result)
+      await refreshAll()
+    } catch (error) {
+      showFailure(error)
+    } finally {
+      setBusy(undefined)
+    }
+  }
+
+  const removeBundle = async (bundle: RuntimePluginBundle) => {
+    setPendingRemove(undefined)
+    setBusy(`remove:${bundle.name}`)
+    try {
+      const result = (await runtime.plugins("remove", { name: bundle.name }, projectDir())) as RuntimePluginChangeResult
+      showChangeResult(result)
+      await refreshAll()
+    } catch (error) {
+      showFailure(error)
+    } finally {
+      setBusy(undefined)
+    }
+  }
+
+  const checkUpdate = async (bundle: RuntimePluginBundle) => {
+    if (busy()) return
+    if (bundle.update !== "registry") {
+      showToast({ title: language.t("settings.plugins.versions.gitNote") })
+      return
+    }
+    setBusy(`versions:${bundle.name}`)
+    try {
+      const versions = (await runtime.plugins(
+        "list-versions",
+        { name: bundle.name },
+        projectDir(),
+      )) as RuntimePluginVersionList
+      setPendingUpdate({ bundle, versions })
+    } catch (error) {
+      showFailure(error)
+    } finally {
+      setBusy(undefined)
+    }
+  }
+
+  const updateBundle = async (bundle: RuntimePluginBundle, version: string) => {
+    setPendingUpdate(undefined)
+    setBusy(`update:${bundle.name}`)
+    try {
+      const result = (await runtime.plugins(
+        "update",
+        { name: bundle.name, version },
+        projectDir(),
+      )) as RuntimePluginUpdateResult
+      showChangeResult(result.result)
+      if (result.restore) showChangeResult(result.restore)
+      await refreshAll()
+    } catch (error) {
+      showFailure(error)
+    } finally {
+      setBusy(undefined)
+    }
+  }
+
+  const startInstall = async (
+    spec: string,
+    options: { registry?: string | null; expected?: { name: string; version: string } } = {},
+  ) => {
+    const requestId =
+      typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `install-${Date.now()}-${Math.random().toString(36).slice(2)}`
+    setInstallRequestId(requestId)
+    setInstallPhase("installing")
+    setInstallLogs("")
+    setInstallResult(undefined)
+    setInstallError(undefined)
+    setInstallPending(true)
+    setInspection(undefined)
+    try {
+      const result = (await runtime.plugins(
+        "install",
+        { spec, requestId, enabled: true, ...options },
+        projectDir(),
+      )) as RuntimePluginChangeResult
+      setInstallResult(result)
+      setInstallPhase(result.application === "failed" ? "error" : "done")
+      if (result.application === "restart-required") setRestartRequired(true)
+      if (result.error) {
+        setInstallError(`${result.error.code}${result.error.diagnostic ? `: ${result.error.diagnostic}` : ""}`)
+      }
+      if (result.application !== "failed" && result.application !== "cancelled") {
+        showToast({
+          variant: "success",
+          icon: "circle-check",
+          title: language.t("settings.plugins.toast.installed.title"),
+        })
+      }
+      await refreshAll()
+    } catch (error) {
+      setInstallPhase("error")
+      setInstallError(error instanceof Error ? error.message : String(error))
+      showFailure(error)
+    } finally {
+      setInstallPending(false)
+    }
+  }
+
+  const cancelInstall = async () => {
+    const requestId = installRequestId()
+    if (!requestId || !installPending()) return
+    setInstallPhase("cancelling")
+    try {
+      const result = (await runtime.plugins("cancel-install", { requestId }, projectDir())) as {
+        status: "cancelled" | "too-late" | "not-running"
+      }
+      if (result.status === "too-late") {
+        showToast({ title: language.t("settings.plugins.toast.cancelTooLate.title") })
+      }
+    } catch (error) {
+      showFailure(error)
+    }
+  }
+
+  const inspectSpec = async (spec: string, registry?: string | null) => {
+    const trimmed = spec.trim()
+    if (!trimmed) return
+    setInspectPending(true)
+    setInspection(undefined)
+    try {
+      const result = (await runtime.plugins(
+        "inspect",
+        { spec: trimmed, ...(registry === undefined ? {} : { registry }) },
+        projectDir(),
+      )) as RuntimePluginInspection
+      setInspection({ spec: trimmed, registry, result })
+    } catch (error) {
+      showFailure(error)
+    } finally {
+      setInspectPending(false)
+    }
+  }
+
+  const confirmInspection = () => {
+    const current = inspection()
+    if (!current || current.result.status !== "accepted") return
+    if (current.result.bundle === false) return
+    const expected =
+      current.result.name && current.result.version
+        ? { name: current.result.name, version: current.result.version }
+        : undefined
+    void startInstall(current.spec, { registry: current.result.registry, expected })
+  }
+
+  const chooseLocalPlugin = async () => {
+    const result = await platform.openDirectoryPickerDialog?.({
+      title: language.t("settings.plugins.manual.choose"),
+      multiple: false,
+    })
+    if (typeof result === "string" && result) setManualSpec(result)
+  }
+
+  const runSearch = async (index = selectedIndex(), refresh = false) => {
+    if (!index) return
+    setSearching(true)
+    try {
+      const result = (await runtime.plugins(
+        "market-search",
+        {
+          url: index.url,
+          query: {
+            ...(searchText().trim() ? { text: searchText().trim() } : {}),
+            sort: { kind: "relevance" },
+            offset: 0,
+            limit: 50,
+            ...(refresh ? { refresh: true } : {}),
+          },
+        },
+        projectDir(),
+      )) as RuntimeMarketSearchResult
+      setSearchResult(result)
+    } catch (error) {
+      showFailure(error)
+    } finally {
+      setSearching(false)
+    }
+  }
+
+  const selectEntry = async (entry: RuntimeMarketEntry) => {
+    setSelectedEntry(entry)
+    setDetail(undefined)
+    const index = selectedIndex()
+    const version = defaultMarketVersion(entry)
+    if (!index || !version) return
+    setDetailPending(true)
+    try {
+      const result = (await runtime.plugins(
+        "market-detail",
+        { url: index.url, name: entry.name, version: version.version, language: language.locale() },
+        projectDir(),
+      )) as RuntimeMarketDetail
+      setDetail(result)
+    } catch (error) {
+      showFailure(error)
+    } finally {
+      setDetailPending(false)
+    }
+  }
+
+  const installMarketEntry = (entry: RuntimeMarketEntry) => {
+    const version = compatibleMarketVersion(entry)
+    if (!version) return
+    void inspectSpec(version.install.spec, version.install.registry ?? null)
+  }
+
+  const addIndex = async () => {
+    const url = newIndex().trim()
+    if (!url) return
+    setBusy("index:add")
+    try {
+      const current = indexList().map((index) => index.url)
+      if (!current.includes(url)) {
+        await runtime.plugins("market-set-indexes", { urls: [...current, url] }, projectDir())
+      }
+      setNewIndex("")
+      await refetchIndexes()
+    } catch (error) {
+      showFailure(error)
+    } finally {
+      setBusy(undefined)
+    }
+  }
+
+  const removeIndex = async (url: string) => {
+    setBusy(`index:${url}`)
+    try {
+      await runtime.plugins(
+        "market-set-indexes",
+        { urls: indexList().filter((index) => index.url !== url).map((index) => index.url) },
+        projectDir(),
+      )
+      if (selectedIndex()?.url === url) setSelectedIndex(undefined)
+      await refetchIndexes()
+    } catch (error) {
+      showFailure(error)
+    } finally {
+      setBusy(undefined)
+    }
+  }
+
+  let controller: AbortController | undefined
+  createEffect(() => {
+    const directory = projectDir()
+    controller?.abort()
+    if (!directory) return
+    const current = new AbortController()
+    controller = current
+    void runtime
+      .pluginEvents(
+        (event, data) => {
+          if (event === "plugin-manager/changed") {
+            void refetchBundles()
+            void refetchPlugins()
+            void refetchIndexes()
+          }
+          if (event === "plugin-manager/install-log") {
+            const log = data as RuntimePluginInstallLog
+            if (log && log.requestId === installRequestId()) {
+              setInstallLogs((lines) => (lines + redactLog(log.text)).slice(-50_000))
+            }
+          }
+          if (event === "plugin-manager/install-state") {
+            const state = data as RuntimePluginInstallState
+            if (state && state.requestId === installRequestId()) setInstallPhase(state.phase)
+          }
+        },
+        current.signal,
+        directory,
+      )
+      .catch(() => {})
+  })
+  onCleanup(() => controller?.abort())
+
+  createEffect(() => {
+    const list = indexList()
+    const current = selectedIndex()
+    if (list.length === 0) {
+      setSelectedIndex(undefined)
+      return
+    }
+    if (!current || !list.some((index) => index.url === current.url)) setSelectedIndex(list[0])
+  })
+
+  createEffect(() => {
+    const index = selectedIndex()
+    if (index) void runSearch(index)
+  })
+
+  const phaseText = (phase: RuntimePluginInfo["fiberPhase"]) => {
+    switch (phase) {
+      case "active":
+        return language.t("settings.plugins.phase.active")
+      case "failed":
+        return language.t("settings.plugins.phase.failed")
+      case "loading":
+        return language.t("settings.plugins.phase.loading")
+      case "pending":
+        return language.t("settings.plugins.phase.pending")
+      case "unloading":
+        return language.t("settings.plugins.phase.unloading")
+      default:
+        return language.t("settings.plugins.phase.notLoaded")
+    }
+  }
+
+  const installPhaseText = () => {
+    switch (installPhase()) {
+      case "installing":
+        return language.t("settings.plugins.install.installing")
+      case "cancelling":
+        return language.t("settings.plugins.install.cancelling")
+      case "applying":
+        return language.t("settings.plugins.install.applying")
+      case "done":
+        return language.t("settings.plugins.install.done")
+      case "error":
+        return language.t("settings.plugins.install.failed")
+      default:
+        return language.t("settings.plugins.install.idle")
+    }
+  }
+
+  return (
+    <div data-settings-plugins class="flex h-full min-h-0 flex-col">
+      <div class="flex items-center justify-between gap-2 py-3">
+        <div class="flex items-center gap-2">
+          <button
+            type="button"
+            class={`rounded-[4px] px-3 py-1 text-13-medium ${
+              tab() === "installed" ? "bg-[#191919] text-white" : "bg-[#F3F3F3] text-[#191919]"
+            }`}
+            onClick={() => setTab("installed")}
+          >
+            {language.t("settings.plugins.tab.installed")}
+          </button>
+          <button
+            type="button"
+            class={`rounded-[4px] px-3 py-1 text-13-medium ${
+              tab() === "discover" ? "bg-[#191919] text-white" : "bg-[#F3F3F3] text-[#191919]"
+            }`}
+            onClick={() => setTab("discover")}
+          >
+            {language.t("settings.plugins.tab.discover")}
+          </button>
+        </div>
+        <Button
+          size="large"
+          variant="secondary"
+          icon="plus-small"
+          class={smallButton}
+          disabled={!projectDir()}
+          onClick={() => {
+            setTab("installed")
+            setManualOpen(true)
+          }}
+        >
+          {language.t("settings.plugins.add")}
+        </Button>
+      </div>
+
+      <div class="pb-2 text-12-regular text-text-weak">{language.t("settings.plugins.notice")}</div>
+      <Show when={projectDir()}>
+        <div class="pb-2 text-11-regular text-text-weaker">
+          {language.t("settings.plugins.workspace")}: {projectDir()}
+        </div>
+      </Show>
+      <Show when={restartRequired()}>
+        <div class="mb-2 rounded-[4px] bg-[#FFF4E5] px-3 py-2 text-12-regular text-[#8A5A00]">
+          {language.t("settings.plugins.restart")}
+        </div>
+      </Show>
+
+      <Show when={installRequestId()}>
+        <div class="mb-3 flex flex-col gap-2 rounded-lg border border-[rgba(0,0,0,0.08)] px-4 py-3">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-13-medium text-text-strong">{installPhaseText()}</span>
+            <Show when={installPending()}>
+              <Button size="small" variant="secondary" class={smallButton} onClick={() => void cancelInstall()}>
+                {language.t("settings.plugins.install.cancel")}
+              </Button>
+            </Show>
+          </div>
+          <Show when={installError()}>
+            <div class="text-12-regular text-[#C62828]">{installError()}</div>
+          </Show>
+          <Show when={installLogs()}>
+            <pre class="max-h-[180px] overflow-auto whitespace-pre-wrap break-all rounded-[4px] bg-[rgba(0,0,0,0.04)] p-2 text-11-regular text-text-weak">
+              {installLogs()}
+            </pre>
+          </Show>
+          <Show when={installResult()}>
+            {(result) => (
+              <div class="text-12-regular text-text-weak">
+                {result().bundle ? `${result().bundle}${result().version ? `@${result().version}` : ""}` : result().target}
+                {result().application === "restart-required" ? ` · ${language.t("settings.plugins.restart")}` : ""}
+              </div>
+            )}
+          </Show>
+        </div>
+      </Show>
+
+      <Show when={manualOpen()}>
+        <div class="mb-3 flex flex-col gap-2 rounded-lg border border-[rgba(0,0,0,0.08)] px-4 py-3">
+          <div class="flex items-center justify-between">
+            <span class="text-13-medium text-text-strong">{language.t("settings.plugins.manual.title")}</span>
+            <Button size="small" variant="ghost" onClick={() => setManualOpen(false)}>
+              {language.t("common.cancel")}
+            </Button>
+          </div>
+          <div class="flex items-center gap-2">
+            <input
+              class="min-w-0 flex-1 rounded-[4px] border border-[rgba(0,0,0,0.12)] px-2 py-1 text-13-regular"
+              placeholder={language.t("settings.plugins.manual.placeholder")}
+              value={manualSpec()}
+              onInput={(event) => setManualSpec(event.currentTarget.value)}
+            />
+            <Button
+              size="small"
+              variant="secondary"
+              class={smallButton}
+              disabled={!platform.openDirectoryPickerDialog}
+              onClick={() => void chooseLocalPlugin()}
+            >
+              {language.t("settings.plugins.manual.choose")}
+            </Button>
+          </div>
+          <input
+            class="rounded-[4px] border border-[rgba(0,0,0,0.12)] px-2 py-1 text-13-regular"
+            placeholder={language.t("settings.plugins.manual.registry")}
+            value={manualRegistry()}
+            onInput={(event) => setManualRegistry(event.currentTarget.value)}
+          />
+          <div class="flex items-center gap-2">
+            <Button
+              size="small"
+              variant="secondary"
+              class={smallButton}
+              disabled={!manualSpec().trim() || inspectPending()}
+              onClick={() => void inspectSpec(manualSpec(), manualRegistry().trim() || undefined)}
+            >
+              {language.t("settings.plugins.manual.inspect")}
+            </Button>
+            <span class="text-11-regular text-text-weaker">{language.t("settings.plugins.manual.trust")}</span>
+          </div>
+        </div>
+      </Show>
+
+      <Show when={inspection()}>
+        {(current) => (
+          <div class="mb-3 flex flex-col gap-2 rounded-lg border border-[rgba(0,0,0,0.08)] px-4 py-3">
+            <Show
+              when={acceptedInspection()}
+              fallback={<div class="text-12-regular text-[#C62828]">{inspectionRefusal()}</div>}
+            >
+              {(accepted) => (
+                <div class="flex flex-col gap-1 text-12-regular text-text-weak">
+                    <div class="text-13-medium text-text-strong">
+                      {accepted().name ?? current().spec}
+                      {accepted().version ? `@${accepted().version}` : ""}
+                    </div>
+                    <div>
+                      {language.t("settings.plugins.inspect.kind")}: {accepted().kind}
+                      {accepted().host ? ` · ${accepted().host}` : ""}
+                      {accepted().registry ? ` · ${accepted().registry}` : ""}
+                    </div>
+                    <Show when={accepted().bundle === false}>
+                      <div class="text-[#C62828]">{language.t("settings.plugins.inspect.notBundle")}</div>
+                    </Show>
+                    <Show when={accepted().bundle === null}>
+                      <div>{language.t("settings.plugins.inspect.unknown")}</div>
+                    </Show>
+                    <div class="flex items-center gap-2 pt-1">
+                      <Button
+                        size="small"
+                        variant="primary"
+                        disabled={accepted().bundle === false || installPending()}
+                        onClick={confirmInspection}
+                      >
+                        {language.t("settings.plugins.inspect.confirm")}
+                      </Button>
+                      <Button size="small" variant="ghost" onClick={() => setInspection(undefined)}>
+                        {language.t("common.cancel")}
+                      </Button>
+                    </div>
+                </div>
+              )}
+            </Show>
+          </div>
+        )}
+      </Show>
+
+      <div class="no-scrollbar flex min-h-0 flex-1 flex-col overflow-y-auto pb-10">
+        <Show when={bundles.error || plugins.error || indexes.error}>
+          <div class="py-4 text-13-regular text-[#C62828]">
+            {language.t("settings.plugins.error")}:{" "}
+            {String(
+              (bundles.error ?? plugins.error ?? indexes.error) instanceof Error
+                ? ((bundles.error ?? plugins.error ?? indexes.error) as Error).message
+                : (bundles.error ?? plugins.error ?? indexes.error),
+            )}
+          </div>
+        </Show>
+
+        <Show when={tab() === "installed"}>
+          <SettingsList>
+            <Show
+              when={bundleList().length > 0}
+              fallback={<div class="py-4 text-14-regular text-text-weak">{language.t("settings.plugins.empty")}</div>}
+            >
+              <For each={bundleList()}>
+                {(bundle) => {
+                  const title = () => localizedText(bundle.meta?.title, language.locale()) ?? bundle.name
+                  const description =
+                    localizedText(bundle.meta?.description, language.locale()) ?? bundle.description ?? ""
+                  const isBusy = () => busy()?.endsWith(bundle.name) === true
+                  return (
+                    <div class={card}>
+                      <div class="flex items-start justify-between gap-3">
+                        <div class="flex min-w-0 flex-col gap-1">
+                          <div class="flex flex-wrap items-center gap-2">
+                            <span class="text-14-medium text-text-strong">{title()}</span>
+                            <Show when={bundle.official}>
+                              <span class="rounded-[3px] bg-[rgba(0,0,0,0.06)] px-1.5 py-0.5 text-10-regular text-text-weak">
+                                {language.t("settings.plugins.official")}
+                              </span>
+                            </Show>
+                            <Show when={bundle.readOnlyReason}>
+                              <span class="rounded-[3px] bg-[rgba(0,0,0,0.06)] px-1.5 py-0.5 text-10-regular text-text-weak">
+                                {language.t("settings.plugins.readonly")}
+                              </span>
+                            </Show>
+                            <Show when={bundle.error}>
+                              <span class="text-10-regular text-[#C62828]">
+                                {bundle.error!.code}
+                                {bundle.error!.diagnostic ? `: ${bundle.error!.diagnostic}` : ""}
+                              </span>
+                            </Show>
+                            <Show when={isBusy()}>
+                              <span class="text-10-regular text-text-weaker">
+                                {language.t("common.loading.ellipsis")}
+                              </span>
+                            </Show>
+                          </div>
+                          <div class="flex flex-wrap items-center gap-2 text-11-regular text-text-weak">
+                            <span>{bundle.name}</span>
+                            <Show when={bundle.version}>
+                              <span>· {bundle.version}</span>
+                            </Show>
+                            <span>
+                              · {bundle.enabled ? language.t("settings.plugins.enabled") : language.t("settings.plugins.disabled")}
+                            </span>
+                          </div>
+                          <Show when={description}>
+                            <div class="text-12-regular text-text-weak">{description}</div>
+                          </Show>
+                        </div>
+                        <div class="flex shrink-0 flex-wrap items-center justify-end gap-2">
+                          <Switch
+                            checked={bundle.enabled}
+                            disabled={!!bundle.readOnlyReason || !!busy()}
+                            onChange={() => void toggleBundle(bundle)}
+                            hideLabel
+                          >
+                            {title()}
+                          </Switch>
+                          <Show when={bundle.update}>
+                            <Button
+                              size="small"
+                              variant="secondary"
+                              class={smallButton}
+                              disabled={!!busy()}
+                              onClick={() => void checkUpdate(bundle)}
+                            >
+                              {language.t("settings.plugins.update")}
+                            </Button>
+                          </Show>
+                          <Show when={bundle.removable && !bundle.readOnlyReason}>
+                            <Button
+                              size="small"
+                              variant="secondary"
+                              class={smallButton}
+                              disabled={!!busy()}
+                              onClick={() => setPendingRemove(bundle.name)}
+                            >
+                              {language.t("settings.plugins.remove")}
+                            </Button>
+                          </Show>
+                          <Button
+                            size="small"
+                            variant="ghost"
+                            onClick={() =>
+                              setExpanded((current) => {
+                                const next = new Set(current)
+                                if (next.has(bundle.name)) next.delete(bundle.name)
+                                else next.add(bundle.name)
+                                return next
+                              })
+                            }
+                          >
+                            {language.t("settings.plugins.rows")}
+                          </Button>
+                        </div>
+                      </div>
+
+                      <Show when={pendingRemove() === bundle.name}>
+                        <div class="flex items-center justify-between gap-2 rounded-[4px] bg-[#FFF4E5] px-3 py-2 text-12-regular">
+                          <span>
+                            {language.t("settings.plugins.remove.confirm", { name: bundle.name })}
+                          </span>
+                          <div class="flex items-center gap-2">
+                            <Button size="small" variant="ghost" onClick={() => setPendingRemove(undefined)}>
+                              {language.t("common.cancel")}
+                            </Button>
+                            <Button size="small" variant="primary" onClick={() => void removeBundle(bundle)}>
+                              {language.t("settings.plugins.remove.action")}
+                            </Button>
+                          </div>
+                        </div>
+                      </Show>
+
+                      <Show when={pendingUpdate()}>
+                        {(current) => (
+                          <Show when={current().bundle.name === bundle.name}>
+                            <div class="rounded-[4px] bg-[rgba(0,0,0,0.04)] p-3">
+                              <Show
+                                when={listedVersions()}
+                                fallback={<div class="text-12-regular text-text-weak">{versionsRefusal()}</div>}
+                              >
+                                {(listed) => (
+                                  <div class="flex flex-col gap-2">
+                                      <div class="text-12-medium text-text-strong">
+                                        {language.t("settings.plugins.versions.title")}
+                                      </div>
+                                      <Show
+                                        when={listed().versions.length > 0}
+                                        fallback={
+                                          <div class="text-12-regular text-text-weak">
+                                            {language.t("settings.plugins.versions.empty")}
+                                          </div>
+                                        }
+                                      >
+                                        <For each={listed().versions}>
+                                          {(version) => (
+                                            <div class="flex items-center justify-between gap-2">
+                                              <div class="flex items-center gap-2 text-12-regular">
+                                                <span>{version.version}</span>
+                                                <Show when={version.incompatible}>
+                                                  <span class="text-[#C62828]">
+                                                    {language.t("settings.plugins.discover.incompatible")}
+                                                  </span>
+                                                </Show>
+                                              </div>
+                                              <Button
+                                                size="small"
+                                                variant="secondary"
+                                                class={smallButton}
+                                                disabled={!!version.incompatible || !!busy()}
+                                                onClick={() => void updateBundle(bundle, version.version)}
+                                              >
+                                                {language.t("settings.plugins.versions.update")}
+                                              </Button>
+                                            </div>
+                                          )}
+                                        </For>
+                                      </Show>
+                                      <Button
+                                        size="small"
+                                        variant="ghost"
+                                        onClick={() => setPendingUpdate(undefined)}
+                                      >
+                                        {language.t("common.cancel")}
+                                      </Button>
+                                  </div>
+                                )}
+                              </Show>
+                            </div>
+                          </Show>
+                        )}
+                      </Show>
+
+                      <Show when={expanded().has(bundle.name)}>
+                        <div class="flex flex-col gap-1 border-t border-[rgba(0,0,0,0.08)] pt-2">
+                          <Show
+                            when={bundle.rows.length > 0}
+                            fallback={
+                              <div class="text-11-regular text-text-weaker">
+                                {language.t("settings.plugins.noRows")}
+                              </div>
+                            }
+                          >
+                            <For each={bundle.rows}>
+                              {(row) => {
+                                const live = () => (row.entryId ? pluginByEntryId().get(row.entryId) : undefined)
+                                return (
+                                  <div class="flex items-center justify-between gap-2 rounded-[4px] px-2 py-1 hover:bg-[rgba(0,0,0,0.03)]">
+                                    <div class="flex min-w-0 flex-col">
+                                      <span class="truncate text-12-regular text-text-strong">
+                                        {localizedText(row.meta?.title, language.locale()) ?? row.rowId}
+                                      </span>
+                                      <span class="truncate text-10-regular text-text-weaker">{row.moduleName}</span>
+                                    </div>
+                                    <Show when={live()}>
+                                      {(plugin) => (
+                                        <div class="flex shrink-0 items-center gap-2">
+                                          <span class="text-10-regular text-text-weaker">{phaseText(plugin().fiberPhase)}</span>
+                                          <Switch
+                                            checked={plugin().enabled}
+                                            disabled={
+                                              isRequiredPlugin(plugin()) ||
+                                              !!plugin().readOnlyReason ||
+                                              !!busy()
+                                            }
+                                            onChange={() => void togglePlugin(plugin())}
+                                            hideLabel
+                                          >
+                                            {row.rowId}
+                                          </Switch>
+                                        </div>
+                                      )}
+                                    </Show>
+                                  </div>
+                                )
+                              }}
+                            </For>
+                          </Show>
+                        </div>
+                      </Show>
+                    </div>
+                  )
+                }}
+              </For>
+            </Show>
+
+            <Show when={requiredPlugins().length > 0}>
+              <div class="pt-2 text-12-medium text-text-weak">{language.t("settings.plugins.required.title")}</div>
+              <For each={requiredPlugins()}>
+                {(plugin) => (
+                  <div class="flex items-center justify-between gap-3 rounded-lg bg-[rgba(0,0,0,0.03)] px-4 py-2">
+                    <div class="flex min-w-0 flex-col">
+                      <div class="flex items-center gap-2">
+                        <span class="truncate text-13-regular text-text-strong">
+                          {localizedText(plugin.meta?.title, language.locale()) ?? plugin.moduleName}
+                        </span>
+                        <span class="rounded-[3px] bg-[rgba(0,0,0,0.06)] px-1.5 py-0.5 text-10-regular text-text-weak">
+                          {language.t("settings.plugins.required")}
+                        </span>
+                      </div>
+                      <span class="truncate text-10-regular text-text-weaker">{plugin.moduleName}</span>
+                    </div>
+                    <div class="flex shrink-0 items-center gap-2">
+                      <span class="text-10-regular text-text-weaker">{phaseText(plugin.fiberPhase)}</span>
+                      <Switch checked={plugin.enabled} disabled hideLabel>
+                        {plugin.entryId}
+                      </Switch>
+                    </div>
+                  </div>
+                )}
+              </For>
+            </Show>
+
+            <Show when={otherPlugins().length > 0}>
+              <div class="pt-2 text-12-medium text-text-weak">{language.t("settings.plugins.other")}</div>
+              <For each={otherPlugins()}>
+                {(plugin) => (
+                  <div class="flex items-center justify-between gap-3 rounded-lg bg-[rgba(0,0,0,0.03)] px-4 py-2">
+                    <div class="flex min-w-0 flex-col">
+                      <span class="truncate text-13-regular text-text-strong">
+                        {localizedText(plugin.meta?.title, language.locale()) ?? plugin.moduleName}
+                      </span>
+                      <span class="truncate text-10-regular text-text-weaker">{plugin.moduleName}</span>
+                    </div>
+                    <div class="flex shrink-0 items-center gap-2">
+                      <span class="text-10-regular text-text-weaker">{phaseText(plugin.fiberPhase)}</span>
+                      <Switch
+                        checked={plugin.enabled}
+                        disabled={!!plugin.readOnlyReason || !!busy()}
+                        onChange={() => void togglePlugin(plugin)}
+                        hideLabel
+                      >
+                        {plugin.entryId}
+                      </Switch>
+                    </div>
+                  </div>
+                )}
+              </For>
+            </Show>
+          </SettingsList>
+        </Show>
+
+        <Show when={tab() === "discover"}>
+          <div class="flex flex-col gap-3">
+            <div class="flex flex-col gap-2 rounded-lg bg-[rgba(0,0,0,0.03)] px-4 py-3">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-13-medium text-text-strong">
+                  {language.t("settings.plugins.discover.sources")}
+                </span>
+                <Button
+                  size="small"
+                  variant="secondary"
+                  class={smallButton}
+                  disabled={!selectedIndex() || searching()}
+                  onClick={() => void runSearch(selectedIndex(), true)}
+                >
+                  {language.t("settings.plugins.refresh")}
+                </Button>
+              </div>
+              <Show
+                when={indexList().length > 0}
+                fallback={
+                  <div class="text-12-regular text-text-weak">
+                    {language.t("settings.plugins.discover.empty")}
+                  </div>
+                }
+              >
+                <For each={indexList()}>
+                  {(index) => (
+                    <div
+                      class={`flex cursor-pointer items-center justify-between gap-2 rounded-[4px] px-2 py-1 ${
+                        selectedIndex()?.url === index.url ? "bg-[rgba(0,0,0,0.08)]" : ""
+                      }`}
+                      onClick={() => {
+                        setSelectedIndex(index)
+                        setSearchResult(undefined)
+                        setSelectedEntry(undefined)
+                        setDetail(undefined)
+                      }}
+                    >
+                      <div class="flex min-w-0 flex-col">
+                        <span class="truncate text-12-regular text-text-strong">
+                          {localizedText(index.title, language.locale()) ?? index.url}
+                        </span>
+                        <span class="truncate text-10-regular text-text-weaker">{index.url}</span>
+                        <Show when={index.error}>
+                          <span class="truncate text-10-regular text-[#C62828]">{index.error}</span>
+                        </Show>
+                      </div>
+                      <Button
+                        size="small"
+                        variant="ghost"
+                        disabled={!!busy()}
+                        onClick={(event: MouseEvent) => {
+                          event.stopPropagation()
+                          void removeIndex(index.url)
+                        }}
+                      >
+                        {language.t("settings.plugins.discover.removeIndex")}
+                      </Button>
+                    </div>
+                  )}
+                </For>
+              </Show>
+              <div class="flex items-center gap-2">
+                <input
+                  class="min-w-0 flex-1 rounded-[4px] border border-[rgba(0,0,0,0.12)] px-2 py-1 text-13-regular"
+                  placeholder={language.t("settings.plugins.discover.indexPlaceholder")}
+                  value={newIndex()}
+                  onInput={(event) => setNewIndex(event.currentTarget.value)}
+                />
+                <Button
+                  size="small"
+                  variant="secondary"
+                  class={smallButton}
+                  disabled={!newIndex().trim() || !!busy()}
+                  onClick={() => void addIndex()}
+                >
+                  {language.t("settings.plugins.discover.addIndex")}
+                </Button>
+              </div>
+            </div>
+
+            <div class="flex items-center gap-2">
+              <input
+                class="min-w-0 flex-1 rounded-[4px] border border-[rgba(0,0,0,0.12)] px-2 py-1 text-13-regular"
+                placeholder={language.t("settings.plugins.discover.searchPlaceholder")}
+                value={searchText()}
+                onInput={(event) => setSearchText(event.currentTarget.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") void runSearch()
+                }}
+              />
+              <Button
+                size="small"
+                variant="secondary"
+                class={smallButton}
+                disabled={!selectedIndex() || searching()}
+                onClick={() => void runSearch()}
+              >
+                {language.t("settings.plugins.discover.search")}
+              </Button>
+            </div>
+
+            <Show when={searchResult()}>
+              {(result) => (
+                <div class="flex flex-col gap-2">
+                  <div class="text-11-regular text-text-weak">
+                    {language.t("settings.plugins.discover.total", { count: result().total })}
+                  </div>
+                  <Show
+                    when={result().entries.length > 0}
+                    fallback={
+                      <div class="py-2 text-13-regular text-text-weak">
+                        {language.t("settings.plugins.discover.noResults")}
+                      </div>
+                    }
+                  >
+                    <For each={result().entries}>
+                      {(entry) => {
+                        const version = () => defaultMarketVersion(entry)
+                        return (
+                          <div
+                            class={`flex cursor-pointer flex-col gap-1 rounded-lg bg-[rgba(0,0,0,0.03)] px-4 py-3 ${
+                              selectedEntry()?.name === entry.name ? "ring-1 ring-[rgba(0,0,0,0.15)]" : ""
+                            }`}
+                            onClick={() => void selectEntry(entry)}
+                          >
+                            <div class="flex flex-wrap items-center gap-2">
+                              <span class="text-13-medium text-text-strong">
+                                {localizedText(entry.title, language.locale()) ?? entry.name}
+                              </span>
+                              <Show when={version()}>
+                                <span class="text-11-regular text-text-weak">@{version()!.version}</span>
+                              </Show>
+                              <Show when={entry.installation.status !== "not-installed"}>
+                                <span class="rounded-[3px] bg-[rgba(0,0,0,0.06)] px-1.5 py-0.5 text-10-regular text-text-weak">
+                                  {entry.installation.status === "installed"
+                                    ? language.t("settings.plugins.discover.installed")
+                                    : entry.installation.status === "update-available"
+                                      ? language.t("settings.plugins.discover.updateAvailable")
+                                      : entry.installation.status === "provided"
+                                        ? language.t("settings.plugins.discover.provided")
+                                        : entry.installation.status}
+                                </span>
+                              </Show>
+                            </div>
+                            <div class="text-12-regular text-text-weak">
+                              {localizedText(entry.description, language.locale()) ?? ""}
+                            </div>
+                            <div class="flex flex-wrap items-center gap-2 text-11-regular text-text-weaker">
+                              <span>{entry.name}</span>
+                              <Show when={entry.author}>
+                                <span>· {language.t("settings.plugins.discover.author")}: {entry.author}</span>
+                              </Show>
+                              <Show when={entry.installation.installedVersion}>
+                                <span>· {entry.installation.installedVersion}</span>
+                              </Show>
+                            </div>
+                          </div>
+                        )
+                      }}
+                    </For>
+                  </Show>
+                </div>
+              )}
+            </Show>
+
+            <Show when={selectedEntry()}>
+              {(entry) => (
+                <div class="flex flex-col gap-2 rounded-lg border border-[rgba(0,0,0,0.08)] px-4 py-3">
+                  <div class="flex items-start justify-between gap-2">
+                    <div class="flex min-w-0 flex-col gap-1">
+                      <span class="text-14-medium text-text-strong">
+                        {localizedText(entry().title, language.locale()) ?? entry().name}
+                      </span>
+                      <span class="text-11-regular text-text-weak">{entry().name}</span>
+                      <Show when={entry().author}>
+                        <span class="text-12-regular text-text-weak">
+                          {language.t("settings.plugins.discover.author")}: {entry().author}
+                        </span>
+                      </Show>
+                      <Show when={entry().description}>
+                        <span class="text-12-regular text-text-weak">
+                          {localizedText(entry().description, language.locale())}
+                        </span>
+                      </Show>
+                      <div class="flex flex-wrap items-center gap-2 text-11-regular text-text-weaker">
+                        <Show when={entry().homepage}>
+                          <a class="underline" href={entry().homepage} target="_blank" rel="noreferrer">
+                            {language.t("settings.plugins.discover.homepage")}
+                          </a>
+                        </Show>
+                        <Show when={entry().repository}>
+                          <a class="underline" href={entry().repository!.url} target="_blank" rel="noreferrer">
+                            {language.t("settings.plugins.discover.repository")}
+                          </a>
+                        </Show>
+                      </div>
+                    </div>
+                    <div class="flex shrink-0 flex-col items-end gap-2">
+                      <Show when={entry().installation.status === "installed"}>
+                        <span class="text-11-regular text-text-weak">
+                          {language.t("settings.plugins.discover.installed")}
+                          {entry().installation.installedVersion ? ` ${entry().installation.installedVersion}` : ""}
+                        </span>
+                      </Show>
+                      <Show
+                        when={compatibleMarketVersion(entry())}
+                        fallback={
+                          <span class="text-11-regular text-[#C62828]">
+                            {language.t("settings.plugins.discover.noCompatible")}
+                          </span>
+                        }
+                      >
+                        <Button
+                          size="small"
+                          variant="primary"
+                          disabled={inspectPending() || installPending()}
+                          onClick={() => installMarketEntry(entry())}
+                        >
+                          {language.t("settings.plugins.install")}
+                        </Button>
+                      </Show>
+                    </div>
+                  </div>
+                  <div class="flex flex-col gap-1">
+                    <For each={entry().versions.slice(0, 8)}>
+                      {(version) => (
+                        <div class="flex items-center gap-2 text-11-regular text-text-weak">
+                          <span>{version.version}</span>
+                          <span>
+                            {version.compatibility.compatible
+                              ? language.t("settings.plugins.discover.compatible")
+                              : language.t("settings.plugins.discover.incompatible")}
+                          </span>
+                          <Show when={version.version === entry().defaultVersion}>
+                            <span class="rounded-[3px] bg-[rgba(0,0,0,0.06)] px-1.5 py-0.5 text-10-regular">
+                              default
+                            </span>
+                          </Show>
+                        </div>
+                      )}
+                    </For>
+                  </div>
+                  <Show when={detailPending()}>
+                    <div class="text-11-regular text-text-weaker">
+                      {language.t("settings.plugins.discover.loadingDetail")}
+                    </div>
+                  </Show>
+                  <Show when={detailMarkdown()}>
+                    <pre class="max-h-[240px] overflow-auto whitespace-pre-wrap break-words rounded-[4px] bg-[rgba(0,0,0,0.04)] p-2 text-11-regular text-text-weak">
+                      {detailMarkdown()!.slice(0, 8000)}
+                    </pre>
+                  </Show>
+                  <Show when={!detailPending() && detail()?.status === "none"}>
+                    <div class="text-11-regular text-text-weaker">
+                      {language.t("settings.plugins.discover.noDetail")}
+                    </div>
+                  </Show>
+                </div>
+              )}
+            </Show>
+          </div>
+        </Show>
+      </div>
+    </div>
+  )
+}

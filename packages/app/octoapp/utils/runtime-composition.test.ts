@@ -4,6 +4,7 @@ import {
   decodeBase64,
   exportFilename,
   formatDuration,
+  localizedText,
   projectionUnit,
   reasoningTokensFromTrace,
   type RuntimeTrace,
@@ -49,6 +50,15 @@ describe("runtime composition helpers (M10-C-1)", () => {
     expect(exportFilename("ses_1", { format: "zip", filename: "session-log.zip" })).toBe("session-log.zip")
     expect(exportFilename("ses_1", { format: "zip" })).toBe("session-ses_1.zip")
     expect(exportFilename("ses_1", { format: "markdown" })).toBe("session-ses_1.md")
+  })
+
+  test("plugin metadata picks the active locale and falls back to the first known language", () => {
+    expect(localizedText("plain", "zh")).toBe("plain")
+    expect(localizedText({ en: "Hello", zh: "你好" }, "zh")).toBe("你好")
+    expect(localizedText({ en: "Hello", zh: "你好" }, "zht")).toBe("你好")
+    expect(localizedText({ en: "Hello" }, "de")).toBe("Hello")
+    expect(localizedText({ de: "Hallo" }, "de")).toBe("Hallo")
+    expect(localizedText(undefined, "en")).toBeUndefined()
   })
 
   test("reasoning tokens sum only provider-reported reasoning values", () => {

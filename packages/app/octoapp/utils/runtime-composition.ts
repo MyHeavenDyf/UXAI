@@ -119,6 +119,219 @@ export type RuntimeAgentInstances = {
   instances: RuntimeAgentInstance[]
 }
 
+export type RuntimePluginOperation =
+  | "list-bundles"
+  | "list-plugins"
+  | "inspect"
+  | "list-versions"
+  | "install"
+  | "cancel-install"
+  | "wait-install"
+  | "set-plugin-enabled"
+  | "set-bundle-enabled"
+  | "update"
+  | "remove"
+  | "market-list-indexes"
+  | "market-set-indexes"
+  | "market-search"
+  | "market-detail"
+
+export type RuntimeLocalizedText = string | Record<string, string>
+
+export type RuntimePluginMeta = {
+  title?: RuntimeLocalizedText
+  description?: RuntimeLocalizedText
+  [key: string]: unknown
+}
+
+export type RuntimePluginRow = {
+  rowId: string
+  moduleName: string
+  meta?: RuntimePluginMeta
+  entryId?: string
+}
+
+export type RuntimePluginBundle = {
+  name: string
+  official: boolean
+  availability: "installation" | "profile" | "missing"
+  installTarget?: { spec: string; version: string }
+  version?: string
+  meta?: RuntimePluginMeta
+  description?: string
+  enabled: boolean
+  installed: boolean
+  optional: boolean
+  removable: boolean
+  source?: string
+  update?: "registry" | "git"
+  readOnlyReason?: "management-required" | "unaddressable"
+  error?: { code: string; diagnostic?: string }
+  rows: RuntimePluginRow[]
+  overrides: string[]
+}
+
+export type RuntimePluginInfo = {
+  entryId: string
+  moduleName: string
+  meta?: RuntimePluginMeta
+  enabled: boolean
+  fiberPhase: "pending" | "loading" | "active" | "failed" | "unloading" | null
+  diagnostic?: string
+  patchId?: string
+  readOnlyReason?: "management-required" | "unaddressable"
+}
+
+export type RuntimePluginChangeResult = {
+  changed: boolean
+  application: "applied" | "restart-required" | "overridden" | "failed" | "cancelled"
+  restartReason?: string
+  stage: "install" | "enable" | "remove"
+  target: string
+  enabled?: boolean
+  error?: { code: string; diagnostic?: string }
+  warnings?: string[]
+  bundle?: string
+  version?: string
+  pendingBuilds?: string[]
+  approvedBuilds?: string[]
+  packageResult?: {
+    exitCode: number
+    output: string
+    truncated: boolean
+    logPath: string
+    kind?: string
+    timedOut?: boolean
+  }
+}
+
+export type RuntimePluginInstallLog = {
+  requestId?: string
+  jobId: string
+  argv: string[]
+  cwd: string
+  stream: "stdout" | "stderr"
+  text: string
+  exitCode?: number | null
+}
+
+export type RuntimePluginInstallState = {
+  requestId: string
+  phase: "installing" | "cancelling" | "applying"
+  attempt?: { registry: string | null; index: number; total: number }
+}
+
+export type RuntimePluginInspection =
+  | {
+      status: "accepted"
+      kind: "registry" | "path" | "git" | "tarball"
+      name?: string
+      version?: string
+      description?: string
+      bundle: boolean | null
+      registry: string | null
+      host?: string
+    }
+  | {
+      status: "refused"
+      problem: string
+      reason: string
+      registries?: Array<{ registry: string | null; problem?: string; reason?: string }>
+    }
+
+export type RuntimePluginVersionList =
+  | {
+      status: "listed"
+      installed: string
+      registry: string | null
+      attempts: Array<{ registry: string | null; problem?: string; reason?: string }>
+      versions: Array<{
+        version: string
+        publishedAt?: string
+        tags: string[]
+        prerelease: boolean
+        deprecated?: string
+        bundle: boolean
+        incompatible?: unknown
+      }>
+      omitted: number
+    }
+  | {
+      status: "refused"
+      problem: string
+      reason: string
+      attempts: Array<{ registry: string | null; problem?: string; reason?: string }>
+    }
+
+export type RuntimePluginUpdateResult = {
+  from: string
+  to: string
+  step: "check" | "remove" | "install"
+  result: RuntimePluginChangeResult
+  restore?: RuntimePluginChangeResult
+}
+
+export type RuntimeMarketIndex = {
+  url: string
+  title?: RuntimeLocalizedText
+  description?: RuntimeLocalizedText
+  error?: string
+}
+
+export type RuntimeMarketVersion = {
+  version: string
+  publishTimestamp?: number
+  install: { spec: string; registry?: string }
+  compatibility:
+    | { compatible: true }
+    | { compatible: false; runtimeVersion: string; requirements: Record<string, string>; exempted: boolean }
+  update: boolean
+}
+
+export type RuntimeMarketEntry = {
+  name: string
+  title?: RuntimeLocalizedText
+  description?: RuntimeLocalizedText
+  icon?: string
+  author?: string
+  homepage?: string
+  repository?: { url: string; directory?: string }
+  metadata?: { keywords?: string[]; labels?: string[]; category?: string }
+  versions: RuntimeMarketVersion[]
+  defaultVersion?: string
+  installation: {
+    status: "not-installed" | "installed" | "update-available" | "different-version" | "provided"
+    installedVersion?: string
+  }
+}
+
+export type RuntimeMarketSearchResult = {
+  url: string
+  title: RuntimeLocalizedText
+  description?: RuntimeLocalizedText
+  entries: RuntimeMarketEntry[]
+  total: number
+  offset: number
+  nextOffset: number | null
+  fetchedAt: number
+}
+
+export type RuntimeMarketDetail =
+  | { status: "found"; origin: "locale" | "readme" | "repository"; markdown: string; document?: string }
+  | { status: "none" }
+
+/** Pick a display string from DSH's string-or-locale-map metadata. */
+export function localizedText(value: RuntimeLocalizedText | undefined, locale: string): string | undefined {
+  if (typeof value === "string") return value
+  if (value === undefined) return undefined
+  const candidates = [locale, locale === "zht" ? "zh" : undefined, "zh", "en"]
+  for (const candidate of candidates) {
+    if (candidate !== undefined && typeof value[candidate] === "string") return value[candidate]
+  }
+  const first = Object.values(value).find((entry) => typeof entry === "string")
+  return typeof first === "string" ? first : undefined
+}
+
 /** One durable goal returned by the global Goal overview read. */
 export type RuntimeGoalEntry = {
   dshSessionID: string
@@ -485,6 +698,76 @@ export function useRuntimeComposition() {
               buffer = buffer.slice(separator + 2)
               const idLine = block.split("\n").find((line) => line.startsWith("id:"))
               if (idLine !== undefined) lastEventId = idLine.slice(3).trim()
+              const eventLine = block.split("\n").find((line) => line.startsWith("event:"))
+              const eventName = eventLine?.slice(6).trim()
+              const dataLines = block.split("\n").filter((line) => line.startsWith("data:"))
+              if (eventName !== "ping" && dataLines.length > 0) {
+                let data: unknown
+                try {
+                  data = JSON.parse(dataLines.map((line) => line.slice(5).trim()).join("\n"))
+                } catch {
+                  data = undefined
+                }
+                onEvent(eventName, data)
+              }
+              separator = buffer.indexOf("\n\n")
+            }
+          }
+          if (aborted()) return
+          await new Promise((resolve) => setTimeout(resolve, 1000))
+        }
+      }
+      return connect()
+    },
+    plugins(operation: RuntimePluginOperation, args: Record<string, unknown> = {}, directory?: string) {
+      return request<unknown>("/experimental/runtime/plugins", {
+        method: "POST",
+        body: { operation, args, ...(directory === undefined ? {} : { directory }) },
+      })
+    },
+    pluginEvents(
+      onEvent: (event?: string, data?: unknown) => void,
+      signal?: AbortSignal,
+      directory?: string,
+    ) {
+      const current = server.current
+      if (!current) return Promise.reject(new Error("no server available"))
+      const headers: Record<string, string> = {}
+      if (current.http.password) {
+        headers.authorization = `Basic ${authTokenFromCredentials({ username: current.http.username, password: current.http.password })}`
+      }
+      const aborted = () => signal?.aborted === true
+      const query = directory === undefined ? "" : `?directory=${encodeURIComponent(directory)}`
+      const connect = async () => {
+        while (!aborted()) {
+          let response: Response
+          try {
+            response = await fetch(new URL(`/experimental/runtime/plugins/events${query}`, current.http.url), {
+              headers,
+              ...(signal === undefined ? {} : { signal }),
+            })
+          } catch {
+            if (aborted()) return
+            await new Promise((resolve) => setTimeout(resolve, 1000))
+            continue
+          }
+          if (!response.ok) {
+            if (aborted()) return
+            await new Promise((resolve) => setTimeout(resolve, 1000))
+            continue
+          }
+          const reader = response.body?.getReader()
+          if (reader === undefined) return
+          const decoder = new TextDecoder()
+          let buffer = ""
+          while (!aborted()) {
+            const { done, value } = await reader.read()
+            if (done) break
+            buffer += decoder.decode(value, { stream: true })
+            let separator = buffer.indexOf("\n\n")
+            while (separator >= 0) {
+              const block = buffer.slice(0, separator)
+              buffer = buffer.slice(separator + 2)
               const eventLine = block.split("\n").find((line) => line.startsWith("event:"))
               const eventName = eventLine?.slice(6).trim()
               const dataLines = block.split("\n").filter((line) => line.startsWith("data:"))

@@ -1,0 +1,208 @@
+import { afterEach, describe, expect, mock, test } from "bun:test"
+import { plugin } from "bun"
+import solid from "vite-plugin-solid"
+import { createComponent, type JSX } from "solid-js"
+import { render } from "solid-js/web"
+
+const transform = solid({ hot: false }).transform
+if (typeof transform !== "function") throw new Error("Solid transform is unavailable")
+plugin({
+  name: "settings-plugins-test",
+  setup(build) {
+    build.onLoad({ filter: /\.tsx$/ }, async (args) => {
+      const result: unknown = await Reflect.apply(transform, undefined, [await Bun.file(args.path).text(), args.path])
+      if (!result || typeof result !== "object" || !("code" in result) || typeof result.code !== "string")
+        throw new Error("Solid component could not be compiled")
+      return { contents: result.code, loader: "ts" }
+    })
+  },
+})
+
+const pluginCalls: Array<{ operation: string; args: Record<string, unknown> }> = []
+const toastCalls: unknown[] = []
+const eventSignals: AbortSignal[] = []
+
+const bundles = {
+  bundles: [
+    {
+      name: "@test/bundle",
+      official: true,
+      availability: "profile",
+      version: "1.0.0",
+      meta: { title: "Test Bundle", description: "A test bundle" },
+      enabled: true,
+      installed: true,
+      optional: false,
+      removable: true,
+      rows: [
+        {
+          rowId: "test-row",
+          moduleName: "@test/plugin",
+          entryId: "include:test-row",
+          meta: { title: "Test Plugin" },
+        },
+      ],
+      overrides: [],
+    },
+  ],
+}
+
+const plugins = {
+  plugins: [
+    {
+      entryId: "include:test-row",
+      moduleName: "@test/plugin",
+      enabled: true,
+      fiberPhase: "active",
+      meta: { title: "Test Plugin" },
+    },
+    {
+      entryId: "include:octo-runtime",
+      moduleName: "@octo-agent-ai/dsh-runtime-plugin",
+      enabled: true,
+      fiberPhase: "active",
+      meta: { title: "Octo Runtime" },
+    },
+  ],
+}
+
+const indexes = { indexes: [] }
+
+const fakeRuntime = {
+  plugins: async (operation: string, args: Record<string, unknown> = {}) => {
+    pluginCalls.push({ operation, args })
+    if (operation === "list-bundles") return bundles
+    if (operation === "list-plugins") return plugins
+    if (operation === "market-list-indexes") return indexes
+    if (operation === "set-bundle-enabled") {
+      return { changed: true, application: "applied", stage: "enable", target: "@test/bundle", enabled: false }
+    }
+    return {}
+  },
+  pluginEvents: (_onEvent: (event?: string, data?: unknown) => void, signal?: AbortSignal) => {
+    if (signal) eventSignals.push(signal)
+    return new Promise<void>((resolve) => {
+      signal?.addEventListener("abort", () => resolve(), { once: true })
+    })
+  },
+}
+
+const localizedText = (value: unknown, locale: string) => {
+  if (typeof value === "string") return value
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>
+    if (typeof record[locale] === "string") return record[locale]
+    if (typeof record.en === "string") return record.en
+  }
+  return undefined
+}
+
+if (process.env.OCTO_M15_UI_TEST) {
+  mock.module("@/utils/runtime-composition", () => ({
+    localizedText,
+    useRuntimeComposition: () => fakeRuntime,
+  }))
+  mock.module("@/context/language", () => ({
+    useLanguage: () => ({
+      locale: () => "en",
+      t: (key: string, params?: Record<string, string | number>) =>
+        params ? `${key}:${Object.values(params).join(",")}` : key,
+    }),
+  }))
+  mock.module("@/context/platform", () => ({
+    usePlatform: () => ({ openDirectoryPickerDialog: async () => undefined }),
+  }))
+  mock.module("@/hooks/use-project-dir", () => ({
+    useProjectDir: () => () => "/workspace",
+  }))
+  mock.module("@opencode-ai/ui/toast", () => ({
+    showToast: (options: unknown) => toastCalls.push(options),
+  }))
+  mock.module("@opencode-ai/ui/button", () => ({
+    Button: (props: {
+      children?: JSX.Element
+      disabled?: boolean
+      onClick?: () => void
+    }) => (
+      <button type="button" disabled={props.disabled} onClick={() => props.onClick?.()}>
+        {props.children}
+      </button>
+    ),
+  }))
+  mock.module("@opencode-ai/ui/switch", () => ({
+    Switch: (props: {
+      children?: JSX.Element
+      checked?: boolean
+      disabled?: boolean
+      onChange?: () => void
+    }) => (
+      <label>
+        <input
+          type="checkbox"
+          data-slot="switch-input"
+          checked={props.checked}
+          disabled={props.disabled}
+          onChange={() => props.onChange?.()}
+        />
+        {props.children}
+      </label>
+    ),
+  }))
+}
+
+const { SettingsPlugins } = await import("./settings-plugins")
+
+afterEach(() => {
+  pluginCalls.length = 0
+  toastCalls.length = 0
+  eventSignals.length = 0
+})
+
+describe("M15 plugin settings", () => {
+  const skip = process.env.OCTO_M15_UI_TEST ? test : test.skip
+
+  skip("renders installed bundles, rows and the protected Octo extension", async () => {
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(() => createComponent(SettingsPlugins, {}), root)
+    try {
+      for (let attempt = 0; attempt < 80 && !root.querySelector("[data-settings-plugins]"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      for (let attempt = 0; attempt < 80 && !root.textContent?.includes("Test Bundle"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(root.textContent).toContain("Test Bundle")
+      expect(root.textContent).toContain("A test bundle")
+      expect(root.textContent).toContain("Octo Runtime")
+      expect(root.querySelectorAll('input[data-slot="switch-input"]:disabled').length).toBe(1)
+      expect(eventSignals.length).toBe(1)
+      expect(eventSignals[0].aborted).toBe(false)
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  skip("toggles an installed bundle through the runtime operation", async () => {
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(() => createComponent(SettingsPlugins, {}), root)
+    try {
+      for (let attempt = 0; attempt < 80 && !root.textContent?.includes("Test Bundle"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      const switches = root.querySelectorAll('input[data-slot="switch-input"]')
+      expect(switches.length).toBeGreaterThan(0)
+      ;(switches[0] as HTMLInputElement).click()
+      for (let attempt = 0; attempt < 80 && !pluginCalls.some((call) => call.operation === "set-bundle-enabled"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      const toggle = pluginCalls.find((call) => call.operation === "set-bundle-enabled")
+      expect(toggle?.args).toMatchObject({ name: "@test/bundle", enabled: false })
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+})
