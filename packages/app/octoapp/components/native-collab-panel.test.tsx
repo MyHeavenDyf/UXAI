@@ -33,6 +33,7 @@ const [root2Status, setRoot2Status] = createSignal<"busy" | "idle">("idle")
 let jobsError = false
 let largeOutput = false
 let includeLateChild = false
+let duplicateJob = false
 let childStatus: string = "running"
 let childCurrentTask: { subject: string } | undefined
 let taskBlockedBy: string[] = []
@@ -47,6 +48,7 @@ const job = {
   kind: "prompt",
   label: "M13 job",
   owner: "agent-1",
+  detail: "waiting for output",
   status: "running" as const,
   startedAt: Date.now() - 1000,
 }
@@ -162,7 +164,7 @@ if (process.env.OCTO_M13_UI_TEST) {
             sessionID === "ses_root"
               ? [{ ...job, status: jobStatus }]
               : sessionID === "ses_child"
-                ? [childJob]
+                ? [duplicateJob ? { ...job, status: jobStatus } : childJob]
                 : [],
         }
       },
@@ -726,6 +728,27 @@ describeM13("M13 native collaboration panel", () => {
       expect(root.querySelector("[data-agent-usage-output]")?.textContent).toContain("20")
     } finally {
       childStatus = "running"
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("deduplicates the same background job across the member family and shows its owner", async () => {
+    duplicateJob = true
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(() => createComponent(NativeCollabPanel, { sessionID: "ses_root" }), root)
+    try {
+      await openPanel(root)
+      expect(
+        await waitFor(() => root.querySelectorAll("[data-native-job]").length === 1, 3000),
+      ).toBe(true)
+      expect(root.querySelector("[data-native-job-owner]")?.textContent).toContain("native.jobs.owner:agent-1")
+      expect(root.querySelector("[data-native-job-detail]")?.textContent).toContain(
+        "native.jobs.detail:waiting for output",
+      )
+    } finally {
+      duplicateJob = false
       dispose()
       root.remove()
     }

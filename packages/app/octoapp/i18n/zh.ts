@@ -2358,6 +2358,8 @@ export const dict = {
   "native.jobs.stop": "停止",
   "native.jobs.stopping": "停止中...",
   "native.jobs.exit": "退出码 {{code}}",
+  "native.jobs.owner": "所属：{{owner}}",
+  "native.jobs.detail": "详情：{{detail}}",
   "native.jobs.outputOmitted": "已省略较早的 {{count}} 个字符",
   "native.jobs.stopRequested": "已请求停止，等待确认",
   "native.jobs.stopConfirmed": "已确认停止",

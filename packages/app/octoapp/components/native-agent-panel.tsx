@@ -1243,10 +1243,15 @@ export function NativeCollabPanel(props: {
           failures.jobs = message(jobFailure.reason)
         } else {
           const allJobs: JobEntry[] = []
+          const seenJobs = new Set<string>()
           jobResults.forEach((result, index) => {
             if (result.status !== "fulfilled" || result.value.live === false) return
             const sessionID = sources[index] ?? requestedSession
-            for (const job of result.value.jobs ?? []) allJobs.push({ job, sessionID })
+            for (const job of result.value.jobs ?? []) {
+              if (seenJobs.has(job.id)) continue
+              seenJobs.add(job.id)
+              allJobs.push({ job, sessionID })
+            }
           })
           setJobs(allJobs)
         }
@@ -1914,6 +1919,26 @@ export function NativeCollabPanel(props: {
                       </span>
                       <Show when={entry.job.exitCode !== undefined}>
                         <span>{language.t("native.jobs.exit", { code: entry.job.exitCode! })}</span>
+                      </Show>
+                      <Show when={entry.job.owner}>
+                        <span data-native-job-owner style={{ color: "var(--octo-text-secondary, #666)" }}>
+                          {language.t("native.jobs.owner", { owner: entry.job.owner! })}
+                        </span>
+                      </Show>
+                      <Show when={entry.job.detail}>
+                        <span
+                          data-native-job-detail
+                          title={entry.job.detail}
+                          style={{
+                            color: "var(--octo-text-tertiary, #999)",
+                            "max-width": "280px",
+                            overflow: "hidden",
+                            "text-overflow": "ellipsis",
+                            "white-space": "nowrap",
+                          }}
+                        >
+                          {language.t("native.jobs.detail", { detail: entry.job.detail! })}
+                        </span>
                       </Show>
                       <Show when={stopResults()[entry.job.id]}>
                         {(result) => (

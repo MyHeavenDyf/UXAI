@@ -2420,6 +2420,8 @@ export const dict = {
   "native.jobs.stop": "Stop",
   "native.jobs.stopping": "Stopping...",
   "native.jobs.exit": "exit {{code}}",
+  "native.jobs.owner": "Owner: {{owner}}",
+  "native.jobs.detail": "Detail: {{detail}}",
   "native.jobs.outputOmitted": "Older {{count}} characters omitted",
   "native.jobs.stopRequested": "Stop requested; waiting for confirmation",
   "native.jobs.stopConfirmed": "Stop confirmed",
