@@ -1,9 +1,10 @@
-import { inboxItemText, type RuntimeInboxMessage } from "./runtime-inbox"
+import { inboxItemAttachments, inboxItemText, type RuntimeInboxMessage } from "./runtime-inbox"
 
 export type QueueReceipt = {
   messageID: string
   messageId?: string
   text?: string
+  hasAttachments?: boolean
 }
 
 const normalize = (text: string) => text.replace(/\s+/g, " ").trim()
@@ -74,11 +75,13 @@ export function pendingQueueReceipts(
   const textHostCounts = new Map<string, number>()
   for (const [receiptIndex, receipt] of receipts.entries()) {
     if (matchedReceipts.has(receiptIndex)) continue
+    if (receipt.hasAttachments !== false) continue
     const text = normalize(receipt.text ?? "")
     if (text.length > 0) textReceiptCounts.set(text, (textReceiptCounts.get(text) ?? 0) + 1)
   }
   for (const [hostIndex, item] of items.entries()) {
     if (matchedHosts.has(hostIndex)) continue
+    if (inboxItemAttachments(item.content).length > 0) continue
     const text = normalize(inboxItemText(item.content))
     if (text.length > 0) textHostCounts.set(text, (textHostCounts.get(text) ?? 0) + 1)
   }
@@ -86,6 +89,7 @@ export function pendingQueueReceipts(
   for (const [receiptIndex, receipt] of receipts.entries()) {
     if (matchedReceipts.has(receiptIndex) || blockedReceipts.has(receiptIndex)) continue
     if (receipt.messageId !== undefined) continue
+    if (receipt.hasAttachments !== false) continue
     const text = normalize(receipt.text ?? "")
     if (text.length === 0) continue
     if (textReceiptCounts.get(text) !== 1 || textHostCounts.get(text) !== 1) continue
@@ -94,6 +98,7 @@ export function pendingQueueReceipts(
     )
     if (hostIndex < 0) continue
     const item = items[hostIndex]!
+    if (inboxItemAttachments(item.content).length > 0) continue
     // No comparable host identifier means the text is the only link. If the
     // host carries an RPC id, it must be this receipt's client id; otherwise
     // this is an explicit identity conflict.

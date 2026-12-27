@@ -103,6 +103,8 @@ import { DialogPreviewUnavailable } from "./components/dialog-preview-unavailabl
 import { DialogSessionInsights } from "@/pages/insight/components/session-insights"
 import { isRuntimeSession, reasoningEffortRefusalOf } from "@/utils/runtime-capability"
 import { commandContextPart, isPureControlCommand, modelSupportsCommandImages, stripHostCommand } from "@/utils/command-dispatch"
+import { interpretSessionCommandResult, verifyCommandState, type SessionCommandOutcome } from "@/utils/command-receipt"
+import { projectionUnit, useRuntimeComposition } from "@/utils/runtime-composition"
 import { clearForkBoundary as clearStoredForkBoundary, loadForkBoundary as loadStoredForkBoundary, saveForkBoundary as saveStoredForkBoundary } from "./utils/fork-boundary"
 import { directoryHeader, serverAuthHeaders } from "@/utils/headers"
 import { AttachmentBar, type Attachment, type AttachmentStatus, type AttachmentSource } from "./components/attachment-bar"
@@ -288,6 +290,7 @@ function MakeContent() {
   const sdk = useSDK()
   const providers = useProviders()
   const permission = usePermission()
+  const composition = useRuntimeComposition()
   const removeSession = useSessionDelete()
 
   // Register Make slash commands
@@ -1777,56 +1780,87 @@ const sessionMessagesLoaded = createMemo(() => {
   const sessionActive = (status: SessionStatus | undefined) => status?.type === "busy" || status?.type === "retry"
   const contextCompactionDisabled = effectiveBusy
 
-  async function executeSessionCommand(input: Parameters<typeof sdk.client.session.command>[0]) {
+  async function executeSessionCommand(
+    input: Parameters<typeof sdk.client.session.command>[0],
+    options: { verify?: boolean } = {},
+  ): Promise<SessionCommandOutcome> {
+    const compact = input.command === "compact" || input.command === "summarize"
     try {
-      const result = await sdk.client.session.command(input)
-      const info = result.data?.info
-      const error = (info?.error ?? result.error) as { data?: { message?: string }; message?: string } | undefined
-      if (error) {
-        const compact = input.command === "compact" || input.command === "summarize"
+      const request = sdk.client.session.command(input)
+      const result = options.verify
+        ? await Promise.race([
+            request,
+            new Promise<"timeout">((resolve) => setTimeout(() => resolve("timeout"), 12_000)),
+          ])
+        : await request
+      if (result === "timeout") {
+        await new Promise((resolve) => setTimeout(resolve, 500))
+        const state = await verifyCommandState(
+          { sessionID: input.sessionID, command: input.command ?? "", arguments: input.arguments },
+          {
+          plan: async (sessionID) =>
+            projectionUnit<{ active?: boolean }>(
+              await composition.projection(sessionID, "plan"),
+              "plan",
+            ),
+          goal: (sessionID) => composition.goal(sessionID),
+          permissions: async (sessionID) =>
+            projectionUnit<{ currentValue?: string }>(
+              await composition.projection(sessionID, "permissions"),
+              "permissions",
+            ),
+          },
+        )
+        if (state === "accepted") {
+          showOctoToast({ title: `命令 /${input.command} 已生效` })
+          return "accepted"
+        }
+        showOctoToast({
+          title: `命令 /${input.command} 结果待确认`,
+          description: "请刷新会话状态后再决定是否重试。",
+          variant: "warn",
+        })
+        return "unknown"
+      }
+
+      const interpretation = interpretSessionCommandResult(result)
+      if (interpretation.outcome === "rejected") {
         showOctoToast({
           title: compact ? "上下文压缩失败" : `命令 /${input.command} 执行失败`,
-          description: error?.data?.message ?? error?.message ?? "请稍后重试",
+          description: interpretation.error ?? "请稍后重试",
           variant: "error",
         })
-        return false
+        return "rejected"
       }
-      if (input.command !== "compact" && input.command !== "summarize") return true
+      if (!compact) return "accepted"
 
+      const info = interpretation.info
       if (info && info.summary === true && info.finish && !info.error) {
         showOctoToast({ title: "上下文压缩完成" })
-        return true
+        return "accepted"
       }
       // DSH's session/query acknowledges a slash command with { kind: "command" }
       // instead of the in-tree assistant message carrying info.summary. Do not
       // report an accepted DSH compaction as a failure.
       const runtimeSession = (sync.session.get(input.sessionID)?.slug ?? "").startsWith("dsh-")
-      if (runtimeSession && !result.error && info === undefined) {
+      if (runtimeSession && info === undefined) {
         showOctoToast({ title: "上下文压缩请求已提交" })
-        return true
+        return "accepted"
       }
       showOctoToast({
         title: "上下文压缩失败",
         description: "请稍后重试",
         variant: "error",
       })
-      return false
+      return "rejected"
     } catch (error) {
       console.error(`[MakePage] command /${input.command} failed`, error)
-      if (input.command !== "compact" && input.command !== "summarize") {
-        showOctoToast({
-          title: `命令 /${input.command} 执行失败`,
-          description: sessionErrorMessage(error, "请稍后重试"),
-          variant: "error",
-        })
-        return false
-      }
       showOctoToast({
-        title: "上下文压缩失败",
+        title: compact ? "上下文压缩失败" : `命令 /${input.command} 执行失败`,
         description: sessionErrorMessage(error, "请稍后重试"),
         variant: "error",
       })
-      return false
+      return "rejected"
     }
   }
 
@@ -4904,6 +4938,7 @@ const sessionMessagesLoaded = createMemo(() => {
         }
 
         const failedCmds: string[] = []
+        const unknownCmds: string[] = []
         for (const seg of cmdSegments) {
           if (!seg.cmd) continue
           const control = seg.source === "command" && isPureControlCommand(seg.cmd, seg.args)
@@ -4940,17 +4975,33 @@ const sessionMessagesLoaded = createMemo(() => {
             inputText: (fullDisplayText || text).slice(0, 30)
           })
 
-          const ok = await executeSessionCommand({
-            messageID: await prepareDelivery(sessionId, baseDir),
-            sessionID: sessionId,
-            command: seg.cmd,
-            arguments: seg.args,
-            agent: sessionId === activePlanSessionId() ? "octo_make_plan" : "octo_make",
-            model: modelStr,
-            variant: modelKey.variant,
-            parts: cmdParts.length > 0 ? cmdParts : undefined,
+          const outcome = await executeSessionCommand(
+            {
+              messageID: await prepareDelivery(sessionId, baseDir),
+              sessionID: sessionId,
+              command: seg.cmd,
+              arguments: seg.args,
+              agent: sessionId === activePlanSessionId() ? "octo_make_plan" : "octo_make",
+              model: modelStr,
+              variant: modelKey.variant,
+              parts: cmdParts.length > 0 ? cmdParts : undefined,
+            },
+            { verify: seg.source === "command" && ["plan", "goal", "permission"].includes(seg.cmd) },
+          )
+          if (outcome === "rejected") failedCmds.push(seg.cmd)
+          if (outcome === "unknown") unknownCmds.push(seg.cmd)
+        }
+
+        if (unknownCmds.length > 0) {
+          if (failedCmds.length > 0) {
+            restoreComposerText(failedCmds.map((cmd) => `/${cmd}`).join(" ") + (cleanPrompt ? ` ${cleanPrompt}` : ""))
+          }
+          showOctoToast({
+            title: "命令结果待确认",
+            description: `/${unknownCmds.join(", /")} 的执行结果尚未确认，请刷新会话状态后再决定是否重试。`,
+            variant: "warn",
           })
-          if (!ok) failedCmds.push(seg.cmd)
+          return true
         }
 
         if (failedCmds.length > 0) {
@@ -5092,7 +5143,15 @@ const sessionMessagesLoaded = createMemo(() => {
           throw error
         })
       }
-      if (runtimeSession) SubmitReceipts.start(sessionId, messageID, () => void submitQueued().catch(() => {}), displayText)
+      if (runtimeSession) {
+        SubmitReceipts.start(
+          sessionId,
+          messageID,
+          () => void submitQueued().catch(() => {}),
+          displayText,
+          fileParts.length > 0 || done.length > 0,
+        )
+      }
 
       // 不 await 整个 stream:session.prompt 是 streaming API,await 在 stream 完成才 resolve。
       // 若 await,sending 会一直 true 到模型回复结束,输入框被全程禁用。

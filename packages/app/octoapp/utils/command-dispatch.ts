@@ -11,6 +11,7 @@ export function isPureControlCommand(name: string, args: string): boolean {
   const input = args.trim()
   if (command === "goal") return input.length === 0 || /^(?:pause|resume|clear)$/i.test(input)
   if (command === "plan") return input.length === 0 || /^off$/i.test(input)
+  if (command === "permission") return input.length === 0 || /^[a-z0-9-]+$/i.test(input)
   return command === "compact" || command === "summarize"
 }
 

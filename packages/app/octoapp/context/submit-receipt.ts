@@ -27,6 +27,8 @@ export type PendingSubmit = {
   messageId?: string
   /** User-visible draft carried by the queue dock while the submission is in flight. */
   text?: string
+  /** Whether the draft carried a file/image attachment; text-only receipts may use text matching. */
+  hasAttachments?: boolean
   error?: string
   /**
    * M10-D-1: the reason this receipt is in its state, as an i18n key. A reason
@@ -78,12 +80,13 @@ const upsert = (sessionID: string, messageID: string, patch: Partial<PendingSubm
 }
 
 export const SubmitReceipts = {
-  start(sessionID: string, messageID: string, retry?: () => void, text?: string) {
+  start(sessionID: string, messageID: string, retry?: () => void, text?: string, hasAttachments?: boolean) {
     upsert(sessionID, messageID, {
       status: "submitting",
       retry,
       error: undefined,
       ...(text === undefined ? {} : { text }),
+      ...(hasAttachments === undefined ? {} : { hasAttachments }),
     })
   },
   submitting(sessionID: string, messageID: string) {

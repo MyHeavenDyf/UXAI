@@ -20,6 +20,13 @@ describe("M14 command dispatch", () => {
     expect(isPureControlCommand("compact", "")).toBe(true)
   })
 
+  test("permission switches are control commands", () => {
+    expect(isPureControlCommand("permission", "")).toBe(true)
+    expect(isPureControlCommand("permission", "read-only")).toBe(true)
+    expect(isPureControlCommand("permission", "workspace-write")).toBe(true)
+    expect(isPureControlCommand("permission", "not a preset")).toBe(false)
+  })
+
   test("strips only the command name and one separator", () => {
     expect(stripHostCommand("/goal line\n  indented\n- item", "goal")).toBe("line\n  indented\n- item")
     expect(stripHostCommand("/goal  two spaces", "goal")).toBe(" two spaces")

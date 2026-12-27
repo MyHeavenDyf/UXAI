@@ -8,9 +8,18 @@ const host = (id: string, text: string, rpcId?: string): RuntimeInboxMessage => 
   content: [{ type: "text", text }],
 })
 
-const receipt = (messageID: string, text: string, messageId?: string) => ({
+const hostWithAttachment = (id: string, text: string): RuntimeInboxMessage => ({
+  id,
+  content: [
+    { type: "text", text },
+    { type: "file", attachment: { name: "notes.pdf" } },
+  ],
+})
+
+const receipt = (messageID: string, text: string, messageId?: string, hasAttachments = false) => ({
   messageID,
   text,
+  hasAttachments,
   ...(messageId === undefined ? {} : { messageId }),
 })
 
@@ -50,5 +59,24 @@ describe("M14 queue receipt matching", () => {
       receipt("rpc-1", "same text", "host-1"),
     ])
     expect(pending).toHaveLength(2)
+  })
+
+  test("out-of-order receipts still match by identity", () => {
+    const items = [host("host-1", "same text", "rpc-1"), host("host-2", "same text", "rpc-2")]
+    const pending = pendingQueueReceipts(items, [
+      receipt("rpc-2", "same text", "host-2"),
+      receipt("rpc-1", "same text", "host-1"),
+    ])
+    expect(pending).toEqual([])
+  })
+
+  test("same text with an attachment is never paired by text", () => {
+    const items = [hostWithAttachment("host-1", "same text")]
+    expect(pendingQueueReceipts(items, [receipt("rpc-1", "same text")])).toHaveLength(1)
+  })
+
+  test("an attached receipt is not paired with a text-only host row", () => {
+    const items = [host("host-1", "same text")]
+    expect(pendingQueueReceipts(items, [receipt("rpc-1", "same text", undefined, true)])).toHaveLength(1)
   })
 })

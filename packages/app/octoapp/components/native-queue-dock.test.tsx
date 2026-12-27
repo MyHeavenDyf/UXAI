@@ -234,7 +234,7 @@ describe("M13 native queue dock", () => {
   })
 
   skip("keeps an accepted submission visible until the host row arrives", async () => {
-    SubmitReceipts.start("ses_q", "msg-queued", undefined, "still queued")
+    SubmitReceipts.start("ses_q", "msg-queued", undefined, "still queued", false)
     SubmitReceipts.queued("ses_q", "msg-queued")
     const root = document.createElement("div")
     document.body.appendChild(root)
