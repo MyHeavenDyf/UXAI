@@ -6,6 +6,7 @@ import { Auth } from "@/auth"
 import { Config } from "@/config/config"
 import { Permission } from "@/permission"
 import { Plugin } from "@/plugin"
+import { Flag } from "@opencode-ai/core/flag/flag"
 import { Snapshot } from "@/snapshot"
 import * as Session from "./session"
 import { LLM } from "./llm"
@@ -1115,6 +1116,7 @@ export const layer: Layer.Layer<
       }) {
         const streamInput = input.streamInput
         if (!manualInteractiveForRequest(streamInput) && streamInput.recoveryEligible !== true) return false
+        if (Flag.OPENCODE_DISABLE_AUTO_CONTINUE) return false
         if (ModelRouting.isAuto(streamInput.user.model)) return false
         if (aborted || ctx.blocked || ctx.needsCompaction || ctx.assistantMessage.summary) return false
         if (ctx.attempt !== 1) return false
@@ -1178,6 +1180,7 @@ export const layer: Layer.Layer<
             attempt: 1,
             message: "连接中断，正在恢复生成…",
             next: Date.now() + delay,
+            recovery: "backoff",
           })
           yield* Effect.sleep(Duration.millis(delay))
         }
@@ -1190,7 +1193,8 @@ export const layer: Layer.Layer<
           })
         const at = Date.now()
         yield* markRecovery({ autoContinue: true, at, status: "continuing" })
-        yield* status.set(ctx.sessionID, { type: "busy" })
+        yield* status.set(ctx.sessionID, { type: "busy", recovery: "continuing" })
+        slog.info("recovery", { result: "continuing" })
 
         const continuation = llm.stream({
           ...streamInput,
@@ -1277,10 +1281,12 @@ export const layer: Layer.Layer<
         )
         if (Exit.isFailure(exit)) {
           if (Cause.hasInterruptsOnly(exit.cause)) return yield* Effect.interrupt
+          slog.info("recovery", { result: "failed" })
           yield* markRecovery({ autoContinue: true, at: Date.now(), status: "unknown" })
           return false
         }
         if (toolCallDetected || finishReason !== "stop") {
+          slog.info("recovery", { result: "unknown", reason: toolCallDetected ? "tool_call" : "finish_reason" })
           yield* markRecovery({ autoContinue: true, at: Date.now(), status: "unknown" })
           return false
         }
@@ -1288,6 +1294,7 @@ export const layer: Layer.Layer<
         const parsed = SessionRecovery.parseContinuationStatus(nextText)
         const merged = SessionRecovery.mergeContinuationText(currentText, parsed.text)
         if (!merged.ok) {
+          slog.info("recovery", { result: "unknown", reason: merged.reason })
           yield* markRecovery({ autoContinue: true, at: Date.now(), status: "unknown" })
           return false
         }
@@ -1302,10 +1309,12 @@ export const layer: Layer.Layer<
           },
         })
         if (recoveryStatus === "complete") {
+          slog.info("recovery", { result: "complete" })
           ctx.assistantMessage.error = undefined
           ctx.assistantMessage.finish = "stop"
           return true
         }
+        slog.info("recovery", { result: recoveryStatus })
         return false
       })
 

@@ -3,6 +3,7 @@ import {
   classifyErrorPresentation,
   friendlyErrorMessage,
   isDeterministicError,
+  isRecoveryContinuing,
   latestAssistantError,
   recoveryStatusMessage,
   resolveErrorPresentation,
@@ -762,6 +763,13 @@ describe("error-presentation", () => {
     expect(recoveryStatusMessage("正在尝试其他可用模型…")).toBe("当前模型繁忙，正在尝试其他可用模型…")
     expect(recoveryStatusMessage("连接中断，正在恢复生成…")).toBe("连接中断，正在恢复生成…")
     expect(recoveryStatusMessage("service unavailable")).toBe("模型响应较慢，正在重试…")
+  })
+
+  test("recognizes only busy + continuing as the in-progress recovery state", () => {
+    expect(isRecoveryContinuing({ type: "busy", recovery: "continuing" })).toBe(true)
+    expect(isRecoveryContinuing({ type: "busy" })).toBe(false)
+    expect(isRecoveryContinuing({ type: "retry", recovery: "backoff" })).toBe(false)
+    expect(isRecoveryContinuing(undefined)).toBe(false)
   })
 
   test("turns raw provider errors into user-facing Chinese copy", () => {

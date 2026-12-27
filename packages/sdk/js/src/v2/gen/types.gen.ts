@@ -410,9 +410,11 @@ export type SessionStatus =
         link?: string
       }
       next: number
+      recovery?: "backoff" | "continuing" | "pending" | "unknown"
     }
   | {
       type: "busy"
+      recovery?: "backoff" | "continuing" | "pending" | "unknown"
     }
 
 export type Project = {

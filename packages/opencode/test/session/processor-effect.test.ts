@@ -946,6 +946,44 @@ it.live("does not auto-continue after the current request already retried", () =
   30_000,
 )
 
+it.live("discards a continuation that emits a tool call", () =>
+  provideTmpdirServer(
+    ({ dir, llm }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        yield* llm.push(reply().text("partial").streamError("connection reset"))
+        yield* llm.tool("bash", { command: "echo should-not-run" })
+
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "write report")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        msg.finish = undefined
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+        const handle = yield* processors.create({
+          assistantMessage: msg,
+          sessionID: chat.id,
+          model: mdl,
+        })
+
+        yield* handle.process({
+          ...streamIncompleteInput(parent, msg, chat.id, mdl),
+          interaction: "manual",
+          recoveryDelayMs: 0,
+        })
+
+        const parts = MessageV2.parts(msg.id)
+        expect(yield* llm.calls).toBe(2)
+        expect(parts.filter((part) => part.type === "tool")).toHaveLength(0)
+        expect(parts.filter((part): part is MessageV2.TextPart => part.type === "text").map((part) => part.text)).toEqual([
+          "partial",
+        ])
+        expect(handle.message.error).toBeDefined()
+      }),
+    { git: true, config: (url) => providerCfg(url) },
+  ),
+  30_000,
+)
+
 it.live("stops after a failed continuation and keeps the original text", () =>
   provideTmpdirServer(
     ({ dir, llm }) =>

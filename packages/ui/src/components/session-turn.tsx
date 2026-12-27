@@ -21,12 +21,13 @@ import { StickyAccordionHeader } from "./sticky-accordion-header"
 import { DiffChanges } from "./diff-changes"
 import { Icon } from "./icon"
 import { TextShimmer } from "./text-shimmer"
+import { Spinner } from "./spinner"
 import { SessionRetry } from "./session-retry"
 import { TextReveal } from "./text-reveal"
 import { createAutoScroll } from "../hooks"
 import { useI18n } from "../context/i18n"
 import { normalize } from "./session-diff"
-import { isLocalInterruption, resolveErrorPresentation } from "./error-presentation"
+import { isLocalInterruption, isRecoveryContinuing, resolveErrorPresentation } from "./error-presentation"
 import { SessionRecoveryNotice } from "./session-recovery-notice"
 
 function same<T>(a: readonly T[], b: readonly T[]) {
@@ -268,6 +269,7 @@ export function SessionTurn(
     return data.store.session_status[props.sessionID] ?? idle
   })
   const working = createMemo(() => status().type !== "idle" && active())
+  const continuing = createMemo(() => isRecoveryContinuing(status()) && active())
   const errorResolution = createMemo(() =>
     resolveErrorPresentation({
       error: error(),
@@ -377,6 +379,7 @@ export function SessionTurn(
   const showThinking = createMemo(() => {
     if (props.hideThinkingPlaceholder || !working() || !!error()) return false
     if (status().type === "retry") return false
+    if (continuing()) return false
     if (showReasoningSummaries()) return assistantVisible() === 0
     return true
   })
@@ -436,6 +439,15 @@ export function SessionTurn(
                       duration={700}
                     />
                   </Show>
+                </div>
+              </Show>
+              <Show when={continuing()}>
+                <div
+                  data-slot="session-turn-continuing"
+                  class="mt-2 flex items-center gap-2 text-13-regular text-text-weak"
+                >
+                  <Spinner class="size-4" />
+                  <span>正在继续生成…</span>
                 </div>
               </Show>
               <SessionRetry status={status()} show={active()} />

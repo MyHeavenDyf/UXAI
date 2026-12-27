@@ -510,6 +510,11 @@ export function friendlyErrorMessage(error: ErrorLike | null | undefined, hasCon
   }).message
 }
 
+/** 正在补写状态：只认 busy + continuing，避免普通 busy 误显示恢复文案。 */
+export function isRecoveryContinuing(status: { type?: string; recovery?: string } | undefined) {
+  return status?.type === "busy" && status.recovery === "continuing"
+}
+
 /** 恢复状态文案：同模型重试、Auto 换模、限流等待分别使用不同提示。 */
 export function recoveryStatusMessage(message: string | undefined) {
   const text = message ?? ""
