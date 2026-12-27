@@ -392,6 +392,12 @@ describeM13("M13 native collaboration panel", () => {
 
       const interrupt = root.querySelector("[data-native-team-interrupt]") as HTMLButtonElement | null
       interrupt?.click()
+      expect(await waitFor(() => root.querySelector("[data-native-team-interrupt-confirm]") !== null)).toBe(true)
+      expect(root.textContent).toContain("native.team.interruptConfirm:child agent")
+      const confirmInterrupt = root.querySelector(
+        "[data-native-team-interrupt-confirm] button",
+      ) as HTMLButtonElement | null
+      confirmInterrupt?.click()
       expect(await waitFor(() => interruptCalls.length === 1)).toBe(true)
       expect(interruptCalls).toEqual([["ses_root", "ses_child"]])
 
@@ -647,6 +653,36 @@ describeM13("M13 native collaboration panel", () => {
       childStatus = "running"
       childCurrentTask = undefined
       taskBlockedBy = []
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("inserts a stable member reference with the owning session id", async () => {
+    childStatus = "running"
+    childCurrentTask = undefined
+    taskBlockedBy = []
+    const references: Array<{ sessionID: string; name: string; path: string }> = []
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(
+      () =>
+        createComponent(NativeCollabPanel, {
+          sessionID: "ses_root",
+          onReferenceMember: (member) => references.push(member),
+        }),
+      root,
+    )
+    try {
+      await openPanel(root)
+      expect(await waitFor(() => root.querySelector("[data-native-team-reference]") !== null, 3000)).toBe(true)
+      const reference = root.querySelector("[data-native-team-reference]") as HTMLButtonElement
+      reference.click()
+      expect(references).toEqual([
+        { sessionID: "ses_child", name: "child agent", path: "dsh:root/child agent" },
+      ])
+    } finally {
+      childStatus = "running"
       dispose()
       root.remove()
     }

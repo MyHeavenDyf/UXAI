@@ -85,7 +85,7 @@ import { IllustrationInsightEmpty, IconSendBlue, IconStopBlue } from "./icons/il
 import { NewSessionView } from "@/components/session"
 import { SessionLoadErrorGate, SessionLoadErrorPanel } from "@/components/session-load-error"
 import { SessionTaskPlanDock } from "@/components/agent-task-center/session-task-plan"
-import { NativeCollabPanel, NativeGoalBar, NativePlanStatus, NativeTeamToggle, useSessionEngine } from "@/components/native-agent-panel"
+import { NativeCollabPanel, NativeGoalBar, NativePlanStatus, NativeTeamToggle, NewSessionTeamToggle, useSessionEngine } from "@/components/native-agent-panel"
 import { NativeWorkflowPanel } from "@/components/native-workflow-panel"
 import { NativeQueueDock } from "@/components/native-queue-dock"
 import { NativePermissionControl } from "@/components/native-permission-control"
@@ -1018,6 +1018,10 @@ function InsightContent() {
   // 当前所视 session 的队列(空 id 视为空队列)
   const queue = createMemo(() => sessionQueue(params.id))
   const [steeringQueue, setSteeringQueue] = createSignal(false)
+  const [pendingTeamEnabled, setPendingTeamEnabled] = createSignal(false)
+  createEffect(on(() => params.id, (id) => {
+    if (id) setPendingTeamEnabled(false)
+  }, { defer: true }))
   const setQueueFor = updateSessionQueue
   const [attachments, setAttachments] = createSignal<Attachment[]>([])
   const [isDragOver, setIsDragOver] = createSignal(false)
@@ -1323,6 +1327,13 @@ function InsightContent() {
 
   /** 点击会话区附件 → 右侧 ResultViewer 预览(对齐 Design 页 handleOpenLocalFile)。
    *  URL → html tab;本地文件 → resolveOutputType 推断类型,走 path source 读盘。 */
+  function referenceMember(member: { sessionID: string; name: string; path: string }) {
+    const ref = pmRefWelcome?.isAlive() ? pmRefWelcome : pmRefConv
+    if (!ref) return
+    ref.insertText(`@${member.path || member.name} (member: ${member.sessionID}) `)
+    ref.focus()
+  }
+
   function handleOpenLocalFile(filePath: string) {
     if (/^https?:\/\//i.test(filePath)) {
       handleOpenResult({
@@ -2449,12 +2460,30 @@ function InsightContent() {
       return
     }
 
+    const teamOnFirstTurn = !params.id && pendingTeamEnabled()
     let sid = params.id
     if (!sid) {
       // 首次发送:navigate 会触发 session 切换 effect,标记一下让它别抢清这批待发送附件
       sendingNavigation = true
       sid = await createAndNavigate()
       if (!sid) { sendingNavigation = false; return }
+    }
+    if (teamOnFirstTurn) {
+      try {
+        await composition.teamTaskEnabled(sid, true)
+        setPendingTeamEnabled(false)
+      } catch (error) {
+        setComposerContent(
+          text,
+          queuedMentions({ text, skills: mentionsPayload?.skills, files: mentionsPayload?.files }),
+        )
+        setPrompt(text)
+        showToast({
+          title: language.t("native.team.enableFailed"),
+          description: language.t("native.team.enableFailedDescription"),
+        })
+        return
+      }
     }
     autoScroll.forceScrollToBottom()
     await sendMessage(sid, text, chipPayload, mentionsPayload)
@@ -3360,8 +3389,18 @@ function InsightContent() {
                             model={local.model} riskDialog={MakeModelRiskDialog}
                             teamControl={
                               <div class="flex flex-col gap-2">
-                                <Show when={nativeEngine() === "native" && sync.session.get(params.id ?? "")?.parentID === undefined}>
-                                  <NativeTeamToggle sessionID={params.id ?? ""} />
+                                <Show when={(!params.id || nativeEngine() === "native") && sync.session.get(params.id ?? "")?.parentID === undefined}>
+                                  <Show
+                                    when={params.id}
+                                    fallback={
+                                      <NewSessionTeamToggle
+                                        enabled={pendingTeamEnabled()}
+                                        onChange={(enabled) => setPendingTeamEnabled(enabled)}
+                                      />
+                                    }
+                                  >
+                                    <NativeTeamToggle sessionID={params.id ?? ""} />
+                                  </Show>
                                 </Show>
                                 <Show when={nativeEngine() === "native"}>
                                   <NativePermissionControl sessionID={params.id ?? ""} />
@@ -3592,6 +3631,7 @@ function InsightContent() {
                     sessionID={params.id ?? ""}
                     onOpenSession={(id, kind) => navigate(kind === "child" ? `/make/${id}` : `/insight/${id}`)}
                     onOpenFile={handleOpenLocalFile}
+                    onReferenceMember={referenceMember}
                   />
                 </Show>
                 <Show when={nativeEngine() === "legacy"}>
@@ -3673,8 +3713,18 @@ function InsightContent() {
                          model={local.model} riskDialog={MakeModelRiskDialog}
                         teamControl={
                           <div class="flex flex-col gap-2">
-                            <Show when={nativeEngine() === "native" && sync.session.get(params.id ?? "")?.parentID === undefined}>
-                              <NativeTeamToggle sessionID={params.id ?? ""} />
+                            <Show when={(!params.id || nativeEngine() === "native") && sync.session.get(params.id ?? "")?.parentID === undefined}>
+                              <Show
+                                when={params.id}
+                                fallback={
+                                  <NewSessionTeamToggle
+                                    enabled={pendingTeamEnabled()}
+                                    onChange={(enabled) => setPendingTeamEnabled(enabled)}
+                                  />
+                                }
+                              >
+                                <NativeTeamToggle sessionID={params.id ?? ""} />
+                              </Show>
                             </Show>
                             <Show when={nativeEngine() === "native"}>
                               <NativePermissionControl sessionID={params.id ?? ""} />

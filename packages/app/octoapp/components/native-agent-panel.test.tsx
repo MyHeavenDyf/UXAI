@@ -118,7 +118,7 @@ if (process.env.OCTO_M13_UI_TEST) {
 
 }
 
-const { NativeGoalBar, NativePlanStatus, NativeTeamToggle } = await import("./native-agent-panel")
+const { NativeGoalBar, NativePlanStatus, NativeTeamToggle, NewSessionTeamToggle } = await import("./native-agent-panel")
 
 afterAll(() => mock.restore())
 
@@ -546,6 +546,51 @@ describeM13("M13 native goal bar", () => {
     } finally {
       disposePending()
       pendingRoot.remove()
+    }
+  })
+
+  test("a new session Teams toggle confirms the warning and reports the intent", async () => {
+    const calls: boolean[] = []
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(
+      () => createComponent(NewSessionTeamToggle, { enabled: false, onChange: (enabled) => calls.push(enabled) }),
+      root,
+    )
+    try {
+      const toggle = root.querySelector("[data-new-session-team-toggle] button") as HTMLButtonElement
+      toggle.click()
+      expect(root.querySelector("[data-new-session-team-confirm]")).not.toBeNull()
+      expect(root.textContent).toContain("native.team.warning")
+      expect(root.textContent).toContain("native.team.firstTurn")
+      const enable = Array.from(root.querySelectorAll("[data-new-session-team-confirm] button")).find((button) =>
+        button.textContent?.includes("native.team.enable"),
+      ) as HTMLButtonElement | undefined
+      enable?.click()
+      expect(calls).toEqual([true])
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("a new session Teams toggle can be turned off without a confirmation", async () => {
+    const calls: boolean[] = []
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(
+      () => createComponent(NewSessionTeamToggle, { enabled: true, onChange: (enabled) => calls.push(enabled) }),
+      root,
+    )
+    try {
+      expect(root.querySelector("[data-new-session-team-state]")?.textContent).toContain("native.team.on")
+      const toggle = root.querySelector("[data-new-session-team-toggle] button") as HTMLButtonElement
+      toggle.click()
+      expect(calls).toEqual([false])
+      expect(root.querySelector("[data-new-session-team-confirm]")).toBeNull()
+    } finally {
+      dispose()
+      root.remove()
     }
   })
 

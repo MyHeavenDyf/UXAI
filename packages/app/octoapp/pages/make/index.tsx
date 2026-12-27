@@ -114,7 +114,7 @@ import { isBlockedLocalFile, isPreviewableMedia } from "../insight/utils/output-
 import { encodeFilePath } from "@/context/file/path"
 import { InsightTurn, type OutputCard, type OutputCardType, type DeltaLogEntry, type UserAttachment } from "./components/insight-turn"
 import { SessionTaskPlanDock } from "@/components/agent-task-center/session-task-plan"
-import { NativeCollabPanel, NativeGoalBar, NativePlanStatus, NativeTeamToggle, useSessionEngine } from "@/components/native-agent-panel"
+import { NativeCollabPanel, NativeGoalBar, NativePlanStatus, NativeTeamToggle, NewSessionTeamToggle, useSessionEngine } from "@/components/native-agent-panel"
 import { NativeWorkflowPanel } from "@/components/native-workflow-panel"
 import { NativePermissionControl } from "@/components/native-permission-control"
 import { DialogSettings } from "@/components/dialog-settings"
@@ -2049,6 +2049,10 @@ const sessionMessagesLoaded = createMemo(() => {
   const [prompt, setPrompt] = createSignal("")
   const [composing, setComposing] = createSignal(false)
   const [sending, setSending] = createSignal(false)
+  const [pendingTeamEnabled, setPendingTeamEnabled] = createSignal(false)
+  createEffect(on(() => params.id, (id) => {
+    if (id) setPendingTeamEnabled(false)
+  }, { defer: true }))
   const hasContent = () => !!(params.id && userMessages().length > 0)
   const hasSessionView = () => !!params.id
   // During session transition, keep split layout to avoid flash (messages not yet loaded)
@@ -5365,6 +5369,22 @@ const sessionMessagesLoaded = createMemo(() => {
           groupsCtx?.expandGroup(pendingGroupId)
         }
 
+        if (pendingTeamEnabled()) {
+          try {
+            await composition.teamTaskEnabled(session.id, true)
+            setPendingTeamEnabled(false)
+          } catch (error) {
+            if (submittedDraft) restoreSubmittedDraft(submittedDraft, mentions)
+            else restoreComposerText(text)
+            showOctoToast({
+              title: language.t("native.team.enableFailed"),
+              description: language.t("native.team.enableFailedDescription"),
+              variant: "error",
+            })
+            return
+          }
+        }
+
         if (shouldStartInitialPlan) {
           const dir = sdk.directory
           const skills = mentions
@@ -7043,6 +7063,13 @@ const sessionMessagesLoaded = createMemo(() => {
     return 'text'
   }
 
+  function referenceMember(member: { sessionID: string; name: string; path: string }) {
+    const ref = proseMirrorRef1 ?? proseMirrorRef2
+    if (!ref) return
+    ref.insertText(`@${member.path || member.name} (member: ${member.sessionID}) `)
+    ref.focus()
+  }
+
   function handleOpenLocalFile(filePath: string, sessionArea = false) {
     const dir = projectDir()
 
@@ -7485,6 +7512,7 @@ const sessionMessagesLoaded = createMemo(() => {
                         sessionID={params.id ?? ""}
                         onOpenSession={(id) => navigate(`/make/${id}`)}
                         onOpenFile={handleOpenLocalFile}
+                        onReferenceMember={referenceMember}
                       />
                     </Show>
                     <Show when={nativeEngine() === "legacy"}>
@@ -7686,8 +7714,18 @@ onPreview={(url) => {
                            riskDialog={MakeModelRiskDialog}
                            teamControl={
                              <div class="flex flex-col gap-2">
-                               <Show when={nativeEngine() === "native" && sync.session.get(params.id ?? "")?.parentID === undefined}>
-                                 <NativeTeamToggle sessionID={params.id ?? ""} />
+                               <Show when={(!params.id || nativeEngine() === "native") && sync.session.get(params.id ?? "")?.parentID === undefined}>
+                                 <Show
+                                   when={params.id}
+                                   fallback={
+                                     <NewSessionTeamToggle
+                                       enabled={pendingTeamEnabled()}
+                                       onChange={(enabled) => setPendingTeamEnabled(enabled)}
+                                     />
+                                   }
+                                 >
+                                   <NativeTeamToggle sessionID={params.id ?? ""} />
+                                 </Show>
                                </Show>
                                <Show when={nativeEngine() === "native"}>
                                  <NativePermissionControl sessionID={params.id ?? ""} />
@@ -8038,6 +8076,7 @@ onPreview={(url) => {
                     sessionID={params.id ?? ""}
                     onOpenSession={(id) => navigate(`/make/${id}`)}
                     onOpenFile={handleOpenLocalFile}
+                    onReferenceMember={referenceMember}
                   />
                 </Show>
                 <Show when={nativeEngine() === "legacy"}>
@@ -8227,8 +8266,18 @@ onPreview={(url) => {
                          riskDialog={MakeModelRiskDialog}
                         teamControl={
                            <div class="flex flex-col gap-2">
-                             <Show when={nativeEngine() === "native" && sync.session.get(params.id ?? "")?.parentID === undefined}>
-                               <NativeTeamToggle sessionID={params.id ?? ""} />
+                             <Show when={(!params.id || nativeEngine() === "native") && sync.session.get(params.id ?? "")?.parentID === undefined}>
+                               <Show
+                                 when={params.id}
+                                 fallback={
+                                   <NewSessionTeamToggle
+                                     enabled={pendingTeamEnabled()}
+                                     onChange={(enabled) => setPendingTeamEnabled(enabled)}
+                                   />
+                                 }
+                               >
+                                 <NativeTeamToggle sessionID={params.id ?? ""} />
+                               </Show>
                              </Show>
                              <Show when={nativeEngine() === "native"}>
                                <NativePermissionControl sessionID={params.id ?? ""} />

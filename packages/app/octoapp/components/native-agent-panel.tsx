@@ -797,6 +797,66 @@ export function NativeTeamToggle(props: { sessionID: string }): JSX.Element {
 }
 
 /**
+ * M15 T10: Teams is a session-scoped native mode. A new session has no id yet,
+ * so this controlled toggle records the first-turn intent; the first send
+ * enables Teams on the root session before the prompt is submitted.
+ */
+export function NewSessionTeamToggle(props: {
+  enabled: boolean
+  onChange: (enabled: boolean) => void
+}): JSX.Element {
+  const language = useLanguage()
+  const [confirming, setConfirming] = createSignal(false)
+  return (
+    <div
+      data-new-session-team-toggle
+      style={{ "border-top": "1px solid var(--octo-border-subtle, rgba(0,0,0,0.1))", padding: "8px" }}
+    >
+      <button
+        type="button"
+        aria-pressed={props.enabled}
+        onClick={() => {
+          if (props.enabled) {
+            props.onChange(false)
+            setConfirming(false)
+            return
+          }
+          setConfirming(true)
+        }}
+        style={{ display: "flex", width: "100%", "align-items": "center", "justify-content": "space-between" }}
+      >
+        <span>{language.t("native.team.toggle")}</span>
+        <span data-new-session-team-state>
+          {props.enabled ? language.t("native.team.on") : language.t("native.team.off")}
+        </span>
+      </button>
+      <Show when={confirming() && !props.enabled}>
+        <div data-new-session-team-confirm style={{ "margin-top": "6px", "font-size": "11px" }}>
+          <div>{language.t("native.team.warning")}</div>
+          <div style={{ "margin-top": "4px", color: "var(--octo-text-tertiary, #999)" }}>
+            {language.t("native.team.firstTurn")}
+          </div>
+          <div style={{ display: "flex", gap: "6px", "margin-top": "4px" }}>
+            <button
+              type="button"
+              onClick={() => {
+                setConfirming(false)
+                props.onChange(true)
+              }}
+            >
+              {language.t("native.team.enable")}
+            </button>
+            <button type="button" onClick={() => setConfirming(false)}>
+              {language.t("common.cancel")}
+            </button>
+          </div>
+        </div>
+      </Show>
+    </div>
+  )
+}
+
+/**
  * M14 T6: the native plan-mode status shown in the composer. The value comes
  * from DSH's `plan` session projection, not from local intent: it is the same
  * folded state the runtime uses, so a reload, resume or fork shows the real
@@ -940,6 +1000,8 @@ export function NativeCollabPanel(props: {
   /** `child` opens a descendant; `parent` returns to the parent session. */
   onOpenSession?: (sessionID: string, kind: "child" | "parent") => void
   onOpenFile?: (file: string) => void
+  /** Insert a stable member reference into the parent composer. */
+  onReferenceMember?: (member: { sessionID: string; name: string; path: string }) => void
 }): JSX.Element {
   const composition = useRuntimeComposition()
   const sync = useSync()
@@ -962,6 +1024,7 @@ export function NativeCollabPanel(props: {
   const [readFailures, setReadFailures] = createSignal<ReadFailures>({})
   const [fileError, setFileError] = createSignal<string>()
   const [interrupting, setInterrupting] = createSignal<string>()
+  const [confirmInterrupt, setConfirmInterrupt] = createSignal<string>()
   const [shareQueue, setShareQueue] = createSignal<FileEntry[]>()
   const [sharing, setSharing] = createSignal(false)
   const [shareReceipt, setShareReceipt] = createSignal<{ count: number; files: string[] }>()
@@ -1253,6 +1316,7 @@ export function NativeCollabPanel(props: {
         setStopResults({})
         setReadFailures({})
         setInterrupting(undefined)
+        setConfirmInterrupt(undefined)
         setShareQueue(undefined)
         setSharing(false)
         setShareReceipt(undefined)
@@ -1364,6 +1428,19 @@ export function NativeCollabPanel(props: {
   const childMembers = createMemo(() =>
     (agents()?.instances ?? []).filter((item) => item.id !== agents()?.rootID),
   )
+  const memberPath = (instance: RuntimeAgentInstance) => {
+    const family = agents()?.instances ?? []
+    const parts: string[] = []
+    const seen = new Set<string>()
+    let current: RuntimeAgentInstance | undefined = instance
+    while (current && !seen.has(current.id)) {
+      seen.add(current.id)
+      parts.unshift(current.title ?? current.agent ?? current.id)
+      const parent: string | undefined = current.parentDSHSessionID
+      current = parent ? family.find((item) => item.id === `dsh:${parent}`) : undefined
+    }
+    return parts.join("/")
+  }
   const running = createMemo(() => childMembers().filter((item) => item.running === true).length)
   const taskCount = createMemo(() => team()?.tasks?.length ?? 0)
   const jobCount = createMemo(() => jobs().length)
@@ -1697,6 +1774,22 @@ export function NativeCollabPanel(props: {
                           {formatElapsed(instance.startedAt, instance.finishedAt)}
                         </span>
                       </Show>
+                      <Show when={instance.productSessionID && props.onReferenceMember}>
+                        <button
+                          type="button"
+                          data-native-team-reference
+                          title={language.t("native.team.referenceHint")}
+                          onClick={() =>
+                            props.onReferenceMember?.({
+                              sessionID: instance.productSessionID!,
+                              name: instance.title ?? instance.agent ?? instance.id,
+                              path: memberPath(instance),
+                            })
+                          }
+                        >
+                          {language.t("native.team.reference")}
+                        </button>
+                      </Show>
                       <Show when={instance.productSessionID && props.onOpenSession}>
                         <button
                           type="button"
@@ -1711,10 +1804,43 @@ export function NativeCollabPanel(props: {
                           type="button"
                           data-native-team-interrupt
                           disabled={interrupting() === instance.id}
-                          onClick={() => void interrupt(instance)}
+                          onClick={() => setConfirmInterrupt(instance.id)}
                         >
                           {language.t("native.team.interrupt")}
                         </button>
+                      </Show>
+                      <Show when={confirmInterrupt() === instance.id}>
+                        <div
+                          data-native-team-interrupt-confirm
+                          style={{
+                            display: "flex",
+                            "align-items": "center",
+                            gap: "6px",
+                            "flex-wrap": "wrap",
+                            padding: "4px 6px",
+                            "border-radius": "6px",
+                            background: "rgba(0,0,0,0.03)",
+                          }}
+                        >
+                          <span>
+                            {language.t("native.team.interruptConfirm", {
+                              name: instance.title ?? instance.agent ?? instance.id,
+                            })}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={interrupting() === instance.id}
+                            onClick={() => {
+                              setConfirmInterrupt(undefined)
+                              void interrupt(instance)
+                            }}
+                          >
+                            {language.t("native.team.interrupt")}
+                          </button>
+                          <button type="button" onClick={() => setConfirmInterrupt(undefined)}>
+                            {language.t("common.cancel")}
+                          </button>
+                        </div>
                       </Show>
                     </div>
                   </div>
