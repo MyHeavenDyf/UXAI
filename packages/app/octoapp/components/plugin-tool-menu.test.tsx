@@ -25,6 +25,10 @@ let sessionToolsResult: { live: boolean; tools?: string[] } | Error = {
   tools: ["plugin_tool_a", "plugin_tool_b"],
 }
 let sessionToolsCalls = 0
+let pluginStatus: {
+  plugins: Array<{ moduleName: string; enabled: boolean; fiberPhase: string }>
+  bundles: Array<{ name: string; error?: { code: string } }>
+} = { plugins: [], bundles: [] }
 
 if (process.env.OCTO_M15_PLUGIN_TOOLS_UI_TEST) {
   mock.module("@opencode-ai/ui/icon", () => ({ Icon: () => null }))
@@ -41,6 +45,8 @@ if (process.env.OCTO_M15_PLUGIN_TOOLS_UI_TEST) {
         if (sessionToolsResult instanceof Error) throw sessionToolsResult
         return sessionToolsResult
       },
+      plugins: async (operation: string) =>
+        operation === "list-plugins" ? { plugins: pluginStatus.plugins } : { bundles: pluginStatus.bundles },
     }),
   }))
 }
@@ -85,6 +91,7 @@ const mountMenu = () => {
 beforeEach(() => {
   sessionToolsCalls = 0
   sessionToolsResult = { live: true, tools: ["plugin_tool_a", "plugin_tool_b"] }
+  pluginStatus = { plugins: [], bundles: [] }
 })
 
 describeM15("M15 T2.2 plugin tool menu", () => {
@@ -128,6 +135,31 @@ describeM15("M15 T2.2 plugin tool menu", () => {
     try {
       ;(mounted.root.querySelector("[data-plugin-tool-menu]") as HTMLButtonElement).click()
       expect(await waitFor(() => mounted.root.querySelector("[data-plugin-tools-empty]") !== null)).toBe(true)
+    } finally {
+      mounted.dispose()
+      mounted.root.remove()
+    }
+  })
+
+  test("explains missing tools using the native plugin load and enable state", async () => {
+    sessionToolsResult = { live: true, tools: [] }
+    pluginStatus = {
+      plugins: [
+        { moduleName: "@test/failed", enabled: false, fiberPhase: "failed" },
+        { moduleName: "@test/disabled", enabled: false, fiberPhase: "active" },
+      ],
+      bundles: [{ name: "@test/broken-bundle", error: { code: "load-failed" } }],
+    }
+    const mounted = mountMenu()
+    try {
+      ;(mounted.root.querySelector("[data-plugin-tool-menu]") as HTMLButtonElement).click()
+      expect(await waitFor(() => mounted.root.querySelector("[data-plugin-tools-reasons]") !== null)).toBe(true)
+      const reasons = mounted.root.querySelector("[data-plugin-tools-reasons]")?.textContent ?? ""
+      expect(reasons).toContain("prompt.plugins.tools.failed")
+      expect(reasons).toContain("@test/failed")
+      expect(reasons).toContain("prompt.plugins.tools.disabled")
+      expect(reasons).toContain("prompt.plugins.tools.bundleErrors")
+      expect(reasons).toContain("@test/broken-bundle")
     } finally {
       mounted.dispose()
       mounted.root.remove()

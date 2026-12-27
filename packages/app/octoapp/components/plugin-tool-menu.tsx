@@ -2,7 +2,11 @@ import { For, Show, createEffect, createSignal, onCleanup } from "solid-js"
 import type { JSX } from "solid-js"
 import { Icon } from "@opencode-ai/ui/icon"
 import { useLanguage } from "@/context/language"
-import { useRuntimeComposition } from "@/utils/runtime-composition"
+import {
+  useRuntimeComposition,
+  type RuntimePluginBundle,
+  type RuntimePluginInfo,
+} from "@/utils/runtime-composition"
 import type { PluginToolSelection } from "@/utils/plugin-tool-intent"
 
 const panelStyle = {
@@ -38,7 +42,37 @@ export function PluginToolMenu(props: {
   const [tools, setTools] = createSignal<string[]>()
   const [loading, setLoading] = createSignal(false)
   const [error, setError] = createSignal<string>()
+  const [status, setStatus] = createSignal<{
+    failed: string[]
+    disabled: number
+    bundleErrors: string[]
+  }>()
+  const [statusError, setStatusError] = createSignal<string>()
   let loadEpoch = 0
+
+  const loadStatus = async (epoch: number) => {
+    setStatus(undefined)
+    setStatusError(undefined)
+    if (typeof composition.plugins !== "function") return
+    try {
+      const [pluginsResult, bundlesResult] = await Promise.all([
+        composition.plugins("list-plugins") as Promise<{ plugins?: RuntimePluginInfo[] }>,
+        composition.plugins("list-bundles") as Promise<{ bundles?: RuntimePluginBundle[] }>,
+      ])
+      if (epoch !== loadEpoch) return
+      const plugins = pluginsResult.plugins ?? []
+      setStatus({
+        failed: plugins.filter((plugin) => plugin.fiberPhase === "failed").map((plugin) => plugin.moduleName),
+        disabled: plugins.filter((plugin) => !plugin.enabled).length,
+        bundleErrors: (bundlesResult.bundles ?? [])
+          .filter((bundle) => bundle.error !== undefined)
+          .map((bundle) => bundle.name),
+      })
+    } catch (cause) {
+      if (epoch !== loadEpoch) return
+      setStatusError(cause instanceof Error ? cause.message : String(cause))
+    }
+  }
 
   const load = async () => {
     const sessionID = props.sessionId
@@ -57,7 +91,9 @@ export function PluginToolMenu(props: {
         setError(language.t("prompt.plugins.tools.unavailable"))
         return
       }
-      setTools(result.tools ?? [])
+      const list = result.tools ?? []
+      setTools(list)
+      if (list.length === 0) void loadStatus(epoch)
     } catch (cause) {
       if (epoch !== loadEpoch) return
       setError(cause instanceof Error ? cause.message : String(cause))
@@ -75,6 +111,8 @@ export function PluginToolMenu(props: {
     setTools(undefined)
     setError(undefined)
     setLoading(false)
+    setStatus(undefined)
+    setStatusError(undefined)
   })
   onCleanup(() => {
     loadEpoch += 1
@@ -112,7 +150,39 @@ export function PluginToolMenu(props: {
           <Show when={!loading() && !error() && tools()}>
             <Show
               when={(tools()?.length ?? 0) > 0}
-              fallback={<div data-plugin-tools-empty>{language.t("prompt.plugins.tools.empty")}</div>}
+              fallback={
+                <div>
+                  <div data-plugin-tools-empty>{language.t("prompt.plugins.tools.empty")}</div>
+                  <Show when={statusError()}>
+                    <div data-plugin-tools-status-error>
+                      {language.t("prompt.plugins.tools.statusUnavailable", { reason: statusError() ?? "" })}
+                    </div>
+                  </Show>
+                  <Show when={status()}>
+                    {(current) => (
+                      <div data-plugin-tools-reasons>
+                        <Show when={current().failed.length > 0}>
+                          <div>
+                            {language.t("prompt.plugins.tools.failed", {
+                              names: current().failed.join(", "),
+                            })}
+                          </div>
+                        </Show>
+                        <Show when={current().disabled > 0}>
+                          <div>{language.t("prompt.plugins.tools.disabled", { count: current().disabled })}</div>
+                        </Show>
+                        <Show when={current().bundleErrors.length > 0}>
+                          <div>
+                            {language.t("prompt.plugins.tools.bundleErrors", {
+                              names: current().bundleErrors.join(", "),
+                            })}
+                          </div>
+                        </Show>
+                      </div>
+                    )}
+                  </Show>
+                </div>
+              }
             >
               <For each={tools()}>
                 {(tool) => (
