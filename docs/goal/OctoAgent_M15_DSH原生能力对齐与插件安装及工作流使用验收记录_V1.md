@@ -2,8 +2,8 @@
 
 - 日期：2026-12-27
 - 分支：`exp/harness-base-switch`
-- 候选提交：`7fb4aae180c065de8f489aed499252939334d575`
-- 基线：`fd66ab1569e1b8f0ab44bff93674fce478d1698c`（已包含；自基线共 23 个提交）
+- 候选提交：`d25faec792ec5b2223e825bef497e701a443e0bb`
+- 基线：`fd66ab1569e1b8f0ab44bff93674fce478d1698c`（已包含；自基线共 25 个提交）
 - 任务书：[OctoAgent_M14_核心交互修复任务书_V3.1.md](./OctoAgent_M14_核心交互修复任务书_V3.1.md)
 - 上一版记录：[OctoAgent_M14_核心交互修复验收记录_V1.md](./OctoAgent_M14_核心交互修复验收记录_V1.md)
 
@@ -25,6 +25,7 @@
 ### 候选提交
 
 ```
+d25faec79 test(M15-T8): cover two queued items and steer retention
 7fb4aae18 test(M15-T2.2): verify the hidden plugin intent reaches the model
 604fbb07e feat(M15-T2.3): open prefilled plugin settings from market results
 f493c0fc2 feat(M15-T2.2): show plugin usage guidance and row diagnostics
@@ -99,7 +100,7 @@ bunx --bun bun@1.3.13 test test/runtime/m15-t11-permission.integration.test.ts
 | `m15-t2-plugin-install` | 通过 | 隔离 profile 本地 bundle inspect/install/进度/list/remove |
 | `m15-t3-workflow` | 2 pass | 真实前景 run/phase/member/outcome/end；后台 workflow run 与 job id；真实会话 `session/tools` 返回 `workflow`；隐藏插件意图到达模型并触发真实 `tool/call` |
 | `m15-t7-plan` | 通过 | `/plan` 进入、冷会话 plan projection、`/plan off` 退出 |
-| `m15-t8-queue` | 通过 | 入队、edit、停止后保留、remove、steer 到 next-step |
+| `m15-t8-queue` | 通过 | 两条排队、edit、steer 到 next-step、停止后 next-turn/next-step 保留、remove |
 | `m15-t9-goal-recovery` | 通过 | 冷目标真实 revision、无自动续跑、显式继续在轮次上限处被拒且目标不变 |
 | `m15-t11-permission` | 通过 | `/permission` 目录、A/B 隔离、projection、permission/preset + sandbox/mode + approval/policy 事件 |
 
@@ -173,8 +174,8 @@ OCTO_M13_UI_TEST=1 bunx --bun bun@1.3.13 test --conditions=browser \
 | V09 | 未测 | T9 冷目标与 native-agent-panel Goal/Plan 测试部分通过；M13 Goal 生命周期、暂停/重启、plan 投影回归未完整执行 |
 | V10 | 未测 | 性能对照未执行，无对照表 |
 | A01 | 未测 | Plan 提修改/刷新/批准最新版/拒绝写入/回看旧计划未完整执行 |
-| A02-M | 未测 | T8 真实队列集成覆盖入队/edit/停止保留/remove/steer；两条排队、原轮结束、停止和刷新完整场景未执行 |
-| A02-I | 未测 | Insight 原生 steer 已实现并有源码/afterSend 测试、DSH 队列 steer 集成通过；Insight 页面两条排队完整场景未执行 |
+| A02-M | 未测 | T8 真实队列集成现已覆盖两条排队、edit、steer 到 next-step、停止后保留与 remove；原轮自然结束与页面刷新完整场景未执行 |
+| A02-I | 未测 | Insight 原生 steer 已实现并有源码/afterSend 测试；DSH 队列两条项 edit/steer/停止保留已通过；Insight 页面两条排队完整场景未执行 |
 | A03 | 未测 | T9 冷目标真实集成与 UI 冷目标测试通过；断开页面连接、退出运行时、限流、已有文件改动后连续继续未完整执行 |
 | A04 | 未测 | T10 Teams 首轮开关/启用 wiring、成员引用、停止确认的源码/UI 测试通过；Goal/Teams 四组合、同名不同父路径、直接发给成员、返回、停止成员、旧/失效成员未完整执行 |
 | A05 | 未测 | T11 真实 `/permission` A/B 隔离通过；工作区内外写入、子成员继承、过期审批、切回未完整执行 |
@@ -204,7 +205,7 @@ OCTO_M13_UI_TEST=1 bunx --bun bun@1.3.13 test --conditions=browser \
 
 ## 7. 与 M14 / fd66ab156 的关系
 
-- 候选 `7fb4aae18` 包含 `fd66ab156`；自基线共 23 个提交，均在 `exp/harness-base-switch`。
+- 候选 `d25faec79` 包含 `fd66ab156`；自基线共 25 个提交，均在 `exp/harness-base-switch`。
 - M15 的 V01–V10 全部重新列出并重新验收，不以 M14 记录替代；本记录中 V01–V10 仍为「未测」，表示 M15 的完整重新验收尚未完成，而不是沿用 M14 结论。
 - M14 已完成的 Goal、Plan、队列、协作等实现被复用，但 M15 新增的 T4/T5/T7/T8/T9/T10/T11/T12/T13/T14 目标测试与本记录中的真实 DSH 集成结果，仅证明对应实现路径和局部验收，不构成完整交付。
 
