@@ -309,3 +309,85 @@ describe("session.recovery.manualRecoveryDecision", () => {
     ).toEqual({ retry: false })
   })
 })
+
+describe("continuation helpers", () => {
+  test("parses and removes the hidden status marker", () => {
+    expect(SessionRecovery.parseContinuationStatus("more text\n<!-- octo-recovery-status: complete -->")).toMatchObject({
+      text: "more text",
+      status: "complete",
+      marker: true,
+      validMarker: true,
+    })
+    expect(SessionRecovery.parseContinuationStatus("more text\n<!-- octo-recovery-status: pending -->")).toMatchObject({
+      text: "more text",
+      status: "pending",
+      validMarker: true,
+    })
+  })
+
+  test("missing or malformed status is unknown", () => {
+    expect(SessionRecovery.parseContinuationStatus("more text")).toMatchObject({
+      text: "more text",
+      status: "unknown",
+      marker: false,
+      validMarker: false,
+    })
+    expect(
+      SessionRecovery.parseContinuationStatus("more text\n<!-- octo-recovery-status: maybe -->"),
+    ).toMatchObject({
+      text: "more text",
+      status: "unknown",
+      marker: true,
+      validMarker: false,
+    })
+    expect(
+      SessionRecovery.parseContinuationStatus("more text\n<!-- octo-recovery-status: complete -->\ntrailing"),
+    ).toMatchObject({
+      text: "more text\ntrailing",
+      status: "unknown",
+      marker: true,
+      validMarker: false,
+    })
+  })
+
+  test("removes a long suffix overlap and rejects repeats/rewrites", () => {
+    const original = "one two three four five six seven eight nine ten"
+    const merged = SessionRecovery.mergeContinuationText(original, "three four five six seven eight nine ten eleven")
+    expect(merged).toEqual({
+      ok: true,
+      text: `${original} eleven`,
+      added: " eleven",
+    })
+    expect(SessionRecovery.mergeContinuationText(original, original)).toEqual({ ok: false, reason: "repeat" })
+    expect(SessionRecovery.mergeContinuationText(original, `${original} eleven`)).toEqual({
+      ok: false,
+      reason: "rewrite",
+    })
+    expect(
+      SessionRecovery.mergeContinuationText(original, "one two three four five six seven eight nine eleven"),
+    ).toMatchObject({ ok: false, reason: "rewrite" })
+  })
+
+  test("detects open code fences and recovery metadata", () => {
+    expect(SessionRecovery.hasOpenCodeFence("before\n```ts\nconst x = 1")).toBe(true)
+    expect(SessionRecovery.hasOpenCodeFence("before\n```ts\nconst x = 1\n```\nafter")).toBe(false)
+    expect(
+      SessionRecovery.hasProviderPrivateReasoning([{ type: "reasoning", metadata: { signature: "private" } }]),
+    ).toBe(true)
+    expect(
+      SessionRecovery.hasProviderPrivateReasoning([{ type: "reasoning", metadata: { leadingTextPartID: "p" } }]),
+    ).toBe(false)
+    const part = {
+      type: "text",
+      text: "done",
+      metadata: { recovery: { autoContinue: true, status: "pending" } },
+    }
+    expect(SessionRecovery.hasAutoContinueMarker([part])).toBe(true)
+    expect(SessionRecovery.recoveryStatusFromParts([part])).toBe("pending")
+  })
+
+  test("recognizes continuation failures", () => {
+    const error = new MessageV2.StreamIncompleteError({ message: "connection reset" }).toObject()
+    expect(SessionRecovery.isContinuationFailure(error)).toBe(true)
+  })
+})

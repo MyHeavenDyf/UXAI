@@ -217,7 +217,13 @@ function isOrphanedInterruptedTool(part: MessageV2.ToolPart) {
 export interface Interface {
   readonly cancel: (sessionID: SessionID, expectedGeneration?: string) => Effect.Effect<boolean>
   readonly prompt: (input: PromptInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts>
-  readonly loop: (input: LoopInput, identity?: SessionRunState.TaskIdentity, interaction?: "manual") => Effect.Effect<MessageV2.WithParts>
+  readonly loop: (
+    input: LoopInput,
+    identity?: SessionRunState.TaskIdentity,
+    interaction?: "manual",
+    recoveryEligible?: boolean,
+    recoveryPropagate?: boolean,
+  ) => Effect.Effect<MessageV2.WithParts>
   /** 「继续生成」:错误中断后续跑前注入错误分析与重做指令的合成 user 消息(见实现注释)。 */
   readonly continue: (
     input: { sessionID: SessionID },
@@ -795,6 +801,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       processor: Pick<SessionProcessor.Handle, "message" | "updateToolCall" | "completeToolCall" | "observeTool">
       bypassAgentCheck: boolean
       messages: MessageV2.WithParts[]
+      recoveryPropagate?: boolean
       autoCandidates?: readonly string[]
     }) {
       using _ = log.time("resolveTools")
@@ -821,7 +828,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         abort: options.abortSignal!,
         messageID: input.processor.message.id,
         callID: options.toolCallId,
-        extra: { model: input.model, bypassAgentCheck: input.bypassAgentCheck, promptOps, ...sessionExtras.get(input.session.id), autoCandidates: input.autoCandidates },
+        extra: { model: input.model, bypassAgentCheck: input.bypassAgentCheck, promptOps, recoveryPropagate: input.recoveryPropagate === true, ...sessionExtras.get(input.session.id), autoCandidates: input.autoCandidates },
         agent: input.agent.name,
         onExecute: artifactTracking
           ? (decoded) => ToolCalls.safely(() => {
@@ -1185,6 +1192,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       model: Provider.Model
       processor: Pick<SessionProcessor.Handle, "message" | "updateToolCall" | "completeToolCall" | "observeTool">
       onStructuredOutput: (output: unknown) => void
+      /** 本轮手动任务是否允许 task 直接子会话继承自动续写资格。 */
+      recoveryPropagate?: boolean
       // 估算/压缩调试等干跑路径:不落 auto-memory 注入埋点
       dryRun?: boolean
       // 主链路阶段打点用;干跑路径不传。
@@ -1203,6 +1212,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           processor: input.processor,
           bypassAgentCheck: lastUserMsg?.parts.some((part) => part.type === "agent") ?? false,
           messages: input.messages,
+          recoveryPropagate: input.recoveryPropagate,
           autoCandidates: userAutoCandidates(input.lastUser),
         }),
       )
@@ -2602,6 +2612,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
     const prompt: (input: PromptInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts> = Effect.fn("SessionPrompt.prompt")(
       function* (input: PromptInput, identity?: SessionRunState.TaskIdentity) {
         const interaction = readManualInteraction(input.extra)
+        const recoveryEligible = readRecoveryEligibility(input.extra)
+        const recoveryPropagate = interaction === "manual"
         const extra = stripManualInteraction(input.extra)
         if (extra && Object.keys(extra).length > 0) sessionExtras.set(input.sessionID, extra)
         const session = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
@@ -2637,7 +2649,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         }
 
         if (input.noReply === true) return message
-        return yield* loop({ sessionID: input.sessionID }, identity, interaction)
+        return yield* loop({ sessionID: input.sessionID }, identity, interaction, recoveryEligible, recoveryPropagate)
       },
     )
 
@@ -2649,8 +2661,13 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       throw new Error("Impossible")
     })
 
-    const runLoop: (sessionID: SessionID, interaction?: "manual") => Effect.Effect<MessageV2.WithParts> = Effect.fn("SessionPrompt.run")(
-      function* (sessionID: SessionID, interaction?: "manual") {
+    const runLoop: (
+      sessionID: SessionID,
+      interaction?: "manual",
+      recoveryEligible?: boolean,
+      recoveryPropagate?: boolean,
+    ) => Effect.Effect<MessageV2.WithParts> = Effect.fn("SessionPrompt.run")(
+      function* (sessionID: SessionID, interaction?: "manual", recoveryEligible?: boolean, recoveryPropagate?: boolean) {
         const ctx = yield* InstanceState.context
         const slog = elog.with({ sessionID })
         let structured: unknown
@@ -2944,6 +2961,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 model,
                 processor: handle,
                 step,
+                recoveryPropagate,
                 onStructuredOutput(output) {
                   structured = output
                 },
@@ -3003,6 +3021,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 sessionID,
                 parentSessionID: session.parentID,
                 interaction,
+                recoveryEligible,
+                maxStepsSuffix: isLastStep,
                 system: request.system,
                 messages: [
                   ...request.modelMsgs,
@@ -3126,12 +3146,24 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       },
     )
 
-    const loop: (input: LoopInput, identity?: SessionRunState.TaskIdentity, interaction?: "manual") => Effect.Effect<MessageV2.WithParts> =
-      Effect.fn("SessionPrompt.loop")(function* (input: LoopInput, identity?: SessionRunState.TaskIdentity, interaction?: "manual") {
+    const loop: (
+      input: LoopInput,
+      identity?: SessionRunState.TaskIdentity,
+      interaction?: "manual",
+      recoveryEligible?: boolean,
+      recoveryPropagate?: boolean,
+    ) => Effect.Effect<MessageV2.WithParts> =
+      Effect.fn("SessionPrompt.loop")(function* (
+        input: LoopInput,
+        identity?: SessionRunState.TaskIdentity,
+        interaction?: "manual",
+        recoveryEligible?: boolean,
+        recoveryPropagate?: boolean,
+      ) {
         return yield* state.ensureRunning(
           input.sessionID,
           lastAssistant(input.sessionID),
-          runLoop(input.sessionID, interaction),
+          runLoop(input.sessionID, interaction, recoveryEligible, recoveryPropagate),
           identity,
         )
       })
@@ -3581,14 +3613,19 @@ export function readManualInteraction(extra: PromptInput["extra"]): "manual" | u
   return (extra as Record<string, unknown> | undefined)?.["octoInteraction"] === "manual" ? "manual" : undefined
 }
 
+/** task 链显式传递的直接子会话自动续写资格。 */
+export function readRecoveryEligibility(extra: PromptInput["extra"]): boolean {
+  return (extra as Record<string, unknown> | undefined)?.["octoRecovery"] === "manual-task"
+}
+
 /**
  * 来源标识只用于传输，不进入工具上下文、ArtifactStore 或持久化字段。
  *
  * @internal Exported for testing
  */
 export function stripManualInteraction(extra: PromptInput["extra"]): PromptInput["extra"] {
-  if (!extra || !Object.hasOwn(extra, "octoInteraction")) return extra
-  const { octoInteraction: _interaction, ...rest } = extra as Record<string, unknown>
+  if (!extra || (!Object.hasOwn(extra, "octoInteraction") && !Object.hasOwn(extra, "octoRecovery"))) return extra
+  const { octoInteraction: _interaction, octoRecovery: _recovery, ...rest } = extra as Record<string, unknown>
   return rest
 }
 

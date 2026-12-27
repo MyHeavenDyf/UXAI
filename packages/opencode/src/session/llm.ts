@@ -130,6 +130,12 @@ export type StreamInput = {
   modelRequestKind?: ModelStatusReason.RequestKind
   /** Internal transient interaction source for the current run; never persisted. */
   interaction?: "manual"
+  /** Internal transient flag: this session may auto-continue after an eligible failure. */
+  recoveryEligible?: boolean
+  /** Internal test seam for continuation delay; production uses 8-12s/server wait. */
+  recoveryDelayMs?: number
+  /** The request ends with the synthetic MAX_STEPS assistant suffix. */
+  maxStepsSuffix?: boolean
 }
 
 export type StreamRequest = StreamInput & {

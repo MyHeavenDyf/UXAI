@@ -26,6 +26,19 @@ describe("manual interaction source", () => {
     expect(SessionPrompt.stripManualInteraction(undefined)).toBeUndefined()
   })
 
+  test("reads and strips task recovery eligibility", () => {
+    expect(SessionPrompt.readRecoveryEligibility({ octoRecovery: "manual-task" })).toBe(true)
+    expect(SessionPrompt.readRecoveryEligibility({ octoRecovery: "other" })).toBe(false)
+    expect(SessionPrompt.readRecoveryEligibility(undefined)).toBe(false)
+    expect(
+      SessionPrompt.stripManualInteraction({
+        octoInteraction: "manual",
+        octoRecovery: "manual-task",
+        skills: ["demo"],
+      }),
+    ).toEqual({ skills: ["demo"] })
+  })
+
   test("does not enable manual peak retry for Auto models", () => {
     const model = { providerID: "test", modelID: "model" }
     expect(SessionProcessor.manualInteractiveForRequest({ interaction: "manual", user: { model } })).toBe(true)

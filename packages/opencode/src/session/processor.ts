@@ -1,4 +1,4 @@
-import { Cause, Deferred, Effect, Exit, Layer, Context, Scope } from "effect"
+import { Cause, Deferred, Duration, Effect, Exit, Layer, Context, Scope } from "effect"
 import * as Stream from "effect/Stream"
 import { Agent } from "@/agent/agent"
 import { Bus } from "@/bus"
@@ -49,6 +49,13 @@ import * as DateTime from "effect/DateTime"
 
 const DOOM_LOOP_THRESHOLD = 3
 const log = Log.create({ service: "session.processor" })
+const CONTINUATION_INSTRUCTION = [
+  "继续完成用户原来的任务。已有正文已展示给用户，请从中断的位置接着写，只输出新增内容。",
+  "保持原文的语言、章节、编号和格式，不复述已有段落，也不要解释恢复过程。",
+  "只使用已确认的工具结果。如果还需要执行其他操作才能完成任务，请写明已完成和待执行的步骤，不得声称未执行的操作已经成功。",
+  "最后另起一行输出以下内部状态标记之一，服务端会移除该行，不要向用户解释：",
+  "<!-- octo-recovery-status: complete|pending|unknown -->",
+].join("\n")
 
 /** 手动高峰重试只适用于用户选定的具体模型，Auto 路由不领取该预算。 */
 export function manualInteractiveForRequest(input: {
@@ -913,12 +920,8 @@ export const layer: Layer.Layer<
         }
       })
 
-      const cleanup = Effect.fn("SessionProcessor.cleanup")(function* () {
-        // 逻辑请求的终态兜底：成功 / 失败 / 中断 / 重试耗尽都会走到这里。
-        if (activeModelRequestID) {
-          ModelStatus.track.end(activeModelRequestID, undefined, instanceCtx)
-          activeModelRequestID = undefined
-        }
+      const persist = Effect.fn("SessionProcessor.persist")(function* () {
+        // 只保存/冲刷正文、推理和工具终态；最终发布由 cleanup 完成，便于失败后先恢复再发终态。
         if (ctx.snapshot) {
           const patch = yield* snapshot.patch(ctx.snapshot)
           if (patch.files.length) {
@@ -1009,6 +1012,15 @@ export const layer: Layer.Layer<
         }
         ctx.toolcalls = {}
         ToolCalls.forget(ctx.assistantMessage.id)
+      })
+
+      const cleanup = Effect.fn("SessionProcessor.cleanup")(function* () {
+        // 逻辑请求的终态兜底：成功 / 失败 / 中断 / 重试耗尽都会走到这里。
+        yield* persist()
+        if (activeModelRequestID) {
+          ModelStatus.track.end(activeModelRequestID, undefined, instanceCtx)
+          activeModelRequestID = undefined
+        }
         ctx.assistantMessage.time.completed = Date.now()
         yield* session.updateMessage(ctx.assistantMessage)
       })
@@ -1095,6 +1107,208 @@ export const layer: Layer.Layer<
         yield* status.set(ctx.sessionID, { type: "idle" })
       })
 
+      const tryContinue = Effect.fn("SessionProcessor.tryContinue")(function* (input: {
+        error: unknown
+        streamInput: LLM.StreamInput
+        requestID: string
+        authorizationGeneration: number
+      }) {
+        const streamInput = input.streamInput
+        if (!manualInteractiveForRequest(streamInput) && streamInput.recoveryEligible !== true) return false
+        if (ModelRouting.isAuto(streamInput.user.model)) return false
+        if (aborted || ctx.blocked || ctx.needsCompaction || ctx.assistantMessage.summary) return false
+        if (ctx.attempt !== 1) return false
+        if (ctx.streamProgress.finish) return false
+        if (ctx.assistantMessage.error) return false
+        if (streamInput.user.format?.type === "json_schema" || streamInput.toolChoice === "required") return false
+        if (ctx.model.api.npm !== "@ai-sdk/openai-compatible") return false
+        if (!SessionRecovery.isContinuationFailure(input.error)) return false
+        const delay =
+          streamInput.recoveryDelayMs ??
+          SessionRetry.continuationDelay(parse(input.error))
+        if (delay === undefined) return false
+
+        // 先保存可见正文和工具终态，再基于真实落库 parts 决定是否续写。
+        yield* persist()
+
+        const currentParts = MessageV2.parts(ctx.assistantMessage.id)
+        if (
+          !currentParts.every(
+            (part) => part.type === "text" || part.type === "reasoning" || part.type === "step-start",
+          )
+        )
+          return false
+        if (currentParts.some((part) => part.type === "text" && (part.synthetic || part.ignored))) return false
+        const texts = currentParts.filter(
+          (part): part is MessageV2.TextPart => part.type === "text" && !part.synthetic && !part.ignored,
+        )
+        const target = texts.findLast((part) => part.text.trim().length > 0)
+        if (!target) return false
+        const currentText = texts.map((part) => part.text).join("")
+        if (!currentText.trim()) return false
+        if (SessionRecovery.hasProviderPrivateReasoning(currentParts)) return false
+        if (SessionRecovery.hasOpenCodeFence(currentText)) return false
+
+        const messages = yield* session.messages({ sessionID: ctx.sessionID })
+        const taskMessages = messages.filter(
+          (message) => message.info.role === "assistant" && message.info.parentID === ctx.assistantMessage.parentID,
+        )
+        if (taskMessages.some((message) => SessionRecovery.hasUnconfirmedTool(message.parts))) return false
+        if (taskMessages.some((message) => SessionRecovery.hasCompactedTool(message.parts))) return false
+        if (taskMessages.some((message) => SessionRecovery.hasAutoContinueMarker(message.parts))) return false
+
+        const currentModel = yield* MessageV2.toModelMessagesEffect(
+          [{ info: ctx.assistantMessage, parts: currentParts }],
+          ctx.model,
+        )
+        // 最后一步请求尾部带合成的 MAX_STEPS assistant 消息；续写前移除，确保当前部分正文是最后一条 assistant。
+        const baseMessages =
+          streamInput.maxStepsSuffix === true && streamInput.messages.at(-1)?.role === "assistant"
+            ? streamInput.messages.slice(0, -1)
+            : streamInput.messages
+        const continuationMessages: LLM.StreamInput["messages"] = [
+          ...baseMessages,
+          ...currentModel,
+          { role: "user", content: CONTINUATION_INSTRUCTION },
+        ]
+
+        if (delay > 0) {
+          yield* status.set(ctx.sessionID, {
+            type: "retry",
+            attempt: 1,
+            message: "连接中断，正在恢复生成…",
+            next: Date.now() + delay,
+          })
+          yield* Effect.sleep(Duration.millis(delay))
+        }
+        if (aborted) return false
+
+        const markRecovery = (recovery: Record<string, unknown>) =>
+          session.updatePart({
+            ...target,
+            metadata: { ...(target.metadata ?? {}), recovery },
+          })
+        const at = Date.now()
+        yield* markRecovery({ autoContinue: true, at, status: "continuing" })
+        yield* status.set(ctx.sessionID, { type: "busy" })
+
+        const continuation = llm.stream({
+          ...streamInput,
+          messages: continuationMessages,
+          tools: {},
+          deferredTools: [],
+          toolChoice: "none",
+          retries: 0,
+          modelRequest: {
+            requestID: input.requestID,
+            kind: streamInput.modelRequestKind ?? (streamInput.parentSessionID ? "subagent" : "primary"),
+          },
+          trackingMessageID: ctx.assistantMessage.id,
+          authorizationGeneration: input.authorizationGeneration,
+          routingAttempt: undefined,
+          routingDisabled: true,
+          routingVariant: undefined,
+          routingPinned: undefined,
+          routingPinnedScope: undefined,
+          routingOutputTokens: undefined,
+          routingRetrySame: undefined,
+          routingTrialToken: undefined,
+          routingSourceMessages: undefined,
+          routingMessageSourceModel: undefined,
+          routingMessageSuffix: undefined,
+          routingOnDispatched: undefined,
+          onModelSelected: undefined,
+          onRoutingStatus: undefined,
+          onDispatched: undefined,
+        })
+
+        let nextText = ""
+        let finishReason: string | undefined
+        let toolCallDetected = false
+        let outputChars = 0
+        const inputTokens = Token.estimateValue([streamInput.system, continuationMessages, {}])
+        const addUsage = (usage: ReturnType<typeof Session.getUsage>) => {
+          const tokens = ctx.assistantMessage.tokens
+          tokens.input += usage.tokens.input
+          tokens.output += usage.tokens.output
+          tokens.reasoning += usage.tokens.reasoning
+          tokens.cache.read += usage.tokens.cache.read
+          tokens.cache.write += usage.tokens.cache.write
+          tokens.total = tokens.input + tokens.output + tokens.reasoning + tokens.cache.read + tokens.cache.write
+          ctx.assistantMessage.cost += usage.cost
+        }
+        const exit = yield* Effect.exit(
+          continuation.pipe(
+            Stream.runForEach((value) =>
+              Effect.gen(function* () {
+                if (value.type === "text-delta") {
+                  nextText += value.text
+                  outputChars += value.text.length
+                  return
+                }
+                if (value.type === "finish-step") {
+                  const usage = Session.getUsage({
+                    model: ctx.model,
+                    usage: value.usage,
+                    metadata: value.providerMetadata,
+                    estimated: { input: inputTokens, output: Token.estimateChars(outputChars) },
+                  })
+                  addUsage(usage)
+                  return
+                }
+                if (value.type === "finish") {
+                  finishReason = value.finishReason
+                  return
+                }
+                if (value.type === "error") return yield* Effect.fail(value.error)
+                if (
+                  value.type === "tool-input-start" ||
+                  value.type === "tool-input-delta" ||
+                  value.type === "tool-input-end" ||
+                  value.type === "tool-call" ||
+                  value.type === "tool-result" ||
+                  value.type === "tool-error"
+                ) {
+                  toolCallDetected = true
+                }
+              }),
+            ),
+          ),
+        )
+        if (Exit.isFailure(exit)) {
+          if (Cause.hasInterruptsOnly(exit.cause)) return yield* Effect.interrupt
+          yield* markRecovery({ autoContinue: true, at: Date.now(), status: "unknown" })
+          return false
+        }
+        if (toolCallDetected || finishReason !== "stop") {
+          yield* markRecovery({ autoContinue: true, at: Date.now(), status: "unknown" })
+          return false
+        }
+
+        const parsed = SessionRecovery.parseContinuationStatus(nextText)
+        const merged = SessionRecovery.mergeContinuationText(currentText, parsed.text)
+        if (!merged.ok) {
+          yield* markRecovery({ autoContinue: true, at: Date.now(), status: "unknown" })
+          return false
+        }
+        const recoveryStatus = parsed.validMarker ? parsed.status : "unknown"
+        yield* session.updatePart({
+          ...target,
+          text: target.text + merged.added,
+          time: { start: target.time?.start ?? Date.now(), end: Date.now() },
+          metadata: {
+            ...(target.metadata ?? {}),
+            recovery: { autoContinue: true, at: Date.now(), status: recoveryStatus },
+          },
+        })
+        if (recoveryStatus === "complete") {
+          ctx.assistantMessage.error = undefined
+          ctx.assistantMessage.finish = "stop"
+          return true
+        }
+        return false
+      })
+
       const process = Effect.fn("SessionProcessor.process")(function* (streamInput: LLM.StreamInput) {
         autoRouting = !streamInput.routingDisabled && ModelRouting.isAuto(streamInput.user.model)
         slog.info("process")
@@ -1135,6 +1349,7 @@ export const layer: Layer.Layer<
         let incomplete: StreamIncomplete.Observation | undefined
         let incompleteOutcome: StreamIncomplete.Outcome | undefined
         let streamIncompleteRetries = 0
+        let failureHandled = false
         const streamObservation = (error: unknown): StreamIncomplete.Observation => ({
           sessionID: ctx.sessionID,
           messageID: ctx.assistantMessage.id,
@@ -1360,10 +1575,31 @@ export const layer: Layer.Layer<
                 incompleteOutcome = undefined
               }),
             ),
-            Effect.catch(halt),
+            Effect.catch((error) =>
+              Effect.gen(function* () {
+                if (aborted) {
+                  failureHandled = true
+                  return
+                }
+                const result = yield* Effect.exit(
+                  tryContinue({ error, streamInput, requestID: modelRequestID, authorizationGeneration }),
+                )
+                if (Exit.isFailure(result)) {
+                  if (Cause.hasInterruptsOnly(result.cause)) return yield* Effect.interrupt
+                  yield* halt(error)
+                  return
+                }
+                if (result.value) {
+                  failureHandled = true
+                  return
+                }
+                yield* halt(error)
+              }),
+            ),
             Effect.ensuring(cleanup()),
           )
 
+          if (failureHandled) return "stop"
           if (ctx.needsCompaction) return "compact"
           if (ctx.blocked || ctx.assistantMessage.error) return "stop"
           return "continue"

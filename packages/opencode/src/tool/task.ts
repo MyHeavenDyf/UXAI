@@ -8,6 +8,7 @@ import { MessageV2 } from "../session/message-v2"
 import { Agent } from "../agent/agent"
 import type { SessionPrompt } from "../session/prompt"
 import { ModelRouting } from "../session/model-routing"
+import { SessionRecovery } from "../session/recovery"
 import { Config } from "@/config/config"
 import { errorMessage } from "@/util/error"
 import { NotFoundError } from "@/storage/storage"
@@ -78,6 +79,56 @@ export const TaskTool = Tool.define(
       const canTask = next.permission.some((rule) => rule.permission === id)
       const canTodo = next.permission.some((rule) => rule.permission === "todowrite")
 
+      const msg = yield* Effect.sync(() => MessageV2.get({ sessionID: ctx.sessionID, messageID: ctx.messageID }))
+      if (msg.info.role !== "assistant") return yield* Effect.fail(new Error("Not an assistant message"))
+
+      const model = next.model ?? {
+        modelID: msg.info.modelID,
+        providerID: msg.info.providerID,
+      }
+
+      // 同一父用户消息下相同任务的 partial/error 结果不得重复派发；父模型再次调用时复用原 task_id。
+      if (!params.task_id) {
+        const lastUser = ctx.messages.findLast((message) => message.info.role === "user")
+        const historyParts = ctx.messages
+          .filter(
+            (message) =>
+              message.info.role === "assistant" &&
+              (!lastUser || message.info.time.created >= lastUser.info.time.created),
+          )
+          .flatMap((message) => message.parts)
+        const currentParts = MessageV2.parts(ctx.messageID)
+        const previous = [...historyParts, ...currentParts].findLast((part) => {
+          if (part.type !== "tool" || part.tool !== id) return false
+          const state = part.state
+          if (state.status !== "completed") return false
+          if (
+            state.input.description !== params.description ||
+            state.input.prompt !== params.prompt ||
+            state.input.subagent_type !== params.subagent_type
+          )
+            return false
+          return (
+            typeof state.output === "string" &&
+            (state.output.includes('<task_result status="partial">') ||
+              state.output.includes('<task_result status="error">'))
+          )
+        })
+        if (previous?.type === "tool" && previous.state.status === "completed") {
+          const taskID = previous.state.output.match(/task_id:\s*(\S+)/)?.[1] ?? previous.state.metadata?.sessionId
+          if (typeof taskID === "string") {
+            return {
+              title: params.description,
+              metadata: {
+                sessionId: SessionID.make(taskID),
+                model,
+              },
+              output: previous.state.output,
+            }
+          }
+        }
+      }
+
       // resume 必须锁定本会话的子会话:task_id 命中其它会话(主会话/别家的子会话)时,
       // ops.prompt 会向那个会话写入用户消息并无条件覆盖其 permission(setPermission),
       // 模型幻觉或提示注入拿到任意 sessionID 即可越权改写。归属不符时显式报错,
@@ -138,14 +189,6 @@ export const TaskTool = Tool.define(
         insertCategory(nextSession.id, "subagent")
       }
 
-      const msg = yield* Effect.sync(() => MessageV2.get({ sessionID: ctx.sessionID, messageID: ctx.messageID }))
-      if (msg.info.role !== "assistant") return yield* Effect.fail(new Error("Not an assistant message"))
-
-      const model = next.model ?? {
-        modelID: msg.info.modelID,
-        providerID: msg.info.providerID,
-      }
-
       yield* ctx.metadata({
         title: params.description,
         metadata: {
@@ -192,6 +235,7 @@ export const TaskTool = Tool.define(
                 ...(ModelRouting.isAuto(model) && candidates !== undefined ? { candidates } : {}),
               },
               ...(childAutoCandidates !== undefined ? { autoCandidates: childAutoCandidates } : {}),
+              ...(ctx.extra?.recoveryPropagate === true ? { extra: { octoRecovery: "manual-task" } } : {}),
               agent: next.name,
               tools: {
                 ...(canTodo ? {} : { todowrite: false }),
@@ -211,24 +255,40 @@ export const TaskTool = Tool.define(
               result.info.role === "assistant" && result.info.error
                 ? errorMessage(result.info.error)
                 : undefined
-            const text = result.parts.findLast((item) => item.type === "text")?.text ?? ""
+            const text = result.parts
+              .filter(
+                (item): item is MessageV2.TextPart =>
+                  item.type === "text" && !item.synthetic && !item.ignored,
+              )
+              .map((item) => item.text)
+              .join("")
+            const recoveryStatus = SessionRecovery.recoveryStatusFromParts(result.parts)
+            const partial = recoveryStatus === "pending" || recoveryStatus === "unknown"
             return {
               title: params.description,
               metadata: {
                 sessionId: nextSession.id,
                 model,
+                ...(recoveryStatus ? { recoveryStatus } : {}),
               },
               output: [
                 `task_id: ${nextSession.id} (for resuming to continue this task if needed)`,
                 "",
-                failure === undefined
-                  ? ["<task_result>", text, "</task_result>"].join("\n")
-                  : [
-                      `<task_result status="error">`,
-                      `子代理执行失败:${failure}`,
+                partial
+                  ? [
+                      `<task_result status="partial">`,
+                      `子代理尚未确认完成${failure ? `: ${failure}` : ""}`,
                       ...(text ? ["", text] : []),
                       "</task_result>",
-                    ].join("\n"),
+                    ].join("\n")
+                  : failure === undefined
+                    ? ["<task_result>", text, "</task_result>"].join("\n")
+                    : [
+                        `<task_result status="error">`,
+                        `子代理执行失败:${failure}`,
+                        ...(text ? ["", text] : []),
+                        "</task_result>",
+                      ].join("\n"),
               ].join("\n"),
             }
           }),

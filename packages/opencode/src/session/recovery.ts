@@ -276,3 +276,165 @@ export function canContinueAssistant(error: unknown, parts: readonly unknown[]) 
     return hasReusableContent(parts)
   return false
 }
+
+/** 自动续写只接受连接中断/超时/异常断流，不把业务错误包装成续写。 */
+export function isContinuationFailure(error: unknown) {
+  const name = error && typeof error === "object" && "name" in error ? String((error as { name?: unknown }).name) : ""
+  if (name === "StreamIncompleteError") return true
+  const kind = ModelStatusClassify.classify(ModelStatusClassify.extract(error)).kind
+  return kind === "timeout" || kind === "network" || kind === "stream_incomplete"
+}
+
+export type ContinuationStatus = "complete" | "pending" | "unknown"
+
+const RECOVERY_STATUS_LINE = /^<!--\s*octo-recovery-status:\s*(complete|pending|unknown)\s*-->$/
+const RECOVERY_STATUS_LIKE_LINE = /^<!--\s*octo-recovery-status:.*-->$/
+
+/** 解析并移除续写响应末尾的内部状态标记；缺失或非法按 unknown。 */
+export function parseContinuationStatus(value: string) {
+  const lines = value.replace(/\r\n/g, "\n").split("\n")
+  const markerIndexes: number[] = []
+  let status: ContinuationStatus = "unknown"
+  let exact = false
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]?.trim() ?? ""
+    if (!RECOVERY_STATUS_LIKE_LINE.test(line)) continue
+    markerIndexes.push(i)
+    const match = line.match(RECOVERY_STATUS_LINE)
+    if (match) {
+      status = match[1] as ContinuationStatus
+      exact = true
+      continue
+    }
+    status = "unknown"
+    exact = false
+  }
+  const last = markerIndexes.at(-1)
+  const trailing = last !== undefined && lines.slice(last + 1).some((line) => line.trim().length > 0)
+  const validMarker = markerIndexes.length === 1 && exact && !trailing
+  return {
+    text: lines
+      .filter((_, index) => !markerIndexes.includes(index))
+      .join("\n")
+      .replace(/\s+$/, ""),
+    status: validMarker ? status : "unknown",
+    marker: markerIndexes.length > 0,
+    validMarker,
+  }
+}
+
+function commonPrefixLength(left: string, right: string) {
+  const max = Math.min(left.length, right.length)
+  let i = 0
+  while (i < max && left[i] === right[i]) i += 1
+  return i
+}
+
+function wordCount(value: string) {
+  return value.trim().split(/\s+/).filter(Boolean).length
+}
+
+function hasEnoughOverlap(overlap: string, original: string) {
+  if (!overlap) return false
+  const cjk = /[\u4e00-\u9fff]/.test(overlap) || /[\u4e00-\u9fff]/.test(original)
+  const code = /```|`/.test(overlap) || /```|`/.test(original)
+  if (cjk || code) return overlap.length >= 12
+  return wordCount(overlap) >= 8
+}
+
+/** 最长前缀-后缀重叠；O(n+m)，避免长文本退化为平方复杂度。 */
+function longestOverlap(original: string, next: string) {
+  if (!original || !next) return 0
+  const pattern = next
+  const pi = new Array<number>(pattern.length).fill(0)
+  for (let i = 1, j = 0; i < pattern.length; i++) {
+    while (j > 0 && pattern[i] !== pattern[j]) j = pi[j - 1]!
+    if (pattern[i] === pattern[j]) j += 1
+    pi[i] = j
+  }
+  let j = 0
+  for (let i = 0; i < original.length; i++) {
+    while (j > 0 && original[i] !== pattern[j]) j = pi[j - 1]!
+    if (original[i] === pattern[j]) j += 1
+    if (j === pattern.length) {
+      if (i === original.length - 1) return j
+      j = pi[j - 1]!
+    }
+  }
+  return j
+}
+
+function looksLikeRewrite(original: string, next: string) {
+  if (!original || !next) return false
+  if (next.startsWith(original)) return true
+  const prefix = commonPrefixLength(original, next)
+  if (prefix > 0 && hasEnoughOverlap(original.slice(0, prefix), original)) return true
+  return next.length >= original.length && next.includes(original)
+}
+
+/** 合并续写文本：去重叠、拒绝整篇重写/重复/空内容，返回需要追加的增量。 */
+export function mergeContinuationText(original: string, next: string) {
+  if (!next.trim()) return { ok: false as const, reason: "empty" as const }
+  if (next.trim() === original.trim()) return { ok: false as const, reason: "repeat" as const }
+  if (original.startsWith(next)) return { ok: false as const, reason: "repeat" as const }
+  if (looksLikeRewrite(original, next)) return { ok: false as const, reason: "rewrite" as const }
+  const overlap = longestOverlap(original, next)
+  const overlapText = next.slice(0, overlap)
+  const added = overlap > 0 && hasEnoughOverlap(overlapText, original) ? next.slice(overlap) : next
+  if (!added.trim()) return { ok: false as const, reason: "repeat" as const }
+  return { ok: true as const, text: original + added, added }
+}
+
+/** 未闭合代码块不适合自动续写。 */
+export function hasOpenCodeFence(text: string) {
+  let open = false
+  for (const line of text.replace(/\r\n/g, "\n").split("\n")) {
+    if (/^\s*(```|~~~)/.test(line)) open = !open
+  }
+  return open
+}
+
+/** provider 私有 reasoning 签名/加密状态不能安全回放。 */
+export function hasProviderPrivateReasoning(parts: readonly unknown[]) {
+  return parts.some((value) => {
+    const part = value as PartLike
+    if (part?.type !== "reasoning") return false
+    const metadata = part.metadata
+    if (!metadata || typeof metadata !== "object") return false
+    return Object.keys(metadata).some((key) => key !== "leadingTextPartID")
+  })
+}
+
+/** 同一原始用户消息是否已经派发过自动续写。 */
+export function hasAutoContinueMarker(parts: readonly unknown[]) {
+  return parts.some((value) => {
+    const part = value as PartLike
+    if (part?.type !== "text") return false
+    const recovery = part.metadata?.recovery
+    return !!recovery && typeof recovery === "object" && (recovery as Record<string, unknown>).autoContinue === true
+  })
+}
+
+/** 读取本次恢复写入 text part 的最终状态；父任务据此决定 partial。 */
+export function recoveryStatusFromParts(parts: readonly unknown[]): ContinuationStatus | undefined {
+  let status: ContinuationStatus | undefined
+  for (const value of parts) {
+    const part = value as PartLike
+    if (part?.type !== "text") continue
+    const recovery = part.metadata?.recovery
+    if (!recovery || typeof recovery !== "object") continue
+    const valueStatus = (recovery as Record<string, unknown>).status
+    if (valueStatus === "complete" || valueStatus === "pending" || valueStatus === "unknown") status = valueStatus
+  }
+  return status
+}
+
+/** 工具结果被压缩移除时，自动续写无法依赖完整事实。 */
+export function hasCompactedTool(parts: readonly unknown[]) {
+  return parts.some((value) => {
+    const part = value as PartLike
+    if (part?.type !== "tool") return false
+    const state = toolState(part) as { status?: unknown; time?: { compacted?: unknown } } | undefined
+    return state?.status === "completed" && state.time?.compacted === true
+  })
+}

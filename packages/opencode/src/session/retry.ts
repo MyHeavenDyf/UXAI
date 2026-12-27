@@ -265,4 +265,14 @@ export function policy(opts: {
   )
 }
 
+/** 自动续写等待：服务端要求超过 60 秒则不自动等待；无服务端时间时错开 8～12 秒。 */
+export function continuationDelay(error: Err, random = Math.random) {
+  const server = serverWaitMs(error)
+  if (server !== undefined) {
+    if (server > MANUAL_PEAK_MAX_CUMULATIVE_BACKOFF_MS) return undefined
+    return server
+  }
+  return MANUAL_PEAK_MIN_DELAY_MS + Math.floor(random() * (MANUAL_PEAK_MAX_DELAY_MS - MANUAL_PEAK_MIN_DELAY_MS))
+}
+
 export * as SessionRetry from "./retry"

@@ -20,6 +20,8 @@ export type ErrorReason =
   | "stream_incomplete"
   | "empty_response"
   | "connection_reset"
+  | "recovery_pending"
+  | "recovery_unknown"
   | "protocol"
   | "unknown_response"
   | "unknown"
@@ -107,6 +109,19 @@ export function hasUnconfirmedTool(parts: readonly unknown[]) {
     if (isInterruptedPlaceholder(part)) return false
     return state.metadata?.output === undefined || state.metadata?.output === null
   })
+}
+
+function recoveryStatus(parts: readonly unknown[]) {
+  let status: "complete" | "pending" | "unknown" | undefined
+  for (const value of parts) {
+    const part = value as PartLike
+    if (part?.type !== "text") continue
+    const recovery = part.metadata?.recovery
+    if (!recovery || typeof recovery !== "object") continue
+    const valueStatus = (recovery as Record<string, unknown>).status
+    if (valueStatus === "complete" || valueStatus === "pending" || valueStatus === "unknown") status = valueStatus
+  }
+  return status
 }
 
 export function hasTextContent(parts: readonly unknown[]) {
@@ -308,6 +323,24 @@ export function resolveErrorPresentation(input: {
     }
   }
 
+  const recovery = recoveryStatus(parts)
+  if (recovery === "pending") {
+    return {
+      level: "partial",
+      reason: "recovery_pending",
+      message: "已保留已完成的步骤，仍有操作尚未执行，请确认后继续。",
+      action: "continue",
+    }
+  }
+  if (recovery === "unknown") {
+    return {
+      level: "partial",
+      reason: "recovery_unknown",
+      message: "已保留生成内容，暂时无法确认后续操作是否成功，请检查结果。",
+      action: "check-result",
+    }
+  }
+
   if (isLocalInterruption(error)) {
     const text = extractErrorSignal(error, { receivedAt: input.errorTime ?? 0 }).texts.find((item) => CHINESE_PATTERN.test(item))
     return {
@@ -480,6 +513,7 @@ export function friendlyErrorMessage(error: ErrorLike | null | undefined, hasCon
 /** 恢复状态文案：同模型重试、Auto 换模、限流等待分别使用不同提示。 */
 export function recoveryStatusMessage(message: string | undefined) {
   const text = message ?? ""
+  if (/连接中断，正在恢复生成/.test(text)) return text
   if (/每小时|小时限制|hourly/i.test(text)) return "已达到每小时请求限制，正在等待恢复…"
   if (/每分钟|分钟限制|rpm|tpm|tokens per minute|requests per minute/i.test(text)) {
     return "已达到每分钟请求限制，正在等待恢复…"

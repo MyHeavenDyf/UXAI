@@ -74,7 +74,9 @@ const seed = Effect.fn("TaskToolTest.seed")(function* (title = "Pinned") {
 function stubOps(opts?: {
   onPrompt?: (input: SessionPrompt.PromptInput) => void
   text?: string
+  texts?: string[]
   failure?: { message: string; text?: string }
+  recovery?: "pending" | "unknown" | "complete"
 }): TaskPromptOps {
   return {
     cancel: () => Effect.void,
@@ -83,14 +85,18 @@ function stubOps(opts?: {
     prompt: (input) =>
       Effect.sync(() => {
         opts?.onPrompt?.(input)
-        if (opts?.failure) return failedReply(input, opts.failure)
-        return reply(input, opts?.text ?? "done")
+        if (opts?.failure) return failedReply(input, opts.failure, opts.recovery)
+        return reply(input, opts?.texts ?? opts?.text ?? "done", opts?.recovery)
       }),
   }
 }
 
 /** 事故形态:processor 终态失败只写 info.error、不产文本(finish 可能未落)。 */
-function failedReply(input: SessionPrompt.PromptInput, failure: { message: string; text?: string }): MessageV2.WithParts {
+function failedReply(
+  input: SessionPrompt.PromptInput,
+  failure: { message: string; text?: string },
+  recovery?: "pending" | "unknown" | "complete",
+): MessageV2.WithParts {
   const id = MessageID.ascending()
   return {
     info: {
@@ -116,14 +122,20 @@ function failedReply(input: SessionPrompt.PromptInput, failure: { message: strin
             sessionID: input.sessionID,
             type: "text" as const,
             text: failure.text,
+            ...(recovery ? { metadata: { recovery: { autoContinue: true, status: recovery } } } : {}),
           },
         ]
       : [],
   }
 }
 
-function reply(input: SessionPrompt.PromptInput, text: string): MessageV2.WithParts {
+function reply(
+  input: SessionPrompt.PromptInput,
+  text: string | string[],
+  recovery?: "pending" | "unknown" | "complete",
+): MessageV2.WithParts {
   const id = MessageID.ascending()
+  const texts = Array.isArray(text) ? text : [text]
   return {
     info: {
       id,
@@ -140,15 +152,16 @@ function reply(input: SessionPrompt.PromptInput, text: string): MessageV2.WithPa
       time: { created: Date.now() },
       finish: "stop",
     },
-    parts: [
-      {
-        id: PartID.ascending(),
-        messageID: id,
-        sessionID: input.sessionID,
-        type: "text",
-        text,
-      },
-    ],
+    parts: texts.map((value, index, array) => ({
+      id: PartID.ascending(),
+      messageID: id,
+      sessionID: input.sessionID,
+      type: "text" as const,
+      text: value,
+      ...(recovery && index === array.length - 1
+        ? { metadata: { recovery: { autoContinue: true, status: recovery } } }
+        : {}),
+    })),
   }
 }
 
@@ -477,6 +490,134 @@ describe("tool.task", () => {
       expect(result.output).toContain(`<task_result status="error">`)
       expect(result.output).toContain("子代理执行失败:connection reset mid stream")
       expect(result.output).toContain("partial draft")
+    }),
+  )
+
+  it.instance("execute marks pending recovery as partial and joins all final text", () =>
+    Effect.gen(function* () {
+      const { chat, assistant } = yield* seed()
+      const tool = yield* TaskTool
+      const def = yield* tool.init()
+      const promptOps = stubOps({ texts: ["first part ", "second part"], recovery: "pending" })
+
+      const result = yield* def.execute(
+        {
+          description: "checkin page",
+          prompt: "build the checkin page",
+          subagent_type: "general",
+        },
+        {
+          sessionID: chat.id,
+          messageID: assistant.id,
+          agent: "build",
+          abort: new AbortController().signal,
+          extra: { promptOps },
+          messages: [],
+          metadata: () => Effect.void,
+          ask: () => Effect.void,
+        },
+      )
+
+      expect(result.output).toContain(`<task_result status="partial">`)
+      expect(result.output).toContain("子代理尚未确认完成")
+      expect(result.output).toContain("first part second part")
+      expect(result.output).toContain(`task_id: ${result.metadata.sessionId}`)
+      expect(result.metadata.recoveryStatus).toBe("pending")
+    }),
+  )
+
+  it.instance("execute keeps partial recovery status ahead of a child failure", () =>
+    Effect.gen(function* () {
+      const { chat, assistant } = yield* seed()
+      const tool = yield* TaskTool
+      const def = yield* tool.init()
+      const promptOps = stubOps({
+        failure: { message: "connection reset", text: "partial" },
+        recovery: "unknown",
+      })
+
+      const result = yield* def.execute(
+        {
+          description: "checkin page",
+          prompt: "build the checkin page",
+          subagent_type: "general",
+        },
+        {
+          sessionID: chat.id,
+          messageID: assistant.id,
+          agent: "build",
+          abort: new AbortController().signal,
+          extra: { promptOps },
+          messages: [],
+          metadata: () => Effect.void,
+          ask: () => Effect.void,
+        },
+      )
+
+      expect(result.output).toContain(`<task_result status="partial">`)
+      expect(result.output).toContain("子代理尚未确认完成: connection reset")
+      expect(result.output).toContain("partial")
+      expect(result.output).not.toContain(`<task_result status="error">`)
+    }),
+  )
+
+  it.instance("execute reuses a prior partial task instead of dispatching again", () =>
+    Effect.gen(function* () {
+      const { chat, assistant } = yield* seed()
+      const sessions = yield* Session.Service
+      const tool = yield* TaskTool
+      const def = yield* tool.init()
+      const previousMessage: MessageV2.WithParts = {
+        info: { ...assistant, id: MessageID.ascending(), time: { created: Date.now() - 1000 } },
+        parts: [
+          {
+            id: PartID.ascending(),
+            messageID: MessageID.ascending(),
+            sessionID: chat.id,
+            type: "tool",
+            tool: "task",
+            callID: "call_prior",
+            state: {
+              status: "completed",
+              input: {
+                description: "checkin page",
+                prompt: "build the checkin page",
+                subagent_type: "general",
+              },
+              output: `<task_result status="partial">\npartial report\n</task_result>\n\ntask_id: ses_prior`,
+              title: "checkin page",
+              metadata: {
+                sessionId: "ses_prior",
+                model: { providerID: ref.providerID, modelID: ref.modelID },
+              },
+              time: { start: 1, end: 2 },
+            },
+          },
+        ],
+      }
+
+      const result = yield* def.execute(
+        {
+          description: "checkin page",
+          prompt: "build the checkin page",
+          subagent_type: "general",
+        },
+        {
+          sessionID: chat.id,
+          messageID: assistant.id,
+          agent: "build",
+          abort: new AbortController().signal,
+          extra: { promptOps: stubOps() },
+          messages: [previousMessage],
+          metadata: () => Effect.void,
+          ask: () => Effect.void,
+        },
+      )
+
+      expect(result.output).toContain(`<task_result status="partial">`)
+      expect(result.output).toContain("partial report")
+      expect(result.metadata.sessionId).toBe(SessionID.make("ses_prior"))
+      expect(yield* sessions.children(chat.id)).toHaveLength(0)
     }),
   )
 

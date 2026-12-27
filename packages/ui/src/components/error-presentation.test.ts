@@ -760,6 +760,7 @@ describe("error-presentation", () => {
     expect(recoveryStatusMessage("RPM 超限")).toBe("已达到每分钟请求限制，正在等待恢复…")
     expect(recoveryStatusMessage("hourly limit")).toBe("已达到每小时请求限制，正在等待恢复…")
     expect(recoveryStatusMessage("正在尝试其他可用模型…")).toBe("当前模型繁忙，正在尝试其他可用模型…")
+    expect(recoveryStatusMessage("连接中断，正在恢复生成…")).toBe("连接中断，正在恢复生成…")
     expect(recoveryStatusMessage("service unavailable")).toBe("模型响应较慢，正在重试…")
   })
 
@@ -779,5 +780,31 @@ describe("error-presentation", () => {
       "当前模型额度不足，请切换模型或检查账户。",
     )
     expect(friendlyErrorMessage({ name: "ProviderAuthError", data: {} })).toBe("登录已失效，请重新登录。")
+  })
+
+  test("shows pending and unknown recovery status with specific copy", () => {
+    const error = { name: "StreamIncompleteError", message: "connection reset" }
+    expect(
+      resolveErrorPresentation({
+        error,
+        parts: [{ type: "text", text: "partial", metadata: { recovery: { status: "pending" } } }],
+      }),
+    ).toMatchObject({
+      level: "partial",
+      reason: "recovery_pending",
+      action: "continue",
+      message: "已保留已完成的步骤，仍有操作尚未执行，请确认后继续。",
+    })
+    expect(
+      resolveErrorPresentation({
+        error,
+        parts: [{ type: "text", text: "partial", metadata: { recovery: { status: "unknown" } } }],
+      }),
+    ).toMatchObject({
+      level: "partial",
+      reason: "recovery_unknown",
+      action: "check-result",
+      message: "已保留生成内容，暂时无法确认后续操作是否成功，请检查结果。",
+    })
   })
 })
