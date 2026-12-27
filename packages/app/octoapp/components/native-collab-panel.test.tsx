@@ -60,7 +60,22 @@ const childJob = {
 if (process.env.OCTO_M13_UI_TEST) {
   mock.module("@/utils/runtime-composition", () => ({
     downloadArtifact: (name: string) => artifactCalls.push(name),
+    averageTtft: () => undefined,
+    formatDuration: (value: number) => `${value}ms`,
+    reasoningTokensFromTrace: () => undefined,
     useRuntimeComposition: () => ({
+      trace: async (sessionID: string) => ({
+        sessionID,
+        dshSessionID: `dsh:${sessionID}`,
+        fromSeq: 0,
+        limit: 500,
+        events: [],
+        messages: [],
+        trace: { turns: [] },
+      }),
+      usage: async () => ({
+        usage: { uncachedInputTokens: 10, outputTokens: 20, cacheReadTokens: 3, cacheWriteTokens: 4 },
+      }),
       teamTasks: async (sessionID: string) => {
         teamTaskCalls += 1
         if (sessionID === "ses_root2") {
@@ -681,6 +696,34 @@ describeM13("M13 native collaboration panel", () => {
       expect(references).toEqual([
         { sessionID: "ses_child", name: "child agent", path: "dsh:root/child agent" },
       ])
+    } finally {
+      childStatus = "running"
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("opens an on-demand inspector and usage for a member", async () => {
+    childStatus = "running"
+    childCurrentTask = undefined
+    taskBlockedBy = []
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(() => createComponent(NativeCollabPanel, { sessionID: "ses_root" }), root)
+    try {
+      await openPanel(root)
+      expect(await waitFor(() => root.querySelector("[data-native-team-inspect]") !== null, 3000)).toBe(true)
+      const inspect = root.querySelector("[data-native-team-inspect]") as HTMLButtonElement
+      inspect.click()
+      expect(await waitFor(() => root.querySelector("[data-native-member-inspector]") !== null, 3000)).toBe(true)
+      expect(root.querySelector("[data-agent-inspector]")).not.toBeNull()
+      expect(
+        await waitFor(
+          () => root.querySelector("[data-agent-usage-input]")?.textContent?.includes("10") === true,
+          3000,
+        ),
+      ).toBe(true)
+      expect(root.querySelector("[data-agent-usage-output]")?.textContent).toContain("20")
     } finally {
       childStatus = "running"
       dispose()

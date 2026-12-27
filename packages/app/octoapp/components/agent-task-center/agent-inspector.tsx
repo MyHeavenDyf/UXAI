@@ -1,12 +1,16 @@
 import { For, Show } from "solid-js"
 import type { JSX } from "solid-js"
 import type { AgentTaskPlan } from "@/context/agent-task"
-import type { RuntimeAgentInstance, RuntimeTrace } from "@/utils/runtime-composition"
+import { reasoningTokensFromTrace, type RuntimeAgentInstance, type RuntimeTrace } from "@/utils/runtime-composition"
 import { useTaskText } from "./text"
 
 export type AgentInspectorProps = {
   instance: RuntimeAgentInstance
   trace?: RuntimeTrace
+  /** M15 T12: the model the session asked for; the instance shows the actual model. */
+  requestedModel?: { providerID?: string; id?: string; variant?: string }
+  /** M15 T12: provider-reported reasoning tokens, if the trace has them. */
+  reasoningTokens?: number
   plans?: AgentTaskPlan[]
   /** M12.1-0-4: the plan/step the operator came from wins over the first match. */
   planId?: string
@@ -39,6 +43,14 @@ export function AgentInspector(props: AgentInspectorProps): JSX.Element {
   const label = () => props.instance.title ?? props.instance.agent ?? props.instance.preset ?? props.instance.id
   const status = () => props.instance.status || t("task.inspector.unknown")
   const model = () => [props.instance.provider, props.instance.model].filter(Boolean).join(" / ")
+  const requested = () => {
+    const requestedModel = props.requestedModel
+    if (!requestedModel) return undefined
+    const base = [requestedModel.providerID, requestedModel.id].filter(Boolean).join(" / ")
+    if (!base) return undefined
+    return requestedModel.variant ? `${base} · ${requestedModel.variant}` : base
+  }
+  const reasoning = () => props.reasoningTokens ?? reasoningTokensFromTrace(props.trace)
   const waitingReason = () => {
     switch (props.instance.status) {
       case "waiting_tool":
@@ -85,14 +97,25 @@ export function AgentInspector(props: AgentInspectorProps): JSX.Element {
       if (event.type !== "request/header") return []
       const config = (
         event.data as
-          | { header?: { config?: { provider?: unknown; model?: unknown } } }
+          | {
+              header?: {
+                config?: { provider?: unknown; model?: unknown; reasoningEffort?: unknown; variant?: unknown }
+              }
+            }
           | undefined
       )?.header?.config
+      const effort =
+        typeof config?.reasoningEffort === "string"
+          ? config.reasoningEffort
+          : typeof config?.variant === "string"
+            ? config.variant
+            : undefined
       return [
         {
           seq: event.seq,
           provider: typeof config?.provider === "string" ? config.provider : undefined,
           model: typeof config?.model === "string" ? config.model : undefined,
+          effort,
         },
       ]
     })
@@ -102,7 +125,9 @@ export function AgentInspector(props: AgentInspectorProps): JSX.Element {
         ...request,
         switched:
           previous !== undefined &&
-          (previous.provider !== request.provider || previous.model !== request.model),
+          (previous.provider !== request.provider ||
+            previous.model !== request.model ||
+            previous.effort !== request.effort),
       }
     })
   }
@@ -138,9 +163,19 @@ export function AgentInspector(props: AgentInspectorProps): JSX.Element {
         <div style={{ color: "var(--octo-text-tertiary, #9a9a9a)" }}>
           {t("task.inspector.status")} {status()}
         </div>
+        <Show when={requested()}>
+          <div data-agent-inspector-requested-model style={{ color: "var(--octo-text-tertiary, #9a9a9a)" }}>
+            {t("task.inspector.requestedModel")} {requested()}
+          </div>
+        </Show>
         <div data-agent-inspector-model style={{ color: "var(--octo-text-tertiary, #9a9a9a)" }}>
-          {t("task.inspector.model")} {model() || t("task.inspector.unknown")}
+          {t("task.inspector.actualModel")} {model() || t("task.inspector.unknown")}
         </div>
+        <Show when={reasoning() !== undefined}>
+          <div data-agent-inspector-reasoning style={{ color: "var(--octo-text-tertiary, #9a9a9a)" }}>
+            {t("task.inspector.reasoningTokens")} {reasoning()}
+          </div>
+        </Show>
         <div data-agent-inspector-goal style={{ color: "var(--octo-text-tertiary, #9a9a9a)" }}>
           {t("task.inspector.goal")} {props.instance.goal?.objective ?? t("task.inspector.unknown")}
           {props.instance.goal?.phase !== undefined ? ` · ${props.instance.goal.phase}` : ""}
@@ -320,6 +355,7 @@ export function AgentInspector(props: AgentInspectorProps): JSX.Element {
               >
                 #{request.seq} {request.provider ?? t("task.inspector.unknown")} /{" "}
                 {request.model ?? t("task.inspector.unknown")}
+                <Show when={request.effort}> · {request.effort}</Show>
                 <Show when={request.switched}> {t("task.inspector.modelSwitch")}</Show>
               </div>
             )}

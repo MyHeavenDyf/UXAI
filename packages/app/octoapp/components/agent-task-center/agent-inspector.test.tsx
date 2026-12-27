@@ -221,4 +221,37 @@ describe("agent inspector", () => {
       empty.root.remove()
     }
   })
+
+  test("shows the requested model, the actual model and trace reasoning tokens", () => {
+    const traceWithReasoning: RuntimeTrace = {
+      ...trace,
+      trace: {
+        ...trace.trace,
+        turns: [
+          {
+            ...trace.trace.turns[0],
+            steps: [
+              {
+                ...trace.trace.turns[0].steps[0],
+                attempts: [{ seq: 1, usage: { outputTokens: 3, reasoningTokens: 7 } }],
+              },
+            ],
+          },
+        ],
+      },
+    }
+    const { root, dispose } = mount({
+      trace: traceWithReasoning,
+      requestedModel: { providerID: "req-provider", id: "req-model", variant: "high" },
+    })
+    try {
+      expect(root.querySelector("[data-agent-inspector-requested-model]")?.textContent).toContain("req-provider")
+      expect(root.querySelector("[data-agent-inspector-requested-model]")?.textContent).toContain("high")
+      expect(root.querySelector("[data-agent-inspector-model]")?.textContent).toContain("m10-model")
+      expect(root.querySelector("[data-agent-inspector-reasoning]")?.textContent).toContain("7")
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
 })

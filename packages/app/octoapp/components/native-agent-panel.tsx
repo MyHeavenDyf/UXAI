@@ -6,16 +6,22 @@ import { useLanguage } from "@/context/language"
 import { showToast } from "@opencode-ai/ui/toast"
 import {
   downloadArtifact,
+  reasoningTokensFromTrace,
   useRuntimeComposition,
   type RuntimeAgentInstance,
   type RuntimeAgentInstances,
   type RuntimeGoal,
   type RuntimeJob,
+  type RuntimeTokenUsage,
   type RuntimeTeamTask,
   type RuntimeTeamTasks,
+  type RuntimeTrace,
+  type SessionStats,
 } from "@/utils/runtime-composition"
 import { diffs as normalizeDiffs } from "@/utils/diffs"
 import { formatElapsed, redactSensitive } from "./native-agent-text"
+import { AgentInspector } from "./agent-task-center/agent-inspector"
+import { AgentUsage } from "./agent-task-center/agent-usage"
 
 type GoalView = NonNullable<RuntimeGoal["goal"]>
 
@@ -1025,6 +1031,15 @@ export function NativeCollabPanel(props: {
   const [fileError, setFileError] = createSignal<string>()
   const [interrupting, setInterrupting] = createSignal<string>()
   const [confirmInterrupt, setConfirmInterrupt] = createSignal<string>()
+  const [inspected, setInspected] = createSignal<RuntimeAgentInstance>()
+  const [inspectedTrace, setInspectedTrace] = createSignal<RuntimeTrace>()
+  const [inspectedUsage, setInspectedUsage] = createSignal<{
+    usage: RuntimeTokenUsage | null
+    stats?: SessionStats
+  }>()
+  const [inspecting, setInspecting] = createSignal(false)
+  const [inspectError, setInspectError] = createSignal<string>()
+  let inspectEpoch = 0
   const [shareQueue, setShareQueue] = createSignal<FileEntry[]>()
   const [sharing, setSharing] = createSignal(false)
   const [shareReceipt, setShareReceipt] = createSignal<{ count: number; files: string[] }>()
@@ -1653,6 +1668,32 @@ export function NativeCollabPanel(props: {
     }
   }
 
+  const inspectMember = async (instance: RuntimeAgentInstance) => {
+    const ticket = ++inspectEpoch
+    setInspected(instance)
+    setInspectedTrace(undefined)
+    setInspectedUsage(undefined)
+    setInspectError(undefined)
+    setInspecting(true)
+    try {
+      const traceID =
+        instance.productSessionID ?? (instance.id.startsWith("dsh:") ? instance.id.slice(4) : instance.id)
+      const usageID = instance.id.startsWith("dsh:") ? instance.id.slice(4) : instance.id
+      const [trace, usage] = await Promise.all([
+        composition.trace(traceID),
+        composition.usage(usageID),
+      ])
+      if (ticket !== inspectEpoch) return
+      setInspectedTrace(trace)
+      setInspectedUsage({ usage: usage.usage })
+    } catch (cause) {
+      if (ticket !== inspectEpoch) return
+      setInspectError(message(cause))
+    } finally {
+      if (ticket === inspectEpoch) setInspecting(false)
+    }
+  }
+
   return (
     <Show when={runtime() && hasData()}>
       <div
@@ -1773,6 +1814,15 @@ export function NativeCollabPanel(props: {
                         <span style={{ color: "var(--octo-text-tertiary, #999)" }}>
                           {formatElapsed(instance.startedAt, instance.finishedAt)}
                         </span>
+                      </Show>
+                      <Show when={instance.productSessionID}>
+                        <button
+                          type="button"
+                          data-native-team-inspect
+                          onClick={() => void inspectMember(instance)}
+                        >
+                          {language.t("native.team.inspect")}
+                        </button>
                       </Show>
                       <Show when={instance.productSessionID && props.onReferenceMember}>
                         <button
@@ -2013,6 +2063,46 @@ export function NativeCollabPanel(props: {
                 </div>
               </Show>
             </section>
+
+            <Show when={inspected()}>
+              {(instance) => (
+                <div
+                  data-native-member-inspector
+                  style={{
+                    margin: "8px 0 0 0",
+                    "border-top": "1px solid var(--octo-border-divider, rgba(0,0,0,0.10))",
+                    "padding-top": "8px",
+                  }}
+                >
+                  <AgentInspector
+                    instance={instance()}
+                    trace={inspectedTrace()}
+                    requestedModel={
+                      (instance().productSessionID
+                        ? sync.session.get(instance().productSessionID!)?.model
+                        : undefined) ?? sync.session.get(props.sessionID)?.model
+                    }
+                    loading={inspecting()}
+                    error={inspectError()}
+                    onClose={() => {
+                      inspectEpoch += 1
+                      setInspected(undefined)
+                      setInspectedTrace(undefined)
+                      setInspectedUsage(undefined)
+                      setInspectError(undefined)
+                    }}
+                  />
+                  <AgentUsage
+                    usage={inspectedUsage()?.usage}
+                    stats={inspectedUsage()?.stats}
+                    reasoningTokens={inspectedTrace() ? reasoningTokensFromTrace(inspectedTrace()) : undefined}
+                    loading={inspecting()}
+                    error={inspectError()}
+                    t={language.t}
+                  />
+                </div>
+              )}
+            </Show>
           </div>
         </Show>
       </div>
