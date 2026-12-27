@@ -83,6 +83,7 @@ import { SessionLoadErrorGate, SessionLoadErrorPanel } from "@/components/sessio
 import { SessionTaskPlanDock } from "@/components/agent-task-center/session-task-plan"
 import { NativeCollabPanel, NativeGoalBar, NativePlanStatus, NativeTeamToggle, useSessionEngine } from "@/components/native-agent-panel"
 import { NativeWorkflowPanel } from "@/components/native-workflow-panel"
+import { NativePermissionControl } from "@/components/native-permission-control"
 import { DialogSettings } from "@/components/dialog-settings"
 import { SessionTodoPanel } from "@/components/session-todo-panel"
 import { SubmitReceiptStatus } from "@/components/submit-receipt-status"
@@ -3291,9 +3292,14 @@ function InsightContent() {
                             onModelSelect={(model) => trackInsight("model-select", { sessionId: params.id, ...model })}
                             model={local.model} riskDialog={MakeModelRiskDialog}
                             teamControl={
-                              <Show when={nativeEngine() === "native" && sync.session.get(params.id ?? "")?.parentID === undefined}>
-                                <NativeTeamToggle sessionID={params.id ?? ""} />
-                              </Show>
+                              <div class="flex flex-col gap-2">
+                                <Show when={nativeEngine() === "native" && sync.session.get(params.id ?? "")?.parentID === undefined}>
+                                  <NativeTeamToggle sessionID={params.id ?? ""} />
+                                </Show>
+                                <Show when={nativeEngine() === "native"}>
+                                  <NativePermissionControl sessionID={params.id ?? ""} />
+                                </Show>
+                              </div>
                             }
                             triggerAs="button"
                             triggerProps={{
@@ -3580,11 +3586,16 @@ function InsightContent() {
                          onOpen={() => setLastOpenedPopover("model")}
                          onModelSelect={(model) => trackInsight("model-select", { sessionId: params.id, ...model })}
                          model={local.model} riskDialog={MakeModelRiskDialog}
-                         teamControl={
-                           <Show when={nativeEngine() === "native" && sync.session.get(params.id ?? "")?.parentID === undefined}>
-                             <NativeTeamToggle sessionID={params.id ?? ""} />
-                           </Show>
-                         }
+                        teamControl={
+                          <div class="flex flex-col gap-2">
+                            <Show when={nativeEngine() === "native" && sync.session.get(params.id ?? "")?.parentID === undefined}>
+                              <NativeTeamToggle sessionID={params.id ?? ""} />
+                            </Show>
+                            <Show when={nativeEngine() === "native"}>
+                              <NativePermissionControl sessionID={params.id ?? ""} />
+                            </Show>
+                          </div>
+                        }
                          triggerAs="button"
                          triggerProps={{
                            class: `${MODEL_TRIGGER_BASE_CLASS} max-w-[200px]`,

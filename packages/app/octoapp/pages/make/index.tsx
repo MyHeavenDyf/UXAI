@@ -114,6 +114,7 @@ import { InsightTurn, type OutputCard, type OutputCardType, type DeltaLogEntry, 
 import { SessionTaskPlanDock } from "@/components/agent-task-center/session-task-plan"
 import { NativeCollabPanel, NativeGoalBar, NativePlanStatus, NativeTeamToggle, useSessionEngine } from "@/components/native-agent-panel"
 import { NativeWorkflowPanel } from "@/components/native-workflow-panel"
+import { NativePermissionControl } from "@/components/native-permission-control"
 import { DialogSettings } from "@/components/dialog-settings"
 import { NativeQueueDock } from "@/components/native-queue-dock"
 import { SessionTodoPanel } from "@/components/session-todo-panel"
@@ -2699,6 +2700,7 @@ const sessionMessagesLoaded = createMemo(() => {
     return draft
   }
 
+  /** Explicit file rollback: restores messages and files. Kept separate from continue-from-here. */
   async function handleRevertToMessage(msg: Message) {
     const sid = params.id
     if (!sid || effectiveBusy()) return
@@ -2750,6 +2752,52 @@ const sessionMessagesLoaded = createMemo(() => {
     showOctoToast({
       title: "已回退到此消息之前，消息已恢复到输入框",
       ...(runtimeSession ? { description: "下次发送会在新的分支会话中继续，原会话保留" } : {}),
+    })
+  }
+
+  /**
+   * M15 T4: continue from here builds a draft and a fork boundary only. It does
+   * not call executeRevert, delete messages, or restore files. The source
+   * session, its versions, and its attachments stay untouched.
+   */
+  async function handleContinueFromMessage(msg: Message) {
+    const sid = params.id
+    if (!sid || effectiveBusy()) return
+    const draft = buildRevertDraft((sync.data.part[msg.id] ?? []) as RevertDraftPart[], revertSkills())
+    const isFirst = userMessages()[0]?.id === msg.id
+    if (isFirst) {
+      clearForkBoundary(sid)
+      if (layout.lastSessionPerTab.make(sdk.directory) === sid) layout.lastSessionPerTab.setMake(sdk.directory, "")
+      saveDocJSONToStorage(undefined, draft.docJSON)
+      setPendingNewChatAttachments(draft.attachments.length > 0 ? draft.attachments : null)
+      setRevertPanelID(null)
+      navigate("/make", { replace: true })
+      showOctoToast({ title: "已构造分支草稿；原会话、文件和版本保持不变" })
+      requestAnimationFrame(() => {
+        const pending = pendingNewChatAttachments()
+        if (params.id) return
+        if (!pending) return
+        setPendingNewChatAttachments(null)
+        setAttachments(pending)
+      })
+      return
+    }
+
+    const runtimeSession = (sync.session.get(sid)?.slug ?? "").startsWith("dsh-")
+    if (runtimeSession) {
+      setPendingForkBoundary({ sessionID: sid, messageID: msg.id })
+      saveForkBoundary(sid, msg.id)
+    } else {
+      clearForkBoundary(sid)
+    }
+    const ref = proseMirrorRef2?.isAlive() ? proseMirrorRef2 : (proseMirrorRef1?.isAlive() ? proseMirrorRef1 : undefined)
+    if (ref) ref.replaceDoc(draft.docJSON)
+    else setPromptDoc(draft.docJSON)
+    setAttachments(draft.attachments)
+    setRevertPanelID(null)
+    showOctoToast({
+      title: "已构造分支草稿；原会话、文件和版本保持不变",
+      ...(runtimeSession ? { description: "发送后会在新的分支会话中继续" } : {}),
     })
   }
 
@@ -7578,9 +7626,14 @@ onPreview={(url) => {
                            model={local.model}
                            riskDialog={MakeModelRiskDialog}
                            teamControl={
-                             <Show when={nativeEngine() === "native" && sync.session.get(params.id ?? "")?.parentID === undefined}>
-                               <NativeTeamToggle sessionID={params.id ?? ""} />
-                             </Show>
+                             <div class="flex flex-col gap-2">
+                               <Show when={nativeEngine() === "native" && sync.session.get(params.id ?? "")?.parentID === undefined}>
+                                 <NativeTeamToggle sessionID={params.id ?? ""} />
+                               </Show>
+                               <Show when={nativeEngine() === "native"}>
+                                 <NativePermissionControl sessionID={params.id ?? ""} />
+                               </Show>
+                             </div>
                            }
                            triggerAs="button"
                            triggerProps={{
@@ -7759,10 +7812,12 @@ onPreview={(url) => {
                         skillConfig={skillConfig()}
                         canRevert={!effectiveBusy() && (userMessages()[0].sessionID ?? params.id) === params.id}
                         showRevert={userMessages()[0].id === lastMainMessageID()}
+                        showContinue
                         showRegenerate={userMessages()[0].id === lastMainMessageID()}
                         revertPanelOpen={revertPanelID() === userMessages()[0].id}
                         onRevertPanelOpenChange={(open) => setRevertPanelID(open ? userMessages()[0].id : (revertPanelID() === userMessages()[0].id ? null : revertPanelID()))}
                         onRevertToMessage={() => handleRevertToMessage(userMessages()[0])}
+                        onContinueFromMessage={() => handleContinueFromMessage(userMessages()[0])}
                         onRegenerateMessage={() => handleRegenerateMessage(userMessages()[0])}
                         onArtifactSaved={recordArtifactInit}
                         onHtmlArtifactSaved={handleHtmlArtifactSaved}
@@ -7806,10 +7861,12 @@ onPreview={(url) => {
                             skillConfig={skillConfig()}
                             canRevert={!effectiveBusy() && (msg.sessionID ?? params.id) === params.id}
                             showRevert={msg.id === lastMainMessageID()}
+                            showContinue
                             showRegenerate={msg.id === lastMainMessageID()}
                             revertPanelOpen={revertPanelID() === msg.id}
                             onRevertPanelOpenChange={(open) => setRevertPanelID(open ? msg.id : (revertPanelID() === msg.id ? null : revertPanelID()))}
                             onRevertToMessage={() => handleRevertToMessage(msg)}
+                            onContinueFromMessage={() => handleContinueFromMessage(msg)}
                             onRegenerateMessage={() => handleRegenerateMessage(msg)}
                             onArtifactSaved={recordArtifactInit}
                             onHtmlArtifactSaved={handleHtmlArtifactSaved}
@@ -8104,10 +8161,15 @@ onPreview={(url) => {
                          onOpen={() => setLastOpenedPopover("model")}
                          model={local.model}
                          riskDialog={MakeModelRiskDialog}
-                         teamControl={
-                           <Show when={nativeEngine() === "native" && sync.session.get(params.id ?? "")?.parentID === undefined}>
-                             <NativeTeamToggle sessionID={params.id ?? ""} />
-                           </Show>
+                        teamControl={
+                           <div class="flex flex-col gap-2">
+                             <Show when={nativeEngine() === "native" && sync.session.get(params.id ?? "")?.parentID === undefined}>
+                               <NativeTeamToggle sessionID={params.id ?? ""} />
+                             </Show>
+                             <Show when={nativeEngine() === "native"}>
+                               <NativePermissionControl sessionID={params.id ?? ""} />
+                             </Show>
+                           </div>
                          }
                          triggerAs="button"
                          triggerProps={{

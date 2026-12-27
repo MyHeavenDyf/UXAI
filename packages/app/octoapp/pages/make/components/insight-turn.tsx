@@ -4,6 +4,7 @@ import { useData, useI18n } from "@opencode-ai/ui/context"
 import { Markdown } from "@opencode-ai/ui/markdown"
 import { CommandStatusRow, MessageDivider, readCommandMetadata, unwrapMetaTool } from "@opencode-ai/ui/message-part"
 import { Button } from "@opencode-ai/ui/button"
+import { Icon } from "@opencode-ai/ui/icon"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { createEffect, createMemo, createResource, createSignal, on, onCleanup, Show, For, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
@@ -566,10 +567,12 @@ export function InsightTurn(props: {
   childSessionIDs?: string[]
   canRevert?: boolean
   showRevert?: boolean
+  showContinue?: boolean
   showRegenerate?: boolean
   revertPanelOpen?: boolean
   onRevertPanelOpenChange?: (open: boolean) => void
   onRevertToMessage?: () => Promise<void> | void
+  onContinueFromMessage?: () => Promise<void> | void
   onRegenerateMessage?: () => Promise<void> | void
   onArtifactSaved?: (filePath: string) => void
   /** html 类型产物自动落盘成功后回调（自动归档等后台流程的触发点； */
@@ -1325,6 +1328,17 @@ const stateStatus = state.status as string | undefined
     }
   }
 
+  const [continuePending, setContinuePending] = createSignal(false)
+  const handleContinueConfirm = async () => {
+    if (continuePending()) return
+    setContinuePending(true)
+    try {
+      await props.onContinueFromMessage?.()
+    } finally {
+      setContinuePending(false)
+    }
+  }
+
 
   const [copied, setCopied] = createSignal(false)
   let copyTimer: ReturnType<typeof setTimeout> | undefined
@@ -1776,6 +1790,25 @@ const stateStatus = state.status as string | undefined
                 {copied() ? <IconCheckmark size={16} /> : <IconCopy size={16} />}
               </button>
             </Tooltip>
+            <Show when={props.onContinueFromMessage && props.showContinue}>
+              <Tooltip
+                value={language.t("insightTurn.continueFromHere")}
+                placement="bottom"
+                gutter={4}
+                arrow
+                flip={false}
+              >
+                <button
+                  type="button"
+                  class="octo-revert-icon-btn"
+                  disabled={!props.canRevert || continuePending()}
+                  aria-label={language.t("insightTurn.continueFromHere")}
+                  onClick={() => void handleContinueConfirm()}
+                >
+                  <Icon name="fork" size="small" />
+                </button>
+              </Tooltip>
+            </Show>
             <Show when={props.onRevertToMessage && props.showRevert}>
               <Tooltip
                 value={language.t("insightTurn.revertToBeforeTurn")}
