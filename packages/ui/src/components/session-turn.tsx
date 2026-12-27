@@ -292,7 +292,7 @@ export function SessionTurn(
     const resolution = errorResolution()
     if (canContinue() && props.actions?.onContinue) {
       return {
-        label: i18n.t("ui.sessionTurn.continue"),
+        label: resolution.reason === "recovery_pending" ? "继续执行" : i18n.t("ui.sessionTurn.continue"),
         onAction: () => {
           if (!canContinue() || working() || !isLatestTurn()) return
           return props.actions?.onContinue?.()

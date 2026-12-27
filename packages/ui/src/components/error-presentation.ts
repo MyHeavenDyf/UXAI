@@ -323,34 +323,6 @@ export function resolveErrorPresentation(input: {
     }
   }
 
-  const recovery = recoveryStatus(parts)
-  if (recovery === "pending") {
-    return {
-      level: "partial",
-      reason: "recovery_pending",
-      message: "已保留已完成的步骤，仍有操作尚未执行，请确认后继续。",
-      action: "continue",
-    }
-  }
-  if (recovery === "unknown") {
-    return {
-      level: "partial",
-      reason: "recovery_unknown",
-      message: "已保留生成内容，暂时无法确认后续操作是否成功，请检查结果。",
-      action: "check-result",
-    }
-  }
-
-  if (isLocalInterruption(error)) {
-    const text = extractErrorSignal(error, { receivedAt: input.errorTime ?? 0 }).texts.find((item) => CHINESE_PATTERN.test(item))
-    return {
-      level: "partial",
-      reason: "local_interruption",
-      message: text || "本次请求未完成，可继续生成。",
-      action: "continue",
-    }
-  }
-
   if (name === "ProviderAuthError") {
     return resolveBusiness("auth_login", "", extractErrorSignal(error, { receivedAt: input.errorTime ?? 0 }), parts)
   }
@@ -367,6 +339,34 @@ export function resolveErrorPresentation(input: {
   const business = classifyBusinessError(error, { receivedAt: input.errorTime ?? 0 })
   if (business && business.source !== "fallback") {
     return resolveBusiness(business.reason, business.text, business.signal, parts)
+  }
+
+  const recovery = recoveryStatus(parts)
+  if (recovery === "pending") {
+    return {
+      level: "partial",
+      reason: "recovery_pending",
+      message: "已保留已完成的步骤，仍有操作尚未执行，请确认后继续。",
+      action: "continue",
+    }
+  }
+  if (recovery === "unknown") {
+    return {
+      level: "partial",
+      reason: "recovery_unknown",
+      message: "已保留生成内容，可继续生成。",
+      action: "continue",
+    }
+  }
+
+  if (isLocalInterruption(error)) {
+    const text = extractErrorSignal(error, { receivedAt: input.errorTime ?? 0 }).texts.find((item) => CHINESE_PATTERN.test(item))
+    return {
+      level: "partial",
+      reason: "local_interruption",
+      message: text || "本次请求未完成，可继续生成。",
+      action: "continue",
+    }
   }
 
   const signal = extractErrorSignal(error, { receivedAt: input.errorTime ?? 0 })

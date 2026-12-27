@@ -71,6 +71,24 @@ const seed = Effect.fn("TaskToolTest.seed")(function* (title = "Pinned") {
   return { chat, assistant }
 })
 
+function taskToolPart(
+  input: { description: string; prompt: string; subagent_type: string },
+  state: MessageV2.ToolPart["state"],
+  sessionID: SessionID,
+  messageID: MessageID,
+  callID = "call_prior",
+): MessageV2.ToolPart {
+  return {
+    id: PartID.ascending(),
+    messageID,
+    sessionID,
+    type: "tool",
+    tool: "task",
+    callID,
+    state,
+  }
+}
+
 function stubOps(opts?: {
   onPrompt?: (input: SessionPrompt.PromptInput) => void
   text?: string
@@ -617,6 +635,175 @@ describe("tool.task", () => {
       expect(result.output).toContain(`<task_result status="partial">`)
       expect(result.output).toContain("partial report")
       expect(result.metadata.sessionId).toBe(SessionID.make("ses_prior"))
+      expect(yield* sessions.children(chat.id)).toHaveLength(0)
+    }),
+  )
+
+  it.instance("execute reuses the latest successful task result over an older partial", () =>
+    Effect.gen(function* () {
+      const { chat, assistant } = yield* seed()
+      const sessions = yield* Session.Service
+      const tool = yield* TaskTool
+      const def = yield* tool.init()
+      const input = { description: "checkin page", prompt: "build the checkin page", subagent_type: "general" }
+      const messageID = MessageID.ascending()
+      const previousMessage: MessageV2.WithParts = {
+        info: { ...assistant, id: messageID, time: { created: Date.now() - 1000 } },
+        parts: [
+          taskToolPart(
+            input,
+            {
+              status: "completed",
+              input,
+              output: `<task_result status="partial">\npartial report\n</task_result>\n\ntask_id: ses_old`,
+              title: "checkin page",
+              metadata: {
+                sessionId: "ses_old",
+                model: { providerID: ref.providerID, modelID: ref.modelID },
+                userMessageID: assistant.parentID,
+              },
+              time: { start: 1, end: 2 },
+            },
+            chat.id,
+            messageID,
+            "call_old",
+          ),
+          taskToolPart(
+            input,
+            {
+              status: "completed",
+              input,
+              output: `<task_result>\nfull report\n</task_result>\n\ntask_id: ses_new`,
+              title: "checkin page",
+              metadata: {
+                sessionId: "ses_new",
+                model: { providerID: ref.providerID, modelID: ref.modelID },
+                recoveryStatus: "complete",
+                userMessageID: assistant.parentID,
+              },
+              time: { start: 3, end: 4 },
+            },
+            chat.id,
+            messageID,
+            "call_new",
+          ),
+        ],
+      }
+
+      const result = yield* def.execute(input, {
+        sessionID: chat.id,
+        messageID: assistant.id,
+        agent: "build",
+        abort: new AbortController().signal,
+        extra: { promptOps: stubOps() },
+        messages: [previousMessage],
+        metadata: () => Effect.void,
+        ask: () => Effect.void,
+      })
+
+      expect(result.output).toContain("full report")
+      expect(result.output).not.toContain("partial report")
+      expect(result.metadata.sessionId).toBe(SessionID.make("ses_new"))
+      expect(yield* sessions.children(chat.id)).toHaveLength(0)
+    }),
+  )
+
+  it.instance("execute does not reuse a task from a different user message", () =>
+    Effect.gen(function* () {
+      const { chat, assistant } = yield* seed()
+      const sessions = yield* Session.Service
+      const tool = yield* TaskTool
+      const def = yield* tool.init()
+      const input = { description: "checkin page", prompt: "build the checkin page", subagent_type: "general" }
+      const messageID = MessageID.ascending()
+      const previousMessage: MessageV2.WithParts = {
+        info: {
+          ...assistant,
+          id: messageID,
+          parentID: MessageID.ascending(),
+          time: { created: Date.now() - 1000 },
+        },
+        parts: [
+          taskToolPart(
+            input,
+            {
+              status: "completed",
+              input,
+              output: `<task_result status="partial">\npartial report\n</task_result>\n\ntask_id: ses_other`,
+              title: "checkin page",
+              metadata: {
+                sessionId: "ses_other",
+                model: { providerID: ref.providerID, modelID: ref.modelID },
+              },
+              time: { start: 1, end: 2 },
+            },
+            chat.id,
+            messageID,
+          ),
+        ],
+      }
+
+      const result = yield* def.execute(input, {
+        sessionID: chat.id,
+        messageID: assistant.id,
+        agent: "build",
+        abort: new AbortController().signal,
+        extra: { promptOps: stubOps() },
+        messages: [previousMessage],
+        metadata: () => Effect.void,
+        ask: () => Effect.void,
+      })
+
+      expect(result.output).toContain("done")
+      expect(result.output).not.toContain("partial report")
+      expect(yield* sessions.children(chat.id)).toHaveLength(1)
+    }),
+  )
+
+  it.instance("execute waits for a running task instead of creating a duplicate", () =>
+    Effect.gen(function* () {
+      const { chat, assistant } = yield* seed()
+      const sessions = yield* Session.Service
+      const tool = yield* TaskTool
+      const def = yield* tool.init()
+      const input = { description: "checkin page", prompt: "build the checkin page", subagent_type: "general" }
+      const messageID = MessageID.ascending()
+      const previousMessage: MessageV2.WithParts = {
+        info: { ...assistant, id: messageID, time: { created: Date.now() - 1000 } },
+        parts: [
+          taskToolPart(
+            input,
+            {
+              status: "running",
+              input,
+              title: "checkin page",
+              metadata: {
+                sessionId: "ses_running",
+                model: { providerID: ref.providerID, modelID: ref.modelID },
+                userMessageID: assistant.parentID,
+              },
+              time: { start: 1 },
+            },
+            chat.id,
+            messageID,
+          ),
+        ],
+      }
+
+      const result = yield* def.execute(input, {
+        sessionID: chat.id,
+        messageID: assistant.id,
+        agent: "build",
+        abort: new AbortController().signal,
+        extra: { promptOps: stubOps() },
+        messages: [previousMessage],
+        metadata: () => Effect.void,
+        ask: () => Effect.void,
+      })
+
+      expect(result.output).toContain(`task_id: ses_running`)
+      expect(result.output).toContain(`<task_result status="partial">`)
+      expect(result.output).toContain("子代理仍在执行")
       expect(yield* sessions.children(chat.id)).toHaveLength(0)
     }),
   )

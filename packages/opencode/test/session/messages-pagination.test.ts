@@ -1205,3 +1205,28 @@ describe("MessageV2 consistency", () => {
     })
   })
 })
+
+describe("MessageV2.taskMessages", () => {
+  test("scopes to the current parent user message and preserves chronological order", async () => {
+    await WithInstance.provide({
+      directory: root,
+      fn: async () => {
+        const session = await svc.create({})
+        const firstUser = await addUser(session.id, "first")
+        const firstAssistant = await addAssistant(session.id, firstUser)
+        const secondUser = await addUser(session.id, "second")
+        const secondAssistant = await addAssistant(session.id, secondUser)
+        const thirdAssistant = await addAssistant(session.id, secondUser)
+
+        expect(
+          MessageV2.taskMessages({ sessionID: session.id, parentID: secondUser }).map((message) => message.info.id),
+        ).toEqual([secondAssistant, thirdAssistant])
+        expect(
+          MessageV2.taskMessages({ sessionID: session.id, parentID: firstUser }).map((message) => message.info.id),
+        ).toEqual([firstAssistant])
+
+        await svc.remove(session.id)
+      },
+    })
+  })
+})

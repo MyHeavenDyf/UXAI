@@ -228,6 +228,7 @@ export interface Interface {
   readonly continue: (
     input: { sessionID: SessionID },
     identity?: SessionRunState.TaskIdentity,
+    interaction?: "manual",
   ) => Effect.Effect<MessageV2.WithParts>
   readonly shell: (input: ShellInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts>
   readonly command: (input: CommandInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts>
@@ -2613,7 +2614,6 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       function* (input: PromptInput, identity?: SessionRunState.TaskIdentity) {
         const interaction = readManualInteraction(input.extra)
         const recoveryEligible = readRecoveryEligibility(input.extra)
-        const recoveryPropagate = interaction === "manual"
         const extra = stripManualInteraction(input.extra)
         if (extra && Object.keys(extra).length > 0) sessionExtras.set(input.sessionID, extra)
         const session = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
@@ -2648,6 +2648,10 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           yield* sessions.setPermission({ sessionID: session.id, permission: permissions })
         }
 
+        const recoveryPropagate =
+          interaction === "manual" &&
+          message.info.role === "user" &&
+          !ModelRouting.isAuto(message.info.model)
         if (input.noReply === true) return message
         return yield* loop({ sessionID: input.sessionID }, identity, interaction, recoveryEligible, recoveryPropagate)
       },
@@ -3171,6 +3175,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
     const continueSession = Effect.fn("SessionPrompt.continue")(function* (
       input: { sessionID: SessionID },
       identity?: SessionRunState.TaskIdentity,
+      interaction?: "manual",
     ) {
       // 「继续生成」(session.continue 路由):错误中断后的续跑不能只回放残缺历史——
       // 失败原因只写在 assistant.info.error 里,模型在下一次请求中看不到;且中断前
@@ -3183,8 +3188,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       const messages = yield* sessions.messages({ sessionID: input.sessionID })
       const last = messages.at(-1)
       const error = last?.info.role === "assistant" ? last.info.error : undefined
+      const lastUser = messages.findLast((message) => message.info.role === "user")
       if (error !== undefined) {
-        const lastUser = messages.findLast((message) => message.info.role === "user")
         if (lastUser?.info.role === "user") {
           const continueMsg = yield* sessions.updateMessage({
             id: MessageID.ascending(),
@@ -3212,7 +3217,12 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           } satisfies MessageV2.TextPart)
         }
       }
-      return yield* loop({ sessionID: input.sessionID }, identity)
+      const recoveryPropagate =
+        interaction === "manual" &&
+        lastUser !== undefined &&
+        lastUser.info.role === "user" &&
+        !ModelRouting.isAuto(lastUser.info.model)
+      return yield* loop({ sessionID: input.sessionID }, identity, interaction, false, recoveryPropagate)
     })
 
     const shell: (input: ShellInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts> =

@@ -10,6 +10,7 @@ import { showOctoToast } from "./components/octo-toast"
 import { createVoiceInput, VoiceInputButton, VoiceWave } from "./components/voice-input"
 import { type PanelSkill, type SkillConfig, lookupDisplayName } from "./components/skill-config-types"
 import { loadSkillsFromPanel } from "@/utils/skill-config"
+import { MANUAL_CONTINUE_HEADERS, MANUAL_INTERACTION } from "@/utils/manual-interaction"
 import { lastSessionUserMessage, syncSessionModel } from "@/pages/session/session-model-helpers"
 import {
   fetchArtifactList,
@@ -223,8 +224,6 @@ import { getSubtypeConfig } from "./utils/subtype-config"
 // 图片走 base64 落库+每轮重发（膨胀 ~33%），且多数 provider 单图 base64 有硬上限;
 // 2026-10 起图片上限统一 1MB,超过即自动压缩(见 addImageAttachment / utils/image-compression)
 const MAKE_IMAGE_MAX = 1024 * 1024
-// 桌面端前台发送的内部来源标识：只用于传输，服务端读取后从 extra 中剥离。
-const MANUAL_INTERACTION = { octoInteraction: "manual" } as const
 
 // 本地文件读入 tab content 的字节上限(与 result-viewer/text-renderer.tsx 的 MAX_PREVIEW_BYTES 同值):
 // 超过此规模的文本不做 decode/渲染,防止巨型文件撑爆 store 与渲染器
@@ -6312,7 +6311,7 @@ const sessionMessagesLoaded = createMemo(() => {
     }
     continuing.add(sessionID)
     try {
-      await sdk.client.session.continue({ sessionID })
+      await sdk.client.session.continue({ sessionID }, { headers: MANUAL_CONTINUE_HEADERS })
     } catch (error) {
       showOctoToast({
         title: "继续生成失败",

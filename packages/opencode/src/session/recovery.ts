@@ -51,12 +51,17 @@ function isLocalInterruptionMessage(error: unknown) {
 type PartLike = {
   type?: unknown
   text?: unknown
+  synthetic?: unknown
+  ignored?: unknown
   metadata?: Record<string, unknown>
   state?: {
     status?: unknown
     raw?: unknown
     input?: unknown
+    output?: unknown
+    error?: unknown
     metadata?: Record<string, unknown>
+    time?: { compacted?: unknown }
   }
 }
 
@@ -164,6 +169,53 @@ export function hasUnconfirmedTool(parts: readonly unknown[]) {
     if (isInterruptedPlaceholder(part)) return false
     return state.metadata?.output === undefined || state.metadata?.output === null
   })
+}
+
+/**
+ * 自动续写只复用已确认完成或明确失败的工具结果。
+ * pending/running、resultUnknown、被中断的调用、结果已压缩、残缺参数以及 provider 私有执行状态一律拒绝。
+ */
+export function hasUnsafeToolForContinuation(parts: readonly unknown[]) {
+  return parts.some((value) => {
+    const part = value as PartLike
+    if (part?.type !== "tool") return false
+    if (part.metadata?.providerExecuted === true) return true
+    const state = toolState(part)
+    if (!state) return true
+    if (state.status === "pending" || state.status === "running") return true
+    if (state.status === "completed") {
+      if (state.time?.compacted !== undefined) return true
+      return typeof state.output !== "string"
+    }
+    if (state.status === "error") {
+      if (state.metadata?.resultUnknown === true) return true
+      if (state.metadata?.interrupted === true) return true
+      return typeof state.error !== "string" || state.error.length === 0
+    }
+    return true
+  })
+}
+
+/** 当前 assistant message 是否已有足以支持安全总结的已确认工具结果。 */
+export function hasConfirmedToolResult(parts: readonly unknown[]) {
+  return parts.some((value) => {
+    const part = value as PartLike
+    if (part?.type !== "tool") return false
+    if (hasUnsafeToolForContinuation([part])) return false
+    const state = toolState(part)
+    return state?.status === "completed" || state?.status === "error"
+  })
+}
+
+/** 自动续写允许回放的 part 类型；逐项判断语义，不简单放开所有 part。 */
+export function isContinuationPartSafe(value: unknown) {
+  const part = value as PartLike
+  if (!part || typeof part !== "object") return false
+  if (part.type === "text") return !part.synthetic && !part.ignored
+  if (part.type === "reasoning") return !hasProviderPrivateReasoning([part])
+  if (part.type === "step-start" || part.type === "step-finish" || part.type === "patch") return true
+  if (part.type === "tool") return !hasUnsafeToolForContinuation([part])
+  return false
 }
 
 /** 只有正文或已确认结果的工具算作“可复用成果”，不把 pending/running 当成成果。 */
@@ -289,6 +341,8 @@ export type ContinuationStatus = "complete" | "pending" | "unknown"
 
 const RECOVERY_STATUS_LINE = /^<!--\s*octo-recovery-status:\s*(complete|pending|unknown)\s*-->$/
 const RECOVERY_STATUS_LIKE_LINE = /^<!--\s*octo-recovery-status:.*-->$/
+const RECOVERY_MARKER_START = "<!-- octo-recovery-status:"
+const RECOVERY_MARKER_PREFIX = "<!-- octo-recovery-status"
 
 /** 解析并移除续写响应末尾的内部状态标记；缺失或非法按 unknown。 */
 export function parseContinuationStatus(value: string) {
@@ -321,6 +375,35 @@ export function parseContinuationStatus(value: string) {
     marker: markerIndexes.length > 0,
     validMarker,
   }
+}
+
+/** 返回缓冲区里第一个已确认是内部状态标记的起始位置。 */
+export function recoveryMarkerStart(text: string) {
+  let index = text.indexOf("<!--")
+  while (index >= 0) {
+    const tail = text.slice(index)
+    if (tail.startsWith(RECOVERY_MARKER_PREFIX) || /^<!--\s*octo-recovery-status/.test(tail)) return index
+    index = text.indexOf("<!--", index + 4)
+  }
+  return -1
+}
+
+/** 返回缓冲区末尾可能正在形成的内部标记前缀起始位置，供流式阶段暂存。 */
+export function partialRecoveryMarkerStart(text: string) {
+  const index = text.lastIndexOf("<!--")
+  if (index < 0) return -1
+  return RECOVERY_MARKER_START.startsWith(text.slice(index)) ? index : -1
+}
+
+/** 流中断时丢弃末尾尚未闭合的状态标记，避免把内部标记写进正文。 */
+export function stripPartialRecoveryMarkerSuffix(text: string) {
+  const full = recoveryMarkerStart(text)
+  if (full >= 0) {
+    const tail = text.slice(full)
+    return tail.includes("-->") ? text : text.slice(0, full)
+  }
+  const partial = partialRecoveryMarkerStart(text)
+  return partial >= 0 ? text.slice(0, partial) : text
 }
 
 function commonPrefixLength(left: string, right: string) {
@@ -434,7 +517,7 @@ export function hasCompactedTool(parts: readonly unknown[]) {
   return parts.some((value) => {
     const part = value as PartLike
     if (part?.type !== "tool") return false
-    const state = toolState(part) as { status?: unknown; time?: { compacted?: unknown } } | undefined
-    return state?.status === "completed" && state.time?.compacted === true
+    const state = toolState(part)
+    return state?.status === "completed" && state.time?.compacted !== undefined
   })
 }

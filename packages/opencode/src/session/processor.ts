@@ -54,9 +54,15 @@ const CONTINUATION_INSTRUCTION = [
   "继续完成用户原来的任务。已有正文已展示给用户，请从中断的位置接着写，只输出新增内容。",
   "保持原文的语言、章节、编号和格式，不复述已有段落，也不要解释恢复过程。",
   "只使用已确认的工具结果。如果还需要执行其他操作才能完成任务，请写明已完成和待执行的步骤，不得声称未执行的操作已经成功。",
-  "最后另起一行输出以下内部状态标记之一，服务端会移除该行，不要向用户解释：",
-  "<!-- octo-recovery-status: complete|pending|unknown -->",
+  "最后另起一行输出以下三个内部状态标记之一，服务端会移除该行，不要向用户解释：",
+  "<!-- octo-recovery-status: complete -->  表示原任务已完成。",
+  "<!-- octo-recovery-status: pending -->   表示仍有需要用户授权或后续执行的操作。",
+  "<!-- octo-recovery-status: unknown -->   表示无法判断是否完成。",
 ].join("\n")
+const CONTINUATION_STARTUP_CHARS = 256
+const CONTINUATION_PERSIST_CHARS = 512
+const CONTINUATION_PERSIST_MS = 1_000
+const CONTINUATION_MARKER_MAX = 256
 
 /** 手动高峰重试只适用于用户选定的具体模型，Auto 路由不领取该预算。 */
 export function manualInteractiveForRequest(input: {
@@ -302,6 +308,7 @@ export const layer: Layer.Layer<
       }
       let aborted = false
       let autoRouting = false
+      let recoveryAttempted = false
       // 模型状态追踪：一次 process() = 一个逻辑请求（DECISIONS D-08）。
       let activeModelRequestID: string | undefined
       const slog = log.clone().tag("session.id", input.sessionID).tag("messageID", input.assistantMessage.id)
@@ -1131,41 +1138,51 @@ export const layer: Layer.Layer<
         authorizationGeneration: number
       }) {
         const streamInput = input.streamInput
-        if (!recoveryCandidate(streamInput)) return false
-        if (!SessionRecovery.isContinuationFailure(input.error)) return false
+        const skip = { continued: false as const }
+        if (!recoveryCandidate(streamInput)) return skip
+        if (!SessionRecovery.isContinuationFailure(input.error)) return skip
         const delay =
           streamInput.recoveryDelayMs ??
           SessionRetry.continuationDelay(parse(input.error))
-        if (delay === undefined) return false
+        if (delay === undefined) return skip
 
         // 先保存可见正文和工具终态，再基于真实落库 parts 决定是否续写。
         yield* persist()
 
         const currentParts = MessageV2.parts(ctx.assistantMessage.id)
-        if (
-          !currentParts.every(
-            (part) => part.type === "text" || part.type === "reasoning" || part.type === "step-start",
-          )
-        )
-          return false
-        if (currentParts.some((part) => part.type === "text" && (part.synthetic || part.ignored))) return false
+        if (!currentParts.every((part) => SessionRecovery.isContinuationPartSafe(part))) return skip
         const texts = currentParts.filter(
           (part): part is MessageV2.TextPart => part.type === "text" && !part.synthetic && !part.ignored,
         )
-        const target = texts.findLast((part) => part.text.trim().length > 0)
-        if (!target) return false
         const currentText = texts.map((part) => part.text).join("")
-        if (!currentText.trim()) return false
-        if (SessionRecovery.hasProviderPrivateReasoning(currentParts)) return false
-        if (SessionRecovery.hasOpenCodeFence(currentText)) return false
+        if (SessionRecovery.hasOpenCodeFence(currentText)) return skip
+        if (SessionRecovery.hasProviderPrivateReasoning(currentParts)) return skip
 
-        const messages = yield* session.messages({ sessionID: ctx.sessionID })
-        const taskMessages = messages.filter(
-          (message) => message.info.role === "assistant" && message.info.parentID === ctx.assistantMessage.parentID,
-        )
-        if (taskMessages.some((message) => SessionRecovery.hasUnconfirmedTool(message.parts))) return false
-        if (taskMessages.some((message) => SessionRecovery.hasCompactedTool(message.parts))) return false
-        if (taskMessages.some((message) => SessionRecovery.hasAutoContinueMarker(message.parts))) return false
+        const taskMessages = MessageV2.taskMessages({
+          sessionID: ctx.sessionID,
+          parentID: ctx.assistantMessage.parentID,
+        })
+        if (taskMessages.some((message) => SessionRecovery.hasUnconfirmedTool(message.parts))) return skip
+        if (taskMessages.some((message) => SessionRecovery.hasCompactedTool(message.parts))) return skip
+        if (taskMessages.some((message) => SessionRecovery.hasAutoContinueMarker(message.parts))) return skip
+
+        const existingTarget = texts.findLast((part) => part.text.trim().length > 0)
+        const hasConfirmedTools =
+          SessionRecovery.hasConfirmedToolResult(currentParts) ||
+          taskMessages.some((message) => SessionRecovery.hasConfirmedToolResult(message.parts))
+        if (!existingTarget && !hasConfirmedTools) return skip
+        if (!currentText.trim() && !hasConfirmedTools) return skip
+        const target: MessageV2.TextPart =
+          existingTarget ?? {
+            id: PartID.ascending(),
+            messageID: ctx.assistantMessage.id,
+            sessionID: ctx.sessionID,
+            type: "text",
+            text: "",
+            time: { start: Date.now(), end: Date.now() },
+          }
+        const baseText = target.text
+        const originalText = currentText
 
         const currentModel = yield* MessageV2.toModelMessagesEffect(
           [{ info: ctx.assistantMessage, parts: currentParts }],
@@ -1181,6 +1198,7 @@ export const layer: Layer.Layer<
           ...currentModel,
           { role: "user", content: CONTINUATION_INSTRUCTION },
         ]
+        recoveryAttempted = true
 
         if (delay > 0) {
           yield* status.set(ctx.sessionID, {
@@ -1192,7 +1210,7 @@ export const layer: Layer.Layer<
           })
           yield* Effect.sleep(Duration.millis(delay))
         }
-        if (aborted) return false
+        if (aborted) return skip
 
         const markRecovery = (recovery: Record<string, unknown>) =>
           session.updatePart({
@@ -1234,10 +1252,202 @@ export const layer: Layer.Layer<
           onDispatched: undefined,
         })
 
-        let nextText = ""
         let finishReason: string | undefined
         let toolCallDetected = false
         let outputChars = 0
+        let startup = ""
+        let pending = ""
+        let addedText = ""
+        let invalidReason: string | undefined
+        let validated = false
+        let markerSeen = false
+        let markerText = ""
+        let markerOverflow = false
+        let finalized = false
+        let dirtyChars = 0
+        let lastPersistAt = Date.now()
+        const splitter = createThinkingSplitter()
+
+        const persistTarget = Effect.fnUntraced(function* () {
+          target.text = baseText + addedText
+          target.time = { start: target.time?.start ?? Date.now(), end: Date.now() }
+          yield* session.updatePart(target)
+          dirtyChars = 0
+          lastPersistAt = Date.now()
+        })
+        const maybePersist = Effect.fnUntraced(function* () {
+          if (dirtyChars <= 0) return
+          if (
+            dirtyChars >= CONTINUATION_PERSIST_CHARS ||
+            Date.now() - lastPersistAt >= CONTINUATION_PERSIST_MS
+          ) {
+            yield* persistTarget()
+          }
+        })
+        const emitAdded = Effect.fnUntraced(function* (text: string) {
+          if (!text || invalidReason) return
+          addedText += text
+          target.text = baseText + addedText
+          yield* session.updatePartDelta({
+            sessionID: ctx.sessionID,
+            messageID: ctx.assistantMessage.id,
+            partID: target.id,
+            field: "text",
+            delta: text,
+          })
+          dirtyChars += text.length
+          yield* maybePersist()
+        })
+        const validateStartup = Effect.fnUntraced(function* () {
+          if (validated || invalidReason) return
+          const merged = SessionRecovery.mergeContinuationText(originalText, startup)
+          if (!merged.ok) {
+            invalidReason = merged.reason
+            startup = ""
+            return
+          }
+          validated = true
+          startup = ""
+          yield* emitAdded(merged.added)
+        })
+        const processVisible = Effect.fnUntraced(function* (text: string) {
+          if (!text || invalidReason) return
+          if (!validated) {
+            startup += text
+            if (startup.length >= CONTINUATION_STARTUP_CHARS) yield* validateStartup()
+            return
+          }
+          yield* emitAdded(text)
+        })
+        const persistThinking = Effect.fnUntraced(function* (text: string) {
+          if (!text.trim()) return
+          const part: MessageV2.ReasoningPart = {
+            id: PartID.ascending(),
+            messageID: ctx.assistantMessage.id,
+            sessionID: ctx.sessionID,
+            type: "reasoning",
+            text,
+            time: { start: Date.now(), end: Date.now() },
+          }
+          EventV2.run(SessionEvent.Reasoning.Started.Sync, {
+            sessionID: ctx.sessionID,
+            reasoningID: part.id,
+            timestamp: DateTime.makeUnsafe(Date.now()),
+          })
+          EventV2.run(SessionEvent.Reasoning.Ended.Sync, {
+            sessionID: ctx.sessionID,
+            reasoningID: part.id,
+            text,
+            timestamp: DateTime.makeUnsafe(Date.now()),
+          })
+          yield* session.updatePart(part)
+        })
+        const handleRewrite = Effect.fnUntraced(function* (text: string) {
+          startup = text
+          pending = ""
+          addedText = ""
+          validated = false
+          invalidReason = undefined
+          markerSeen = false
+          markerText = ""
+          markerOverflow = false
+          target.text = baseText
+          dirtyChars = 0
+          yield* session.updatePart(target)
+          lastPersistAt = Date.now()
+        })
+        const processStreamText = Effect.fnUntraced(function* (delta: string) {
+          if (!delta) return
+          if (markerSeen) {
+            if (markerOverflow) return
+            markerText += delta
+            if (markerText.length > CONTINUATION_MARKER_MAX) {
+              markerOverflow = true
+              markerText = markerText.slice(0, CONTINUATION_MARKER_MAX)
+            }
+            return
+          }
+          pending += delta
+          const start = SessionRecovery.recoveryMarkerStart(pending)
+          if (start >= 0) {
+            const before = pending.slice(0, start)
+            markerSeen = true
+            markerText = pending.slice(start)
+            pending = ""
+            yield* processVisible(before)
+            return
+          }
+          const partial = SessionRecovery.partialRecoveryMarkerStart(pending)
+          if (partial >= 0) {
+            const before = pending.slice(0, partial)
+            pending = pending.slice(partial)
+            yield* processVisible(before)
+            return
+          }
+          const text = pending
+          pending = ""
+          yield* processVisible(text)
+        })
+        const applySplitterEvents = Effect.fnUntraced(function* (events: ThinkingSplitterEvent[]) {
+          for (const event of events) {
+            if (event.type === "text") yield* processStreamText(event.delta)
+            else if (event.type === "text-rewrite") yield* handleRewrite(event.text)
+            else yield* persistThinking(event.text)
+          }
+        })
+        const finalize = Effect.fnUntraced(function* (streamFailed: boolean, forceUnknownReason?: string) {
+          if (!streamFailed) yield* applySplitterEvents(splitter.endTextPart())
+          let markerStatus: "complete" | "pending" | "unknown" = "unknown"
+          let markerValid = false
+          if (markerSeen) {
+            if (markerText.includes("-->")) {
+              const parsed = SessionRecovery.parseContinuationStatus(markerText)
+              markerStatus = parsed.validMarker ? parsed.status : "unknown"
+              markerValid = parsed.validMarker
+              if (parsed.text.trim()) yield* processVisible(parsed.text)
+            }
+          } else {
+            const visible = SessionRecovery.stripPartialRecoveryMarkerSuffix(pending)
+            pending = ""
+            if (visible) yield* processVisible(visible)
+          }
+          if (!validated && !invalidReason) yield* validateStartup()
+          addedText = addedText.replace(/\s+$/, "")
+          const appended = !invalidReason && addedText.trim().length > 0
+          const finalStatus: "complete" | "pending" | "unknown" =
+            streamFailed || forceUnknownReason || invalidReason || !appended
+              ? "unknown"
+              : markerValid
+                ? markerStatus
+                : "unknown"
+          const reason = streamFailed
+            ? "interrupted"
+            : forceUnknownReason
+              ? forceUnknownReason
+              : invalidReason
+                ? invalidReason
+                : !appended
+                  ? "empty"
+                  : markerSeen
+                    ? markerValid
+                      ? "marker"
+                      : "marker_invalid"
+                    : "marker_missing"
+          target.text = baseText + addedText
+          target.time = { start: target.time?.start ?? Date.now(), end: Date.now() }
+          target.metadata = {
+            ...(target.metadata ?? {}),
+            recovery: { autoContinue: true, at: Date.now(), status: finalStatus, reason },
+          }
+          yield* session.updatePart(target)
+          return { status: finalStatus, reason, appended, markerValid }
+        })
+        const finalizeOnce = Effect.fnUntraced(function* (streamFailed: boolean, forceUnknownReason?: string) {
+          if (finalized) return undefined
+          finalized = true
+          return yield* finalize(streamFailed, forceUnknownReason)
+        })
+
         const inputTokens = Token.estimateValue([streamInput.system, continuationMessages, {}])
         const addUsage = (usage: ReturnType<typeof Session.getUsage>) => {
           const tokens = ctx.assistantMessage.tokens
@@ -1253,9 +1463,17 @@ export const layer: Layer.Layer<
           continuation.pipe(
             Stream.runForEach((value) =>
               Effect.gen(function* () {
+                if (value.type === "text-start") {
+                  splitter.resetTextPart()
+                  return
+                }
                 if (value.type === "text-delta") {
-                  nextText += value.text
                   outputChars += value.text.length
+                  yield* applySplitterEvents(splitter.push(value.text))
+                  return
+                }
+                if (value.type === "text-end") {
+                  yield* applySplitterEvents(splitter.endTextPart())
                   return
                 }
                 if (value.type === "finish-step") {
@@ -1285,45 +1503,33 @@ export const layer: Layer.Layer<
                 }
               }),
             ),
+            Effect.onInterrupt(() => Effect.uninterruptible(finalizeOnce(true))),
           ),
         )
         if (Exit.isFailure(exit)) {
-          if (Cause.hasInterruptsOnly(exit.cause)) return yield* Effect.interrupt
-          slog.info("recovery", { result: "failed" })
-          yield* markRecovery({ autoContinue: true, at: Date.now(), status: "unknown" })
-          return false
+          if (Cause.hasInterruptsOnly(exit.cause)) {
+            yield* Effect.uninterruptible(finalizeOnce(true))
+            return yield* Effect.interrupt
+          }
+          const continuationError = Cause.squash(exit.cause)
+          const final = yield* finalizeOnce(true)
+          slog.info("recovery", { result: "failed", status: final?.status })
+          return { continued: false, error: continuationError }
         }
         if (toolCallDetected || finishReason !== "stop") {
-          slog.info("recovery", { result: "unknown", reason: toolCallDetected ? "tool_call" : "finish_reason" })
-          yield* markRecovery({ autoContinue: true, at: Date.now(), status: "unknown" })
-          return false
+          const final = yield* finalizeOnce(false, toolCallDetected ? "tool_call" : "finish_reason")
+          slog.info("recovery", { result: "unknown", reason: final?.reason })
+          return { continued: false }
         }
-
-        const parsed = SessionRecovery.parseContinuationStatus(nextText)
-        const merged = SessionRecovery.mergeContinuationText(currentText, parsed.text)
-        if (!merged.ok) {
-          slog.info("recovery", { result: "unknown", reason: merged.reason })
-          yield* markRecovery({ autoContinue: true, at: Date.now(), status: "unknown" })
-          return false
-        }
-        const recoveryStatus = parsed.validMarker ? parsed.status : "unknown"
-        yield* session.updatePart({
-          ...target,
-          text: target.text + merged.added,
-          time: { start: target.time?.start ?? Date.now(), end: Date.now() },
-          metadata: {
-            ...(target.metadata ?? {}),
-            recovery: { autoContinue: true, at: Date.now(), status: recoveryStatus },
-          },
-        })
-        if (recoveryStatus === "complete") {
+        const final = yield* finalizeOnce(false)
+        if (final?.status === "complete") {
           slog.info("recovery", { result: "complete" })
           ctx.assistantMessage.error = undefined
           ctx.assistantMessage.finish = "stop"
-          return true
+          return { continued: true }
         }
-        slog.info("recovery", { result: recoveryStatus })
-        return false
+        slog.info("recovery", { result: final?.status, reason: final?.reason })
+        return { continued: false }
       })
 
       const process = Effect.fn("SessionProcessor.process")(function* (streamInput: LLM.StreamInput) {
@@ -1367,6 +1573,7 @@ export const layer: Layer.Layer<
         let incompleteOutcome: StreamIncomplete.Outcome | undefined
         let streamIncompleteRetries = 0
         let failureHandled = false
+        recoveryAttempted = false
         const streamObservation = (error: unknown): StreamIncomplete.Observation => ({
           sessionID: ctx.sessionID,
           messageID: ctx.assistantMessage.id,
@@ -1547,8 +1754,7 @@ export const layer: Layer.Layer<
                           : maxExtraRetries <= 0
                             ? "no_retry_budget"
                             : "retry_exhausted"
-                  const continuationPending =
-                    recoveryCandidate(streamInput) && SessionRecovery.isContinuationFailure(parsed)
+                  const continuationPending = recoveryAttempted
                   StreamIncomplete.logSummary(slog, streamObservation(error), {
                     retrying: false,
                     recoveryResult: continuationPending ? "recovery_pending" : "terminal",
@@ -1582,8 +1788,7 @@ export const layer: Layer.Layer<
                   !Exit.isSuccess(exit) &&
                   !Cause.hasInterruptsOnly(exit.cause) &&
                   !outcome.retrying &&
-                  recoveryCandidate(streamInput) &&
-                  SessionRecovery.isContinuationFailure(parse(Cause.squash(exit.cause)))
+                  recoveryAttempted
                 ) {
                   recoveryResult = "recovery_pending"
                 }
@@ -1617,11 +1822,15 @@ export const layer: Layer.Layer<
                   yield* halt(error)
                   return
                 }
-                if (result.value) {
+                if (aborted) {
                   failureHandled = true
                   return
                 }
-                yield* halt(error)
+                if (result.value.continued) {
+                  failureHandled = true
+                  return
+                }
+                yield* halt(result.value.error ?? error)
               }),
             ),
             Effect.ensuring(cleanup()),

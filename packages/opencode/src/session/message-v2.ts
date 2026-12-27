@@ -1035,10 +1035,11 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
           if (SessionRecovery.isInterruptedPlaceholder(part)) continue
           toolNames.add(part.tool)
           if (part.state.status === "completed") {
-            const outputText = part.state.time.compacted
+            const compacted = part.state.time.compacted !== undefined
+            const outputText = compacted
               ? "[Old tool result content cleared]"
               : truncateToolOutput(part.state.output, options?.toolOutputMaxChars)
-            const attachments = part.state.time.compacted || options?.stripMedia ? [] : (part.state.attachments ?? [])
+            const attachments = compacted || options?.stripMedia ? [] : (part.state.attachments ?? [])
 
             // For providers that don't support media in tool results, extract media files
             // (images, PDFs) to be sent as a separate user message
@@ -1421,6 +1422,27 @@ export function* stream(sessionID: SessionID) {
     if (!next.more || !next.cursor) break
     before = next.cursor
   }
+}
+
+/**
+ * 只读取当前原始用户消息下的 assistant 消息，避免恢复阶段全量加载长会话。
+ * 从最新消息向前分页，找到父用户消息即停止；页数上限防止异常会话无界扫描。
+ */
+export function taskMessages(input: { sessionID: SessionID; parentID: MessageID; pageSize?: number }) {
+  const collected: WithParts[] = []
+  const limit = input.pageSize ?? 100
+  let before: string | undefined
+  for (let scanned = 0; scanned < 20; scanned++) {
+    const next = page({ sessionID: input.sessionID, limit, before })
+    for (let i = next.items.length - 1; i >= 0; i--) {
+      const message = next.items[i]
+      if (message.info.role === "user" && message.info.id === input.parentID) return collected.reverse()
+      if (message.info.role === "assistant" && message.info.parentID === input.parentID) collected.push(message)
+    }
+    if (!next.more || !next.cursor) break
+    before = next.cursor
+  }
+  return collected.reverse()
 }
 
 export function parts(message_id: MessageID) {

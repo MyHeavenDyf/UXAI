@@ -794,7 +794,7 @@ export function InsightTurn(props: {
     const resolution = errorResolution()
     if (canContinue() && props.onSessionContinue) {
       return {
-        label: "继续生成",
+        label: resolution.reason === "recovery_pending" ? "继续执行" : "继续生成",
         onAction: () => {
           if (!canContinue() || props.active || !isLatestTurn()) return
           return props.onSessionContinue?.()

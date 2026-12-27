@@ -390,4 +390,89 @@ describe("continuation helpers", () => {
     const error = new MessageV2.StreamIncompleteError({ message: "connection reset" }).toObject()
     expect(SessionRecovery.isContinuationFailure(error)).toBe(true)
   })
+
+  test("treats a numeric compacted timestamp as a cleared tool result", () => {
+    expect(
+      SessionRecovery.hasCompactedTool([
+        { type: "tool", state: { status: "completed", time: { compacted: 1730000000000 } } },
+      ]),
+    ).toBe(true)
+    expect(
+      SessionRecovery.hasCompactedTool([{ type: "tool", state: { status: "completed", time: {} } }]),
+    ).toBe(false)
+  })
+
+  test("buffers partial recovery markers without hiding ordinary comments", () => {
+    expect(SessionRecovery.recoveryMarkerStart("text\n<!-- octo-recovery-status: complete -->")).toBeGreaterThan(0)
+    expect(SessionRecovery.recoveryMarkerStart("text\n<!-- ordinary comment -->")).toBe(-1)
+    expect(SessionRecovery.partialRecoveryMarkerStart("text\n<!-- octo-recovery-statu")).toBeGreaterThan(0)
+    expect(SessionRecovery.partialRecoveryMarkerStart("text\n<!-- ordinary")).toBe(-1)
+    expect(SessionRecovery.stripPartialRecoveryMarkerSuffix("text\n<!-- octo-recovery-statu")).toBe("text\n")
+    expect(
+      SessionRecovery.stripPartialRecoveryMarkerSuffix("text\n<!-- octo-recovery-status: complete -->"),
+    ).toBe("text\n<!-- octo-recovery-status: complete -->")
+  })
+
+  test("classifies safe and unsafe continuation tools", () => {
+    const completed = { type: "tool", state: { status: "completed", output: "ok", time: {} } }
+    const failed = { type: "tool", state: { status: "error", error: "failed", metadata: {} } }
+    const pending = { type: "tool", state: { status: "pending", input: {} } }
+    const running = { type: "tool", state: { status: "running", input: {} } }
+    const unknown = {
+      type: "tool",
+      state: { status: "error", error: "failed", metadata: { resultUnknown: true } },
+    }
+    const interrupted = {
+      type: "tool",
+      state: { status: "error", error: "aborted", metadata: { interrupted: true } },
+    }
+    const compacted = {
+      type: "tool",
+      state: { status: "completed", output: "ok", time: { compacted: 1730000000000 } },
+    }
+    const providerExecuted = {
+      type: "tool",
+      metadata: { providerExecuted: true },
+      state: { status: "completed", output: "ok", time: {} },
+    }
+
+    expect(SessionRecovery.hasUnsafeToolForContinuation([completed])).toBe(false)
+    expect(SessionRecovery.hasUnsafeToolForContinuation([failed])).toBe(false)
+    for (const part of [pending, running, unknown, interrupted, compacted, providerExecuted]) {
+      expect(SessionRecovery.hasUnsafeToolForContinuation([part])).toBe(true)
+    }
+    expect(SessionRecovery.hasConfirmedToolResult([completed])).toBe(true)
+    expect(SessionRecovery.hasConfirmedToolResult([failed])).toBe(true)
+    expect(SessionRecovery.hasConfirmedToolResult([pending])).toBe(false)
+    expect(SessionRecovery.hasConfirmedToolResult([unknown])).toBe(false)
+  })
+
+  test("classifies continuation part types", () => {
+    expect(SessionRecovery.isContinuationPartSafe({ type: "text", text: "ok" })).toBe(true)
+    expect(SessionRecovery.isContinuationPartSafe({ type: "text", text: "x", synthetic: true })).toBe(false)
+    expect(SessionRecovery.isContinuationPartSafe({ type: "reasoning", text: "ok" })).toBe(true)
+    expect(
+      SessionRecovery.isContinuationPartSafe({
+        type: "reasoning",
+        text: "private",
+        metadata: { signature: "sig" },
+      }),
+    ).toBe(false)
+    expect(SessionRecovery.isContinuationPartSafe({ type: "step-start" })).toBe(true)
+    expect(SessionRecovery.isContinuationPartSafe({ type: "patch", hash: "x" })).toBe(true)
+    expect(SessionRecovery.isContinuationPartSafe({ type: "file" })).toBe(false)
+    expect(SessionRecovery.isContinuationPartSafe({ type: "snapshot" })).toBe(false)
+    expect(
+      SessionRecovery.isContinuationPartSafe({
+        type: "tool",
+        state: { status: "completed", output: "ok", time: {} },
+      }),
+    ).toBe(true)
+    expect(
+      SessionRecovery.isContinuationPartSafe({
+        type: "tool",
+        state: { status: "running", input: {} },
+      }),
+    ).toBe(false)
+  })
 })

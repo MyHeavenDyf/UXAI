@@ -90,13 +90,13 @@ import { copyLastError, recordError, setBeaconContext } from "./lib/error-beacon
 import { ScrollView } from "@opencode-ai/ui/scroll-view"
 import { aggregateTaskCards, readTaskInfo, toolDisplayName, type TaskCardEntry } from "./utils/task-detect"
 import { tracker } from "@/utils/tracker"
+import { MANUAL_CONTINUE_HEADERS } from "@/utils/manual-interaction"
 import { beginInsightOperation, trackInsight } from "./utils/interaction-tracking"
 import { linkToOutputType } from "./utils/resource-link"
 import { markRefreshed, isInCooldown } from "./utils/task-refresh"
 import { sessionQueue, updateSessionQueue, clearSessionQueue } from "./utils/send-queue"
 import { assembleInsightParts, decideInlineStrategy, INLINE_BUDGET, SINGLE_DOC_LIMIT } from "./utils/build-prompt-parts"
-import { currentAccount, currentUserId } from "./utils/account"
-import { artifactTrackingExtra } from "./utils/artifact-tracking"
+import { buildInsightPromptExtra } from "./utils/prompt-extra"
 import { snapshotAttachmentsForQueue } from "./utils/queue-drain"
 import { splitMentions, queuedMentions, queuedDoc } from "./utils/mention"
 import { createMentionFiles } from "./utils/mention-files"
@@ -1869,15 +1869,9 @@ function InsightContent() {
       endpoint: `${sdk.url}/session/${sessionId}/prompt_async`,
     } satisfies SendRecord)
 
-    // SPEC-INS-030 §5:工号只在 renderer 拿得到(sidecar 无 localStorage),随请求 extra 递进去。
-    // 缺失不阻断发送——只是本轮 knowledge_search 会明确拒答;其余能力(读材料/MCP/技能)与工号无关。
-    const account = currentAccount()
-    const userId = currentUserId()
-    const promptExtra = {
-      ...(injectedSkills.length ? { skills: injectedSkills } : {}),
-      ...(account ? { account } : {}),
-      ...(userId ? { userId } : {}),
-    }
+    // 即时发送与排队 drain 共用同一个 extra 构建器，保留 skills/account/userId/artifactTracking，
+    // 并带上本次手动选模来源标记；服务端读取后会从 sessionExtras 剥离，不污染后续请求。
+    const promptExtra = buildInsightPromptExtra({ skills: injectedSkills })
 
     sync.session.optimistic.add({
       sessionID: sessionId,
@@ -1902,14 +1896,12 @@ function InsightContent() {
         tools: toolGate,
         // extra 是共享自由字段(服务端按 sessionID 存进 sessionExtras,再原样铺进工具的 ctx.extra):
         //   - skills(SPEC-INS-029):本轮激活的技能,服务端据此 publish skill.used。
-        //   - account(SPEC-INS-030 §5):当前登录工号,供 knowledge_search 按真实用户调内网知识库(该接口按
-        //     account 限流)。拿不到工号就不传,由工具侧显式告知,不塞兜底值。
-        //   - userId(SPEC-INS-033):当前登录用户 ID,供 get_session_identity 原样交给模型(skill 调内部接口用)。
-        //     同样拿不到就不传,由工具侧显式失败。
-        // **每轮都传,字段都没有时传空对象**(SPEC-INS-033 §1):服务端只在收到 extra 时才覆盖 sessionExtras,
-        // 某轮不传就会沿用上一轮的值——登录态丢失后工具仍拿到旧身份,而不是显式失败。空对象只进 insight
-        // 会话的 sessionExtras,不影响 make / studio。
-        extra: { ...promptExtra, ...artifactTrackingExtra() },
+        //   - account(SPEC-INS-030 §5):当前登录工号,供 knowledge_search 按真实用户调内网知识库。
+        //   - userId(SPEC-INS-033):当前登录用户 ID,供 get_session_identity 原样交给模型。
+        //   - artifactTracking:交付件跟踪上下文。
+        //   - octoInteraction:本次用户主动发送的恢复来源,服务端读取后剥离,不进入 sessionExtras。
+        // **每轮都传,字段都没有时也传对象**(SPEC-INS-033 §1),否则服务端会沿用上一轮的值。
+        extra: promptExtra,
       })
       // chip turn 结果对账登记(spec §5:chip turn 工具调用结果):busy→idle 时消费
       if (opts.chip) {
@@ -2199,7 +2191,7 @@ function InsightContent() {
     }
     continuing.add(sessionID)
     try {
-      await sdk.client.session.continue({ sessionID })
+      await sdk.client.session.continue({ sessionID }, { headers: MANUAL_CONTINUE_HEADERS })
     } catch (error) {
       showOctoToast({
         title: "继续生成失败",

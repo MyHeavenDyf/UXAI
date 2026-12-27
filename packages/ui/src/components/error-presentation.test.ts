@@ -811,8 +811,31 @@ describe("error-presentation", () => {
     ).toMatchObject({
       level: "partial",
       reason: "recovery_unknown",
-      action: "check-result",
-      message: "已保留生成内容，暂时无法确认后续操作是否成功，请检查结果。",
+      action: "continue",
+      message: "已保留生成内容，可继续生成。",
     })
+  })
+
+  test("business failures stay ahead of recovery status but tool risk still wins", () => {
+    const pending = [{ type: "text", text: "partial", metadata: { recovery: { status: "pending" } } }]
+    const unknown = [{ type: "text", text: "partial", metadata: { recovery: { status: "unknown" } } }]
+    expect(
+      resolveErrorPresentation({
+        error: api({ message: "unauthorized", statusCode: 401 }),
+        parts: pending,
+      }),
+    ).toMatchObject({ reason: "auth_login", action: "login" })
+    expect(
+      resolveErrorPresentation({
+        error: api({ message: "超出分钟限制", statusCode: 429 }),
+        parts: unknown,
+      }),
+    ).toMatchObject({ reason: "minute_limit", action: "continue" })
+    expect(
+      resolveErrorPresentation({
+        error: api({ message: "unauthorized", statusCode: 401 }),
+        parts: [...unknown, ...unknownTool],
+      }),
+    ).toMatchObject({ reason: "tool_unknown", action: "check-result" })
   })
 })
