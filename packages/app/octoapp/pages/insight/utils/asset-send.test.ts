@@ -14,6 +14,7 @@ import { artifactTrackingExtra } from "./artifact-tracking"
 import { currentAccount, currentUserId } from "./account"
 import { formatPromptLocalDocuments, resolvePromptLocalDocuments } from "./prompt-local-files"
 import { containsProductAssetPath, prepareAssetReferences } from "./asset-references"
+import { pluginToolIntentText } from "@/utils/plugin-tool-intent"
 import type { sendQueuedItem } from "./queue-drain"
 
 const roots: string[] = []
@@ -29,7 +30,8 @@ function sender(api: { readFileBuffer: (path: string) => Promise<ArrayBuffer> })
     formatUploadsForPrompt, formatMentionedFilesForPrompt, formatDispatchNote,
     assembleInsightParts, decideInlineStrategy, INLINE_BUDGET, SINGLE_DOC_LIMIT,
     artifactTrackingExtra, currentAccount, currentUserId, formatPromptLocalDocuments, resolvePromptLocalDocuments,
-    containsProductAssetPath, prepareAssetReferences, getDesktopApi: () => api, showToast: (toast: unknown) => toasts.push(toast),
+    containsProductAssetPath, prepareAssetReferences, pluginToolIntentText, getDesktopApi: () => api,
+    showToast: (toast: unknown) => toasts.push(toast),
   }
   const source = ts.createSourceFile("queue-drain.ts", readFileSync(new URL("./queue-drain.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true)
   const declaration = source.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === "sendQueuedItem")!
@@ -60,6 +62,21 @@ async function asset() {
 }
 
 describe("产品资产按地址发送", () => {
+  test("排队发送把插件工具选择作为本轮隐藏上下文", async () => {
+    const source = await asset()
+    const result = sender(source.api)
+    await result.send({
+      directory: source.directory,
+      text: "check the report",
+      pluginTool: { name: "plugin_tool_a" },
+    })
+    const part = result.sent[0]?.parts.find(
+      (candidate) => candidate.type === "text" && candidate.synthetic && candidate.text.includes("plugin_tool_a"),
+    )
+    expect(part).toBeDefined()
+    expect(part?.type === "text" ? part.text : "").toContain("[Plugin tool intent]")
+  })
+
   test("排队发送透传每条消息保存的推理等级，包括关闭推理", async () => {
     const source = await asset()
     const result = sender(source.api)

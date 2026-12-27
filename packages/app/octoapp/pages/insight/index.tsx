@@ -98,6 +98,8 @@ import { useTerminalCommands } from "@/pages/session/use-terminal-commands"
 import { TerminalToggleButton } from "@/components/terminal-toggle-button"
 import { isRuntimeSession, reasoningEffortRefusalOf } from "@/utils/runtime-capability"
 import { isPureControlCommand, modelSupportsCommandImages } from "@/utils/command-dispatch"
+import { PluginToolChip } from "@/components/plugin-tool-menu"
+import { pluginToolIntentPart, pluginToolIntentText, type PluginToolSelection } from "@/utils/plugin-tool-intent"
 import { validateInsightFile, validateFileForExternal, externalUploadErrorMessage, insightUploadErrorMessage, formatUploadsForPrompt, formatMentionedFilesForPrompt, formatDispatchNote, parseUploadedFiles, isImageFile, imageMimeFor, getExt, MENTION_BLOCK_HEADER } from "./lib/upload"
 import { importFileToWorktree } from "./utils/worktree-import"
 import { installInsightDebug, type SendRecord } from "./lib/debug-observer"
@@ -769,30 +771,43 @@ function InsightContent() {
     ))
   }
 
-  const insightSlashCommands = createMemo<InsightSlashCommand[]>(() => [
-    {
-      trigger: "goal",
-      title: language.t("prompt.slash.goal.title"),
-      description: language.t("prompt.slash.goal.description"),
-    },
-    {
-      trigger: "plan",
-      title: language.t("prompt.slash.plan.title"),
-      description: language.t("prompt.slash.plan.description"),
-    },
-    {
-      trigger: "compact",
-      title: language.t("prompt.slash.compact.title"),
-      description: language.t("prompt.slash.compact.description"),
-      execute: true,
-    },
-    {
-      trigger: "workflow",
-      title: language.t("prompt.workflow.title"),
-      description: language.t("prompt.workflow.description"),
-      insert: language.t("prompt.workflow.template"),
-    },
-  ])
+  const insightSlashCommands = createMemo<InsightSlashCommand[]>(() => {
+    const list: InsightSlashCommand[] = [
+      {
+        trigger: "goal",
+        title: language.t("prompt.slash.goal.title"),
+        description: language.t("prompt.slash.goal.description"),
+      },
+      {
+        trigger: "plan",
+        title: language.t("prompt.slash.plan.title"),
+        description: language.t("prompt.slash.plan.description"),
+      },
+      {
+        trigger: "compact",
+        title: language.t("prompt.slash.compact.title"),
+        description: language.t("prompt.slash.compact.description"),
+        execute: true,
+      },
+      {
+        trigger: "workflow",
+        title: language.t("prompt.workflow.title"),
+        description: language.t("prompt.workflow.description"),
+        insert: language.t("prompt.workflow.template"),
+      },
+    ]
+    const builtin = new Set(["goal", "plan", "compact", "workflow"])
+    for (const command of sync.data.command ?? []) {
+      if (command.source !== "command" || builtin.has(command.name)) continue
+      list.push({
+        trigger: command.name,
+        title: command.name,
+        description: command.description,
+        sourceLabel: language.t("prompt.plugins.tools.sourceUnknown"),
+      })
+    }
+    return list
+  })
 
   function handleSlashExecute(trigger: string) {
     if (trigger !== "compact") return
@@ -813,7 +828,7 @@ function InsightContent() {
 
   async function executeInsightCommand(
     sessionID: string,
-    command: "goal" | "plan",
+    command: string,
     args: string,
     parts?: Array<TextPartInput | FilePartInput>,
   ) {
@@ -851,6 +866,20 @@ function InsightContent() {
     } finally {
       setContextCommandPending(false)
     }
+  }
+
+  /**
+   * M15 T2.2: a plugin/native command is only a command when the current
+   * session's loaded command list says so. Unknown slash text and inline text
+   * remain ordinary messages; no name-based guessing.
+   */
+  function parseHostSlashCommand(raw: string) {
+    const match = raw.trim().match(/^\/([^\s]+)(?:\s+([\s\S]*))?$/)
+    if (!match) return undefined
+    const name = match[1]!
+    const known = (sync.data.command ?? []).some((command) => command.name === name && command.source === "command")
+    if (!known) return undefined
+    return { name, args: (match[2] ?? "").trim() }
   }
 
   // busy → idle 时:把刚结束的最新 assistant 消息原始内容完整 dump 到 console。
@@ -1024,6 +1053,7 @@ function InsightContent() {
   }, { defer: true }))
   const setQueueFor = updateSessionQueue
   const [attachments, setAttachments] = createSignal<Attachment[]>([])
+  const [pluginToolSelection, setPluginToolSelection] = createSignal<PluginToolSelection | null>(null)
   const [isDragOver, setIsDragOver] = createSignal(false)
   // 首次带附件发送会 createAndNavigate 改 params.id,触发下方 session 切换 effect 清空附件草稿。
   // 但首次发送的这批附件要留给 doSendPrompt consume,不能被 effect 抢清 → 用此 flag 标记
@@ -1757,6 +1787,7 @@ function InsightContent() {
       opts = { ...opts, mentions: { ...opts.mentions, files } }
       setFilesRefreshKey(k => k + 1)
     }
+    const pluginIntent = opts.consumeAttachments ? pluginToolIntentText(pluginToolSelection()) : undefined
     const assetPrompt = prepareAssetReferences(text, opts.mentions?.files ?? [])
     const mentionFiles = assetPrompt.files
     // SPEC-INS-015 文件传参路由:发送时按「文件类 × 用途」分流(spec docs/specs/infra/insight-file-passing.md)。
@@ -1923,7 +1954,7 @@ function InsightContent() {
     // 此处只按既定顺序组装 + 映射可内联文件·图片 FilePart。顺序:cleanText → [附件] → chip → @技能/@文件 → 内联文件 → 图片。
     // dispatchNote(SPEC-INS-032)排在**末尾**:附件/@引用/正文路径清单都出现后再给总述；
     // drain 路径同样放末尾(那边是 push 式构建),防两套漂移。
-    const syntheticTexts = [uploadBlock, chipTemplate, chipDeclaration, ...mentionBlocks, promptLocalDocumentBlock, dispatchNote].filter(
+    const syntheticTexts = [uploadBlock, chipTemplate, chipDeclaration, ...mentionBlocks, promptLocalDocumentBlock, dispatchNote, pluginIntent].filter(
       (t): t is string => !!t,
     )
     // 2026-08-20:`@` 引用的文件与附件走**同一条**内联路径(SPEC-INS-023 §7.2 修订)——用户 `@` 一个
@@ -1980,7 +2011,7 @@ function InsightContent() {
       } as Part)
     }
     // chip 模板/声明 + @ 引用块镜像进 optimistic:与 server 回传同构,替换无闪烁(气泡本就不渲染 synthetic)
-    for (const t of [chipTemplate, chipDeclaration, ...mentionBlocks]) {
+    for (const t of [chipTemplate, chipDeclaration, ...mentionBlocks, pluginIntent]) {
       if (!t) continue
       optimisticParts.push({
         id: Identifier.ascending("part"),
@@ -2068,6 +2099,7 @@ function InsightContent() {
       revokeAllPreviews()
       filesById.clear()
       setAttachments([])
+      setPluginToolSelection(null)
     }
 
     try {
@@ -2234,7 +2266,7 @@ function InsightContent() {
       return
     }
 
-    const slashCommand = parseInsightSlashCommand(text)
+    const slashCommand = parseInsightSlashCommand(text) ?? parseHostSlashCommand(text)
     if (slashCommand) {
       // M14 T2: the DSH command plane can carry images but not arbitrary files
       // or @ references. Keep those in the composer and explain; never drop
@@ -2287,6 +2319,7 @@ function InsightContent() {
         mentions: mentionSelections(),
         skills: mentionSkills,
         files: mentionFileRefs,
+        pluginTool: pluginToolSelection(),
         images: commandImages.map((image) => ({ ...image })),
       }
       const commandImageIDs = new Set(commandImages.map((image) => image.id))
@@ -2315,6 +2348,7 @@ function InsightContent() {
         setPrompt(commandDraft.text)
         if (commandDraft.doc) setPromptDoc(commandDraft.doc)
         setMentionSelections(commandDraft.mentions)
+        setPluginToolSelection(commandDraft.pluginTool)
         if (commandDraft.images.length > 0) setAttachments([...commandDraft.images])
       }
 
@@ -2322,6 +2356,7 @@ function InsightContent() {
       // the command is in flight.
       clearComposers()
       setMentionSelections([])
+      setPluginToolSelection(null)
       if (commandImageIDs.size > 0) {
         setAttachments((prev) => prev.filter((attachment) => !commandImageIDs.has(attachment.id)))
       }
@@ -2371,6 +2406,10 @@ function InsightContent() {
         filename: a.filename,
         url: `file://${encodeFilePath(movedPaths.get(a.id) ?? a.path!)}`,
       }))
+      const pluginIntent = !isPureControlCommand(slashCommand.name, slashCommand.args)
+        ? pluginToolIntentPart(commandDraft.pluginTool)
+        : undefined
+      if (pluginIntent) parts.push(pluginIntent)
       const ok = await executeInsightCommand(sid, slashCommand.name, slashCommand.args, parts)
       if (!ok) {
         restoreCommandDraft()
@@ -2445,6 +2484,7 @@ function InsightContent() {
           directory: projectDir(),
           ...request,
           chip: chipPayload,
+          pluginTool: pluginToolSelection(),
           uploads: snap.uploads.length ? snap.uploads : undefined,
           images: snap.images.length ? snap.images : undefined,
         },
@@ -2457,6 +2497,7 @@ function InsightContent() {
         uploads: snap.uploads.length,
         images: snap.images.length,
       })
+      setPluginToolSelection(null)
       return
     }
 
@@ -3201,6 +3242,9 @@ function InsightContent() {
         onPending={pending => setAddonState("pending", pending)}
         mcpSelection={mcpSelection()} onMcpSelect={handleMcpSelect} onMcpClear={handleMcpClear}
         onOpenPlugins={() => dialog.show(() => <DialogSettings initialTab="plugins" />)}
+        pluginToolSelection={pluginToolSelection()}
+        onPluginToolSelect={(selection) => setPluginToolSelection(selection)}
+        onPluginToolClear={() => setPluginToolSelection(null)}
       />
     }</Show>
   )
@@ -3344,6 +3388,10 @@ function InsightContent() {
                       />
                       {/* SPEC-INS-023 方案 B:ProseMirror 编辑器(行内 @ 灰胶囊 + 内置 @ 面板) */}
                       <McpModeBadge selection={mcpSelection()} onClear={() => { handleMcpClear(); focusComposer() }} />
+                      <PluginToolChip
+                        selection={pluginToolSelection()}
+                        onClear={() => setPluginToolSelection(null)}
+                      />
                       <ProseMirrorEditor
                         ref={(el) => (pmRefWelcome = el)}
                         autoInjectMentions={autoInjectMentions()}
@@ -3669,6 +3717,10 @@ function InsightContent() {
                   />
                   {/* SPEC-INS-023 方案 B:ProseMirror 编辑器(行内 @ 灰胶囊 + 内置 @ 面板) */}
                   <McpModeBadge selection={mcpSelection()} onClear={() => { handleMcpClear(); focusComposer() }} />
+                  <PluginToolChip
+                    selection={pluginToolSelection()}
+                    onClear={() => setPluginToolSelection(null)}
+                  />
                   <ProseMirrorEditor
                     ref={(el) => (pmRefConv = el)}
                     autofocus

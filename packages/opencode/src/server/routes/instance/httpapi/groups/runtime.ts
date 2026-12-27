@@ -40,6 +40,7 @@ export const RuntimePaths = {
   pluginEvents: "/experimental/runtime/plugins/events",
   queuedRoute: "/experimental/runtime/session/:sessionID/queued-route",
   agentInstances: "/experimental/runtime/session/:sessionID/agent-instances",
+  sessionTools: "/experimental/runtime/session/:sessionID/tools",
 } as const
 
 const RuntimeStatus = Schema.Struct({
@@ -352,6 +353,11 @@ export const RuntimeApi = HttpApi.make("runtime").add(
       HttpApiEndpoint.get("agentInstances", RuntimePaths.agentInstances, {
         params: { sessionID: Schema.String },
         success: described(UnknownRecord, "Agent instances of one session family"),
+        error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeNotMountedError],
+      }),
+      HttpApiEndpoint.get("sessionTools", RuntimePaths.sessionTools, {
+        params: { sessionID: Schema.String },
+        success: described(UnknownRecord, "Tools one live session can see after its engine mask"),
         error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeNotMountedError],
       }),
       HttpApiEndpoint.get("events", RuntimePaths.events, {

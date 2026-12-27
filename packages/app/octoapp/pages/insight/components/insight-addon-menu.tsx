@@ -12,6 +12,8 @@ import type { McpSelection } from "../store/mcp-trigger"
 import { getDesktopApi } from "../lib/electron-api"
 import { importProductAsset, type ImportedAsset } from "../utils/product-asset-import"
 import { McpToolMenu } from "./mcp-tool-menu"
+import { PluginToolMenu } from "@/components/plugin-tool-menu"
+import type { PluginToolSelection } from "@/utils/plugin-tool-intent"
 import "./insight-addon-menu.css"
 import { useLanguage } from "@/context/language"
 
@@ -36,6 +38,9 @@ export function InsightAddonMenu(props: {
   onMcpSelect: (selection: McpSelection) => void
   onMcpClear: () => void
   onOpenPlugins?: () => void
+  pluginToolSelection: PluginToolSelection | null
+  onPluginToolSelect: (selection: PluginToolSelection) => void
+  onPluginToolClear: () => void
 }) {
   const language = useLanguage()
   const [state, setState] = createStore<{ pending: Record<string, Pending> }>({ pending: {} })
@@ -155,17 +160,16 @@ export function InsightAddonMenu(props: {
         {
           key: "plugins",
           render: ctx => (
-            <button
-              type="button"
-              class="addon-menu-item"
-              onClick={() => {
-                ctx.closeMenu()
-                props.onOpenPlugins?.()
-              }}
-            >
-              <span class="addon-menu-item-icon"><Icon name="settings-gear" size="small" /></span>
-              <span class="addon-menu-item-text">{language.t("prompt.plugins.menu")}</span>
-            </button>
+            <PluginToolMenu
+              sessionId={props.sessionId}
+              selection={props.pluginToolSelection}
+              active={ctx.active()}
+              onToggle={() => ctx.togglePanel()}
+              onSelect={props.onPluginToolSelect}
+              onClear={props.onPluginToolClear}
+              onOpenPlugins={props.onOpenPlugins}
+              onClose={() => ctx.closeMenu()}
+            />
           ),
         },
         {

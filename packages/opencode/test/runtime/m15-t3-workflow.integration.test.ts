@@ -266,6 +266,10 @@ describeM15("M15 T3: the workflow tool writes durable run and member events", ()
     expect(requests.some((request) => request.hasWorkflowTool)).toBe(true)
     expect(requests.some((request) => request.isChild)).toBe(true)
     expect(requests.some((request) => request.hasToolResult)).toBe(true)
+
+    const sessionTools = await runtime.control.sessionTools(sessionId)
+    expect(sessionTools.live).toBe(true)
+    expect(sessionTools.tools).toContain("workflow")
   }, 60_000)
 
   test("a background workflow records the durable run and the job id from its tool result", async () => {

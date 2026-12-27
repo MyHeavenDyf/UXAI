@@ -636,6 +636,11 @@ export function useRuntimeComposition() {
         `/experimental/runtime/session/${encodeURIComponent(sessionID)}/agent-instances`,
       )
     },
+    sessionTools(sessionID: string) {
+      return request<{ live: boolean; tools?: string[] }>(
+        `/experimental/runtime/session/${encodeURIComponent(sessionID)}/tools`,
+      )
+    },
     trace(sessionID: string, fromSeq = 0, limit = 500) {
       return request<RuntimeTrace>(
         `/experimental/runtime/session/${encodeURIComponent(sessionID)}/trace?fromSeq=${fromSeq}&limit=${limit}`,

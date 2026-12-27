@@ -117,13 +117,15 @@ export const PromptPopover: Component<PromptPopoverProps> = (props) => {
                       </Show>
                     </div>
                     <div class="flex items-center gap-2 shrink-0">
-                      <Show when={cmd.type === "custom" && cmd.source !== "command"}>
+                      <Show when={cmd.type === "custom"}>
                         <span class="text-11-regular text-text-subtle px-1.5 py-0.5 bg-surface-base rounded">
                           {cmd.source === "skill"
                             ? props.t("prompt.slash.badge.skill")
                             : cmd.source === "mcp"
                               ? props.t("prompt.slash.badge.mcp")
-                              : props.t("prompt.slash.badge.custom")}
+                              : cmd.source === "command"
+                                ? props.t("prompt.plugins.tools.sourceUnknown")
+                                : props.t("prompt.slash.badge.custom")}
                         </span>
                       </Show>
                       <Show when={props.commandKeybind(cmd.id)}>

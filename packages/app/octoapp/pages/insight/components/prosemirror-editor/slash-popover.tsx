@@ -9,6 +9,8 @@ export type InsightSlashCommand = {
   execute?: boolean
   /** 选中后替换触发文本的正文；缺省为 `/trigger `。 */
   insert?: string
+  /** 命令来源标签；原生未提供可映射来源时显示「来源未知」，不猜测插件归属。 */
+  sourceLabel?: string
 }
 
 export function filterInsightSlashCommands(commands: InsightSlashCommand[], query: string) {
@@ -114,6 +116,11 @@ export function InsightSlashPopover(props: Props) {
               </span>
               <Show when={command.hint}>
                 <span class="ins-slash-hint">{command.hint}</span>
+              </Show>
+              <Show when={command.sourceLabel}>
+                <span class="ins-slash-source" data-slash-source>
+                  {command.sourceLabel}
+                </span>
               </Show>
             </button>
           )}

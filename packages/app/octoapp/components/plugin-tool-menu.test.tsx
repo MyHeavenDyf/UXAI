@@ -1,0 +1,160 @@
+import { beforeEach, describe, expect, mock, test } from "bun:test"
+import { plugin } from "bun"
+import solid from "vite-plugin-solid"
+import { createComponent, createSignal } from "solid-js"
+import { render } from "solid-js/web"
+import type { PluginToolSelection } from "@/utils/plugin-tool-intent"
+
+const transform = solid({ hot: false }).transform
+if (typeof transform !== "function") throw new Error("Solid transform is unavailable")
+plugin({
+  name: "plugin-tool-menu-test",
+  setup(build) {
+    build.onLoad({ filter: /plugin-tool-menu\.tsx$/ }, async (args) => {
+      const result: unknown = await Reflect.apply(transform, undefined, [await Bun.file(args.path).text(), args.path])
+      if (!result || typeof result !== "object" || !("code" in result) || typeof result.code !== "string") {
+        throw new Error("Solid component could not be compiled")
+      }
+      return { contents: result.code, loader: "ts" }
+    })
+  },
+})
+
+let sessionToolsResult: { live: boolean; tools?: string[] } | Error = {
+  live: true,
+  tools: ["plugin_tool_a", "plugin_tool_b"],
+}
+let sessionToolsCalls = 0
+
+if (process.env.OCTO_M15_PLUGIN_TOOLS_UI_TEST) {
+  mock.module("@opencode-ai/ui/icon", () => ({ Icon: () => null }))
+  mock.module("@/context/language", () => ({
+    useLanguage: () => ({
+      t: (key: string, params?: Record<string, unknown>) =>
+        params === undefined ? key : `${key}:${Object.values(params).join(",")}`,
+    }),
+  }))
+  mock.module("@/utils/runtime-composition", () => ({
+    useRuntimeComposition: () => ({
+      sessionTools: async () => {
+        sessionToolsCalls += 1
+        if (sessionToolsResult instanceof Error) throw sessionToolsResult
+        return sessionToolsResult
+      },
+    }),
+  }))
+}
+
+const { PluginToolMenu, PluginToolChip } = await import("./plugin-tool-menu")
+const describeM15 = process.env.OCTO_M15_PLUGIN_TOOLS_UI_TEST ? describe : describe.skip
+
+const waitFor = async (check: () => boolean, timeout = 3000) => {
+  const deadline = Date.now() + timeout
+  while (!check() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20))
+  return check()
+}
+
+const mountMenu = () => {
+  const root = document.createElement("div")
+  document.body.appendChild(root)
+  const [active, setActive] = createSignal(false)
+  const [selection, setSelection] = createSignal<PluginToolSelection | null>(null)
+  let manageCalls = 0
+  const dispose = render(
+    () =>
+      createComponent(PluginToolMenu, {
+        sessionId: "ses-1",
+        get selection() {
+          return selection()
+        },
+        get active() {
+          return active()
+        },
+        onToggle: () => setActive((value) => !value),
+        onSelect: (next) => setSelection(next),
+        onClear: () => setSelection(null),
+        onOpenPlugins: () => {
+          manageCalls += 1
+        },
+      }),
+    root,
+  )
+  return { root, dispose, selection, manageCalls: () => manageCalls }
+}
+
+beforeEach(() => {
+  sessionToolsCalls = 0
+  sessionToolsResult = { live: true, tools: ["plugin_tool_a", "plugin_tool_b"] }
+})
+
+describeM15("M15 T2.2 plugin tool menu", () => {
+  test("lists the current session tools, labels unknown sources and selects one", async () => {
+    const mounted = mountMenu()
+    try {
+      expect(mounted.root.querySelector("[data-plugin-tool-menu]")).not.toBeNull()
+      ;(mounted.root.querySelector("[data-plugin-tool-menu]") as HTMLButtonElement).click()
+      expect(await waitFor(() => mounted.root.querySelectorAll("[data-plugin-tool-option]").length === 2)).toBe(true)
+      expect(sessionToolsCalls).toBe(1)
+      expect(mounted.root.querySelector('[data-plugin-tool-option="plugin_tool_a"]')?.textContent).toContain(
+        "prompt.plugins.tools.sourceUnknown",
+      )
+      ;(mounted.root.querySelector('[data-plugin-tool-option="plugin_tool_a"]') as HTMLButtonElement).click()
+      expect(mounted.selection()?.name).toBe("plugin_tool_a")
+      expect(mounted.root.querySelector("[data-plugin-tool-option]")).toBeNull()
+    } finally {
+      mounted.dispose()
+      mounted.root.remove()
+    }
+  })
+
+  test("shows the native error and still offers plugin management", async () => {
+    sessionToolsResult = new Error("runtime offline")
+    const mounted = mountMenu()
+    try {
+      ;(mounted.root.querySelector("[data-plugin-tool-menu]") as HTMLButtonElement).click()
+      expect(await waitFor(() => mounted.root.querySelector("[data-plugin-tools-error]") !== null)).toBe(true)
+      expect(mounted.root.querySelector("[data-plugin-tools-error]")?.textContent).toContain("runtime offline")
+      ;(mounted.root.querySelector("[data-plugin-tools-manage]") as HTMLButtonElement).click()
+      expect(mounted.manageCalls()).toBe(1)
+    } finally {
+      mounted.dispose()
+      mounted.root.remove()
+    }
+  })
+
+  test("shows an explicit empty state instead of an empty menu", async () => {
+    sessionToolsResult = { live: true, tools: [] }
+    const mounted = mountMenu()
+    try {
+      ;(mounted.root.querySelector("[data-plugin-tool-menu]") as HTMLButtonElement).click()
+      expect(await waitFor(() => mounted.root.querySelector("[data-plugin-tools-empty]") !== null)).toBe(true)
+    } finally {
+      mounted.dispose()
+      mounted.root.remove()
+    }
+  })
+
+  test("the selected intent chip can be removed", () => {
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    let cleared = false
+    const dispose = render(
+      () =>
+        createComponent(PluginToolChip, {
+          selection: { name: "plugin_tool_a" },
+          onClear: () => {
+            cleared = true
+          },
+        }),
+      root,
+    )
+    try {
+      expect(root.querySelector("[data-plugin-tool-chip]")?.textContent).toContain("plugin_tool_a")
+      ;(root.querySelector("[data-plugin-tool-clear]") as HTMLButtonElement).click()
+      expect(cleared).toBe(true)
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+})

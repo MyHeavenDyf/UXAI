@@ -103,6 +103,8 @@ import { DialogPreviewUnavailable } from "./components/dialog-preview-unavailabl
 import { DialogSessionInsights } from "@/pages/insight/components/session-insights"
 import { isRuntimeSession, reasoningEffortRefusalOf } from "@/utils/runtime-capability"
 import { commandContextPart, isPureControlCommand, modelSupportsCommandImages, stripHostCommand } from "@/utils/command-dispatch"
+import { PluginToolChip, PluginToolMenu } from "@/components/plugin-tool-menu"
+import { pluginToolIntentPart, type PluginToolSelection } from "@/utils/plugin-tool-intent"
 import { interpretSessionCommandResult, verifyCommandState, type SessionCommandOutcome } from "@/utils/command-receipt"
 import { projectionUnit, useRuntimeComposition } from "@/utils/runtime-composition"
 import { clearForkBoundary as clearStoredForkBoundary, loadForkBoundary as loadStoredForkBoundary, saveForkBoundary as saveStoredForkBoundary } from "./utils/fork-boundary"
@@ -2058,6 +2060,7 @@ const sessionMessagesLoaded = createMemo(() => {
   // During session transition, keep split layout to avoid flash (messages not yet loaded)
   const gridHasContent = () => hasSessionView() || !!(params.id && !sessionMessagesLoaded())
   const [attachments, setAttachments] = createSignal<Attachment[]>([])
+  const [pluginToolSelection, setPluginToolSelection] = createSignal<PluginToolSelection | null>(null)
   /** M11-0-12 / D-9: receipts started by this page must stop when the page unmounts. */
   const activeReceiptReconcilers = new Set<ReturnType<typeof createReceiptReconciler>>()
   const filesById = new Map<string, File>()
@@ -2271,7 +2274,7 @@ const sessionMessagesLoaded = createMemo(() => {
     title: string
     description?: string
     id: string
-    source: "builtin" | "command" | "mcp"
+    source: "builtin" | "command" | "mcp" | "skill"
     /** Text inserted in place of the trigger instead of the slash token. */
     insert?: string
   }
@@ -2291,17 +2294,17 @@ const sessionMessagesLoaded = createMemo(() => {
     //   })
     // }
 
-    // Custom commands from sync.data.command - Only show MCP commands
+    // Commands from the current session's native command list. The SDK does
+    // not expose a plugin definition id, so a "command" source stays unknown
+    // instead of guessing a plugin owner.
     const customCommands = sync.data?.command ?? []
     for (const cmd of customCommands) {
-      // Temporary filter: hide project-level commands, only show MCP
-      if (cmd.source !== "mcp") continue
       list.push({
         trigger: cmd.name,
         title: cmd.name,
         description: cmd.description,
         id: cmd.name,
-        source: cmd.source as "command" | "mcp",
+        source: cmd.source ?? "command",
       })
     }
 
@@ -4660,6 +4663,7 @@ const sessionMessagesLoaded = createMemo(() => {
   /** 发送消息：组装上下文前缀（[Artifact Folder] 等），调用 session.prompt */
   async function sendMessage(sessionId: string, text: string, modelKey: { providerID: string; modelID: string; variant?: string }, mentions?: MentionAttrs[], designSystem?: string, attachmentSnapshot?: Attachment[], timingSessionID?: string, submittedDraft?: any) {
     try {
+      const pluginTool = pluginToolSelection()
       // For file chips whose path is in tmps (new-conversation pending downloads), rename the
       // local file into the session's uploads directory and update the chip path before processing.
       const selections = mentions ?? []
@@ -4954,6 +4958,8 @@ const sessionMessagesLoaded = createMemo(() => {
           if (!control) {
             const contextPart = commandContextPart(commandContext)
             if (contextPart) cmdParts.push(contextPart)
+            const pluginIntent = pluginToolIntentPart(pluginTool)
+            if (pluginIntent) cmdParts.push(pluginIntent)
           }
           
           // If this command is a skill from @mention, add metadata for chip display
@@ -4995,6 +5001,7 @@ const sessionMessagesLoaded = createMemo(() => {
           if (outcome === "rejected") failedCmds.push(seg.cmd)
           if (outcome === "unknown") unknownCmds.push(seg.cmd)
         }
+        setPluginToolSelection(null)
 
         if (unknownCmds.length > 0) {
           if (failedCmds.length > 0) {
@@ -5083,6 +5090,9 @@ const sessionMessagesLoaded = createMemo(() => {
       const parts: Array<TextPartInput | FilePartInput> = [textPart]
       if (manifestPart) parts.push(manifestPart)
       parts.push(...fileParts)
+      const pluginIntent = pluginToolIntentPart(pluginTool)
+      if (pluginIntent) parts.push(pluginIntent)
+      setPluginToolSelection(null)
       // Normal messages keep the prompt-facing prefix. Clear only the
       // attachments submitted with this message so anything added while the
       // request is in flight survives the response.
@@ -5791,20 +5801,17 @@ const sessionMessagesLoaded = createMemo(() => {
 
   const pluginsAddonSlot = {
     key: "plugins",
-    render: ({ closeMenu }: { closeMenu: () => void }) => (
-      <button
-        type="button"
-        class="addon-menu-item"
-        onClick={() => {
-          closeMenu()
-          dialog.show(() => <DialogSettings initialTab="plugins" />)
-        }}
-      >
-        <span class="addon-menu-item-icon">
-          <Icon name="settings-gear" size="small" />
-        </span>
-        <span class="addon-menu-item-text">{language.t("prompt.plugins.menu")}</span>
-      </button>
+    render: (ctx: { closeMenu: () => void; active: () => boolean; togglePanel: () => void }) => (
+      <PluginToolMenu
+        sessionId={params.id}
+        selection={pluginToolSelection()}
+        active={ctx.active()}
+        onToggle={() => ctx.togglePanel()}
+        onSelect={(selection) => setPluginToolSelection(selection)}
+        onClear={() => setPluginToolSelection(null)}
+        onOpenPlugins={() => dialog.show(() => <DialogSettings initialTab="plugins" />)}
+        onClose={() => ctx.closeMenu()}
+      />
     ),
   }
 
@@ -7581,7 +7588,11 @@ const sessionMessagesLoaded = createMemo(() => {
                                 <span class="slash-desc">{cmd.description ?? cmd.title}</span>
                                 <Show when={cmd.source !== "builtin"}>
                                   <span class={`slash-source badge-${cmd.source}`}>
-                                    {cmd.source === "mcp" ? "MCP" : "自定义"}
+                                    {cmd.source === "mcp"
+                                      ? "MCP"
+                                      : cmd.source === "skill"
+                                        ? language.t("prompt.slash.badge.skill")
+                                        : language.t("prompt.plugins.tools.sourceUnknown")}
                                   </span>
                                 </Show>
                               </button>
@@ -7597,6 +7608,10 @@ const sessionMessagesLoaded = createMemo(() => {
                       attachments={attachments()}
                       onRemove={removeAttachment}
                       onRetry={retryUpload}
+                    />
+                    <PluginToolChip
+                      selection={pluginToolSelection()}
+                      onClear={() => setPluginToolSelection(null)}
                     />
 
                     <div class="flex-1 min-h-0 overflow-hidden rounded-[inherit]">
@@ -8136,7 +8151,11 @@ onPreview={(url) => {
                               <span class="slash-desc">{cmd.description ?? cmd.title}</span>
                               <Show when={cmd.source !== "builtin"}>
                                 <span class={`slash-source badge-${cmd.source}`}>
-                                  {cmd.source === "mcp" ? "MCP" : "自定义"}
+                                  {cmd.source === "mcp"
+                                    ? "MCP"
+                                    : cmd.source === "skill"
+                                      ? language.t("prompt.slash.badge.skill")
+                                      : language.t("prompt.plugins.tools.sourceUnknown")}
                                 </span>
                               </Show>
                             </button>
@@ -8152,6 +8171,10 @@ onPreview={(url) => {
                     attachments={attachments()}
                     onRemove={removeAttachment}
                     onRetry={retryUpload}
+                  />
+                  <PluginToolChip
+                    selection={pluginToolSelection()}
+                    onClear={() => setPluginToolSelection(null)}
                   />
 
 <ProseMirrorEditor
