@@ -102,4 +102,41 @@ describeM15("M15 T1: the DSH market bundle and its model-facing tool are compose
     expect(patch).toContain("id: tool-plugin-market")
     expect(patch).toContain("name: '@deepseek-ai/dsh-plugin-market/tools'")
   })
+
+  test("an unreachable market index is reported as an error, not silently dropped", async () => {
+    type MarketIndexes = { indexes: Array<{ url: string; error?: string }> }
+    const { getRuntime } = await import("../../src/runtime/service")
+    const runtime = await getRuntime()
+    const url = "http://127.0.0.1:9/m15-offline-index.json"
+    try {
+      await runtime.control.plugin("market-set-indexes", { urls: [url] })
+      let searchError: unknown
+      try {
+        await runtime.control.plugin("market-search", {
+          url,
+          query: { sort: { kind: "relevance" }, offset: 0, limit: 50 },
+        })
+      } catch (error) {
+        searchError = error
+      }
+      expect(searchError).toBeDefined()
+      let indexes: MarketIndexes | undefined
+      let lastError: unknown
+      for (let attempt = 0; attempt < 100; attempt++) {
+        try {
+          indexes = (await runtime.control.plugin("market-list-indexes")) as MarketIndexes
+          if (indexes.indexes.find((index) => index.url === url)?.error) break
+        } catch (error) {
+          lastError = error
+        }
+        await new Promise((resolve) => setTimeout(resolve, 200))
+      }
+      if (!indexes) throw lastError
+      const entry = indexes.indexes.find((index) => index.url === url)
+      expect(entry).toBeDefined()
+      expect(entry?.error).toBeTruthy()
+    } finally {
+      await runtime.control.plugin("market-set-indexes", { urls: [] }).catch(() => {})
+    }
+  }, 60_000)
 })
