@@ -550,6 +550,20 @@ export class ControlPlane {
     )
   }
 
+  /** M15 T2.2: the slash commands one live Agent can invoke. */
+  sessionCommands(sessionId: string) {
+    return this.request<{
+      live: boolean
+      mounted?: boolean
+      commands?: Array<{
+        name: string
+        description: string
+        input?: { hint?: string; attachments?: unknown }
+        definitionId?: string
+      }>
+    }>("GET", `/session/commands?sessionId=${encodeURIComponent(sessionId)}`)
+  }
+
   /** M13: execute one DSH slash command in the UI command plane. */
   command(sessionId: string, line: string) {
     return this.request<{ live: boolean; execution: unknown }>("POST", "/session/command", { sessionId, line })

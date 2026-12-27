@@ -1657,6 +1657,32 @@ export function apply(ctx, config = {}) {
       const definitions = typeof list === 'function' ? list() : list
       return { live: true, mounted: true, tools: (definitions ?? []).map((definition) => definition.name) }
     },
+    // M15 T2.2: the slash commands this exact live Agent can invoke, with
+    // their native descriptors. The product keeps its own commands and adds
+    // these as source-unknown entries rather than guessing a plugin owner.
+    'GET /session/commands': async (url) => {
+      const sessionId = sessionIdOf(url.searchParams.get('sessionId'))
+      const agent = liveAgentOf(ctx, sessionId)
+      if (agent === undefined) return { live: false }
+      const commands = ctx.get('commands')
+      if (commands === undefined || typeof commands.list !== 'function') {
+        return { live: true, mounted: false, commands: [] }
+      }
+      try {
+        return {
+          live: true,
+          mounted: true,
+          commands: commands.list(agent).map((command) => ({
+            name: command.name,
+            description: command.description,
+            ...(command.input === undefined ? {} : { input: command.input }),
+            ...(command.definitionId === undefined ? {} : { definitionId: command.definitionId }),
+          })),
+        }
+      } catch (error) {
+        throw bridgeError(error)
+      }
+    },
     // M13: execute a DSH slash command in the UI command plane. The command
     // and its direct result are recorded as `command/run` / `command/done`
     // events, never as a model message. The host only routes commands it has

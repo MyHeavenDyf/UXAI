@@ -2501,6 +2501,14 @@ export async function getRuntimeSessionTools(sessionID: string) {
   return runtime.control.sessionTools(mapping.dshSessionID)
 }
 
+/** M15 T2.2: the slash commands one live session's Agent can invoke. */
+export async function getRuntimeSessionCommands(sessionID: string) {
+  const mapping = mappingFor(sessionID)
+  if (!mapping) return undefined
+  const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  return runtime.control.sessionCommands(mapping.dshSessionID)
+}
+
 /**
  * M13: run a DSH slash command through the SDK's `session/query` entry, which
  * executes `ctx.commands.execute`. The command and its direct output are

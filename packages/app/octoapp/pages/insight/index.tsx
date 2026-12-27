@@ -772,6 +772,19 @@ function InsightContent() {
     ))
   }
 
+  const [dshCommands] = createResource(
+    () => params.id,
+    async (sessionID) => {
+      if (!sessionID) return []
+      try {
+        const result = await composition.sessionCommands(sessionID)
+        return result.live ? (result.commands ?? []) : []
+      } catch {
+        return []
+      }
+    },
+  )
+
   const insightSlashCommands = createMemo<InsightSlashCommand[]>(() => {
     const list: InsightSlashCommand[] = [
       {
@@ -804,6 +817,18 @@ function InsightContent() {
         trigger: command.name,
         title: command.name,
         description: command.description,
+        sourceLabel: language.t("prompt.plugins.tools.sourceUnknown"),
+      })
+    }
+    const known = new Set(list.map((item) => item.trigger))
+    for (const command of dshCommands() ?? []) {
+      if (known.has(command.name)) continue
+      known.add(command.name)
+      list.push({
+        trigger: command.name,
+        title: command.name,
+        description: command.description,
+        ...(command.input?.hint === undefined ? {} : { hint: command.input.hint }),
         sourceLabel: language.t("prompt.plugins.tools.sourceUnknown"),
       })
     }

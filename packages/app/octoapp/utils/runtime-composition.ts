@@ -641,6 +641,18 @@ export function useRuntimeComposition() {
         `/experimental/runtime/session/${encodeURIComponent(sessionID)}/tools`,
       )
     },
+    sessionCommands(sessionID: string) {
+      return request<{
+        live: boolean
+        mounted?: boolean
+        commands?: Array<{
+          name: string
+          description: string
+          input?: { hint?: string; attachments?: unknown }
+          definitionId?: string
+        }>
+      }>(`/experimental/runtime/session/${encodeURIComponent(sessionID)}/commands`)
+    },
     trace(sessionID: string, fromSeq = 0, limit = 500) {
       return request<RuntimeTrace>(
         `/experimental/runtime/session/${encodeURIComponent(sessionID)}/trace?fromSeq=${fromSeq}&limit=${limit}`,

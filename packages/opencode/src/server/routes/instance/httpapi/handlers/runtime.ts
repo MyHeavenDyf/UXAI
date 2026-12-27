@@ -33,6 +33,7 @@ import {
   getRuntimeQueuedRoute,
   getRuntimeSessionEngine,
   getRuntimeSessionProjection,
+  getRuntimeSessionCommands,
   getRuntimeSessionTools,
   getRuntimeSessionTrace,
   getRuntimeSubagentTree,
@@ -312,6 +313,15 @@ export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", 
           if (!runtimeEnabled()) return yield* Effect.fail(disabled())
           const payload = yield* bridged(() => getRuntimeSessionTools(ctx.params.sessionID))
           if (payload === "not-mounted") return yield* Effect.fail(notMounted("this composition mounts no session tool registry"))
+          if (!payload) return yield* Effect.fail(notMapped(ctx.params.sessionID))
+          return payload as unknown as Record<string, unknown>
+        }),
+      )
+      .handle("sessionCommands", (ctx) =>
+        Effect.gen(function* () {
+          if (!runtimeEnabled()) return yield* Effect.fail(disabled())
+          const payload = yield* bridged(() => getRuntimeSessionCommands(ctx.params.sessionID))
+          if (payload === "not-mounted") return yield* Effect.fail(notMounted("this composition mounts no command registry"))
           if (!payload) return yield* Effect.fail(notMapped(ctx.params.sessionID))
           return payload as unknown as Record<string, unknown>
         }),

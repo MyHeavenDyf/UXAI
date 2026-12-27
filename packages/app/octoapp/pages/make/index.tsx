@@ -2276,9 +2276,26 @@ const sessionMessagesLoaded = createMemo(() => {
     description?: string
     id: string
     source: "builtin" | "command" | "mcp" | "skill"
+    definitionId?: string
     /** Text inserted in place of the trigger instead of the slash token. */
     insert?: string
   }
+
+  // M15 T2.2: DSH plugin commands are not in the product's command table.
+  // Fetch the live session's native command descriptors and add them as
+  // source-unknown entries; names already owned by product commands win.
+  const [dshCommands] = createResource(
+    () => params.id,
+    async (sessionID) => {
+      if (!sessionID) return []
+      try {
+        const result = await composition.sessionCommands(sessionID)
+        return result.live ? (result.commands ?? []) : []
+      } catch {
+        return []
+      }
+    },
+  )
 
   const slashCommands = createMemo<SlashCommand[]>(() => {
     const list: SlashCommand[] = []
@@ -2350,6 +2367,18 @@ const sessionMessagesLoaded = createMemo(() => {
       id: "builtin.preview",
       source: "builtin",
     })
+
+    for (const command of dshCommands() ?? []) {
+      if (list.some((item) => item.trigger === command.name)) continue
+      list.push({
+        trigger: command.name,
+        title: command.name,
+        description: command.description,
+        id: `dsh.${command.name}`,
+        source: "command",
+        ...(command.definitionId === undefined ? {} : { definitionId: command.definitionId }),
+      })
+    }
 
     // Sort alphabetically
     list.sort((a, b) => a.trigger.localeCompare(b.trigger))
@@ -4832,12 +4861,21 @@ const sessionMessagesLoaded = createMemo(() => {
       // 按名字长度降序排,优先匹配最长命令,避免 "foo" 抢前缀于 "foo bar"。
       // `/plan` 是 DSH 的 host 命令，不在 in-tree 的 sync.data.command 里；补一个本地描述符，
       // 让命令检测把它交给 session.command（服务端会转发到 DSH 的 /plan）。
-      const sortedCommands = [
-        ...sync.data.command,
-        ...(sync.data.command.some((command) => command.name === "plan")
-          ? []
-          : [{ name: "plan", description: "Enter or leave plan mode", source: "command" as const }]),
-      ].sort((a, b) => b.name.length - a.name.length)
+      const commandByName = new Map<string, { name: string; description?: string; source?: string }>()
+      for (const command of sync.data.command) commandByName.set(command.name, command)
+      if (!commandByName.has("plan")) {
+        commandByName.set("plan", { name: "plan", description: "Enter or leave plan mode", source: "command" })
+      }
+      for (const command of dshCommands() ?? []) {
+        if (!commandByName.has(command.name)) {
+          commandByName.set(command.name, {
+            name: command.name,
+            description: command.description,
+            source: "command",
+          })
+        }
+      }
+      const sortedCommands = [...commandByName.values()].sort((a, b) => b.name.length - a.name.length)
 
       const rawText = text.replace(/​/g, "")
       const hostMatch = (() => {
