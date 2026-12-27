@@ -2,13 +2,13 @@
 
 - 日期：2026-12-27
 - 分支：`exp/harness-base-switch`
-- 候选提交：`9eecf40cdd8ab309434a8acacaa9cef8ab4313b8`
-- 基线：`fd66ab1569e1b8f0ab44bff93674fce478d1698c`（已包含；自基线共 18 个提交）
+- 候选提交：`f493c0fc27efb2a3f7190e08ec4b9bcf7e131b07`
+- 基线：`fd66ab1569e1b8f0ab44bff93674fce478d1698c`（已包含；自基线共 20 个提交）
 - 任务书：[OctoAgent_M14_核心交互修复任务书_V3.1.md](./OctoAgent_M14_核心交互修复任务书_V3.1.md)
 - 上一版记录：[OctoAgent_M14_核心交互修复验收记录_V1.md](./OctoAgent_M14_核心交互修复验收记录_V1.md)
 
 > **结论：候选实现，未完成完整验收，不能宣告完整交付。**  
-> T1–T14 的主要代码与针对性自动化用例已落地。T2.2 已实现 `/` 命令来源列表、`+ → 插件` 当前会话工具选择、每轮隐藏意图、来源未知标签与队列快照，但插件详情能力/使用方式展示与真实插件工具/命令事件验收仍有缺口；T2.3 已实现走原生 `plugin_manager` 的逐次审批路径、审批原因展示与默认 ask，但预填确认页回退与真实模型对话安装/拒绝 E2E 未完成。PL05/PL06 未完全通过；PL01–PL04、W01–W04、X01、V01–V10、A01–A08 的完整用户路径多数尚未执行；G0–G3 未全部关闭；V10 性能对照、贯穿验收、人工页面点击记录和桌面打包副本重建未执行。未执行的用例在本记录中如实标记为「未测」，不以 M14 结果替代。
+> T1–T14 的主要代码与针对性自动化用例已落地。T2.2 已实现 `/` 命令来源列表、`+ → 插件` 当前会话工具选择、每轮隐藏意图、来源未知标签、插件详情使用方式与行加载诊断、队列快照，但逐项不可用原因（未安装/未认证/被策略禁用/连接失败）与真实插件工具/命令事件验收仍有缺口；T2.3 已实现走原生 `plugin_manager` 的逐次审批路径、审批原因展示与默认 ask，但预填确认页回退与真实模型对话安装/拒绝 E2E 未完成。PL05/PL06 未完全通过；PL01–PL04、W01–W04、X01、V01–V10、A01–A08 的完整用户路径多数尚未执行；G0–G3 未全部关闭；V10 性能对照、贯穿验收、人工页面点击记录和桌面打包副本重建未执行。未执行的用例在本记录中如实标记为「未测」，不以 M14 结果替代。
 
 ## 1. 环境与候选
 
@@ -25,6 +25,7 @@
 ### 候选提交
 
 ```
+f493c0fc2 feat(M15-T2.2): show plugin usage guidance and row diagnostics
 9eecf40cd fix(M15-T2.3): gate plugin_manager approvals and show the native reason
 19018d737 feat(M15-T2.2): expose plugin commands and per-turn tools
 18b480392 test(M15-T1): wait for the native market service before listing indexes
@@ -48,7 +49,7 @@ b0c8af774 feat(M15-T2): bridge DSH plugin manager and market
 
 - **T1**：profile 初始化保留/合并用户配置；挂载 `plugin-market` bundle 与 `tool-plugin-market`；T1 集成测试断言 `plugin_manager`、`plugin_market`、`workflow` 工具可见，market 索引为空，profile 包与 cordis patch 含市场 bundle/tool。
 - **T2**：设置 → 插件页，已安装/发现页签，bundle/行级启停、更新列表、卸载、市场索引添加/移除/刷新、搜索/详情/安装、手动来源 inspect/确认、安装进度/脱敏日志/取消、restart-required 提示、Octo 必需扩展只读保护、插件变更 SSE。T2 本地 bundle 安装/进度/列表/卸载真实 DSH 集成通过。
-  - **T2.2**：Make/Insight 的 `/` 列表包含当前加载命令（不再只显示 MCP），来源无法映射时显示「来源未知」；新增 `+ → 插件` 当前会话工具菜单，经新原生 `/session/tools` 桥读取模型可见工具，支持每轮可移除选择、隐藏上下文意图、Insight 排队快照；工具归属未暴露时保留原名不猜来源。插件详情的能力/使用方式与「未安装/未加载/未认证/被策略禁用」逐项原因仍未完成。
+  - **T2.2**：Make/Insight 的 `/` 列表包含当前加载命令（不再只显示 MCP），来源无法映射时显示「来源未知」；新增 `+ → 插件` 当前会话工具菜单，经新原生 `/session/tools` 桥读取模型可见工具，支持每轮可移除选择、隐藏上下文意图、Insight 排队快照；工具归属未暴露时保留原名不猜来源。已安装 bundle 展开后显示使用方式与行加载诊断；「未安装/未加载/未认证/被策略禁用/连接失败」的逐项原因与真实插件工具/命令事件验收仍未完成。
   - **T2.3**：发现走已挂载的 `plugin_market`，变更走已授权的原生 `plugin_manager`；`plugin_manager` 默认权限改为逐次 `ask`，两个权限弹窗显示原生审批原因（精确参数），并对 `plugin_manager` 隐藏持久 `always`。拒绝即不执行，批准一次执行一次；批准后的工具结果和插件设置页可回显真实安装/生效状态。**预填确认页回退、缺少管理工具时的自动引导、真实模型对话安装/拒绝 E2E 仍未完成。**
 - **T3**：Make/Insight 的 `+ → 工作流`、`/workflow`、只读历史工作流面板、DSH 持久事件解析、前景/后台、runId/jobId、成员/phase/子会话。T3 真实前景 + 后台 workflow 集成通过。
 - **T4**：「从这里继续」只构造草稿与 Fork 边界，不调用 `executeRevert`；显式文件/消息回滚保留独立确认入口；Fork 发送复用 `SubmitReceipts` 与 `restoreSubmittedDraft`；T4 源码级测试 4 个通过。
@@ -132,6 +133,7 @@ OCTO_M13_UI_TEST=1 bunx --bun bun@1.3.13 test --conditions=browser \
 | `slash-command.test.ts` + `m15-t14-commands.test.ts` | 2 + 4 pass |
 | `plugin-tool-intent.test.ts` + `m15-t22-plugin-tools.test.ts` + `asset-send.test.ts` | 3 + 5 + 9 pass |
 | `plugin-tool-menu.test.tsx`（UI gate `OCTO_M15_PLUGIN_TOOLS_UI_TEST=1`） | 4 pass |
+| `settings-plugins.test.tsx`（UI gate `OCTO_M15_UI_TEST=1`） | 3 pass |
 | `approval-adapter.test.ts`（fake DSH 适配器；含 `plugin_manager` 权限映射） | 2 pass |
 
 ### 3.4 未执行的验证
@@ -142,7 +144,7 @@ OCTO_M13_UI_TEST=1 bunx --bun bun@1.3.13 test --conditions=browser \
 - 桌面打包 shell 未重建；App 构建产物已生成，但未重新打包桌面副本。
 - 插件状态前后差异未保存为独立 diff 产物；T2 集成测试在隔离 profile 中断言了安装/列出/移除。
 - 工作流 runId/jobId 对照未保存为独立产物；T3 集成测试断言了真实 run 事件与后台 job id。
-- T2.2 仍缺：插件详情能力/使用方式展示、未安装/未加载/未认证/被策略禁用逐项原因、真实插件工具/命令事件验收；T2.3 仍缺：预填确认页回退、缺少管理工具时的自动引导、真实模型对话安装/拒绝/返回草稿 E2E。PL05/PL06 未完全通过。
+- T2.2 仍缺：未安装/未加载/未认证/被策略禁用/连接失败逐项原因、真实插件工具/命令事件验收；T2.3 仍缺：预填确认页回退、缺少管理工具时的自动引导、真实模型对话安装/拒绝/返回草稿 E2E。PL05/PL06 未完全通过。
 
 ## 4. 验收矩阵
 
@@ -154,7 +156,7 @@ OCTO_M13_UI_TEST=1 bunx --bun bun@1.3.13 test --conditions=browser \
 | PL02 | 未测 | 本地 bundle inspect/install/进度/list/remove 通过；取消、权限拒绝、受保护项、缺 pnpm、索引离线、不兼容版本未完整执行 |
 | PL03 | 未测 | 全新 profile 无索引 → 添加索引 → 搜索安装 → 启用 → 首次调用未完整执行 |
 | PL04 | 未测 | Git 与 tarball 来源有限预检未执行 |
-| PL05 | 失败 | T2.2 已实现 Make/Insight 的 `/` 命令来源列表、`+ → 插件` 当前会话工具菜单、每轮隐藏意图、来源未知标签与 Insight 队列快照；仍缺插件详情能力/使用方式展示，且未做真实插件工具/命令事件验收，PL05 未完全满足 |
+| PL05 | 失败 | T2.2 已实现 Make/Insight 的 `/` 命令来源列表、`+ → 插件` 当前会话工具菜单、每轮隐藏意图、来源未知标签、插件详情使用方式/行加载诊断与 Insight 队列快照；仍缺逐项不可用原因，且未做真实插件工具/命令事件验收，PL05 未完全满足 |
 | PL06 | 失败 | T2.3 已走原生 `plugin_manager` 路径并实现逐次审批、原生原因展示、默认 ask；仍缺预填确认页回退与缺少管理工具时的自动引导，真实模型对话安装/拒绝/返回草稿未做 E2E，PL06 未完全满足 |
 | W01 | 未测 | T3 真实 run/phase/member/outcome/end 通过；并行评审后串行汇总的完整脚本未单独验证 |
 | W02 | 未测 | T3 后台 run + jobId 通过；后台继续发消息、切会话、刷新、重复回放、停止及 Jobs 关联未完整执行 |
@@ -190,7 +192,7 @@ OCTO_M13_UI_TEST=1 bunx --bun bun@1.3.13 test --conditions=browser \
 
 ## 6. 剩余限制与下一步
 
-1. 完成 T2.2 剩余：插件详情的能力/使用方式展示、未安装/未加载/未认证/策略禁用逐项原因、真实插件工具/命令事件验收；继续核对来源映射与启停/重启/切目录后的刷新。
+1. 完成 T2.2 剩余：未安装/未加载/未认证/被策略禁用/连接失败逐项原因、真实插件工具/命令事件验收；继续核对来源映射与启停/重启/切目录后的刷新。
 2. 完成 T2.3 剩余：预填确认页回退、缺少管理工具时的自动引导、真实模型对话安装/拒绝/返回草稿 E2E；原生 `plugin_manager` 逐次审批路径已实现，不接受以它代替预填确认页验收。
 3. 按任务书执行完整 PL01–PL06、W01–W04、X01、V01–V10、A01–A08 与贯穿验收；优先补真实页面点击、跨会话真实竞争、超时/丢回执模拟、Teams 首轮真实 DSH、Insight 页面 steer、Plan 审阅批准/拒绝/旧版、压缩/审批时间线、>50,000 日志、Skill/MCP/目录切换/失联。
 4. 执行 V10 性能对照并保存 P95/长任务/请求/监听/内存趋势表。
@@ -199,7 +201,7 @@ OCTO_M13_UI_TEST=1 bunx --bun bun@1.3.13 test --conditions=browser \
 
 ## 7. 与 M14 / fd66ab156 的关系
 
-- 候选 `9eecf40cd` 包含 `fd66ab156`；自基线共 18 个提交，均在 `exp/harness-base-switch`。
+- 候选 `f493c0fc2` 包含 `fd66ab156`；自基线共 20 个提交，均在 `exp/harness-base-switch`。
 - M15 的 V01–V10 全部重新列出并重新验收，不以 M14 记录替代；本记录中 V01–V10 仍为「未测」，表示 M15 的完整重新验收尚未完成，而不是沿用 M14 结论。
 - M14 已完成的 Goal、Plan、队列、协作等实现被复用，但 M15 新增的 T4/T5/T7/T8/T9/T10/T11/T12/T13/T14 目标测试与本记录中的真实 DSH 集成结果，仅证明对应实现路径和局部验收，不构成完整交付。
 
@@ -238,6 +240,9 @@ cd packages/app && OCTO_M13_UI_TEST=1 bunx --bun bun@1.3.13 test \
 cd packages/app && OCTO_M15_PLUGIN_TOOLS_UI_TEST=1 bunx --bun bun@1.3.13 test \
   --conditions=browser --preload ./happydom.ts --preload ./solid.preload.ts \
   ./octoapp/components/plugin-tool-menu.test.tsx
+cd packages/app && OCTO_M15_UI_TEST=1 bunx --bun bun@1.3.13 test \
+  --conditions=browser --preload ./happydom.ts --preload ./solid.preload.ts \
+  ./octoapp/components/settings-plugins.test.tsx
 
 # 真实 DSH 集成（按文件；OCTO_DSH_BIN/OCTO_NODE_BIN 指向打包 DSH 0.3.0-rc.2）
 cd packages/opencode && bunx --bun bun@1.3.13 test test/runtime/m15-t1-profile-market.integration.test.ts
