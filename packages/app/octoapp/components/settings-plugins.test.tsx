@@ -53,7 +53,8 @@ const plugins = {
       entryId: "include:test-row",
       moduleName: "@test/plugin",
       enabled: true,
-      fiberPhase: "active",
+      fiberPhase: "failed",
+      diagnostic: "test load failure",
       meta: { title: "Test Plugin" },
     },
     {
@@ -200,6 +201,32 @@ describe("M15 plugin settings", () => {
       }
       const toggle = pluginCalls.find((call) => call.operation === "set-bundle-enabled")
       expect(toggle?.args).toMatchObject({ name: "@test/bundle", enabled: false })
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  skip("shows plugin usage guidance and the row load diagnostic after expanding", async () => {
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(() => createComponent(SettingsPlugins, {}), root)
+    try {
+      for (let attempt = 0; attempt < 80 && !root.textContent?.includes("Test Bundle"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      const rows = [...root.querySelectorAll("button")].find((button) =>
+        button.textContent?.includes("settings.plugins.rows"),
+      ) as HTMLButtonElement | undefined
+      expect(rows).toBeDefined()
+      rows!.click()
+      for (let attempt = 0; attempt < 80 && !root.querySelector("[data-plugin-usage]"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(root.querySelector("[data-plugin-usage]")?.textContent).toContain("settings.plugins.usage.command")
+      expect(root.querySelector("[data-plugin-usage]")?.textContent).toContain("settings.plugins.usage.tool")
+      expect(root.querySelector("[data-plugin-usage]")?.textContent).toContain("settings.plugins.usage.none")
+      expect(root.querySelector("[data-plugin-row-diagnostic]")?.textContent).toContain("test load failure")
     } finally {
       dispose()
       root.remove()

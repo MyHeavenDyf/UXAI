@@ -957,6 +957,18 @@ export const SettingsPlugins: Component = () => {
 
                       <Show when={expanded().has(bundle.name)}>
                         <div class="flex flex-col gap-1 border-t border-[rgba(0,0,0,0.08)] pt-2">
+                          <div
+                            data-plugin-usage
+                            class="flex flex-col gap-1 rounded-[4px] bg-[rgba(0,0,0,0.03)] p-2 text-11-regular text-text-weak"
+                          >
+                            <div class="text-12-medium text-text-strong">
+                              {language.t("settings.plugins.usage.title")}
+                            </div>
+                            <div>{language.t("settings.plugins.usage.command")}</div>
+                            <div>{language.t("settings.plugins.usage.tool")}</div>
+                            <div>{language.t("settings.plugins.usage.config")}</div>
+                            <div>{language.t("settings.plugins.usage.none")}</div>
+                          </div>
                           <Show
                             when={bundle.rows.length > 0}
                             fallback={
@@ -975,6 +987,11 @@ export const SettingsPlugins: Component = () => {
                                         {localizedText(row.meta?.title, language.locale()) ?? row.rowId}
                                       </span>
                                       <span class="truncate text-10-regular text-text-weaker">{row.moduleName}</span>
+                                      <Show when={live()?.diagnostic}>
+                                        <span data-plugin-row-diagnostic class="text-10-regular text-[#C62828]">
+                                          {live()!.diagnostic}
+                                        </span>
+                                      </Show>
                                     </div>
                                     <Show when={live()}>
                                       {(plugin) => (
