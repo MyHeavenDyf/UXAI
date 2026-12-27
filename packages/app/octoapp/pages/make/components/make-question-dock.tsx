@@ -5,12 +5,25 @@ import { showToast } from "@opencode-ai/ui/toast"
 import { QuestionDockView } from "../../insight/components/question-dock"
 import { useSDK } from "@/context/sdk"
 import { useLanguage } from "@/context/language"
+import { useSync } from "@/context/sync"
 
 /** Design 的 question 工具复用 insight 展示层，保持所有样式及滚动行为一致。 */
-export function MakeQuestionDock(props: { request: QuestionRequest; onSubmitted?: () => void }) {
+export function MakeQuestionDock(props: {
+  request: QuestionRequest
+  currentSessionID?: string
+  onSubmitted?: () => void
+}) {
   const sdk = useSDK()
   const language = useLanguage()
+  const sync = useSync()
   const [state, setState] = createStore({ sending: false })
+
+  const source = () => {
+    if (!props.currentSessionID || props.request.sessionID === props.currentSessionID) return undefined
+    const session = sync.session.get(props.request.sessionID)
+    const label = session?.title ?? props.request.sessionID
+    return `${language.t("native.subtask.source", { source: label })} · ${language.t("native.subtask.waiting")}`
+  }
 
   const response = useMutation(() => ({
     mutationFn: async (answers: QuestionAnswer[] | undefined) => {
@@ -43,6 +56,7 @@ export function MakeQuestionDock(props: { request: QuestionRequest; onSubmitted?
       questions={props.request.questions}
       cacheKey={props.request.id}
       busy={state.sending}
+      source={source()}
       labels={{
         dismiss: language.t("ui.common.dismiss"),
         back: language.t("ui.common.back"),

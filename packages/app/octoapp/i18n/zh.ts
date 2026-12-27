@@ -2370,6 +2370,8 @@ export const dict = {
   "native.deliverables.unfinished": "{{count}} 个未完成任务",
   "native.panel.refresh": "刷新",
   "native.panel.waitingConnection": "等待连接",
+  "native.subtask.source": "来自子任务：{{source}}",
+  "native.subtask.waiting": "等待你的答复",
   "native.queue.count": "{{count}} 条排队消息",
   "native.queue.stopHint": "停止只停止当前轮，排队消息会继续发送",
   "native.queue.sending": "发送中…",

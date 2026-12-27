@@ -91,6 +91,8 @@ export function QuestionDockView(props: {
   /** 半填缓存键(通常是 request.id);不传则不缓存(dev 预览) */
   cacheKey?: string
   busy?: boolean
+  /** M15 T6: source label when a parent view surfaces a subtask's question. */
+  source?: string
   labels: {
     dismiss: string
     back: string
@@ -406,6 +408,19 @@ export function QuestionDockView(props: {
 
   return (
     <div class="octo-question-dock">
+      <Show when={props.source}>
+        <div
+          data-slot="question-source"
+          style={{
+            "font-size": "11px",
+            color: "var(--octo-text-secondary, #666)",
+            padding: "4px 12px",
+            "border-bottom": "1px solid var(--octo-border-default, #E5E7EB)",
+          }}
+        >
+          {props.source}
+        </div>
+      </Show>
       <DockPrompt
         kind="question"
         onKeyDown={nav}
@@ -577,6 +592,13 @@ export function InsightQuestionDock(props: { sessionID?: string }) {
     sessionQuestionRequest(sync.data.session, sync.data.question, props.sessionID),
   )
 
+  const source = (req: QuestionRequest) => {
+    if (!props.sessionID || req.sessionID === props.sessionID) return undefined
+    const session = sync.session.get(req.sessionID)
+    const label = session?.title ?? req.sessionID
+    return `${language.t("native.subtask.source", { source: label })} · ${language.t("native.subtask.waiting")}`
+  }
+
   const [state, setState] = createStore({ sending: false })
 
   const fail = (err: unknown) => {
@@ -615,6 +637,7 @@ export function InsightQuestionDock(props: { sessionID?: string }) {
           questions={[...req.questions]}
           cacheKey={req.id}
           busy={state.sending}
+          source={source(req)}
           labels={{
             dismiss: language.t("ui.common.dismiss"),
             back: language.t("ui.common.back"),

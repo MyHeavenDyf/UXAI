@@ -23,6 +23,8 @@ export interface PermissionDialogProps {
   hint?: string
   /** 点击某条路径时触发(通常打开对应本地文件);缺省则路径不可点。 */
   onOpenPath?: (pattern: string) => void
+  /** M15 T6: source label when a parent view surfaces a subtask's permission request. */
+  source?: string
 }
 
 export function PermissionDialog(props: PermissionDialogProps) {
@@ -93,6 +95,20 @@ export function PermissionDialog(props: PermissionDialogProps) {
           {language.t("notification.permission.title")}
         </span>
       </div>
+
+      <Show when={props.source}>
+        <div
+          data-component="permission-source"
+          style={{
+            "font-size": "12px",
+            "line-height": "18px",
+            color: "rgba(0, 0, 0, 0.55)",
+            "margin-bottom": "12px",
+          }}
+        >
+          {props.source}
+        </div>
+      </Show>
 
       {/* Description */}
       <div

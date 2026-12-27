@@ -7988,6 +7988,7 @@ onPreview={(url) => {
                     <div class="w-full max-w-[800px] mx-auto pb-3">
                       <SessionPermissionDock
                         request={request}
+                        currentSessionID={params.id}
                         responding={permissionResponding()}
                         onDecide={decidePermission}
                       />
@@ -7999,7 +8000,11 @@ onPreview={(url) => {
                 <Show when={questionRequest()} keyed>
                   {(request) => (
                     <div class="w-full pb-3">
-                      <MakeQuestionDock request={request} onSubmitted={() => sync.session.sync(params.id!)} />
+                      <MakeQuestionDock
+                        request={request}
+                        currentSessionID={params.id}
+                        onSubmitted={() => sync.session.sync(params.id!)}
+                      />
                     </div>
                   )}
                 </Show>

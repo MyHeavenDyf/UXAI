@@ -98,6 +98,13 @@ export function InsightPermissionDock(props: { sessionID?: string }) {
 
   const [responding, setResponding] = createSignal<string | undefined>(undefined)
 
+  const source = (perm: PermissionRequest) => {
+    if (!props.sessionID || perm.sessionID === props.sessionID) return undefined
+    const session = sync.session.get(perm.sessionID)
+    const label = session?.title ?? perm.sessionID
+    return `${language.t("native.subtask.source", { source: label })} · ${language.t("native.subtask.waiting")}`
+  }
+
   const decide = (perm: PermissionRequest, response: "once" | "always" | "reject") => {
     if (responding() === perm.id) return
     const finish = beginInsightOperation("permission-decision", { sessionId: perm.sessionID, decision: response, permission: perm.permission })
@@ -144,6 +151,7 @@ export function InsightPermissionDock(props: { sessionID?: string }) {
       {(perm) => (
         <PermissionDockView
           title={language.t("notification.permission.title")}
+          source={source(perm)}
           hint={hint(perm)}
           patterns={perm.patterns}
           busy={responding() === perm.id}
@@ -165,6 +173,7 @@ export function InsightPermissionDock(props: { sessionID?: string }) {
 // 刷 UI 时样式不会与线上漂移。所有文案由调用方传入(i18n 解析留在数据层)。
 export function PermissionDockView(props: {
   title: string
+  source?: string
   hint?: string
   patterns: string[]
   busy?: boolean
@@ -175,6 +184,19 @@ export function PermissionDockView(props: {
 }) {
   return (
     <div class="octo-perm-dock">
+      <Show when={props.source}>
+        <div
+          data-slot="permission-source"
+          style={{
+            "font-size": "11px",
+            color: "var(--octo-text-secondary, #666)",
+            padding: "4px 12px",
+            "border-bottom": "1px solid var(--octo-border-default, #E5E7EB)",
+          }}
+        >
+          {props.source}
+        </div>
+      </Show>
       <DockPrompt
         kind="permission"
         header={

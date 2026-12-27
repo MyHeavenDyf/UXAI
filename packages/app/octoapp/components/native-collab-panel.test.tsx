@@ -33,6 +33,9 @@ const [root2Status, setRoot2Status] = createSignal<"busy" | "idle">("idle")
 let jobsError = false
 let largeOutput = false
 let includeLateChild = false
+let childStatus: string = "running"
+let childCurrentTask: { subject: string } | undefined
+let taskBlockedBy: string[] = []
 let stopOutcome: "requested" | "already-finished" = "requested"
 let failJobWait = false
 const eventSignals: AbortSignal[] = []
@@ -75,7 +78,7 @@ if (process.env.OCTO_M13_UI_TEST) {
               subject: "M13 native task",
               description: "shared task",
               status: "in_progress",
-              blockedBy: [],
+              blockedBy: taskBlockedBy,
               writeScopes: ["a.txt"],
               ownerId: "agent-1",
               ownerName: "agent-1",
@@ -117,7 +120,8 @@ if (process.env.OCTO_M13_UI_TEST) {
               productSessionID: "ses_child",
               parentDSHSessionID: "root",
               title: "child agent",
-              status: "running",
+              status: childStatus,
+              ...(childCurrentTask ? { currentTask: childCurrentTask } : {}),
               running: true,
             },
             ...(includeLateChild
@@ -621,6 +625,28 @@ describeM13("M13 native collaboration panel", () => {
     } finally {
       includeLateChild = false
       setRoot2Status("idle")
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("shows a waiting member and the blocked task reason", async () => {
+    childStatus = "waiting"
+    childCurrentTask = { subject: "Waiting for answer" }
+    taskBlockedBy = ["task-0"]
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(() => createComponent(NativeCollabPanel, { sessionID: "ses_root" }), root)
+    try {
+      await openPanel(root)
+      expect(await waitFor(() => root.querySelector("[data-native-team-member]") !== null, 3000)).toBe(true)
+      expect(root.textContent).toContain("waiting")
+      expect(root.textContent).toContain("Waiting for answer")
+      expect(root.textContent).toContain("native.team.blockedBy:task-0")
+    } finally {
+      childStatus = "running"
+      childCurrentTask = undefined
+      taskBlockedBy = []
       dispose()
       root.remove()
     }

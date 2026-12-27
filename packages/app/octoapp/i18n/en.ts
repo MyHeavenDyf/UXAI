@@ -2432,6 +2432,8 @@ export const dict = {
   "native.deliverables.unfinished": "{{count}} unfinished tasks",
   "native.panel.refresh": "Refresh",
   "native.panel.waitingConnection": "Waiting for connection",
+  "native.subtask.source": "From subtask: {{source}}",
+  "native.subtask.waiting": "Waiting for your answer",
   "native.queue.count": "{{count}} queued messages",
   "native.queue.stopHint": "Stopping ends only the current turn; queued messages will continue",
   "native.queue.sending": "Sending…",
