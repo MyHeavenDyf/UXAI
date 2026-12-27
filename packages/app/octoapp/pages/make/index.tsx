@@ -113,6 +113,8 @@ import { encodeFilePath } from "@/context/file/path"
 import { InsightTurn, type OutputCard, type OutputCardType, type DeltaLogEntry, type UserAttachment } from "./components/insight-turn"
 import { SessionTaskPlanDock } from "@/components/agent-task-center/session-task-plan"
 import { NativeCollabPanel, NativeGoalBar, NativePlanStatus, NativeTeamToggle, useSessionEngine } from "@/components/native-agent-panel"
+import { NativeWorkflowPanel } from "@/components/native-workflow-panel"
+import { DialogSettings } from "@/components/dialog-settings"
 import { NativeQueueDock } from "@/components/native-queue-dock"
 import { SessionTodoPanel } from "@/components/session-todo-panel"
 import { SubmitReceiptStatus } from "@/components/submit-receipt-status"
@@ -2231,6 +2233,8 @@ const sessionMessagesLoaded = createMemo(() => {
     description?: string
     id: string
     source: "builtin" | "command" | "mcp"
+    /** Text inserted in place of the trigger instead of the slash token. */
+    insert?: string
   }
 
   const slashCommands = createMemo<SlashCommand[]>(() => {
@@ -2284,6 +2288,14 @@ const sessionMessagesLoaded = createMemo(() => {
         description: language.t("prompt.slash.compact.description"),
         id: "builtin.compact",
         source: "builtin",
+      },
+      {
+        trigger: "workflow",
+        title: language.t("prompt.workflow.title"),
+        description: language.t("prompt.workflow.description"),
+        id: "builtin.workflow",
+        source: "builtin",
+        insert: language.t("prompt.workflow.template"),
       },
     )
 
@@ -5588,6 +5600,11 @@ const sessionMessagesLoaded = createMemo(() => {
     if (!slashState()) return
 
     const ref = hasSessionView() ? proseMirrorRef2 : proseMirrorRef1
+    if (cmd.insert !== undefined) {
+      ref?.replaceSlashCommand?.(cmd.insert)
+      setSlashState(null)
+      return
+    }
     if (cmd.id === "builtin.compact") {
       ref?.replaceSlashCommand?.("")
       setSlashState(null)
@@ -5617,6 +5634,51 @@ const sessionMessagesLoaded = createMemo(() => {
     if (proseMirrorRef1?.isAlive()) return proseMirrorRef1
     if (proseMirrorRef2?.isAlive()) return proseMirrorRef2
     return undefined
+  }
+
+  function insertWorkflowTemplate() {
+    const editor = getAliveEditor()
+    if (!editor) return
+    editor.focus()
+    editor.insertText(language.t("prompt.workflow.template"))
+  }
+
+  const workflowAddonSlot = {
+    key: "workflow",
+    render: ({ closeMenu }: { closeMenu: () => void }) => (
+      <button
+        type="button"
+        class="addon-menu-item"
+        onClick={() => {
+          closeMenu()
+          insertWorkflowTemplate()
+        }}
+      >
+        <span class="addon-menu-item-icon">
+          <Icon name="fork" size="small" />
+        </span>
+        <span class="addon-menu-item-text">{language.t("prompt.workflow.menu")}</span>
+      </button>
+    ),
+  }
+
+  const pluginsAddonSlot = {
+    key: "plugins",
+    render: ({ closeMenu }: { closeMenu: () => void }) => (
+      <button
+        type="button"
+        class="addon-menu-item"
+        onClick={() => {
+          closeMenu()
+          dialog.show(() => <DialogSettings initialTab="plugins" />)
+        }}
+      >
+        <span class="addon-menu-item-icon">
+          <Icon name="settings-gear" size="small" />
+        </span>
+        <span class="addon-menu-item-text">{language.t("prompt.plugins.menu")}</span>
+      </button>
+    ),
   }
 
   function handleAddonSelect(selection: MentionSelection) {
@@ -7308,6 +7370,10 @@ const sessionMessagesLoaded = createMemo(() => {
                     <NativeGoalBar sessionID={params.id ?? ""} />
                 <NativePlanStatus sessionID={params.id ?? ""} />
                     <Show when={nativeEngine() === "native"}>
+                      <NativeWorkflowPanel
+                        sessionID={params.id ?? ""}
+                        onOpenSession={(id) => navigate(`/make/${id}`)}
+                      />
                       <NativeCollabPanel
                         sessionID={params.id ?? ""}
                         onOpenSession={(id) => navigate(`/make/${id}`)}
@@ -7452,7 +7518,7 @@ onPreview={(url) => {
                         <AddonMenu
                           closeWhen={lastOpenedPopover() === "model"}
                           onOpen={() => setLastOpenedPopover("addon")}
-                          items={["skills", "assetLibrary", "designStrategy", "patternPage", "addAttachment"]}
+                          items={["skills", "assetLibrary", "designStrategy", "patternPage", "workflow", "plugins", "addAttachment"]}
                           slots={[
                             {
                               key: "designStrategy",
@@ -7488,6 +7554,8 @@ onPreview={(url) => {
                                 </button>
                               ),
                             },
+                            workflowAddonSlot,
+                            pluginsAddonSlot,
                           ]}
                           selections={mentionSelections()}
                           onSelect={handleAddonSelect}
@@ -7844,6 +7912,7 @@ onPreview={(url) => {
                 <NativeGoalBar sessionID={params.id ?? ""} />
                 <NativePlanStatus sessionID={params.id ?? ""} />
                 <Show when={nativeEngine() === "native"}>
+                  <NativeWorkflowPanel sessionID={params.id ?? ""} onOpenSession={(id) => navigate(`/make/${id}`)} />
                   <NativeCollabPanel
                     sessionID={params.id ?? ""}
                     onOpenSession={(id) => navigate(`/make/${id}`)}
@@ -7976,7 +8045,7 @@ onPreview={(url) => {
                       <AddonMenu
                         closeWhen={lastOpenedPopover() === "model"}
                         onOpen={() => setLastOpenedPopover("addon")}
-                        items={["skills", "assetLibrary", "designStrategy", "patternPage", "addAttachment"]}
+                        items={["skills", "assetLibrary", "designStrategy", "patternPage", "workflow", "plugins", "addAttachment"]}
                         slots={[
                           {
                             key: "designStrategy",
@@ -8012,6 +8081,8 @@ onPreview={(url) => {
                               </button>
                             ),
                           },
+                          workflowAddonSlot,
+                          pluginsAddonSlot,
                         ]}
                         selections={mentionSelections()}
                         onSelect={handleAddonSelect}

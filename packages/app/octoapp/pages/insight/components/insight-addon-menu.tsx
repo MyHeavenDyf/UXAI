@@ -1,5 +1,6 @@
 import { createEffect, createMemo, For, onCleanup, Show } from "solid-js"
 import { createStore } from "solid-js/store"
+import { Icon } from "@opencode-ai/ui/icon"
 import { AddonMenu, type MenuSelection } from "@/pages/make/components/addon-menu"
 import { assetFileId, type AssetFile } from "@/pages/make/components/addon-menu/asset-library"
 import { showToast } from "@opencode-ai/ui/toast"
@@ -12,6 +13,7 @@ import { getDesktopApi } from "../lib/electron-api"
 import { importProductAsset, type ImportedAsset } from "../utils/product-asset-import"
 import { McpToolMenu } from "./mcp-tool-menu"
 import "./insight-addon-menu.css"
+import { useLanguage } from "@/context/language"
 
 type Pending = { selection: Extract<MenuSelection, { type: "file" }>; file?: AssetFile; error?: string; busy?: boolean }
 
@@ -33,7 +35,9 @@ export function InsightAddonMenu(props: {
   mcpSelection: McpSelection | null
   onMcpSelect: (selection: McpSelection) => void
   onMcpClear: () => void
+  onOpenPlugins?: () => void
 }) {
+  const language = useLanguage()
   const [state, setState] = createStore<{ pending: Record<string, Pending> }>({ pending: {} })
   const results = new Map<string, ImportedAsset>()
   const tasks = new Map<string, AbortController>()
@@ -109,7 +113,7 @@ export function InsightAddonMenu(props: {
   return <>
     <AddonMenu
       closeWhen={props.closeWhen} onOpen={props.onOpen}
-      items={["skills", "assetLibrary", "addAttachment", "insightMcp"]}
+      items={["skills", "assetLibrary", "workflow", "plugins", "addAttachment", "insightMcp"]}
       strictAssetLibraryMessages
       cancelOnDispose skillsLoading={props.skillsLoading}
       skillConfig={{ panel: { octo_make: props.skills.platform, common: props.skills.custom } }}
@@ -128,13 +132,50 @@ export function InsightAddonMenu(props: {
       onDownloadProductAsset={download} onUpdateMentionPath={finish}
       onAssetDownloadError={() => showToast({ title: "部分资产未导入", description: "成功项已保留，请重试或移除未完成项。" })}
       onAddAttachment={props.onAttachment} maxAttachments={props.maxAttachments} trackerModule="insight"
-      slots={[{
-        key: "insightMcp",
-        render: ctx => <McpToolMenu active={ctx.active()} onToggle={ctx.togglePanel} selection={props.mcpSelection}
-          onOpen={() => tracker.interaction({ module: "insight", name: "mcp-chip-open" })}
-          onSelect={selection => { ctx.closeMenu(); props.onMcpSelect(selection) }}
-          onClear={() => { ctx.closeMenu(); props.onMcpClear(); props.editor()?.focus() }} />,
-      }]}
+      slots={[
+        {
+          key: "workflow",
+          render: ctx => (
+            <button
+              type="button"
+              class="addon-menu-item"
+              onClick={() => {
+                ctx.closeMenu()
+                const editor = props.editor()
+                if (!editor) return
+                editor.focus()
+                editor.insertText(language.t("prompt.workflow.template"))
+              }}
+            >
+              <span class="addon-menu-item-icon"><Icon name="fork" size="small" /></span>
+              <span class="addon-menu-item-text">{language.t("prompt.workflow.menu")}</span>
+            </button>
+          ),
+        },
+        {
+          key: "plugins",
+          render: ctx => (
+            <button
+              type="button"
+              class="addon-menu-item"
+              onClick={() => {
+                ctx.closeMenu()
+                props.onOpenPlugins?.()
+              }}
+            >
+              <span class="addon-menu-item-icon"><Icon name="settings-gear" size="small" /></span>
+              <span class="addon-menu-item-text">{language.t("prompt.plugins.menu")}</span>
+            </button>
+          ),
+        },
+        {
+          key: "insightMcp",
+          render: ctx => <McpToolMenu active={ctx.active()} onToggle={ctx.togglePanel} selection={props.mcpSelection}
+            onOpen={() => tracker.interaction({ module: "insight", name: "mcp-chip-open" })}
+            onSelect={selection => { ctx.closeMenu(); props.onMcpSelect(selection) }}
+            onClear={() => { ctx.closeMenu(); props.onMcpClear(); props.editor()?.focus() }} />,
+        },
+      ]}
     />
     <Show when={Object.keys(state.pending).length > 0}>
       <div class="insight-addon-pending" role="status">

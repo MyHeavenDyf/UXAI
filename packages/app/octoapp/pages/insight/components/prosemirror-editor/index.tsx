@@ -482,7 +482,7 @@ export function ProseMirrorEditor(props: Props) {
       return
     }
 
-    const text = `/${command.trigger} `
+    const text = command.insert ?? `/${command.trigger} `
     const tr = v.state.tr.insertText(text, start, trigger.to)
     tr.setSelection(TextSelection.create(tr.doc, start + text.length))
     v.dispatch(tr)

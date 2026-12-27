@@ -82,6 +82,8 @@ import { NewSessionView } from "@/components/session"
 import { SessionLoadErrorGate, SessionLoadErrorPanel } from "@/components/session-load-error"
 import { SessionTaskPlanDock } from "@/components/agent-task-center/session-task-plan"
 import { NativeCollabPanel, NativeGoalBar, NativePlanStatus, NativeTeamToggle, useSessionEngine } from "@/components/native-agent-panel"
+import { NativeWorkflowPanel } from "@/components/native-workflow-panel"
+import { DialogSettings } from "@/components/dialog-settings"
 import { SessionTodoPanel } from "@/components/session-todo-panel"
 import { SubmitReceiptStatus } from "@/components/submit-receipt-status"
 import { QueuedModelSwitchHint } from "@/components/queued-model-switch-hint"
@@ -775,6 +777,12 @@ function InsightContent() {
       title: language.t("prompt.slash.compact.title"),
       description: language.t("prompt.slash.compact.description"),
       execute: true,
+    },
+    {
+      trigger: "workflow",
+      title: language.t("prompt.workflow.title"),
+      description: language.t("prompt.workflow.description"),
+      insert: language.t("prompt.workflow.template"),
     },
   ])
 
@@ -3095,6 +3103,7 @@ function InsightContent() {
         maxAttachments={maxAttachments()} onAttachment={() => { if (!maxAttachments()) fileInputRef.click() }}
         onPending={pending => setAddonState("pending", pending)}
         mcpSelection={mcpSelection()} onMcpSelect={handleMcpSelect} onMcpClear={handleMcpClear}
+        onOpenPlugins={() => dialog.show(() => <DialogSettings initialTab="plugins" />)}
       />
     }</Show>
   )
@@ -3487,6 +3496,7 @@ function InsightContent() {
                 <NativeGoalBar sessionID={params.id ?? ""} />
                 <NativePlanStatus sessionID={params.id ?? ""} />
                 <Show when={nativeEngine() === "native"}>
+                  <NativeWorkflowPanel sessionID={params.id ?? ""} onOpenSession={(id) => navigate(`/make/${id}`)} />
                   <NativeCollabPanel
                     sessionID={params.id ?? ""}
                     onOpenSession={(id, kind) => navigate(kind === "child" ? `/make/${id}` : `/insight/${id}`)}

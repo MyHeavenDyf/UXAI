@@ -74,6 +74,7 @@ describeM15("M15 T1: the DSH market bundle and its model-facing tool are compose
     const tools = (await runtime.control.tools()).tools.map((tool) => tool.name)
     expect(tools).toContain("plugin_manager")
     expect(tools).toContain("plugin_market")
+    expect(tools).toContain("workflow")
 
     const presetTools = (await runtime.control.tools("octo-passthrough")).tools.map((tool) => tool.name)
     expect(presetTools).toContain("plugin_market")

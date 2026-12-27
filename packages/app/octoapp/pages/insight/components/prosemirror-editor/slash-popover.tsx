@@ -7,6 +7,8 @@ export type InsightSlashCommand = {
   hint?: string
   /** 执行后立即消费触发文本（不留在输入框里继续补参数） */
   execute?: boolean
+  /** 选中后替换触发文本的正文；缺省为 `/trigger `。 */
+  insert?: string
 }
 
 export function filterInsightSlashCommands(commands: InsightSlashCommand[], query: string) {
