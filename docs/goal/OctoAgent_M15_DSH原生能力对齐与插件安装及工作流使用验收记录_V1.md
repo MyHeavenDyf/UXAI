@@ -2,13 +2,15 @@
 
 - 日期：2026-12-27
 - 分支：`exp/harness-base-switch`
-- 候选提交：`4972d3537c254a9d70342bd56c0e60f5e405a3e5`
-- 基线：`fd66ab1569e1b8f0ab44bff93674fce478d1698c`（已包含；自基线共 29 个提交）
+- 候选提交：`896640e865dcb13ce12637eb4808e0f9e56bac5a`
+- 基线：`fd66ab1569e1b8f0ab44bff93674fce478d1698c`（已包含；自基线共 31 个提交）
 - 任务书：[OctoAgent_M14_核心交互修复任务书_V3.1.md](./OctoAgent_M14_核心交互修复任务书_V3.1.md)
 - 上一版记录：[OctoAgent_M14_核心交互修复验收记录_V1.md](./OctoAgent_M14_核心交互修复验收记录_V1.md)
 
 > **结论：候选实现，未完成完整验收，不能宣告完整交付。**  
 > T1–T14 的主要代码与针对性自动化用例已落地。T2.2 已实现 `/` 命令来源列表、`+ → 插件` 当前会话工具选择、每轮隐藏意图（真实 DSH 测试验证意图到达模型并触发真实工具调用）、来源未知标签、插件详情使用方式与行加载诊断、队列快照；工具列表为空时会读取原生插件/ bundle 状态，显示加载失败插件名、停用数量与 bundle 错误，但「未认证」仍无独立来源/原因，真实插件命令事件验收仍未完成。T2.3 已实现走原生 `plugin_manager` 的逐次审批路径、审批原因展示与默认 ask，真实 DSH 模型驱动测试验证了 `plugin_manager` 审批、拒绝零变更、允许一次安装和真实 `tool/call` 事件；从 `plugin_market` 结果打开预填来源的插件设置确认页已实现，但映射到真实模型对话的预填安装/返回草稿以及管理工具缺失回退未做 E2E。PL05 仍未完全通过，PL06 尚未完成完整 E2E 验收；PL01–PL04、W01–W04、X01、V01–V10、A01–A08 的完整用户路径多数尚未执行；G0–G3 未全部关闭；V10 性能对照、贯穿验收、人工页面点击记录和桌面打包副本重建未执行。未执行的用例在本记录中如实标记为「未测」，不以 M14 结果替代。
+>
+> 当前候选额外重跑的 M13 Goal 生命周期/暂停重启/plan projection（6 pass）、M13 运行中重启（1 pass）、手动 `/compact`（1 pass）均通过；这些作为 V09/V01–V03/A03/A06 的部分证据，不改变完整验收未完成的结论。
 
 ## 1. 环境与候选
 
@@ -25,6 +27,7 @@
 ### 候选提交
 
 ```
+896640e86 test(M15-T9): verify the native /goal command path
 4972d3537 feat(M15-T2.2): explain unavailable plugin tools with native status
 5d3d29d47 test(M15-T2.3): verify model-driven plugin approval and install
 d25faec79 test(M15-T8): cover two queued items and steer retention
@@ -109,7 +112,16 @@ bunx --bun bun@1.3.13 test test/runtime/m15-t11-permission.integration.test.ts
 
 > T1 首次运行出现 `http://127.0.0.1:<port>/plugins/market/indexes` 的 `ConnectionRefused`；增加对 market 服务启动的有限重试后通过。该现象是原生 market 服务启动竞态，不是组合未挂载；生产 UI 仍需对同类启动竞态显示加载/重试。
 >
-> T2.2/T2.3 改动后重新运行 T1、T2、T3 真实 DSH 测试均通过。`approval-adapter.test.ts` 用可控 fake DSH 验证适配器把 `plugin_manager` 的 DSH 审批映射为产品权限请求并携带原生 reason；这不是完整真实模型对话安装 E2E。
+> T2.2/T2.3 改动后重新运行 T1、T2、T3 真实 DSH 测试均通过。`m15-t23-plugin-dialog` 用真实 DSH 和受控模型验证 `plugin_manager` 审批 reason、拒绝零变更、允许一次安装与真实 `tool/call`；`approval-adapter.test.ts` 保留为适配器单测。
+
+### 3.2.1 当前候选重跑的既有 M13 / 压缩回归
+
+| 测试 | 结果 | 覆盖 |
+|---|---|---|
+| `m13-goal-lifecycle.integration.test.ts` | 6 pass | 模型完成 Goal 后停止与新 Goal 身份；暂停 Goal 跨运行时重启保持 disarmed、不自动续跑；编辑暂停 Goal 后恢复只跑一轮；context part 不进入 `/goal` objective 但到达模型；命令图片到达模型且 objective 保持干净；plan mode 从 DSH plan projection 可读 |
+| `m13-a09-a31-restart.integration.test.ts` | 1 pass | old/native 家族在运行中重启，不交叉补偿 |
+| `compaction.integration.test.ts` | 1 pass | 手动 `/compact` 写入持久 compaction 生命周期 |
+| `m15-t9-goal-recovery.integration.test.ts` | 2 pass | 冷 Goal 真实 revision、显式继续受轮次上限拒绝且 Goal 不变；`/goal` 真实进入 native `session/command` 路径并投影 objective |
 
 ### 3.3 App/UI/源码测试
 
@@ -170,19 +182,19 @@ OCTO_M13_UI_TEST=1 bunx --bun bun@1.3.13 test --conditions=browser \
 | W03 | 未测 | 两页 + → 工作流、斜杠、自然语言、正文误触发、撤销、工具未调用、失败恢复、排队、下一条普通消息不继承未完整执行 |
 | W04 | 未测 | 前台/后台各一次、后台从 Jobs 返回原消息、历史只读、用户主动重新提交独立运行记录未完整执行 |
 | X01 | 未测 | 工作流运行中修改需重启插件配置并选择稍后重启未执行 |
-| V01–V03 | 未测 | T7 计划进入/冷回读/退出与历史计划卡片部分通过；Goal 工作区/图片/模型/推理档位、Plan 详情/自定义反馈、失败后下一轮不携带旧附件未完整执行 |
+| V01–V03 | 未测 | T7 计划进入/冷回读/退出与历史计划卡片部分通过；M13 Goal 回归当前候选 6 pass（context/命令图片/plan projection）；Make/Insight 的 Goal 工作区、模型/推理档位、Plan 详情/自定义反馈、失败后下一轮不携带旧附件的完整 UI 路径未执行 |
 | V04 | 未测 | T5 命令回执单元/源码测试通过；服务已执行但回执丢失、明确拒绝、状态不可判定、迟到响应未做真实模拟 |
 | V05 | 未测 | T4 源码级测试通过；首条/中间/末条继续真实点击、刷新、Fork 失败、显式回滚确认/取消未完整执行 |
 | V06–V08 | 未测 | T6/T8 的目标测试通过（来源、等待/阻塞、迟到成员、队列歧义、真实队列操作）；真实进程 A→B 快速切换、Teams 元数据迟到、队列逆序确认、繁忙折叠新增成员、子任务提问/授权未完整执行 |
-| V09 | 未测 | T9 冷目标与 native-agent-panel Goal/Plan 测试部分通过；M13 Goal 生命周期、暂停/重启、plan 投影回归未完整执行 |
+| V09 | 未测 | M13 Goal 生命周期/暂停重启/plan projection 当前候选 6 pass；T9 `/goal` 真实 native `session/command` 路径通过；legacy `/goal` 入口未测，完整 V09 仍不计通过 |
 | V10 | 未测 | 性能对照未执行，无对照表 |
 | A01 | 未测 | Plan 提修改/刷新/批准最新版/拒绝写入/回看旧计划未完整执行 |
 | A02-M | 未测 | T8 真实队列集成现已覆盖两条排队、edit、steer 到 next-step、停止后保留与 remove；原轮自然结束与页面刷新完整场景未执行 |
 | A02-I | 未测 | Insight 原生 steer 已实现并有源码/afterSend 测试；DSH 队列两条项 edit/steer/停止保留已通过；Insight 页面两条排队完整场景未执行 |
-| A03 | 未测 | T9 冷目标真实集成与 UI 冷目标测试通过；断开页面连接、退出运行时、限流、已有文件改动后连续继续未完整执行 |
+| A03 | 未测 | T9 冷目标真实集成、`/goal` 命令路径与 UI 冷目标测试通过；M13 暂停 Goal 跨重启不自动续跑通过；断开页面连接、限流、已有文件改动后连续继续未完整执行 |
 | A04 | 未测 | T10 Teams 首轮开关/启用 wiring、成员引用、停止确认的源码/UI 测试通过；Goal/Teams 四组合、同名不同父路径、直接发给成员、返回、停止成员、旧/失效成员未完整执行 |
 | A05 | 未测 | T11 真实 `/permission` A/B 隔离通过；工作区内外写入、子成员继承、过期审批、切回未完整执行 |
-| A06 | 未测 | T12 Inspector/Usage/推理 token 测试通过；工具失败、输出上限、重试、审批、压缩、刷新后时间线未完整执行 |
+| A06 | 未测 | T12 Inspector/Usage/推理 token 测试通过；`compaction.integration.test.ts` 手动 `/compact` 持久生命周期通过；工具失败、输出上限、重试、审批、刷新后完整时间线未执行 |
 | A07 | 未测 | T13 作业去重/owner/detail、输出尾部/停止状态测试通过；>50,000 字符日志、并行工作流、重连、单独停止另一任务、文件变更回看未完整执行 |
 | A08 | 未测 | T14 命令边界/附件拒绝/目录清理源码测试通过；普通正文含命令、真命令带图、本地文件引用、Skill/MCP、切换目录、模拟失联未完整执行 |
 
@@ -208,7 +220,7 @@ OCTO_M13_UI_TEST=1 bunx --bun bun@1.3.13 test --conditions=browser \
 
 ## 7. 与 M14 / fd66ab156 的关系
 
-- 候选 `4972d3537` 包含 `fd66ab156`；自基线共 29 个提交，均在 `exp/harness-base-switch`。
+- 候选 `896640e86` 包含 `fd66ab156`；自基线共 31 个提交，均在 `exp/harness-base-switch`。
 - M15 的 V01–V10 全部重新列出并重新验收，不以 M14 记录替代；本记录中 V01–V10 仍为「未测」，表示 M15 的完整重新验收尚未完成，而不是沿用 M14 结论。
 - M14 已完成的 Goal、Plan、队列、协作等实现被复用，但 M15 新增的 T4/T5/T7/T8/T9/T10/T11/T12/T13/T14 目标测试与本记录中的真实 DSH 集成结果，仅证明对应实现路径和局部验收，不构成完整交付。
 
@@ -263,5 +275,8 @@ cd packages/opencode && bunx --bun bun@1.3.13 test test/runtime/m15-t8-queue.int
 cd packages/opencode && bunx --bun bun@1.3.13 test test/runtime/m15-t9-goal-recovery.integration.test.ts
 cd packages/opencode && bunx --bun bun@1.3.13 test test/runtime/m15-t11-permission.integration.test.ts
 cd packages/opencode && bunx --bun bun@1.3.13 test test/runtime/m15-t23-plugin-dialog.integration.test.ts
+cd packages/opencode && bunx --bun bun@1.3.13 test test/runtime/m13-goal-lifecycle.integration.test.ts
+cd packages/opencode && bunx --bun bun@1.3.13 test test/runtime/m13-a09-a31-restart.integration.test.ts
+cd packages/opencode && bunx --bun bun@1.3.13 test test/runtime/compaction.integration.test.ts
 cd packages/opencode && bunx --bun bun@1.3.13 test test/runtime/approval-adapter.test.ts
 ```
