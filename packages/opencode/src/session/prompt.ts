@@ -217,7 +217,7 @@ function isOrphanedInterruptedTool(part: MessageV2.ToolPart) {
 export interface Interface {
   readonly cancel: (sessionID: SessionID, expectedGeneration?: string) => Effect.Effect<boolean>
   readonly prompt: (input: PromptInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts>
-  readonly loop: (input: LoopInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts>
+  readonly loop: (input: LoopInput, identity?: SessionRunState.TaskIdentity, interaction?: "manual") => Effect.Effect<MessageV2.WithParts>
   /** 「继续生成」:错误中断后续跑前注入错误分析与重做指令的合成 user 消息(见实现注释)。 */
   readonly continue: (
     input: { sessionID: SessionID },
@@ -2601,12 +2601,14 @@ NOTE: At any point in time through this workflow you should feel free to ask the
 
     const prompt: (input: PromptInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts> = Effect.fn("SessionPrompt.prompt")(
       function* (input: PromptInput, identity?: SessionRunState.TaskIdentity) {
-        if (input.extra) sessionExtras.set(input.sessionID, input.extra)
+        const interaction = readManualInteraction(input.extra)
+        const extra = stripManualInteraction(input.extra)
+        if (extra && Object.keys(extra).length > 0) sessionExtras.set(input.sessionID, extra)
         const session = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
         yield* revert.cleanup(session)
         const message = yield* createUserMessage(input)
         yield* Effect.sync(() => ArtifactStore.begin({
-          messageID: message.info.id, sessionID: input.sessionID, directory: session.directory, extra: input.extra,
+          messageID: message.info.id, sessionID: input.sessionID, directory: session.directory, extra,
         })).pipe(Effect.catchDefect(() => Effect.logWarning("[octo:artifact] turn registration failed")))
         yield* sessions.touch(input.sessionID)
 
@@ -2621,7 +2623,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         // 故按"旁路观测绝不影响主流程"加双保险:①`readActivatedSkills` 对脏输入静默返回空(见其注释);
         // ②publish 用 catchDefect 兜底——`GlobalBus.emit` 是同步 EventEmitter,某个 SSE 订阅者抛错会
         // 顺着栈冒上来变成 defect,不兜就会让一次正常发送失败。上报失败宁可丢事件,不能丢消息。
-        for (const skillName of readActivatedSkills(input.extra)) {
+        for (const skillName of readActivatedSkills(extra)) {
           yield* bus.publish(SkillUsed, { skillName }).pipe(Effect.catchDefect(() => Effect.void))
         }
 
@@ -2635,7 +2637,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         }
 
         if (input.noReply === true) return message
-        return yield* loop({ sessionID: input.sessionID }, identity)
+        return yield* loop({ sessionID: input.sessionID }, identity, interaction)
       },
     )
 
@@ -2647,8 +2649,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       throw new Error("Impossible")
     })
 
-    const runLoop: (sessionID: SessionID) => Effect.Effect<MessageV2.WithParts> = Effect.fn("SessionPrompt.run")(
-      function* (sessionID: SessionID) {
+    const runLoop: (sessionID: SessionID, interaction?: "manual") => Effect.Effect<MessageV2.WithParts> = Effect.fn("SessionPrompt.run")(
+      function* (sessionID: SessionID, interaction?: "manual") {
         const ctx = yield* InstanceState.context
         const slog = elog.with({ sessionID })
         let structured: unknown
@@ -3000,6 +3002,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 permission: session.permission,
                 sessionID,
                 parentSessionID: session.parentID,
+                interaction,
                 system: request.system,
                 messages: [
                   ...request.modelMsgs,
@@ -3123,12 +3126,12 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       },
     )
 
-    const loop: (input: LoopInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts> =
-      Effect.fn("SessionPrompt.loop")(function* (input: LoopInput, identity?: SessionRunState.TaskIdentity) {
+    const loop: (input: LoopInput, identity?: SessionRunState.TaskIdentity, interaction?: "manual") => Effect.Effect<MessageV2.WithParts> =
+      Effect.fn("SessionPrompt.loop")(function* (input: LoopInput, identity?: SessionRunState.TaskIdentity, interaction?: "manual") {
         return yield* state.ensureRunning(
           input.sessionID,
           lastAssistant(input.sessionID),
-          runLoop(input.sessionID),
+          runLoop(input.sessionID, interaction),
           identity,
         )
       })
@@ -3567,6 +3570,26 @@ export function readActivatedSkills(extra: PromptInput["extra"]): string[] {
   const raw = (extra as Record<string, unknown> | undefined)?.["skills"]
   if (!Array.isArray(raw)) return []
   return raw.filter((name): name is string => typeof name === "string" && name.length > 0)
+}
+
+/**
+ * 桌面端手动前台发送的内部来源标识。只接受明确的 "manual"，缺失或非法时沿用旧策略。
+ *
+ * @internal Exported for testing
+ */
+export function readManualInteraction(extra: PromptInput["extra"]): "manual" | undefined {
+  return (extra as Record<string, unknown> | undefined)?.["octoInteraction"] === "manual" ? "manual" : undefined
+}
+
+/**
+ * 来源标识只用于传输，不进入工具上下文、ArtifactStore 或持久化字段。
+ *
+ * @internal Exported for testing
+ */
+export function stripManualInteraction(extra: PromptInput["extra"]): PromptInput["extra"] {
+  if (!extra || !Object.hasOwn(extra, "octoInteraction")) return extra
+  const { octoInteraction: _interaction, ...rest } = extra as Record<string, unknown>
+  return rest
 }
 
 /**

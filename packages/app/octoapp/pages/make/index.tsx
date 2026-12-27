@@ -223,6 +223,8 @@ import { getSubtypeConfig } from "./utils/subtype-config"
 // 图片走 base64 落库+每轮重发（膨胀 ~33%），且多数 provider 单图 base64 有硬上限;
 // 2026-10 起图片上限统一 1MB,超过即自动压缩(见 addImageAttachment / utils/image-compression)
 const MAKE_IMAGE_MAX = 1024 * 1024
+// 桌面端前台发送的内部来源标识：只用于传输，服务端读取后从 extra 中剥离。
+const MANUAL_INTERACTION = { octoInteraction: "manual" } as const
 
 // 本地文件读入 tab content 的字节上限(与 result-viewer/text-renderer.tsx 的 MAX_PREVIEW_BYTES 同值):
 // 超过此规模的文本不做 decode/渲染,防止巨型文件撑爆 store 与渲染器
@@ -4414,6 +4416,7 @@ const sessionMessagesLoaded = createMemo(() => {
           sessionID: mainSid,
           agent: "octo_make",
           ...getModelRequest(modelKey),
+          extra: MANUAL_INTERACTION,
           parts: [{ type: "text", text: promptText, metadata: { displayText: cmd } }],
         })
       }
@@ -4533,7 +4536,7 @@ const sessionMessagesLoaded = createMemo(() => {
 
       // 有输入直接发，无输入等用户提交
       if (userInput) {
-        sdk.client.session.prompt({ sessionID: childSession.id, agent: "ict_pattern", ...getModelRequest(modelKey), parts: [{ type: "text", text: userInput }] })
+        sdk.client.session.prompt({ sessionID: childSession.id, agent: "ict_pattern", ...getModelRequest(modelKey), extra: MANUAL_INTERACTION, parts: [{ type: "text", text: userInput }] })
           .catch((err: any) => { console.error("[MakePage] prompt ict_pattern failed", err); setOptimisticPatternIntent(false); showOctoToast({ title: "发送失败", description: sessionErrorMessage(err, "请稍后重试"), variant: "error" }) })
       } else {
         requestAnimationFrame(() => textareaRef?.focus())
@@ -4727,6 +4730,7 @@ const sessionMessagesLoaded = createMemo(() => {
         sessionID: childSession.id,
         agent: "octo_make_plan",
         ...getModelRequest(modelKey),
+        extra: MANUAL_INTERACTION,
         parts: [{ type: "text", text: initialPrompt }],
       }).catch((err: any) => {
         console.error("[MakePage] prompt child agent failed", err)
@@ -5953,6 +5957,7 @@ const sessionMessagesLoaded = createMemo(() => {
         sessionID: sessionId,
         agent: sessionId === activePlanSessionId() ? "octo_make_plan" : sessionId === activePatternSessionId() ? "ict_pattern" : "octo_make",
         ...getModelRequest(modelKey),
+        extra: MANUAL_INTERACTION,
         parts,
       }).catch(err => {
         console.error("[MakePage] prompt failed", err)
@@ -6160,6 +6165,7 @@ const sessionMessagesLoaded = createMemo(() => {
             sessionID: childSession.id,
             agent: "octo_make_plan",
             ...getModelRequest(capturedModelKey),
+            extra: MANUAL_INTERACTION,
             parts: [{ type: "text", text: initialPrompt }],
           })
           return
@@ -6192,6 +6198,7 @@ const sessionMessagesLoaded = createMemo(() => {
           if (userInput2) {
             await sdk.client.session.prompt({
               sessionID: patternChildSession.id, agent: "ict_pattern", ...getModelRequest(capturedModelKey),
+              extra: MANUAL_INTERACTION,
               parts: [{ type: "text", text: userInput2 }],
             })
           }

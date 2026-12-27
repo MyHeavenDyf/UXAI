@@ -50,6 +50,14 @@ import * as DateTime from "effect/DateTime"
 const DOOM_LOOP_THRESHOLD = 3
 const log = Log.create({ service: "session.processor" })
 
+/** 手动高峰重试只适用于用户选定的具体模型，Auto 路由不领取该预算。 */
+export function manualInteractiveForRequest(input: {
+  interaction?: "manual"
+  user: { model: { providerID: string; modelID: string } }
+}) {
+  return input.interaction === "manual" && !ModelRouting.isAuto(input.user.model)
+}
+
 function headerValue(headers: Record<string, unknown>, name: string) {
   for (const [key, value] of Object.entries(headers)) {
     if (key.toLowerCase() === name && typeof value === "string") return value
@@ -1246,6 +1254,7 @@ export const layer: Layer.Layer<
             Effect.retry(
               SessionRetry.policy({
                 disabled: autoRouting,
+                manualInteractive: manualInteractiveForRequest(streamInput),
                 provider: ctx.model.providerID,
                 parse,
                 canRetry: ({ error, parsed }) => {

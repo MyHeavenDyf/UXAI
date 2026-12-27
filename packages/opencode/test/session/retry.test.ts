@@ -802,3 +802,119 @@ describe("session.message-v2.fromError", () => {
     expect(SessionRetry.retryable(result, retryProvider)).toEqual({ message: "An error occurred while processing your request." })
   })
 })
+
+describe("session.retry.policy manual peak", () => {
+  const makeError = (input: { message: string; statusCode?: number; headers?: Record<string, string> }) =>
+    MessageV2.APIError.Schema.parse(
+      new MessageV2.APIError({
+        message: input.message,
+        isRetryable: true,
+        statusCode: input.statusCode,
+        responseHeaders: input.headers,
+      }).toObject(),
+    )
+
+  const run = (errors: MessageV2.APIError[], opts: { manual: boolean; random?: () => number }) =>
+    Effect.gen(function* () {
+      let attempts = 0
+      const fiber = yield* Effect.forkChild(
+        Effect.retry(
+          Effect.suspend(() => {
+            const index = attempts
+            attempts += 1
+            return Effect.fail(errors[Math.min(index, errors.length - 1)])
+          }),
+          SessionRetry.policy({
+            provider: "test",
+            manualInteractive: opts.manual,
+            random: opts.random,
+            parse: (input) => MessageV2.APIError.Schema.parse(input),
+            set: () => Effect.void,
+          }),
+        ).pipe(Effect.exit),
+      )
+      for (let i = 0; i < 10; i++) {
+        yield* Effect.yieldNow
+        yield* TestClock.adjust("1 minute")
+      }
+      const result = yield* Fiber.join(fiber)
+      return { attempts, result }
+    })
+
+  const rateLimit = (seconds: number) =>
+    makeError({ message: "rate limit", statusCode: 429, headers: { "retry-after": String(seconds) } })
+
+  it.effect("uses the manual 60s budget for a 30s Retry-After and stops after one retry", () =>
+    Effect.gen(function* () {
+      const value = yield* run([rateLimit(30)], { manual: true, random: () => 0.5 })
+      expect(value.attempts).toBe(2)
+      expect(Exit.isFailure(value.result)).toBe(true)
+    }),
+  )
+
+  it.effect("allows a 60s Retry-After but does not retry 61s", () =>
+    Effect.gen(function* () {
+      const sixty = yield* run([rateLimit(60)], { manual: true, random: () => 0.5 })
+      expect(sixty.attempts).toBe(2)
+      expect(Exit.isFailure(sixty.result)).toBe(true)
+
+      const sixtyOne = yield* run([rateLimit(61)], { manual: true, random: () => 0.5 })
+      expect(sixtyOne.attempts).toBe(1)
+      expect(Exit.isFailure(sixtyOne.result)).toBe(true)
+    }),
+  )
+
+  it.effect("keeps the shared 10s budget for non-manual requests", () =>
+    Effect.gen(function* () {
+      const value = yield* run([rateLimit(30)], { manual: false, random: () => 0.5 })
+      expect(value.attempts).toBe(1)
+      expect(Exit.isFailure(value.result)).toBe(true)
+    }),
+  )
+
+  it.effect("waits 60s for server Retry-After and 8-12s for busy", () =>
+    Effect.gen(function* () {
+      const captures: number[] = []
+      const step = (error: MessageV2.APIError) =>
+        Effect.gen(function* () {
+          const scheduleStep = yield* Schedule.toStep(
+            SessionRetry.policy({
+              provider: "test",
+              manualInteractive: true,
+              random: () => 0.5,
+              parse: (input) => MessageV2.APIError.Schema.parse(input),
+              set: (info) => {
+                captures.push(info.next)
+                return Effect.void
+              },
+            }),
+          )
+          yield* scheduleStep(0, error)
+        })
+
+      yield* step(rateLimit(60))
+      expect(captures).toEqual([60_000])
+      captures.length = 0
+      yield* step(makeError({ message: "service unavailable", statusCode: 503 }))
+      expect(captures).toEqual([10_000])
+    }),
+  )
+
+  it.effect("retries a manual busy request once and stops if the next error changes", () =>
+    Effect.gen(function* () {
+      const busy = makeError({ message: "service unavailable", statusCode: 503 })
+      const network = makeError({ message: "ECONNRESET" })
+      const value = yield* run([busy, network], { manual: true, random: () => 0.5 })
+      expect(value.attempts).toBe(2)
+      expect(Exit.isFailure(value.result)).toBe(true)
+    }),
+  )
+
+  it.effect("retries a manual timeout once", () =>
+    Effect.gen(function* () {
+      const value = yield* run([makeError({ message: "timeout" })], { manual: true, random: () => 0.5 })
+      expect(value.attempts).toBe(2)
+      expect(Exit.isFailure(value.result)).toBe(true)
+    }),
+  )
+})

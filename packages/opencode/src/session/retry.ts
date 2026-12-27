@@ -3,7 +3,7 @@ import { Cause, Clock, Duration, Effect, Schedule } from "effect"
 import { MessageV2 } from "./message-v2"
 import { SessionRecovery } from "./recovery"
 import { RECOVERY_STATUS_DELAY_MS } from "@opencode-ai/core/recovery"
-import { parseMetadataRetryAt, parseRetryAfterAt } from "@opencode-ai/core/error-business"
+import { ErrorBusiness, parseMetadataRetryAt, parseRetryAfterAt } from "@opencode-ai/core/error-business"
 import { ModelStatusClassify } from "@/model-status/classify"
 import { iife } from "@/util/iife"
 import { isRecord } from "@/util/record"
@@ -39,6 +39,11 @@ export const RETRY_MAX_RETRIES = 2
 export const STREAM_INCOMPLETE_MAX_RETRIES = 1
 /** 空成功响应的恢复次数与流不完整共享总预算，但单独限制为额外一次。 */
 export const EMPTY_RESPONSE_MAX_RETRIES = 1
+/** 手动前台高峰期重试：累计退避上限 60 秒，只给一次额外发送机会。 */
+export const MANUAL_PEAK_MAX_CUMULATIVE_BACKOFF_MS = 60_000
+export const MANUAL_PEAK_MIN_DELAY_MS = 8_000
+export const MANUAL_PEAK_MAX_DELAY_MS = 12_000
+export const MANUAL_PEAK_JITTER_MAX_MS = 2_000
 
 const RETRYABLE_MESSAGE_PATTERNS = [
   /rate increased too quickly|rate limit|rate-limit|rate_limit|too many requests/i,
@@ -58,24 +63,27 @@ function scheduledDelay(attempt: number, random: number) {
   return Math.ceil(base + base * RETRY_JITTER_FACTOR * random)
 }
 
-export function delay(
-  attempt: number,
-  error?: {
-    data?: { responseHeaders?: Record<string, string>; metadata?: Record<string, unknown> }
-    responseHeaders?: Record<string, string>
-    metadata?: Record<string, unknown>
-  },
-  random = Math.random(),
-) {
+type RetryError = {
+  data?: { responseHeaders?: Record<string, string>; metadata?: Record<string, unknown> }
+  responseHeaders?: Record<string, string>
+  metadata?: Record<string, unknown>
+}
+
+function serverWaitMs(error: RetryError | undefined) {
+  if (!error) return undefined
   const now = Date.now()
-  if (error) {
-    const meta = error.data?.metadata ?? error.metadata
-    const recorded = parseMetadataRetryAt(meta, now)
-    if (recorded.retryAt !== undefined) return cap(Math.max(0, recorded.retryAt - now))
-    const headers = error.data?.responseHeaders ?? error.responseHeaders
-    const at = parseRetryAfterAt(headers, now)
-    if (at !== undefined && at >= now) return cap(at - now)
-  }
+  const meta = error.data?.metadata ?? error.metadata
+  const recorded = parseMetadataRetryAt(meta, now)
+  if (recorded.retryAt !== undefined) return cap(Math.max(0, recorded.retryAt - now))
+  const headers = error.data?.responseHeaders ?? error.responseHeaders
+  const at = parseRetryAfterAt(headers, now)
+  if (at !== undefined && at >= now) return cap(at - now)
+  return undefined
+}
+
+export function delay(attempt: number, error?: RetryError, random = Math.random()) {
+  const server = serverWaitMs(error)
+  if (server !== undefined) return server
   return cap(Math.min(scheduledDelay(attempt, random), RETRY_MAX_DELAY_NO_HEADERS))
 }
 
@@ -178,14 +186,40 @@ function parseJSON(value: unknown) {
   })
 }
 
+function manualPeakKind(error: Err): "server" | "busy" | "timeout" | undefined {
+  const classification = ModelStatusClassify.classify(ModelStatusClassify.extract(error))
+  const business = ErrorBusiness.classifyBusinessError(error)
+  const server = serverWaitMs(error)
+  const rateLimited =
+    classification.kind === "rate_limited" ||
+    business?.reason === "rate_limit" ||
+    business?.reason === "minute_limit" ||
+    business?.reason === "hourly_limit"
+  const busy =
+    classification.kind === "busy" ||
+    business?.reason === "busy" ||
+    business?.reason === "concurrency_limit"
+  const timeout = classification.kind === "timeout"
+  if (server !== undefined && (rateLimited || busy || timeout)) return "server"
+  if (timeout) return "timeout"
+  if (busy) return "busy"
+  return undefined
+}
+
 export function policy(opts: {
   provider: string
   disabled?: boolean
+  manualInteractive?: boolean
+  random?: () => number
   parse: (error: unknown) => Err
   canRetry?: (input: { error: unknown; parsed: Err; attempt: number }) => boolean
   set: (input: { attempt: number; message: string; action?: Retryable["action"]; next: number }) => Effect.Effect<void>
 }) {
   let waitedMs = 0
+  let manualRetries = 0
+  let manualPeakUsed = false
+  const random = opts.random ?? Math.random
+  const manual = opts.manualInteractive === true
   return Schedule.fromStepWithMetadata(
     Effect.succeed((meta: Schedule.InputMetadata<unknown>) => {
       if (opts.disabled) return Cause.done(meta.attempt)
@@ -194,11 +228,29 @@ export function policy(opts: {
       if (!retry) return Cause.done(meta.attempt)
       if (opts.canRetry && !opts.canRetry({ error: meta.input, parsed: error, attempt: meta.attempt }))
         return Cause.done(meta.attempt)
+      if (manual && manualPeakUsed) return Cause.done(meta.attempt)
       const limit = Math.min(RETRY_MAX_RETRIES, SessionRecovery.maxExtraRetries(error))
       if (meta.attempt > limit) return Cause.done(meta.attempt)
-      const wait = delay(meta.attempt, MessageV2.APIError.isInstance(error) ? error : undefined)
-      if (waitedMs + wait > MAX_CUMULATIVE_BACKOFF_MS) return Cause.done(meta.attempt)
+      const peak = manual && manualRetries === 0 && meta.attempt === 1 ? manualPeakKind(error) : undefined
+      let wait: number
+      if (peak === "server") {
+        const server = serverWaitMs(error)
+        if (server === undefined || server > MANUAL_PEAK_MAX_CUMULATIVE_BACKOFF_MS) return Cause.done(meta.attempt)
+        const remaining = MANUAL_PEAK_MAX_CUMULATIVE_BACKOFF_MS - waitedMs - server
+        if (remaining < 0) return Cause.done(meta.attempt)
+        const jitter = remaining > 0 ? Math.floor(Math.min(MANUAL_PEAK_JITTER_MAX_MS, remaining) * random()) : 0
+        wait = server + jitter
+        if (waitedMs + wait > MANUAL_PEAK_MAX_CUMULATIVE_BACKOFF_MS) return Cause.done(meta.attempt)
+      } else if (peak === "busy" || peak === "timeout") {
+        wait = MANUAL_PEAK_MIN_DELAY_MS + Math.floor(random() * (MANUAL_PEAK_MAX_DELAY_MS - MANUAL_PEAK_MIN_DELAY_MS))
+        if (waitedMs + wait > MANUAL_PEAK_MAX_CUMULATIVE_BACKOFF_MS) return Cause.done(meta.attempt)
+      } else {
+        wait = delay(meta.attempt, MessageV2.APIError.isInstance(error) ? error : undefined, random())
+        if (waitedMs + wait > MAX_CUMULATIVE_BACKOFF_MS) return Cause.done(meta.attempt)
+      }
       waitedMs += wait
+      if (manual) manualRetries += 1
+      if (peak) manualPeakUsed = true
       return Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis
         yield* opts.set({

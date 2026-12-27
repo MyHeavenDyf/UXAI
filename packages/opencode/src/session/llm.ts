@@ -128,6 +128,8 @@ export type StreamInput = {
    * “用户正在使用”。见 DECISIONS D-07。
    */
   modelRequestKind?: ModelStatusReason.RequestKind
+  /** Internal transient interaction source for the current run; never persisted. */
+  interaction?: "manual"
 }
 
 export type StreamRequest = StreamInput & {
