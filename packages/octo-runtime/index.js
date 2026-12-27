@@ -1194,31 +1194,57 @@ export function apply(ctx, config = {}) {
       const keys = unit === null || unit.length === 0 ? undefined : unit.split(',').map((name) => name.trim()).filter(Boolean)
       const session = ctx.sessions.get(sessionId)
       if (session === undefined) {
-        // A cold session has no in-memory projection, but plan mode is durable:
-        // it is the last `plan/mode` event in the log. Read only that unit so a
-        // reload/restart still shows the real mode before the next step starts.
-        if (keys === undefined || keys.includes('plan')) {
+        // A cold session has no in-memory projection, but plan mode and the
+        // goal are durable log facts. Read those units so a reload/restart
+        // still shows the real mode and the real goal CAS revision before the
+        // next step starts.
+        const wantsPlan = keys === undefined || keys.includes('plan')
+        const wantsGoal = keys === undefined || keys.includes('goal')
+        if (wantsPlan || wantsGoal) {
           try {
             const handle = await ctx.sessionPersistence.open(sessionId, 'read')
             try {
               let active = false
               let asOfSeq = -1
+              let goal = undefined
               let from = 0
               for (;;) {
                 const page = await handle.read(from, 5000)
                 const events = Array.isArray(page?.events) ? page.events : []
                 for (const event of events) {
                   if (event?.type === 'plan/mode' && typeof event?.data?.active === 'boolean') active = event.data.active
+                  if (event?.type === 'goal/change' && event?.data && typeof event.data === 'object') {
+                    if (event.data.operation === 'clear') {
+                      goal = null
+                    } else if (event.data.goal && typeof event.data.goal === 'object') {
+                      goal = {
+                        goal: event.data.goal,
+                        roundsStarted: Number(event.data.roundsStarted ?? 0),
+                        createdAt: Number(event.data.createdAt ?? 0),
+                        updatedAt: Number(event.data.updatedAt ?? 0),
+                      }
+                    }
+                  }
                   if (typeof event?.seq === 'number' && event.seq > asOfSeq) asOfSeq = event.seq
                 }
                 const last = events.at(-1)
                 if (events.length < 5000 || typeof last?.seq !== 'number') break
                 from = last.seq + 1
               }
+              const units = []
+              const values = {}
+              if (wantsPlan) {
+                units.push('plan')
+                values.plan = { active, pending: false }
+              }
+              if (wantsGoal) {
+                units.push('goal')
+                values.goal = goal ?? null
+              }
               return {
                 live: false,
-                units: ['plan'],
-                values: { plan: { active, pending: false } },
+                units,
+                values,
                 asOfSeq,
               }
             } finally {

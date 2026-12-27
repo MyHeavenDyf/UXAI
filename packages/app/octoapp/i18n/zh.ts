@@ -2248,7 +2248,7 @@ export const dict = {
   "insight.composer.placeholder": "请描述您的需求...",
   "native.goal.label": "目标",
   "native.goal.running": "进行中的目标",
-  "native.goal.waiting": "待继续的目标",
+  "native.goal.waiting": "目标已保留，继续执行",
   "native.goal.paused": "已暂停的目标",
   "native.goal.blocked": "受阻的目标",
   "native.goal.rounds": "轮次 {{used}}/{{max}}",

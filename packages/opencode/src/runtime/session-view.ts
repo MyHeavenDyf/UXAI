@@ -2044,8 +2044,33 @@ export async function getRuntimeGoal(sessionID: string) {
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
   const live = await runtime.control.goal(mapping.dshSessionID)
   if (live?.live === true) return live
-  // A cold session has no live Agent for `/session/goal`; read the durable
-  // projection from the DSH summary instead of pretending there is no goal.
+  // A cold session has no live Agent for `/session/goal`. The durable goal
+  // projection carries the latest CAS revision and admitted round count, even
+  // when the session summary is stale.
+  const projection = await runtime.control.projection(mapping.dshSessionID, "goal").catch(() => undefined)
+  const value = projection?.values?.goal as
+    | {
+        goal?: Record<string, unknown>
+        roundsStarted?: number
+        createdAt?: number
+        updatedAt?: number
+      }
+    | null
+    | undefined
+  if (value === null) return { live: false, goal: null }
+  if (value?.goal) {
+    return {
+      live: false,
+      goal: {
+        ...value.goal,
+        roundsStarted: value.roundsStarted ?? 0,
+        createdAt: value.createdAt ?? 0,
+        updatedAt: value.updatedAt ?? 0,
+        activation: "disarmed" as const,
+      },
+    }
+  }
+  // Older logs may have no goal projection yet; fall back to the summary.
   const summaries = await runtime.control.listAllSessions().catch(() => [])
   const summary = (summaries as Array<Record<string, unknown>>).find(
     (item) => item.sessionId === mapping.dshSessionID || item.id === mapping.dshSessionID,

@@ -2308,7 +2308,7 @@ export const dict = {
   "insight.composer.placeholder": "Describe your needs...",
   "native.goal.label": "Goal",
   "native.goal.running": "Ongoing Goal",
-  "native.goal.waiting": "Inactive Goal",
+  "native.goal.waiting": "Goal retained; continue",
   "native.goal.paused": "Paused Goal",
   "native.goal.blocked": "Blocked Goal",
   "native.goal.rounds": "Rounds {{used}}/{{max}}",
