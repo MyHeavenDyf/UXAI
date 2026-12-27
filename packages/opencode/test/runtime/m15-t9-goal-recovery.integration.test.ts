@@ -210,4 +210,23 @@ describeM15("M15 T9: cold goal recovery", () => {
     expect(afterRefusalGoal?.phase).toBe("blocked")
     expect(afterRefusalGoal?.revision).toBe(blockedGoal.revision)
   }, 90_000)
+
+  test("the /goal command enters the native session command path", async () => {
+    const { getRuntime } = await import("../../src/runtime/service")
+    const runtime = await getRuntime(workspace, undefined, { explicit: true })
+    const sessionID = "ses_m15_goal_command"
+    await runtime.submit(sessionID, [{ type: "text", text: "hello" }])
+    for (let attempt = 0; attempt < 300; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      const events = ((await runtime.control.events(sessionID, 0, 1000)).events ?? []) as Array<{ type?: string }>
+      if (events.some((event) => event.type === "turn/end")) break
+    }
+
+    const executed = (await runtime.control.command(sessionID, "/goal M15 command goal")) as {
+      execution?: { result?: { kind?: string } }
+    }
+    expect(executed.execution?.result?.kind).toBe("success")
+    const goal = await runtime.control.goal(sessionID)
+    expect(goal.goal?.objective).toBe("M15 command goal")
+  }, 90_000)
 })
