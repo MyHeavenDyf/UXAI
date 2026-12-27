@@ -772,7 +772,7 @@ function InsightContent() {
     ))
   }
 
-  const [dshCommands] = createResource(
+  const [dshCommands, { refetch: refetchDshCommands }] = createResource(
     () => params.id,
     async (sessionID) => {
       if (!sessionID) return []
@@ -784,6 +784,17 @@ function InsightContent() {
       }
     },
   )
+
+  createEffect(() => {
+    if (!params.id) return
+    const controller = new AbortController()
+    void composition
+      .pluginEvents((event) => {
+        if (event === "plugin-manager/changed") void refetchDshCommands()
+      }, controller.signal)
+      .catch(() => {})
+    onCleanup(() => controller.abort())
+  })
 
   const insightSlashCommands = createMemo<InsightSlashCommand[]>(() => {
     const list: InsightSlashCommand[] = [

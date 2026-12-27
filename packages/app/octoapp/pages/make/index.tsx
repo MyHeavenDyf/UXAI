@@ -2284,7 +2284,7 @@ const sessionMessagesLoaded = createMemo(() => {
   // M15 T2.2: DSH plugin commands are not in the product's command table.
   // Fetch the live session's native command descriptors and add them as
   // source-unknown entries; names already owned by product commands win.
-  const [dshCommands] = createResource(
+  const [dshCommands, { refetch: refetchDshCommands }] = createResource(
     () => params.id,
     async (sessionID) => {
       if (!sessionID) return []
@@ -2296,6 +2296,17 @@ const sessionMessagesLoaded = createMemo(() => {
       }
     },
   )
+
+  createEffect(() => {
+    if (!params.id) return
+    const controller = new AbortController()
+    void composition
+      .pluginEvents((event) => {
+        if (event === "plugin-manager/changed") void refetchDshCommands()
+      }, controller.signal)
+      .catch(() => {})
+    onCleanup(() => controller.abort())
+  })
 
   const slashCommands = createMemo<SlashCommand[]>(() => {
     const list: SlashCommand[] = []
