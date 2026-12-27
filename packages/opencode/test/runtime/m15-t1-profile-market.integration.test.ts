@@ -81,7 +81,18 @@ describeM15("M15 T1: the DSH market bundle and its model-facing tool are compose
 
     const bundles = (await runtime.control.plugin("list-bundles")) as { bundles: Array<{ name: string }> }
     expect(bundles.bundles.map((bundle) => bundle.name)).toContain("@deepseek-ai/dsh-base")
-    const indexes = (await runtime.control.plugin("market-list-indexes")) as { indexes: unknown[] }
+    let indexes: { indexes: unknown[] } | undefined
+    let marketError: unknown
+    for (let attempt = 0; attempt < 50; attempt++) {
+      try {
+        indexes = (await runtime.control.plugin("market-list-indexes")) as { indexes: unknown[] }
+        break
+      } catch (error) {
+        marketError = error
+        await new Promise((resolve) => setTimeout(resolve, 200))
+      }
+    }
+    if (!indexes) throw marketError
     expect(indexes.indexes).toEqual([])
 
     const profileDir = path.join(root, "dsh-home", "profiles", "octo")
