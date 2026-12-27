@@ -26,8 +26,8 @@ let sessionToolsResult: { live: boolean; tools?: string[] } | Error = {
 }
 let sessionToolsCalls = 0
 let pluginStatus: {
-  plugins: Array<{ moduleName: string; enabled: boolean; fiberPhase: string }>
-  bundles: Array<{ name: string; error?: { code: string } }>
+  plugins: Array<{ moduleName: string; enabled: boolean; fiberPhase: string; diagnostic?: string }>
+  bundles: Array<{ name: string; error?: { code: string; diagnostic?: string } }>
 } = { plugins: [], bundles: [] }
 
 if (process.env.OCTO_M15_PLUGIN_TOOLS_UI_TEST) {
@@ -145,10 +145,20 @@ describeM15("M15 T2.2 plugin tool menu", () => {
     sessionToolsResult = { live: true, tools: [] }
     pluginStatus = {
       plugins: [
-        { moduleName: "@test/failed", enabled: false, fiberPhase: "failed" },
+        {
+          moduleName: "@test/failed",
+          enabled: false,
+          fiberPhase: "failed",
+          diagnostic: "provider authentication failed",
+        },
         { moduleName: "@test/disabled", enabled: false, fiberPhase: "active" },
       ],
-      bundles: [{ name: "@test/broken-bundle", error: { code: "load-failed" } }],
+      bundles: [
+        {
+          name: "@test/broken-bundle",
+          error: { code: "load-failed", diagnostic: "connection refused" },
+        },
+      ],
     }
     const mounted = mountMenu()
     try {
@@ -157,9 +167,11 @@ describeM15("M15 T2.2 plugin tool menu", () => {
       const reasons = mounted.root.querySelector("[data-plugin-tools-reasons]")?.textContent ?? ""
       expect(reasons).toContain("prompt.plugins.tools.failed")
       expect(reasons).toContain("@test/failed")
+      expect(reasons).toContain("provider authentication failed")
       expect(reasons).toContain("prompt.plugins.tools.disabled")
       expect(reasons).toContain("prompt.plugins.tools.bundleErrors")
       expect(reasons).toContain("@test/broken-bundle")
+      expect(reasons).toContain("connection refused")
     } finally {
       mounted.dispose()
       mounted.root.remove()

@@ -43,9 +43,9 @@ export function PluginToolMenu(props: {
   const [loading, setLoading] = createSignal(false)
   const [error, setError] = createSignal<string>()
   const [status, setStatus] = createSignal<{
-    failed: string[]
+    failed: Array<{ name: string; diagnostic?: string }>
     disabled: number
-    bundleErrors: string[]
+    bundleErrors: Array<{ name: string; diagnostic?: string }>
   }>()
   const [statusError, setStatusError] = createSignal<string>()
   let loadEpoch = 0
@@ -62,11 +62,19 @@ export function PluginToolMenu(props: {
       if (epoch !== loadEpoch) return
       const plugins = pluginsResult.plugins ?? []
       setStatus({
-        failed: plugins.filter((plugin) => plugin.fiberPhase === "failed").map((plugin) => plugin.moduleName),
+        failed: plugins
+          .filter((plugin) => plugin.fiberPhase === "failed")
+          .map((plugin) => ({
+            name: plugin.moduleName,
+            ...(plugin.diagnostic === undefined ? {} : { diagnostic: plugin.diagnostic }),
+          })),
         disabled: plugins.filter((plugin) => !plugin.enabled).length,
         bundleErrors: (bundlesResult.bundles ?? [])
           .filter((bundle) => bundle.error !== undefined)
-          .map((bundle) => bundle.name),
+          .map((bundle) => ({
+            name: bundle.name,
+            ...(bundle.error?.diagnostic === undefined ? {} : { diagnostic: bundle.error.diagnostic }),
+          })),
       })
     } catch (cause) {
       if (epoch !== loadEpoch) return
@@ -164,7 +172,13 @@ export function PluginToolMenu(props: {
                         <Show when={current().failed.length > 0}>
                           <div>
                             {language.t("prompt.plugins.tools.failed", {
-                              names: current().failed.join(", "),
+                              names: current()
+                                .failed.map((plugin) =>
+                                  plugin.diagnostic === undefined
+                                    ? plugin.name
+                                    : `${plugin.name} (${plugin.diagnostic})`,
+                                )
+                                .join(", "),
                             })}
                           </div>
                         </Show>
@@ -174,7 +188,13 @@ export function PluginToolMenu(props: {
                         <Show when={current().bundleErrors.length > 0}>
                           <div>
                             {language.t("prompt.plugins.tools.bundleErrors", {
-                              names: current().bundleErrors.join(", "),
+                              names: current()
+                                .bundleErrors.map((bundle) =>
+                                  bundle.diagnostic === undefined
+                                    ? bundle.name
+                                    : `${bundle.name} (${bundle.diagnostic})`,
+                                )
+                                .join(", "),
                             })}
                           </div>
                         </Show>
