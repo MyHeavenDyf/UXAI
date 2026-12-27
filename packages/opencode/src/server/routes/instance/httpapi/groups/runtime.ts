@@ -36,6 +36,8 @@ export const RuntimePaths = {
   subagentInterrupt: "/experimental/runtime/session/:sessionID/subagent/interrupt",
   composition: "/experimental/runtime/composition",
   capabilities: "/experimental/runtime/capabilities",
+  plugins: "/experimental/runtime/plugins",
+  pluginEvents: "/experimental/runtime/plugins/events",
   queuedRoute: "/experimental/runtime/session/:sessionID/queued-route",
   agentInstances: "/experimental/runtime/session/:sessionID/agent-instances",
 } as const
@@ -96,6 +98,28 @@ const RuntimeQueueActionPayload = Schema.Struct({
 })
 const RuntimeJobKillPayload = Schema.Struct({ jobId: Schema.String })
 const RuntimeSubagentInterruptPayload = Schema.Struct({ childSessionID: Schema.String })
+const RuntimePluginOperation = Schema.Literals([
+  "list-bundles",
+  "list-plugins",
+  "inspect",
+  "list-versions",
+  "install",
+  "cancel-install",
+  "wait-install",
+  "set-plugin-enabled",
+  "set-bundle-enabled",
+  "update",
+  "remove",
+  "market-list-indexes",
+  "market-set-indexes",
+  "market-search",
+  "market-detail",
+])
+const RuntimePluginPayload = Schema.Struct({
+  operation: RuntimePluginOperation,
+  args: Schema.optional(UnknownRecord),
+  directory: Schema.optional(Schema.String),
+})
 
 /**
  * M10-0-4: the experimental surface answers with the same envelope the legacy
@@ -139,6 +163,12 @@ export class RuntimeWriteTimeoutError extends Schema.ErrorClass<RuntimeWriteTime
 export class RuntimeNotMountedError extends Schema.ErrorClass<RuntimeNotMountedError>("RuntimeNotMountedError")(
   RuntimeErrorPayload,
   { httpApiStatus: 501 },
+) {}
+
+/** A DSH plugin manager or market operation was refused or failed. */
+export class RuntimePluginError extends Schema.ErrorClass<RuntimePluginError>("RuntimePluginError")(
+  RuntimeErrorPayload,
+  { httpApiStatus: 400 },
 ) {}
 
 export const RuntimeApi = HttpApi.make("runtime").add(
@@ -326,6 +356,15 @@ export const RuntimeApi = HttpApi.make("runtime").add(
       }),
       HttpApiEndpoint.get("events", RuntimePaths.events, {
         params: { sessionID: Schema.String },
+        success: Schema.String.pipe(HttpApiSchema.asText({ contentType: "text/event-stream" })),
+      }),
+      HttpApiEndpoint.post("plugins", RuntimePaths.plugins, {
+        payload: RuntimePluginPayload,
+        success: described(UnknownRecord, "DSH plugin manager or market operation"),
+        error: [RuntimeDisabledError, RuntimeNotMountedError, RuntimePluginError],
+      }),
+      HttpApiEndpoint.get("pluginEvents", RuntimePaths.pluginEvents, {
+        query: { directory: Schema.optional(Schema.String) },
         success: Schema.String.pipe(HttpApiSchema.asText({ contentType: "text/event-stream" })),
       }),
     )

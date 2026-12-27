@@ -52,6 +52,7 @@ import { InstanceHttpApi } from "../api"
 import {
   RuntimeDisabledError,
   RuntimeNotMountedError,
+  RuntimePluginError,
   RuntimeSessionNotMappedError,
   RuntimeSubmitRefusedError,
   RuntimeWriteTimeoutError,
@@ -102,6 +103,16 @@ const refused = (name: string, code: string, message?: string) =>
   new RuntimeSubmitRefusedError({ error: { name, code, ...(message === undefined ? {} : { message }) } })
 const notMounted = (message: string) =>
   new RuntimeNotMountedError({ error: { name: "NotMounted", code: "runtime/not-mounted", message } })
+const pluginFailure = (error: unknown) => {
+  const value = error as { code?: string; message?: string }
+  return new RuntimePluginError({
+    error: {
+      name: "RuntimePluginError",
+      code: value.code ?? "plugin/error",
+      message: value.message ?? String(error),
+    },
+  })
+}
 
 /**
  * M10-C-4 S1: read one bridged payload. The control plane's `NOT_MOUNTED`
@@ -619,6 +630,86 @@ export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", 
               Stream.concat(Stream.fromIterable(replay)),
               Stream.concat(events.pipe(Stream.merge(heartbeat, { haltStrategy: "left" }))),
               Stream.map((event) => sseEvent(event.type, event)),
+              Stream.pipeThroughChannel(Sse.encode()),
+              Stream.encodeText,
+            ),
+            {
+              contentType: "text/event-stream",
+              headers: {
+                "Cache-Control": "no-cache, no-transform",
+                "X-Accel-Buffering": "no",
+                "X-Content-Type-Options": "nosniff",
+              },
+            },
+          )
+        }),
+      )
+      .handle("plugins", (ctx) =>
+        Effect.gen(function* () {
+          if (!runtimeEnabled()) return yield* Effect.fail(disabled())
+          const runtime = yield* Effect.promise(() =>
+            getRuntime(ctx.payload.directory).then(
+              (value) => ({ ok: true as const, value }),
+              (error) => ({ ok: false as const, error }),
+            ),
+          )
+          if (!runtime.ok) return yield* Effect.fail(pluginFailure(runtime.error))
+          const outcome = yield* Effect.promise(() =>
+            runtime.value.control.plugin(ctx.payload.operation, ctx.payload.args ?? {}).then(
+              (value) => ({ ok: true as const, value }),
+              (error) => ({ ok: false as const, error }),
+            ),
+          )
+          if (!outcome.ok) {
+            const error = outcome.error as { code?: string }
+            if (error.code === "NOT_MOUNTED") {
+              return yield* Effect.fail(notMounted("this composition mounts no plugin manager or market"))
+            }
+            return yield* Effect.fail(pluginFailure(outcome.error))
+          }
+          return outcome.value as Record<string, unknown>
+        }),
+      )
+      .handleRaw(
+        "pluginEvents",
+        Effect.fn("RuntimeHttpApi.pluginEvents")(function* (ctx: { query: { directory?: string } }) {
+          if (!runtimeEnabled()) return HttpServerResponse.jsonUnsafe(disabledPayload(), { status: 503 })
+          const runtime = yield* Effect.promise(() =>
+            getRuntime(ctx.query.directory).then(
+              (value) => ({ ok: true as const, value }),
+              (error) => ({ ok: false as const, error }),
+            ),
+          )
+          if (!runtime.ok) {
+            const error = runtime.error as { message?: string }
+            return HttpServerResponse.jsonUnsafe(
+              {
+                error: {
+                  name: "RuntimePluginError",
+                  code: "runtime/plugin-unavailable",
+                  message: error?.message ?? String(runtime.error),
+                },
+              },
+              { status: 503 },
+            )
+          }
+          const controller = new AbortController()
+          const source = (async function* () {
+            try {
+              for await (const frame of runtime.value.control.stream(controller.signal)) {
+                if (frame.event.startsWith("plugin-manager/")) yield frame
+              }
+            } finally {
+              controller.abort()
+            }
+          })()
+          const frames = Stream.fromAsyncIterable(source, (error) =>
+            error instanceof Error ? error : new Error(String(error)),
+          )
+          return HttpServerResponse.stream(
+            Stream.make({ event: "plugin-manager/connected", data: {} }).pipe(
+              Stream.concat(frames),
+              Stream.map((frame) => sseEvent(frame.event, frame.data)),
               Stream.pipeThroughChannel(Sse.encode()),
               Stream.encodeText,
             ),

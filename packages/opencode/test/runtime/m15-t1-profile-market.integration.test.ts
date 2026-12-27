@@ -78,6 +78,11 @@ describeM15("M15 T1: the DSH market bundle and its model-facing tool are compose
     const presetTools = (await runtime.control.tools("octo-passthrough")).tools.map((tool) => tool.name)
     expect(presetTools).toContain("plugin_market")
 
+    const bundles = (await runtime.control.plugin("list-bundles")) as { bundles: Array<{ name: string }> }
+    expect(bundles.bundles.map((bundle) => bundle.name)).toContain("@deepseek-ai/dsh-base")
+    const indexes = (await runtime.control.plugin("market-list-indexes")) as { indexes: unknown[] }
+    expect(indexes.indexes).toEqual([])
+
     const profileDir = path.join(root, "dsh-home", "profiles", "octo")
     const pkg = JSON.parse(await readFile(path.join(profileDir, "package.json"), "utf8"))
     expect(pkg.dsh.profile.bundles).toContain("@deepseek-ai/dsh-experimental-plugin-market-bundle")

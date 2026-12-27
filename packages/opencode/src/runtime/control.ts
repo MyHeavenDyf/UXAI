@@ -189,6 +189,24 @@ export type RuntimeCapabilities = {
   exposedDeclared: boolean
 }
 
+/** Profile-scoped DSH plugin manager and plugin market operations. */
+export type RuntimePluginOperation =
+  | "list-bundles"
+  | "list-plugins"
+  | "inspect"
+  | "list-versions"
+  | "install"
+  | "cancel-install"
+  | "wait-install"
+  | "set-plugin-enabled"
+  | "set-bundle-enabled"
+  | "update"
+  | "remove"
+  | "market-list-indexes"
+  | "market-set-indexes"
+  | "market-search"
+  | "market-detail"
+
 /** Upper bound for one control-plane round trip. */
 const CONTROL_REQUEST_TIMEOUT_MS = 30_000
 
@@ -581,6 +599,52 @@ export class ControlPlane {
    */
   capabilities() {
     return this.request<RuntimeCapabilities>("GET", "/capabilities")
+  }
+
+  /**
+   * Call one of the profile-scoped plugin manager or market operations. The
+   * control plane owns the DSH service and its native argument validation;
+   * this method only maps the product operation to that same instance.
+   */
+  plugin(operation: RuntimePluginOperation, args: Record<string, unknown> = {}) {
+    switch (operation) {
+      case "list-bundles":
+        return this.request("GET", "/plugins/bundles")
+      case "list-plugins":
+        return this.request("GET", "/plugins/plugins")
+      case "inspect":
+        return this.request("POST", "/plugins/inspect", { spec: args.spec, registry: args.registry })
+      case "list-versions": {
+        const query = new URLSearchParams({ name: String(args.name ?? "") })
+        if (args.registry !== undefined) query.set("registry", String(args.registry))
+        return this.request("GET", `/plugins/versions?${query.toString()}`)
+      }
+      case "install":
+        return this.request("POST", "/plugins/install", args)
+      case "cancel-install":
+        return this.request("POST", "/plugins/cancel-install", { requestId: args.requestId })
+      case "wait-install":
+        return this.request(
+          "GET",
+          `/plugins/wait-install?requestId=${encodeURIComponent(String(args.requestId ?? ""))}`,
+        )
+      case "set-plugin-enabled":
+        return this.request("POST", "/plugins/plugin-enabled", { id: args.id, enabled: args.enabled })
+      case "set-bundle-enabled":
+        return this.request("POST", "/plugins/bundle-enabled", { name: args.name, enabled: args.enabled })
+      case "update":
+        return this.request("POST", "/plugins/update", args)
+      case "remove":
+        return this.request("POST", "/plugins/remove", { name: args.name })
+      case "market-list-indexes":
+        return this.request("GET", "/plugins/market/indexes")
+      case "market-set-indexes":
+        return this.request("POST", "/plugins/market/indexes", { urls: args.urls })
+      case "market-search":
+        return this.request("POST", "/plugins/market/search", { url: args.url, query: args.query })
+      case "market-detail":
+        return this.request("POST", "/plugins/market/detail", args)
+    }
   }
 
   // `GET /tasks/list` has had no control-plane route since D-114: the model side

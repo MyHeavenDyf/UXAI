@@ -93,6 +93,29 @@ describe("runtime switch routes", () => {
     }
   })
 
+  test("plugin operations are refused when the runtime is disabled", async () => {
+    const previous = process.env.OPENCODE_RUNTIME
+    process.env.OPENCODE_RUNTIME = "in-tree"
+    try {
+      await using tmp = await tmpdir({ git: true })
+      await WithInstance.provide({
+        directory: tmp.path,
+        fn: async () => {
+          const response = await Server.Default().app.request("/experimental/runtime/plugins", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ operation: "list-bundles" }),
+          })
+          expect(response.status).toBe(503)
+          expect(await response.json()).toMatchObject({ error: { code: "runtime/disabled" } })
+        },
+      })
+    } finally {
+      if (previous === undefined) delete process.env.OPENCODE_RUNTIME
+      else process.env.OPENCODE_RUNTIME = previous
+    }
+  })
+
   test("surfaces a clear error when the switch is on but unconfigured", async () => {
     const previous = process.env.OPENCODE_RUNTIME
     process.env.OPENCODE_RUNTIME = "dsh"

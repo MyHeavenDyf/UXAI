@@ -309,6 +309,89 @@ function notMountedError(message) {
   return Object.assign(new Error(message), { code: 'NOT_MOUNTED' })
 }
 
+function pluginManagerOf(ctx) {
+  const manager = ctx.get('pluginManager')
+  if (manager === undefined) throw notMountedError('this composition mounts no plugin manager')
+  return manager
+}
+
+function pluginMarketOf(ctx) {
+  const market = ctx.get('pluginMarket')
+  if (market === undefined) throw notMountedError('this composition mounts no plugin market')
+  return market
+}
+
+function requiredString(value, name) {
+  if (typeof value !== 'string' || value.length === 0) throw invalidRequest(`${name} is required`)
+  return value
+}
+
+function requiredBoolean(value, name) {
+  if (typeof value !== 'boolean') throw invalidRequest(`${name} must be a boolean`)
+  return value
+}
+
+function optionalString(value, name) {
+  if (value === undefined) return undefined
+  return requiredString(value, name)
+}
+
+function optionalBoolean(value, name) {
+  if (value === undefined) return undefined
+  return requiredBoolean(value, name)
+}
+
+function optionalStringArray(value, name) {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value) || value.some((entry) => typeof entry !== 'string')) {
+    throw invalidRequest(`${name} must be a list of strings`)
+  }
+  return value
+}
+
+function optionalRegistry(value) {
+  if (value === undefined) return undefined
+  if (value === null) return null
+  return requiredString(value, 'registry')
+}
+
+function pluginInstallOptions(body) {
+  const options = {}
+  const requestId = optionalString(body?.requestId, 'requestId')
+  if (requestId !== undefined) options.requestId = requestId
+  const enabled = optionalBoolean(body?.enabled, 'enabled')
+  if (enabled !== undefined) options.enabled = enabled
+  const saveExact = optionalBoolean(body?.saveExact, 'saveExact')
+  if (saveExact !== undefined) options.saveExact = saveExact
+  const registry = optionalRegistry(body?.registry)
+  if (registry !== undefined) options.registry = registry
+  const approvedBuilds = optionalStringArray(body?.approvedBuilds, 'approvedBuilds')
+  if (approvedBuilds !== undefined) options.approvedBuilds = approvedBuilds
+  if (body?.expected !== undefined) {
+    if (typeof body.expected !== 'object' || body.expected === null || Array.isArray(body.expected)) {
+      throw invalidRequest('expected must be an object')
+    }
+    options.expected = {
+      name: requiredString(body.expected.name, 'expected.name'),
+      version: requiredString(body.expected.version, 'expected.version'),
+    }
+  }
+  return Object.keys(options).length === 0 ? undefined : options
+}
+
+function pluginUpdateOptions(body) {
+  const options = {}
+  const registry = optionalRegistry(body?.registry)
+  if (registry !== undefined) options.registry = registry
+  const spec = optionalString(body?.spec, 'spec')
+  if (spec !== undefined) options.spec = spec
+  const requestId = optionalString(body?.requestId, 'requestId')
+  if (requestId !== undefined) options.requestId = requestId
+  const approvedBuilds = optionalStringArray(body?.approvedBuilds, 'approvedBuilds')
+  if (approvedBuilds !== undefined) options.approvedBuilds = approvedBuilds
+  return Object.keys(options).length === 0 ? undefined : options
+}
+
 /** The live Agent of one session, or `undefined` when the child holds none. */
 function liveAgentOf(ctx, sessionId) {
   const registry = ctx.get('agents')
@@ -955,6 +1038,18 @@ export function apply(ctx, config = {}) {
     broadcast('assistant-stream', { sessionId: agent?.session?.id, frame }, agent?.session?.id)
   }, { global: true })
 
+  // Plugin management progress/logs are profile-scoped, not session-scoped.
+  // Forward the native events so the settings page can show real pnpm output
+  // and phase changes without polling.
+  for (const event of [
+    'plugin-manager/install-log',
+    'plugin-manager/install-state',
+    'plugin-manager/changed',
+    'plugin-manager/update-state',
+  ]) {
+    ctx.on(event, (payload) => broadcast(event, payload), { global: true })
+  }
+
   const routes = {
     'GET /health': async () => ({
       ok: true,
@@ -1296,6 +1391,88 @@ export function apply(ctx, config = {}) {
       const exposed = {}
       for (const [key, mounted] of Object.entries(probed)) exposed[key] = mounted && declared.has(key)
       return { ...probed, exposed, exposedDeclared: declared.size > 0 }
+    },
+    'GET /plugins/bundles': async () => ({
+      bundles: await pluginManagerOf(ctx).listBundles(),
+    }),
+    'GET /plugins/plugins': async () => ({
+      plugins: await pluginManagerOf(ctx).listPlugins(),
+    }),
+    'POST /plugins/inspect': async (_url, body) => {
+      const spec = requiredString(body?.spec, 'spec')
+      const registry = optionalRegistry(body?.registry)
+      return await pluginManagerOf(ctx).inspect(spec, registry === undefined ? undefined : { registry })
+    },
+    'GET /plugins/versions': async (url) => {
+      const name = requiredString(url.searchParams.get('name') ?? undefined, 'name')
+      const registry = url.searchParams.get('registry') ?? undefined
+      return await pluginManagerOf(ctx).listVersions(name, registry === undefined ? undefined : { registry })
+    },
+    'POST /plugins/install': async (_url, body) => {
+      const spec = requiredString(body?.spec, 'spec')
+      return await pluginManagerOf(ctx).installBundle(spec, pluginInstallOptions(body))
+    },
+    'POST /plugins/cancel-install': async (_url, body) => {
+      const requestId = requiredString(body?.requestId, 'requestId')
+      return await pluginManagerOf(ctx).cancelInstall(requestId)
+    },
+    'GET /plugins/wait-install': async (url) => {
+      const requestId = requiredString(url.searchParams.get('requestId') ?? undefined, 'requestId')
+      return await pluginManagerOf(ctx).waitForInstall(requestId)
+    },
+    'POST /plugins/plugin-enabled': async (_url, body) => {
+      const id = requiredString(body?.id, 'id')
+      const enabled = requiredBoolean(body?.enabled, 'enabled')
+      return await pluginManagerOf(ctx).setPluginEnabled(id, enabled)
+    },
+    'POST /plugins/bundle-enabled': async (_url, body) => {
+      const name = requiredString(body?.name, 'name')
+      const enabled = requiredBoolean(body?.enabled, 'enabled')
+      return await pluginManagerOf(ctx).setBundleEnabled(name, enabled)
+    },
+    'POST /plugins/update': async (_url, body) => {
+      const name = requiredString(body?.name, 'name')
+      const version = requiredString(body?.version, 'version')
+      return await pluginManagerOf(ctx).updateBundle(name, version, pluginUpdateOptions(body))
+    },
+    'POST /plugins/remove': async (_url, body) => {
+      const name = requiredString(body?.name, 'name')
+      return await pluginManagerOf(ctx).removeBundle(name)
+    },
+    'GET /plugins/market/indexes': async () => ({
+      indexes: pluginMarketOf(ctx).listIndexes(),
+    }),
+    'POST /plugins/market/indexes': async (_url, body) => {
+      if (!Array.isArray(body?.urls) || body.urls.some((url) => typeof url !== 'string')) {
+        throw invalidRequest('urls must be a list of strings')
+      }
+      await pluginMarketOf(ctx).setIndexes(body.urls)
+      return { indexes: pluginMarketOf(ctx).listIndexes() }
+    },
+    'POST /plugins/market/search': async (_url, body) => {
+      const url = requiredString(body?.url, 'url')
+      if (typeof body?.query !== 'object' || body.query === null || Array.isArray(body.query)) {
+        throw invalidRequest('query must be an object')
+      }
+      return await pluginMarketOf(ctx).search(url, body.query)
+    },
+    'POST /plugins/market/detail': async (_url, body) => {
+      const url = requiredString(body?.url, 'url')
+      const name = requiredString(body?.name, 'name')
+      const version = requiredString(body?.version, 'version')
+      const language = requiredString(body?.language, 'language')
+      const options = {}
+      const refresh = optionalBoolean(body?.refresh, 'refresh')
+      if (refresh !== undefined) options.refresh = refresh
+      const npmFileSources = optionalStringArray(body?.npmFileSources, 'npmFileSources')
+      if (npmFileSources !== undefined) options.npmFileSources = npmFileSources
+      return await pluginMarketOf(ctx).readEntryDetail(
+        url,
+        name,
+        version,
+        language,
+        Object.keys(options).length === 0 ? undefined : options,
+      )
     },
     // M10-C-1: which of the four composition-gap plugins this child really
     // activated. A pending plugin is silent, so "the profile row exists" proves
