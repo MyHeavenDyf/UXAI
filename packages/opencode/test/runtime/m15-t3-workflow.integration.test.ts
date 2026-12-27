@@ -79,7 +79,12 @@ describeM15("M15 T3: the workflow tool writes durable run and member events", ()
   let serverPort = 0
   const previousCwd = process.cwd()
   const previousEnv = { ...process.env }
-  const requests: Array<{ hasWorkflowTool: boolean; hasToolResult: boolean; isChild: boolean }> = []
+  const requests: Array<{
+    hasWorkflowTool: boolean
+    hasToolResult: boolean
+    isChild: boolean
+    hasPluginIntent: boolean
+  }> = []
   let background = false
 
   beforeAll(async () => {
@@ -96,7 +101,9 @@ describeM15("M15 T3: the workflow tool writes durable run and member events", ()
         const hasToolResult = body.messages?.some((message) => message.role === "tool") ?? false
         const isChild =
           body.messages?.some((message) => message.role === "user" && contains(message.content, "child task")) ?? false
-        requests.push({ hasWorkflowTool: toolNames.includes("workflow"), hasToolResult, isChild })
+        const hasPluginIntent =
+          contains(body.messages, "[Plugin tool intent]") && contains(body.messages, "workflow")
+        requests.push({ hasWorkflowTool: toolNames.includes("workflow"), hasToolResult, isChild, hasPluginIntent })
         if (toolNames.length === 0) {
           return body.stream
             ? serveChunks(textChunks(id, created, model, "[]"))
@@ -224,7 +231,17 @@ describeM15("M15 T3: the workflow tool writes durable run and member events", ()
     const { getRuntime } = await import("../../src/runtime/service")
     const runtime = await getRuntime()
     const sessionId = "ses_m15_workflow"
-    const receipt = await runtime.submit(sessionId, [{ type: "text", text: "hello" }])
+    const parts: Array<{ type: string; text: string; synthetic?: boolean; metadata?: Record<string, unknown> }> = [
+      { type: "text", text: "hello" },
+      {
+        type: "text",
+        text: "[Plugin tool intent] The user selected the plugin tool `workflow` for this turn. Consider invoking it when the request requires it; this note is not user-visible text.",
+        synthetic: true,
+        metadata: { context: true, pluginTool: "workflow" },
+      },
+    ]
+    const { toContentBlocks } = await import("../../src/runtime/session-view")
+    const receipt = await runtime.submit(sessionId, toContentBlocks(parts))
     expect(receipt).toBeTruthy()
 
     let events: Array<{ type?: string; seq?: number; time?: number; data?: unknown }> = []
@@ -266,6 +283,13 @@ describeM15("M15 T3: the workflow tool writes durable run and member events", ()
     expect(requests.some((request) => request.hasWorkflowTool)).toBe(true)
     expect(requests.some((request) => request.isChild)).toBe(true)
     expect(requests.some((request) => request.hasToolResult)).toBe(true)
+    expect(requests.some((request) => request.hasPluginIntent)).toBe(true)
+    expect(
+      events.some(
+        (event) =>
+          event.type === "tool/call" && (event.data as { name?: string } | undefined)?.name === "workflow",
+      ),
+    ).toBe(true)
 
     const sessionTools = await runtime.control.sessionTools(sessionId)
     expect(sessionTools.live).toBe(true)
