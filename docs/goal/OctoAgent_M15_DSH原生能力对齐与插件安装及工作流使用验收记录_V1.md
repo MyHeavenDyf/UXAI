@@ -2,8 +2,8 @@
 
 - 日期：2026-12-27
 - 分支：`exp/harness-base-switch`
-- 候选提交：`896640e865dcb13ce12637eb4808e0f9e56bac5a`
-- 基线：`fd66ab1569e1b8f0ab44bff93674fce478d1698c`（已包含；自基线共 31 个提交）
+- 候选提交：`f4c43b0b27f725c5933b5a046f7b528c36c50b20`
+- 基线：`fd66ab1569e1b8f0ab44bff93674fce478d1698c`（已包含；自基线共 33 个提交）
 - 任务书：[OctoAgent_M14_核心交互修复任务书_V3.1.md](./OctoAgent_M14_核心交互修复任务书_V3.1.md)
 - 上一版记录：[OctoAgent_M14_核心交互修复验收记录_V1.md](./OctoAgent_M14_核心交互修复验收记录_V1.md)
 
@@ -27,6 +27,7 @@
 ### 候选提交
 
 ```
+f4c43b0b2 test(M15-T3): verify parallel review then serial summary
 896640e86 test(M15-T9): verify the native /goal command path
 4972d3537 feat(M15-T2.2): explain unavailable plugin tools with native status
 5d3d29d47 test(M15-T2.3): verify model-driven plugin approval and install
@@ -103,7 +104,7 @@ bunx --bun bun@1.3.13 test test/runtime/m15-t11-permission.integration.test.ts
 |---|---|---|
 | `m15-t1-profile-market` | 通过（重试后） | DSH 版本 0.3.0-rc.2；tools 含 `plugin_manager`/`plugin_market`/`workflow`；passthrough preset 含 `plugin_market`；bundle 含 `dsh-base`；market 索引为 `[]`；profile 包与 patch 含市场 bundle/tool |
 | `m15-t2-plugin-install` | 通过 | 隔离 profile 本地 bundle inspect/install/进度/list/remove |
-| `m15-t3-workflow` | 2 pass | 真实前景 run/phase/member/outcome/end；后台 workflow run 与 job id；真实会话 `session/tools` 返回 `workflow`；隐藏插件意图到达模型并触发真实 `tool/call` |
+| `m15-t3-workflow` | 3 pass | 真实前景 run/phase/member/outcome/end；后台 workflow run 与 job id；真实会话 `session/tools` 返回 `workflow`；隐藏插件意图到达模型并触发真实 `tool/call`；并行评审两成员后串行汇总，阶段/成员/结果/run end 通过 |
 | `m15-t7-plan` | 通过 | `/plan` 进入、冷会话 plan projection、`/plan off` 退出 |
 | `m15-t8-queue` | 通过 | 两条排队、edit、steer 到 next-step、停止后 next-turn/next-step 保留、remove |
 | `m15-t9-goal-recovery` | 通过 | 冷目标真实 revision、无自动续跑、显式继续在轮次上限处被拒且目标不变 |
@@ -177,7 +178,7 @@ OCTO_M13_UI_TEST=1 bunx --bun bun@1.3.13 test --conditions=browser \
 | PL04 | 未测 | Git 与 tarball 来源有限预检未执行 |
 | PL05 | 失败 | T2.2 已实现 `/` 命令来源列表、`+ → 插件` 当前会话工具菜单、每轮隐藏意图、来源未知标签、插件详情使用方式/行加载诊断、停用/加载失败/bundle 错误原因与队列快照；真实插件工具事件已通过（`plugin_manager`/`workflow`），仍缺「未认证」独立原因与真实插件命令事件验收，PL05 未完全满足 |
 | PL06 | 未测 | T2.3 已走原生 `plugin_manager` 路径并实现逐次审批、原生原因展示、默认 ask；真实模型驱动测试已验证拒绝零变更、允许一次安装与真实 `tool/call`；从 `plugin_market` 结果打开预填设置页已实现，但模型经 `plugin_market` 发现后的预填安装/返回草稿与缺失工具回退未做完整 E2E |
-| W01 | 未测 | T3 真实 run/phase/member/outcome/end 通过；并行评审后串行汇总的完整脚本未单独验证 |
+| W01 | 未测 | T3 真实并行评审（两个 review 子 Agent）后串行 summary 通过，阶段/成员/结果/run end 已核对；可用子会话跳转、成员失败/取消未完整执行 |
 | W02 | 未测 | T3 后台 run + jobId 通过；后台继续发消息、切会话、刷新、重复回放、停止及 Jobs 关联未完整执行 |
 | W03 | 未测 | 两页 + → 工作流、斜杠、自然语言、正文误触发、撤销、工具未调用、失败恢复、排队、下一条普通消息不继承未完整执行 |
 | W04 | 未测 | 前台/后台各一次、后台从 Jobs 返回原消息、历史只读、用户主动重新提交独立运行记录未完整执行 |
@@ -220,7 +221,7 @@ OCTO_M13_UI_TEST=1 bunx --bun bun@1.3.13 test --conditions=browser \
 
 ## 7. 与 M14 / fd66ab156 的关系
 
-- 候选 `896640e86` 包含 `fd66ab156`；自基线共 31 个提交，均在 `exp/harness-base-switch`。
+- 候选 `f4c43b0b2` 包含 `fd66ab156`；自基线共 33 个提交，均在 `exp/harness-base-switch`。
 - M15 的 V01–V10 全部重新列出并重新验收，不以 M14 记录替代；本记录中 V01–V10 仍为「未测」，表示 M15 的完整重新验收尚未完成，而不是沿用 M14 结论。
 - M14 已完成的 Goal、Plan、队列、协作等实现被复用，但 M15 新增的 T4/T5/T7/T8/T9/T10/T11/T12/T13/T14 目标测试与本记录中的真实 DSH 集成结果，仅证明对应实现路径和局部验收，不构成完整交付。
 
