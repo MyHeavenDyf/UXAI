@@ -30,5 +30,8 @@ describe("insight slash command parser", () => {
     expect(parseInsightSlashCommand("please /goal later")).toBeUndefined()
     expect(parseInsightSlashCommand("/goals")).toBeUndefined()
     expect(parseInsightSlashCommand("/")).toBeUndefined()
+    expect(parseInsightSlashCommand("```\n/goal ship it\n```")).toBeUndefined()
+    expect(parseInsightSlashCommand('"/goal ship it"')).toBeUndefined()
+    expect(parseInsightSlashCommand("`/plan`")).toBeUndefined()
   })
 })
