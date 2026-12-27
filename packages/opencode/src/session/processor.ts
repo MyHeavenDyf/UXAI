@@ -1108,6 +1108,22 @@ export const layer: Layer.Layer<
         yield* status.set(ctx.sessionID, { type: "idle" })
       })
 
+      const recoveryCandidate = (streamInput: LLM.StreamInput) =>
+        !Flag.OPENCODE_DISABLE_AUTO_CONTINUE &&
+        (manualInteractiveForRequest(streamInput) || streamInput.recoveryEligible === true) &&
+        !ModelRouting.isAuto(streamInput.user.model) &&
+        !aborted &&
+        !ctx.blocked &&
+        !ctx.needsCompaction &&
+        !ctx.assistantMessage.summary &&
+        !ctx.assistantMessage.error &&
+        ctx.attempt === 1 &&
+        !ctx.streamProgress.finish &&
+        ctx.streamProgress.committed &&
+        streamInput.user.format?.type !== "json_schema" &&
+        streamInput.toolChoice !== "required" &&
+        ctx.model.api.npm === "@ai-sdk/openai-compatible"
+
       const tryContinue = Effect.fn("SessionProcessor.tryContinue")(function* (input: {
         error: unknown
         streamInput: LLM.StreamInput
@@ -1115,15 +1131,7 @@ export const layer: Layer.Layer<
         authorizationGeneration: number
       }) {
         const streamInput = input.streamInput
-        if (!manualInteractiveForRequest(streamInput) && streamInput.recoveryEligible !== true) return false
-        if (Flag.OPENCODE_DISABLE_AUTO_CONTINUE) return false
-        if (ModelRouting.isAuto(streamInput.user.model)) return false
-        if (aborted || ctx.blocked || ctx.needsCompaction || ctx.assistantMessage.summary) return false
-        if (ctx.attempt !== 1) return false
-        if (ctx.streamProgress.finish) return false
-        if (ctx.assistantMessage.error) return false
-        if (streamInput.user.format?.type === "json_schema" || streamInput.toolChoice === "required") return false
-        if (ctx.model.api.npm !== "@ai-sdk/openai-compatible") return false
+        if (!recoveryCandidate(streamInput)) return false
         if (!SessionRecovery.isContinuationFailure(input.error)) return false
         const delay =
           streamInput.recoveryDelayMs ??
@@ -1539,9 +1547,11 @@ export const layer: Layer.Layer<
                           : maxExtraRetries <= 0
                             ? "no_retry_budget"
                             : "retry_exhausted"
+                  const continuationPending =
+                    recoveryCandidate(streamInput) && SessionRecovery.isContinuationFailure(parsed)
                   StreamIncomplete.logSummary(slog, streamObservation(error), {
                     retrying: false,
-                    recoveryResult: "terminal",
+                    recoveryResult: continuationPending ? "recovery_pending" : "terminal",
                     retryable: retryable !== undefined,
                     maxExtraRetries,
                     aborted,
@@ -1567,6 +1577,15 @@ export const layer: Layer.Layer<
                   recoveryResult = MessageV2.StreamIncompleteError.isInstance(parse(Cause.squash(exit.cause)))
                     ? "exhausted"
                     : "failed"
+                }
+                if (
+                  !Exit.isSuccess(exit) &&
+                  !Cause.hasInterruptsOnly(exit.cause) &&
+                  !outcome.retrying &&
+                  recoveryCandidate(streamInput) &&
+                  SessionRecovery.isContinuationFailure(parse(Cause.squash(exit.cause)))
+                ) {
+                  recoveryResult = "recovery_pending"
                 }
                 const logged: StreamIncomplete.Outcome = { ...outcome, recoveryResult }
                 if (!Exit.isSuccess(exit) && !Cause.hasInterruptsOnly(exit.cause)) {
