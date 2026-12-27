@@ -47,6 +47,10 @@ if (process.env.OCTO_M15_PLUGIN_TOOLS_UI_TEST) {
       },
       plugins: async (operation: string) =>
         operation === "list-plugins" ? { plugins: pluginStatus.plugins } : { bundles: pluginStatus.bundles },
+      pluginEvents: async (_onEvent: unknown, signal?: AbortSignal) =>
+        new Promise<void>((resolve) => {
+          signal?.addEventListener("abort", () => resolve(), { once: true })
+        }),
     }),
   }))
 }

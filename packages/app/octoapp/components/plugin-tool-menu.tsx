@@ -114,6 +114,16 @@ export function PluginToolMenu(props: {
     if (props.active) void load()
   })
   createEffect(() => {
+    if (!props.active || typeof composition.pluginEvents !== "function") return
+    const controller = new AbortController()
+    void composition
+      .pluginEvents((event) => {
+        if (event === "plugin-manager/changed") void load()
+      }, controller.signal)
+      .catch(() => {})
+    onCleanup(() => controller.abort())
+  })
+  createEffect(() => {
     props.sessionId
     loadEpoch += 1
     setTools(undefined)
