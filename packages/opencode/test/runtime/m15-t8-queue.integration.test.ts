@@ -125,7 +125,7 @@ describeM15("M15 T8: native queue actions", () => {
     process.env = previousEnv
   })
 
-  test("queued follow-ups can be edited, retained across stop, removed and steered", async () => {
+  test("two queued follow-ups can be edited, steered and retained across stop, then removed", async () => {
     const { getRuntime } = await import("../../src/runtime/service")
     const runtime = await getRuntime(workspace, undefined, { explicit: true })
     const sessionID = "ses_m15_queue"
@@ -157,9 +157,30 @@ describeM15("M15 T8: native queue actions", () => {
     await runtime.control.queueAction(sessionID, second.messageId, { kind: "edit", text: "second edited" })
     expect((await inbox()).nextTurn).toEqual([{ id: second.messageId, text: "second edited" }])
 
+    const third = await runtime.submit(sessionID, [{ type: "text", text: "third" }])
+    for (let attempt = 0; attempt < 50; attempt++) {
+      if ((await inbox()).nextTurn.length === 2) break
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    }
+    expect((await inbox()).nextTurn).toEqual([
+      { id: second.messageId, text: "second edited" },
+      { id: third.messageId, text: "third" },
+    ])
+    await runtime.control.queueAction(sessionID, third.messageId, { kind: "steer" })
+    for (let attempt = 0; attempt < 50; attempt++) {
+      if ((await inbox()).nextStep.some((item) => item.id === third.messageId)) break
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    }
+    expect((await inbox()).nextTurn).toEqual([{ id: second.messageId, text: "second edited" }])
+    expect((await inbox()).nextStep).toEqual([{ id: third.messageId, text: "third" }])
+
     await runtime.control.cancel(sessionID)
     await new Promise((resolve) => setTimeout(resolve, 200))
     expect((await inbox()).nextTurn).toEqual([{ id: second.messageId, text: "second edited" }])
+    expect((await inbox()).nextStep).toEqual([{ id: third.messageId, text: "third" }])
+
+    await runtime.control.queueAction(sessionID, third.messageId, { kind: "remove" })
+    expect((await inbox()).nextStep).toEqual([])
 
     await runtime.control.queueAction(sessionID, second.messageId, { kind: "remove" })
     expect((await inbox()).nextTurn).toEqual([])
