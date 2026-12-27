@@ -2,15 +2,15 @@
 
 - 日期：2026-12-27
 - 分支：`exp/harness-base-switch`
-- 候选提交：`ed0f504379018c4b5a0e52d444b011cb70aa3c89`
-- 基线：`fd66ab1569e1b8f0ab44bff93674fce478d1698c`（已包含；自基线共 35 个提交）
+- 候选提交：`1c286405e8248e5647dc614710187b55338df483`
+- 基线：`fd66ab1569e1b8f0ab44bff93674fce478d1698c`（已包含；自基线共 37 个提交）
 - 任务书：[OctoAgent_M14_核心交互修复任务书_V3.1.md](./OctoAgent_M14_核心交互修复任务书_V3.1.md)
 - 上一版记录：[OctoAgent_M14_核心交互修复验收记录_V1.md](./OctoAgent_M14_核心交互修复验收记录_V1.md)
 
 > **结论：候选实现，未完成完整验收，不能宣告完整交付。**  
 > T1–T14 的主要代码与针对性自动化用例已落地。T2.2 已实现 `/` 命令来源列表、`+ → 插件` 当前会话工具选择、每轮隐藏意图（真实 DSH 测试验证意图到达模型并触发真实工具调用）、来源未知标签、插件详情使用方式与行加载诊断、队列快照；工具列表为空时会读取原生插件/ bundle 状态，显示加载失败插件名、停用数量、bundle 错误及其原生 diagnostic（认证/加载/连接原因据此透传，不猜来源），但「未认证」没有独立分类标签，真实插件命令事件验收仍未完成。T2.3 已实现走原生 `plugin_manager` 的逐次审批路径、审批原因展示与默认 ask，真实 DSH 模型驱动测试验证了 `plugin_manager` 审批、拒绝零变更、允许一次安装和真实 `tool/call` 事件；从 `plugin_market` 结果打开预填来源的插件设置确认页已实现，但映射到真实模型对话的预填安装/返回草稿以及管理工具缺失回退未做 E2E。PL05 仍未完全通过，PL06 尚未完成完整 E2E 验收；PL01–PL04、W01–W04、X01、V01–V10、A01–A08 的完整用户路径多数尚未执行；G0–G3 未全部关闭；V10 性能对照、贯穿验收、人工页面点击记录和桌面打包副本重建未执行。未执行的用例在本记录中如实标记为「未测」，不以 M14 结果替代。
 >
-> 当前候选额外重跑的 M13 Goal 生命周期/暂停重启/plan projection（6 pass）、M13 运行中重启（1 pass）、手动 `/compact`（1 pass）均通过；这些作为 V09/V01–V03/A03/A06 的部分证据，不改变完整验收未完成的结论。
+> 当前候选额外重跑的 M13 Goal 生命周期/暂停重启/plan projection（6 pass）、M13 运行中重启（1 pass）、手动 `/compact`（1 pass）、profile 生成/幂等/配置保留（9 pass）均通过；这些作为 V09/V01–V03/A03/A06/PL01 的部分证据，不改变完整验收未完成的结论。
 
 ## 1. 环境与候选
 
@@ -27,6 +27,7 @@
 ### 候选提交
 
 ```
+1c286405e test(M15-T1): verify an offline market index is reported
 ed0f50437 feat(M15-T2.2): show native plugin diagnostics for unavailable tools
 f4c43b0b2 test(M15-T3): verify parallel review then serial summary
 896640e86 test(M15-T9): verify the native /goal command path
@@ -103,7 +104,7 @@ bunx --bun bun@1.3.13 test test/runtime/m15-t11-permission.integration.test.ts
 
 | 测试 | 结果 | 关键断言 |
 |---|---|---|
-| `m15-t1-profile-market` | 通过（重试后） | DSH 版本 0.3.0-rc.2；tools 含 `plugin_manager`/`plugin_market`/`workflow`；passthrough preset 含 `plugin_market`；bundle 含 `dsh-base`；market 索引为 `[]`；profile 包与 patch 含市场 bundle/tool |
+| `m15-t1-profile-market` | 2 pass | DSH 版本 0.3.0-rc.2；tools 含 `plugin_manager`/`plugin_market`/`workflow`；passthrough preset 含 `plugin_market`；bundle 含 `dsh-base`；market 索引为 `[]`；profile 包与 patch 含市场 bundle/tool；不可达索引：`market-search` 以生产 query 形状失败，`market-list-indexes` 报出错误而非静默丢弃 |
 | `m15-t2-plugin-install` | 通过 | 隔离 profile 本地 bundle inspect/install/进度/list/remove |
 | `m15-t3-workflow` | 3 pass | 真实前景 run/phase/member/outcome/end；后台 workflow run 与 job id；真实会话 `session/tools` 返回 `workflow`；隐藏插件意图到达模型并触发真实 `tool/call`；并行评审两成员后串行汇总，阶段/成员/结果/run end 通过 |
 | `m15-t7-plan` | 通过 | `/plan` 进入、冷会话 plan projection、`/plan off` 退出 |
@@ -116,7 +117,7 @@ bunx --bun bun@1.3.13 test test/runtime/m15-t11-permission.integration.test.ts
 >
 > T2.2/T2.3 改动后重新运行 T1、T2、T3 真实 DSH 测试均通过。`m15-t23-plugin-dialog` 用真实 DSH 和受控模型验证 `plugin_manager` 审批 reason、拒绝零变更、允许一次安装与真实 `tool/call`；`approval-adapter.test.ts` 保留为适配器单测。
 
-### 3.2.1 当前候选重跑的既有 M13 / 压缩回归
+### 3.2.1 当前候选重跑的既有回归
 
 | 测试 | 结果 | 覆盖 |
 |---|---|---|
@@ -124,6 +125,7 @@ bunx --bun bun@1.3.13 test test/runtime/m15-t11-permission.integration.test.ts
 | `m13-a09-a31-restart.integration.test.ts` | 1 pass | old/native 家族在运行中重启，不交叉补偿 |
 | `compaction.integration.test.ts` | 1 pass | 手动 `/compact` 写入持久 compaction 生命周期 |
 | `m15-t9-goal-recovery.integration.test.ts` | 2 pass | 冷 Goal 真实 revision、显式继续受轮次上限拒绝且 Goal 不变；`/goal` 真实进入 native `session/command` 路径并投影 objective |
+| `profile.test.ts` | 9 pass | profile bundle/controller/plugin 行生成、DSH 0.3 组合与启动等待；重复初始化幂等；保留用户 package/bundle/row/disable 记录；冲突行拒绝覆盖；损坏 profile 报解析错误；技能目录合并 |
 
 ### 3.3 App/UI/源码测试
 
@@ -173,8 +175,8 @@ OCTO_M13_UI_TEST=1 bunx --bun bun@1.3.13 test --conditions=browser \
 
 | 编号 | 状态 | 证据与说明 |
 |---|---|---|
-| PL01 | 未测 | T1 组合/版本/profile 检查通过；新旧 profile 分别启动、安装/停用/重复初始化/重启/升级迁移/回退未完整执行 |
-| PL02 | 未测 | 本地 bundle inspect/install/进度/list/remove 通过；取消、权限拒绝、受保护项、缺 pnpm、索引离线、不兼容版本未完整执行 |
+| PL01 | 未测 | T1 组合/版本/profile 检查 2 pass；profile.test.ts 9 pass（幂等与用户配置保留）；新旧 profile 分别启动、安装/停用/重启/升级迁移/回退未完整执行 |
+| PL02 | 未测 | 本地 bundle inspect/install/进度/list/remove 通过；索引离线经 `market-search`/`market-list-indexes` 报错通过；取消、权限拒绝、受保护项、缺 pnpm、不兼容版本未完整执行 |
 | PL03 | 未测 | 全新 profile 无索引 → 添加索引 → 搜索安装 → 启用 → 首次调用未完整执行 |
 | PL04 | 未测 | Git 与 tarball 来源有限预检未执行 |
 | PL05 | 失败 | T2.2 已实现 `/` 命令来源列表、`+ → 插件` 当前会话工具菜单、每轮隐藏意图、来源未知标签、插件详情使用方式/行加载诊断、停用/加载失败/bundle 错误及其原生 diagnostic、队列快照；真实插件工具事件已通过（`plugin_manager`/`workflow`），仍缺「未认证」独立分类标签与真实插件命令事件验收，PL05 未完全满足 |
@@ -222,7 +224,7 @@ OCTO_M13_UI_TEST=1 bunx --bun bun@1.3.13 test --conditions=browser \
 
 ## 7. 与 M14 / fd66ab156 的关系
 
-- 候选 `ed0f50437` 包含 `fd66ab156`；自基线共 35 个提交，均在 `exp/harness-base-switch`。
+- 候选 `1c286405e` 包含 `fd66ab156`；自基线共 37 个提交，均在 `exp/harness-base-switch`。
 - M15 的 V01–V10 全部重新列出并重新验收，不以 M14 记录替代；本记录中 V01–V10 仍为「未测」，表示 M15 的完整重新验收尚未完成，而不是沿用 M14 结论。
 - M14 已完成的 Goal、Plan、队列、协作等实现被复用，但 M15 新增的 T4/T5/T7/T8/T9/T10/T11/T12/T13/T14 目标测试与本记录中的真实 DSH 集成结果，仅证明对应实现路径和局部验收，不构成完整交付。
 
@@ -280,5 +282,6 @@ cd packages/opencode && bunx --bun bun@1.3.13 test test/runtime/m15-t23-plugin-d
 cd packages/opencode && bunx --bun bun@1.3.13 test test/runtime/m13-goal-lifecycle.integration.test.ts
 cd packages/opencode && bunx --bun bun@1.3.13 test test/runtime/m13-a09-a31-restart.integration.test.ts
 cd packages/opencode && bunx --bun bun@1.3.13 test test/runtime/compaction.integration.test.ts
+cd packages/opencode && bunx --bun bun@1.3.13 test test/runtime/profile.test.ts
 cd packages/opencode && bunx --bun bun@1.3.13 test test/runtime/approval-adapter.test.ts
 ```
