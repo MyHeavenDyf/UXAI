@@ -86,6 +86,7 @@ describeM15("M15 T3: the workflow tool writes durable run and member events", ()
     hasPluginIntent: boolean
   }> = []
   let background = false
+  let parallel = false
 
   beforeAll(async () => {
     server = Bun.serve({
@@ -138,8 +139,16 @@ describeM15("M15 T3: the workflow tool writes durable run and member events", ()
               })
         }
         const args = {
-          script: 'phase("scan"); const result = await agent("child task"); return result',
-          meta: { name: "m15-two-step", description: "M15 workflow test", phases: [{ title: "scan" }] },
+          script: parallel
+            ? 'phase("review"); const [a, b] = await Promise.all([agent("child task a"), agent("child task b")]); phase("summary"); const summary = await agent("child task summary"); return { a, b, summary };'
+            : 'phase("scan"); const result = await agent("child task"); return result',
+          meta: parallel
+            ? {
+                name: "m15-parallel",
+                description: "M15 parallel workflow test",
+                phases: [{ title: "review" }, { title: "summary" }],
+              }
+            : { name: "m15-two-step", description: "M15 workflow test", phases: [{ title: "scan" }] },
           ...(background ? { run_in_background: true } : {}),
         }
         return body.stream
@@ -328,4 +337,55 @@ describeM15("M15 T3: the workflow tool writes durable run and member events", ()
       background = false
     }
   }, 60_000)
+
+  test("a parallel workflow runs review agents then a serial summary", async () => {
+    parallel = true
+    requests.length = 0
+    try {
+      const { getRuntime } = await import("../../src/runtime/service")
+      const runtime = await getRuntime()
+      const sessionId = "ses_m15_workflow_parallel"
+      const receipt = await runtime.submit(sessionId, [{ type: "text", text: "parallel hello" }])
+      expect(receipt).toBeTruthy()
+
+      let events: Array<{ type?: string; data?: unknown }> = []
+      for (let attempt = 0; attempt < 300; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 100))
+        events = ((await runtime.control.events(sessionId, 0, 1000)).events ?? []) as typeof events
+        if (
+          events.some((event) => event.type === "tool-workflow/run-end") &&
+          events.some((event) => event.type === "turn/end")
+        ) {
+          break
+        }
+      }
+      const workflowEvents = events.filter((event) => String(event.type).startsWith("tool-workflow/"))
+      const runStart = workflowEvents.find((event) => event.type === "tool-workflow/run-start")
+      expect((runStart?.data as { name?: string } | undefined)?.name).toBe("m15-parallel")
+      const starts = workflowEvents
+        .filter((event) => event.type === "tool-workflow/agent-start")
+        .map((event) => event.data as { label?: string; phase?: string })
+      expect(starts.map((start) => start.label).sort()).toEqual([
+        "child task a",
+        "child task b",
+        "child task summary",
+      ])
+      expect(starts.filter((start) => start.phase === "review").map((start) => start.label).sort()).toEqual([
+        "child task a",
+        "child task b",
+      ])
+      expect(starts.find((start) => start.label === "child task summary")?.phase).toBe("summary")
+      const ends = workflowEvents
+        .filter((event) => event.type === "tool-workflow/agent-end")
+        .map((event) => event.data as { outcome?: string })
+      expect(ends).toHaveLength(3)
+      expect(ends.every((end) => end.outcome === "completed")).toBe(true)
+      const runEnd = workflowEvents.find((event) => event.type === "tool-workflow/run-end")
+      expect((runEnd?.data as { stopReason?: string } | undefined)?.stopReason).toBe("completed")
+      expect(requests.filter((request) => request.isChild).length).toBeGreaterThanOrEqual(3)
+      expect(JSON.stringify(events)).toContain("child done")
+    } finally {
+      parallel = false
+    }
+  }, 90_000)
 })
