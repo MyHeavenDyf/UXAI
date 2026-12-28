@@ -10,8 +10,8 @@ import audioSpeakerPng from "./audio_speaker.png"
 import { usePlatform } from "@/context/platform"
 import { tracker } from "@/utils/tracker"
 import { DOODLE_EDIT_STYLE_MODEL } from "./studio-doodle-edit-model"
-import { STUDIO_ASPECT_RATIOS, STUDIO_CAPABILITIES, STUDIO_STYLE_MODELS, capabilityLabel, isSeedreamStyleModel, styleModelId, styleModelLabel } from "./data"
-import { getDefaultDimensions, getStudioImageAreaLimits, getStudioImageDimensionRange, isStudioCustomSizeValid, STUDIO_VIDEO_ASPECT_RATIOS, STUDIO_VIDEO_INPUT_MODES, STUDIO_VIDEO_MODES, SUPPORTED_STUDIO_CAPABILITIES, workspaceModeForCapability, type StudioVideoDuration, type StudioVideoFrameSlot, type StudioVideoInputMode, type StudioVideoMode, type StudioVideoQualityMode } from "./studio-shared"
+import { STUDIO_ASPECT_RATIOS, STUDIO_CAPABILITIES, STUDIO_STYLE_MODELS, capabilityIconClass, capabilityLabel, isSeedreamStyleModel, styleModelId, styleModelLabel } from "./data"
+import { getDefaultDimensions, getStudioImageAreaLimits, getStudioImageDimensionRange, isStudioCustomSizeValid, layerSeparationAspectRatioLabel, matchStudioLayerSeparationAspectRatio, STUDIO_LAYER_SEPARATION_RESOLUTIONS, STUDIO_VIDEO_ASPECT_RATIOS, STUDIO_VIDEO_INPUT_MODES, STUDIO_VIDEO_MODES, SUPPORTED_STUDIO_CAPABILITIES, workspaceModeForCapability, type StudioLayerSeparationAspectRatio, type StudioLayerSeparationResolution, type StudioVideoDuration, type StudioVideoFrameSlot, type StudioVideoInputMode, type StudioVideoMode, type StudioVideoQualityMode } from "./studio-shared"
 import { MaterialMenu, type MaterialWordBook } from "./MaterialMenu"
 import { appendTagToPrompt, removeTagFromPrompt } from "./material-tags"
 import { StudioStyleTemplateMenu, type StudioStyleTemplateListInput, type StudioStyleTemplateListItem, type StudioStyleTemplateListResult } from "./studio-style-template-menu"
@@ -26,7 +26,7 @@ import { createVoiceInput, VoiceInputButton, VoiceWave } from "../make/component
 import type { StudioAsset, StudioAspectRatio, StudioCapability, StudioGenerationStatus } from "./types"
 import { composerText, composerHTML, createRecommendationInput, stripComposerMentions } from "./studio-recommendation-input"
 import { StudioVideoRiskContent } from "./studio-video-risk-dialog"
-import { StudioReferenceImages, StudioImageSettingsLabel, StudioMentionMenu, StudioReferencePreview } from "./studio-composer-parts"
+import { StudioReferenceImages, StudioImageSettingsLabel, StudioLayerSeparationSettingsLabel, StudioMentionMenu, StudioReferencePreview } from "./studio-composer-parts"
 
 const STUDIO_VIDEO_GUIDE_URL = "https://www.volcengine.com/docs/82379/2222480?lang=zh"
 const STUDIO_IMAGE_DRAG_TYPE = "application/x-octo-studio-image"
@@ -70,6 +70,7 @@ export function StudioComposer(props: {
   maxReferenceImages: number
   aspectRatio: StudioAspectRatio
   count: 1 | 2 | 3 | 4
+  layerSeparationResolution: StudioLayerSeparationResolution
   customWidth: number
   customHeight: number
   isCustom: boolean
@@ -96,6 +97,7 @@ export function StudioComposer(props: {
   onStyleModel: (value: string) => void
   onAspectRatio: (value: StudioAspectRatio) => void
   onCount: (value: 1 | 2 | 3 | 4) => void
+  onLayerSeparationResolution: (value: StudioLayerSeparationResolution) => void
   onCustomWidth: (value: number) => void
   onCustomHeight: (value: number) => void
   onIsCustom: (value: boolean) => void
@@ -158,6 +160,12 @@ export function StudioComposer(props: {
   const [refPreview, setRefPreview] = createSignal<{ src: string; name: string; left: number; top: number } | null>(null)
   const referenceAssets = createMemo(() => props.assets.slice(0, props.maxReferenceImages))
   const isImageGeneration = createMemo(() => props.capability === "image.generate")
+  const isLayerSeparation = createMemo(() => props.capability === "image.layer-separation")
+  const layerSeparationAspectRatio = createMemo<StudioLayerSeparationAspectRatio>(() => {
+    if (!isLayerSeparation()) return "auto"
+    const asset = props.assets[0]
+    return matchStudioLayerSeparationAspectRatio(asset?.width, asset?.height)
+  })
   const isVideoGeneration = createMemo(() => props.capability === "video.generate")
   const isVideoFirstLastFrame = createMemo(() => isVideoGeneration() && props.videoInputMode === "first-last-frame")
   const isVideoMultiReference = createMemo(() => isVideoGeneration() && props.videoInputMode === "multi-reference")
@@ -396,6 +404,7 @@ export function StudioComposer(props: {
       ? ["capability", "style", "settings", "at", ...(supportsStyleTemplate(props.styleModel) ? ["style-template"] : []), "reverse", "material"]
       : ["capability", "style", "settings", ...(supportsStyleTemplate(props.styleModel) ? ["style-template"] : []), "reverse", "material"]
     if (isVideoGeneration()) return ["capability", "videoMode", "videoInputMode", "settings", "videoAudio"]
+    if (isLayerSeparation()) return ["capability", "settings"]
     return ["capability"]
   })
 
@@ -917,7 +926,7 @@ export function StudioComposer(props: {
     if (text) mentionEditors[activeMentionField].paste(event, referenceAssets().map(mentionItem))
   }
 
-  const canDropImages = () => isVideoGeneration() || (isImageGeneration() && !isTemplateReferenceDisabled())
+  const canDropImages = () => isVideoGeneration() || ((isImageGeneration() || isLayerSeparation()) && !isTemplateReferenceDisabled())
   const isImageUrl = (value: string) => /^data:image\//i.test(value) || /^https?:\/\//i.test(value) || value.startsWith("/")
   const imageFiles = (dataTransfer: DataTransfer) => Array.from(dataTransfer.files).filter((file) => file.type.startsWith("image/"))
   const draggedImageUrl = (dataTransfer: DataTransfer) => {
@@ -1032,8 +1041,8 @@ export function StudioComposer(props: {
             />
           </div>
         </Show>
-        <div class="studio-composer-input-row" classList={{ "with-reference": isImageGeneration() || isVideoMultiReference() }}>
-          <Show when={isImageGeneration() || isVideoMultiReference()}>
+        <div class="studio-composer-input-row" classList={{ "with-reference": isImageGeneration() || isLayerSeparation() || isVideoMultiReference() }}>
+          <Show when={isImageGeneration() || isLayerSeparation() || isVideoMultiReference()}>
             <StudioReferenceImages
               assets={referenceAssets()}
               name={(asset) => asset.name}
@@ -1041,8 +1050,8 @@ export function StudioComposer(props: {
               assetId={(asset) => asset.id}
               canAdd={canAddReferenceAsset()}
               uploadUnavailable={isTemplateReferenceDisabled()}
-              editBadge={styleModelId(props.styleModel) === DOODLE_EDIT_STYLE_MODEL}
-              onDoodleEdit={props.onDoodleEdit}
+              editBadge={isImageGeneration() && styleModelId(props.styleModel) === DOODLE_EDIT_STYLE_MODEL}
+              onDoodleEdit={isImageGeneration() ? props.onDoodleEdit : undefined}
               onPick={pickReferenceFile}
               onRemove={(asset) => {
                 tracker.interaction({ module: "studio", name: "reference-remove" })
@@ -1094,7 +1103,7 @@ export function StudioComposer(props: {
                     />
                     <Show when={!props.recommendationEnabled && !isVideoGeneration() && !props.prompt}>
                       <div class="studio-composer-input-placeholder">
-                        <Show when={props.entryMode !== "board" && !isEditingCapability() && props.capability === "image.generate" && !props.selectedStyleTemplate} fallback={isEditingCapability() ? "请前往编辑区，在右侧进行编辑" : "上传参考图、输入文字，描述你想生成的图片。"}>
+                        <Show when={props.entryMode !== "board" && !isEditingCapability() && props.capability === "image.generate" && !props.selectedStyleTemplate} fallback={isEditingCapability() ? "请前往编辑区，在右侧进行编辑" : isLayerSeparation() ? "上传一张图片，智能分离画面中的主体与图层。" : "上传参考图、输入文字，描述你想生成的图片。"}>
                           上传参考图、输入文字或@主体，描述你想生成的图片，或使用<button type="button" class="studio-prompt-recommendation-button" disabled={props.busy} onClick={(event) => { event.stopPropagation(); props.onRecommend?.() }}>AI推荐</button>描述内容。
                         </Show>
                       </div>
@@ -1304,6 +1313,19 @@ export function StudioComposer(props: {
                 </div>
               </Show>
             </Show>
+            <Show when={isLayerSeparation()}>
+              <Show when={!toolbarOverflow().includes("settings")}>
+                <div class="relative studio-composer-toolbar-item studio-composer-toolbar-item--settings" ref={(el) => buttonRefs.set("settings", el)} data-toolbar-item="settings">
+                  <IconTool
+                    label="参数"
+                    children={<StudioLayerSeparationSettingsLabel aspectRatio={layerSeparationAspectRatio()} resolution={props.layerSeparationResolution} />}
+                    disabled={isBusy()}
+                    onPointerDown={() => { pointerDownOpenMenu = props.openMenu }}
+                    onClick={() => { tracker.interaction({ module: "studio", name: "toolbar-settings-open" }); props.onOpenMenu(pointerDownOpenMenu === "settings" ? null : "settings") }}
+                  />
+                </div>
+              </Show>
+            </Show>
             <Show when={isVideoGeneration()}>
               <Show when={!toolbarOverflow().includes("videoMode")}>
                 <div class="relative studio-composer-toolbar-item" ref={videoModeBtnRef!} data-toolbar-item="videoMode">
@@ -1508,6 +1530,19 @@ export function StudioComposer(props: {
                     </button>
                   </Show>
                 </Show>
+                <Show when={isLayerSeparation()}>
+                  <Show when={toolbarOverflow().includes("settings")}>
+                    <button
+                      type="button"
+                      class="studio-composer-toolbar-more-item"
+                      classList={{ active: props.openMenu === "settings" }}
+                      onClick={() => { tracker.interaction({ module: "studio", name: "toolbar-settings-open" }); props.onOpenMenu("settings") }}
+                    >
+                      <img src="/studio/IconParameter.svg" alt="" class="studio-composer-toolbar-more-item-icon" />
+                      <span>图片设置</span>
+                    </button>
+                  </Show>
+                </Show>
                 <Show when={isVideoGeneration()}>
                   <Show when={toolbarOverflow().includes("videoMode")}>
                     <button
@@ -1597,6 +1632,7 @@ export function StudioComposer(props: {
               <CapabilityMenu
                 value={props.capability}
                 canGenerateVideo={props.canGenerateVideo}
+                showLayerSeparation={isSeedreamModel()}
                 onSelect={(value) => { tracker.interaction({ module: "studio", name: "capability-select", extend: JSON.stringify({ capability: value }) }); if (workspaceModeForCapability(value)) props.onToolClick?.(); props.onCapability(value); props.onOpenMenu(null) }}
               />
             </div>
@@ -1660,6 +1696,15 @@ export function StudioComposer(props: {
                   }
                   props.onPrompt(appendTagToPrompt(props.prompt, tag))
                 }}
+              />
+            </div>
+          </Show>
+          <Show when={isLayerSeparation() && props.openMenu === "settings"}>
+            <div class="studio-composer-dropdown-anchor" ref={(el) => anchorRefs.set("settings", el)}>
+              <LayerSeparationSettings
+                aspectRatio={layerSeparationAspectRatio()}
+                resolution={props.layerSeparationResolution}
+                onResolution={props.onLayerSeparationResolution}
               />
             </div>
           </Show>
@@ -1914,13 +1959,17 @@ export function VideoModeMenu<T extends string>(props: { value: T; modes: { labe
 function CapabilityMenu(props: {
   value: StudioCapability
   canGenerateVideo: boolean
+  showLayerSeparation: boolean
   onSelect: (value: StudioCapability) => void
 }): JSX.Element {
   return (
     <div class="studio-menu w-[175px] p-1">
       <For each={STUDIO_CAPABILITIES
         .map((item, index) => ({ item, index }))
-        .filter((entry) => entry.item.id !== "video.generate" || props.canGenerateVideo)}
+        .filter((entry) =>
+          (entry.item.id !== "video.generate" || props.canGenerateVideo) &&
+          (entry.item.id !== "image.layer-separation" || props.showLayerSeparation),
+        )}
       >
         {(entry) => (
           <>
@@ -1935,7 +1984,7 @@ function CapabilityMenu(props: {
               }}
               title={SUPPORTED_STUDIO_CAPABILITIES.has(entry.item.id) ? entry.item.description : "即将支持"}
             >
-              <span class={`studio-capability-icon studio-capability-icon-${entry.index + 1}`} />
+              <span class={capabilityIconClass(entry.item.id)} />
               <span class="studio-capability-label">{entry.item.label}</span>
             </button>
             <Show when={
@@ -2363,6 +2412,86 @@ export function ImageSettings(props: {
           <input type="number" class="studio-image-settings-size-field" placeholder="高" step="1" inputmode="numeric" value={height() || ""} onInput={handleHeightInput} onBlur={() => handleSizeBlur("h")} />
         </div>
         <span class="studio-image-settings-size-unit">PX</span>
+      </div>
+    </div>
+  )
+}
+
+export function LayerSeparationSettings(props: {
+  aspectRatio: StudioLayerSeparationAspectRatio
+  resolution: StudioLayerSeparationResolution
+  onResolution: (value: StudioLayerSeparationResolution) => void
+}): JSX.Element {
+  const ratios = STUDIO_ASPECT_RATIOS.map((item) => ({
+    label: item,
+    w: item === "1:1" ? "20px" : item === "2:3" ? "12px" : item === "3:4" ? "14px" : item === "9:16" ? "10px" : "20px",
+    h: item === "1:1" ? "20px" : item === "3:2" ? "12px" : item === "4:3" ? "14px" : item === "16:9" ? "10px" : "20px",
+  }))
+  const smartRatioTip = "根据上传图片尺寸，智能匹配最佳比例"
+  const lockedRatioTip = "根据输入图片智能匹配比例，不支持调整"
+  const smartResolutionTip = "输出尺寸将根据上传图片和所选分辨率自动调整"
+  const isSmartRatio = () => props.aspectRatio === "auto"
+  return (
+    <div class="studio-menu studio-image-settings-menu studio-layer-separation-settings-menu">
+      <div class="studio-image-settings-title">图片设置</div>
+      <div class="studio-image-settings-label">图片比例</div>
+      <div class="studio-image-settings-ratios studio-layer-separation-ratios">
+        <For each={ratios}>
+          {(item) => (
+            <Tooltip placement="top" gutter={6} arrow openDelay={0} value={lockedRatioTip} contentClass="studio-style-tooltip">
+              <button
+                type="button"
+                disabled
+                class="studio-image-settings-ratio"
+                classList={{ active: item.label === props.aspectRatio }}
+                aria-pressed={item.label === props.aspectRatio}
+              >
+                <span
+                  class="studio-image-settings-ratio-icon"
+                  style={{ "--icon-w": item.w, "--icon-h": item.h }}
+                />
+                <span class="studio-image-settings-ratio-text">{item.label}</span>
+              </button>
+            </Tooltip>
+          )}
+        </For>
+        <Tooltip placement="top" gutter={6} arrow openDelay={0} value={smartRatioTip} contentClass="studio-style-tooltip">
+          <button
+            type="button"
+            disabled={!isSmartRatio()}
+            class="studio-image-settings-ratio"
+            classList={{ active: isSmartRatio() }}
+            aria-pressed={isSmartRatio()}
+          >
+            <span
+              class="studio-image-settings-ratio-icon custom"
+              style={{ "--icon-w": "20px", "--icon-h": "20px" }}
+            >
+              <span class="studio-image-settings-ratio-icon-l" />
+            </span>
+            <span class="studio-image-settings-ratio-text">智能</span>
+          </button>
+        </Tooltip>
+      </div>
+      <div class="studio-image-settings-label studio-layer-separation-resolution-label">选择分辨率</div>
+      <div class="studio-image-settings-counts studio-video-settings-quality">
+        <For each={STUDIO_LAYER_SEPARATION_RESOLUTIONS}>
+          {(item) => (
+            <button
+              type="button"
+              onClick={() => { tracker.interaction({ module: "studio", name: "layer-separation-resolution", extend: JSON.stringify({ resolution: item.value }) }); props.onResolution(item.value) }}
+              class="studio-image-settings-count"
+              classList={{ active: item.value === props.resolution }}
+              aria-pressed={item.value === props.resolution}
+            >
+              <Show when={item.value === "auto"} fallback={<span>{item.label}</span>}>
+                <Tooltip placement="top" gutter={6} arrow openDelay={0} value={smartResolutionTip} contentClass="studio-style-tooltip" class="justify-center">
+                  <span>{item.label}</span>
+                </Tooltip>
+              </Show>
+            </button>
+          )}
+        </For>
       </div>
     </div>
   )

@@ -1,9 +1,10 @@
 import { createEffect, createMemo, For, on, onCleanup, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { ScrollView } from "@opencode-ai/ui/scroll-view"
+import { Tooltip } from "@opencode-ai/ui/tooltip"
 import emptyPng from "../insight/icons/empty.png"
 import editBadgeStarPng from "./edit_badge_star.png"
-import { isStudioCustomSizeValid } from "./studio-shared"
+import { isStudioCustomSizeValid, layerSeparationAspectRatioLabel, layerSeparationResolutionLabel, type StudioLayerSeparationAspectRatio, type StudioLayerSeparationResolution } from "./studio-shared"
 import type { StudioAspectRatio } from "./types"
 import type { StudioMentionPreview } from "./studio-mentions"
 
@@ -268,6 +269,27 @@ export function StudioReferenceImages<T>(props: {
   )
 }
 
+function studioAspectRatioIcon(aspectRatio: StudioAspectRatio): [number, number] {
+  switch (aspectRatio) {
+    case "1:1":
+      return [10.5, 10.5]
+    case "2:3":
+      return [9.32, 12.82]
+    case "3:2":
+      return [12.82, 9.32]
+    case "3:4":
+      return [10.5, 11.68]
+    case "4:3":
+      return [11.68, 10.5]
+    case "9:16":
+      return [9.04, 14]
+    case "16:9":
+      return [14, 9.04]
+    default:
+      return [12, 12]
+  }
+}
+
 export function StudioImageSettingsLabel(props: {
   aspectRatio: StudioAspectRatio
   count: 1 | 2 | 3 | 4
@@ -302,26 +324,7 @@ export function StudioImageSettingsLabel(props: {
     setState("lastValid", `${width}×${height}`)
     return `${width}×${height}`
   })
-  const icon = () => {
-    switch (props.aspectRatio) {
-      case "1:1":
-        return [10.5, 10.5]
-      case "2:3":
-        return [9.32, 12.82]
-      case "3:2":
-        return [12.82, 9.32]
-      case "3:4":
-        return [10.5, 11.68]
-      case "4:3":
-        return [11.68, 10.5]
-      case "9:16":
-        return [9.04, 14]
-      case "16:9":
-        return [14, 9.04]
-      default:
-        return [12, 12]
-    }
-  }
+  const icon = () => studioAspectRatioIcon(props.aspectRatio)
   return (
     <>
       <Show when={ratio() === props.aspectRatio}>
@@ -333,6 +336,51 @@ export function StudioImageSettingsLabel(props: {
       <span class="studio-composer-icon-tool-text">{ratio()}</span>
       <span class="studio-composer-icon-tool-sep" />
       <span class="studio-composer-icon-tool-text">{props.count}</span>
+    </>
+  )
+}
+
+export function StudioLayerSeparationSettingsLabel(props: {
+  aspectRatio: StudioLayerSeparationAspectRatio
+  resolution: StudioLayerSeparationResolution
+}) {
+  const smartRatioTip = "根据上传图片尺寸，智能匹配最佳比例"
+  const smartResolutionTip = "输出尺寸将根据上传图片和所选分辨率自动调整"
+  const ratioLabel = () => layerSeparationAspectRatioLabel(props.aspectRatio)
+  const resolutionLabel = () => layerSeparationResolutionLabel(props.resolution)
+  const ratioIcon = () => (props.aspectRatio === "auto" ? undefined : studioAspectRatioIcon(props.aspectRatio))
+  return (
+    <>
+      <Show
+        when={props.aspectRatio === "auto"}
+        fallback={
+          <span
+            class="studio-composer-icon-tool-ratio-icon"
+            style={{ "--icon-w": `${ratioIcon()?.[0]}px`, "--icon-h": `${ratioIcon()?.[1]}px` }}
+          />
+        }
+      >
+        <span class="studio-composer-icon-tool-ratio-icon custom">
+          <span class="studio-composer-icon-tool-ratio-icon-l" />
+        </span>
+      </Show>
+      <Show
+        when={props.aspectRatio === "auto"}
+        fallback={<span class="studio-composer-icon-tool-text">{ratioLabel()}</span>}
+      >
+        <Tooltip placement="top" gutter={6} arrow openDelay={0} value={smartRatioTip} contentClass="studio-style-tooltip">
+          <span class="studio-composer-icon-tool-text">{ratioLabel()}</span>
+        </Tooltip>
+      </Show>
+      <span class="studio-composer-icon-tool-sep" />
+      <Show
+        when={props.resolution === "auto"}
+        fallback={<span class="studio-composer-icon-tool-text">{resolutionLabel()}</span>}
+      >
+        <Tooltip placement="top" gutter={6} arrow openDelay={0} value={smartResolutionTip} contentClass="studio-style-tooltip">
+          <span class="studio-composer-icon-tool-text">{resolutionLabel()}</span>
+        </Tooltip>
+      </Show>
     </>
   )
 }

@@ -191,6 +191,7 @@ export const StudioGenerationPayload = Schema.Struct({
     "image.inpaint",
     "image.outpaint",
     "image.fusion",
+    "image.layer-separation",
   ]),
   prompt: Schema.String,
   displayPrompt: Schema.optional(Schema.String),
@@ -250,6 +251,19 @@ const StudioGenerationImage = Schema.Struct({
   duration: Schema.optional(Schema.Number),
 })
 
+const StudioGenerationLayer = Schema.Struct({
+  image: Schema.String,
+  zIndex: Schema.Number,
+  size: Schema.optional(Schema.String),
+  outputFormat: Schema.optional(Schema.String),
+  boundingBox: Schema.optional(Schema.Struct({
+    absolute: Schema.optional(Schema.Array(Schema.Number)),
+    normalized: Schema.optional(Schema.Array(Schema.Number)),
+  })),
+  name: Schema.optional(Schema.String),
+  description: Schema.optional(Schema.String),
+})
+
 const StudioGenerationResult = Schema.Struct({
   id: Schema.String,
   sessionID: Schema.String,
@@ -291,6 +305,7 @@ const StudioGenerationResult = Schema.Struct({
   duration: Schema.optional(Schema.String),
   videoQualityMode: Schema.optional(Schema.Union([Schema.Literal("480"), Schema.Literal("720"), Schema.Literal("1080"), Schema.Literal("4k")])),
   images: Schema.Array(StudioGenerationImage),
+  layers: Schema.optional(Schema.Array(StudioGenerationLayer)),
   progress: Schema.Number,
   order: Schema.optional(Schema.Number),
   rawStatus: Schema.optional(Schema.Union([Schema.Number, Schema.String])),
