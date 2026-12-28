@@ -227,8 +227,34 @@ export const TaskTool = Tool.define(
               )
               .map((item) => item.text)
               .join("")
-            const recoveryStatus = SessionRecovery.effectiveRecoveryStatusFromParts(result.parts)
-            const partial = recoveryStatus === "pending" || recoveryStatus === "unknown"
+            // 检查当前逻辑任务链中的全部 assistant 消息，避免前序未确认工具被最终正文掩盖；
+            // 扫描有界，且正文恢复标记仍只取最终 assistant 消息。
+            const childMessages = MessageV2.logicalTaskMessages({
+              sessionID: nextSession.id,
+              userMessageID: messageID,
+            })
+            const seenParts = new Set<string>()
+            const taskParts = [...childMessages.flatMap((message) => message.parts), ...result.parts].filter(
+              (part) => {
+                const id = (part as { id?: unknown }).id
+                if (typeof id !== "string") return true
+                if (seenParts.has(id)) return false
+                seenParts.add(id)
+                return true
+              },
+            )
+            const businessStatus = SessionRecovery.effectiveTaskRecoveryStatus({
+              finalParts: result.parts,
+              taskParts,
+            })
+            const recoveryStatus = SessionRecovery.effectiveTaskRecoveryStatus({
+              finalParts: result.parts,
+              taskParts,
+              failed: failure !== undefined,
+            })
+            const partial = businessStatus === "pending" || businessStatus === "unknown"
+            // 明确失败必须进入结构化 metadata，不能被外层 completed 状态掩盖。
+            const taskStatus = failure !== undefined ? "failed" : (recoveryStatus ?? "complete")
             return {
               title: params.description,
               metadata: {
@@ -236,6 +262,7 @@ export const TaskTool = Tool.define(
                 model,
                 userMessageID: parentUserMessageID,
                 ...(recoveryStatus ? { recoveryStatus } : {}),
+                taskStatus,
               },
               output: [
                 `task_id: ${nextSession.id} (for resuming to continue this task if needed)`,

@@ -481,6 +481,100 @@ describe("continuation helpers", () => {
   })
 })
 
+describe("continuation overlap streaming", () => {
+  const lengths = [0, 1, 10, 12, 32, 64, 128, 255, 256, 257, 300, 511, 512, 513, 1024]
+  const newText = "★新结论abcd"
+  const original = (() => {
+    let seed = 42
+    const alphabet = "天地玄黄宇宙洪荒日月盈昃辰宿列张寒来暑往秋收冬藏闰余成岁律吕调阳云腾致雨露结为霜金生丽水玉出昆冈剑号巨阙珠称夜光"
+    let text = ""
+    for (let i = 0; i < 3000; i++) {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff
+      text += alphabet[seed % alphabet.length]
+    }
+    return text
+  })()
+
+  const continuation = (duplicate: number) => (duplicate === 0 ? "" : original.slice(-duplicate)) + newText
+
+  const bySize = (text: string, size: number) => {
+    const chunks: string[] = []
+    for (let index = 0; index < text.length; index += size) chunks.push(text.slice(index, index + size))
+    return chunks
+  }
+
+  const randomChunks = (text: string, initial: number) => {
+    let seed = initial
+    const chunks: string[] = []
+    let index = 0
+    while (index < text.length) {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff
+      const size = 1 + (seed % 7)
+      chunks.push(text.slice(index, index + size))
+      index += size
+    }
+    return chunks
+  }
+
+  const run = (input: string, chunks: string[]) => {
+    const matcher = SessionRecovery.createContinuationOverlapMatcher(input)
+    let added = ""
+    for (const chunk of chunks) {
+      const result = matcher.push(chunk)
+      if (result.status === "reject") return { added, rejected: result.reason as string | undefined }
+      added += result.added
+    }
+    const end = matcher.end()
+    if (end.status === "reject") return { added, rejected: end.reason as string | undefined }
+    return { added: added + end.added, rejected: undefined }
+  }
+
+  test("deduplicates every boundary length across every chunking method", () => {
+    for (const duplicate of lengths) {
+      const next = continuation(duplicate)
+      const methods: Record<string, string[]> = {
+        once: [next],
+        char: bySize(next, 1),
+        eight: bySize(next, 8),
+        thirtyTwo: bySize(next, 32),
+        random: randomChunks(next, 1000 + duplicate),
+        duplicateEnd: [next.slice(0, duplicate), next.slice(duplicate)],
+        newStart: [next.slice(0, duplicate + 1), next.slice(duplicate + 1)],
+      }
+      for (const chunks of Object.values(methods)) {
+        const result = run(original, chunks)
+        expect(result.rejected).toBeUndefined()
+        expect(result.added).toBe(newText)
+      }
+    }
+  })
+
+  test("mergeContinuationText agrees for every boundary length", () => {
+    for (const duplicate of lengths) {
+      const next = continuation(duplicate)
+      const merged = SessionRecovery.mergeContinuationText(original, next)
+      expect(merged).toMatchObject({ ok: true, added: newText })
+    }
+  })
+
+  test("keeps only the received new text when the stream is cut mid-conclusion", () => {
+    const partial = newText.slice(0, 4)
+    for (const duplicate of lengths) {
+      const next = (duplicate === 0 ? "" : original.slice(-duplicate)) + partial
+      const result = run(original, bySize(next, 1))
+      expect(result.added).toBe(partial)
+    }
+  })
+
+  test("keeps the original body when only duplicated content arrives", () => {
+    for (const duplicate of lengths) {
+      const next = duplicate === 0 ? "" : original.slice(-duplicate)
+      expect(run(original, bySize(next, 1)).added).toBe("")
+      expect(run(original, [next]).added).toBe("")
+    }
+  })
+})
+
 describe("recovery marker streaming", () => {
   const runFilter = (chunks: string[]) => {
     const filter = SessionRecovery.createRecoveryMarkerFilter()
@@ -698,6 +792,36 @@ describe("recovery task status", () => {
     expect(SessionRecovery.hasUnfinishedTaskResult([older, latest])).toBe(false)
     expect(SessionRecovery.effectiveRecoveryStatusFromParts([text, older, latest])).toBe("complete")
     expect(SessionRecovery.latestTaskStatus([latest, older])).toBe("pending")
+  })
+
+  test("recognizes explicit failures and only strict legacy error output headers", () => {
+    const completed = (output: string, metadata?: Record<string, unknown>) => ({
+      type: "tool",
+      tool: "task",
+      state: { status: "completed", output, time: {}, ...(metadata ? { metadata } : {}) },
+    })
+    const legacy = completed(
+      `task_id: ses_child\n\n<task_result status="error">\n子代理执行失败:SSE read timed out\n</task_result>`,
+    )
+    expect(SessionRecovery.taskRecoveryStatus(legacy)).toBe("unknown")
+    expect(SessionRecovery.hasConfirmedToolResult([legacy])).toBe(false)
+
+    const legacyComplete = completed(
+      `task_id: ses_child\n\n<task_result status="error">\n子代理执行失败:SSE read timed out\n</task_result>`,
+      { recoveryStatus: "complete" },
+    )
+    expect(SessionRecovery.taskRecoveryStatus(legacyComplete)).toBe("unknown")
+
+    const explicit = completed("ignored", { recoveryStatus: "unknown", taskStatus: "failed" })
+    expect(SessionRecovery.taskRecoveryStatus(explicit)).toBe("unknown")
+
+    const normal = completed("normal report mentions error and 失败 in prose")
+    expect(SessionRecovery.taskRecoveryStatus(normal)).toBe("complete")
+
+    const quoted = completed(
+      `task_id: ses_child\n\n<task_result>\n示例:\n<task_result status="error">\n</task_result>`,
+    )
+    expect(SessionRecovery.taskRecoveryStatus(quoted)).toBe("complete")
   })
 })
 

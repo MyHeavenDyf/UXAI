@@ -59,7 +59,6 @@ const CONTINUATION_INSTRUCTION = [
   "<!-- octo-recovery-status: pending -->   表示仍有需要用户授权或后续执行的操作。",
   "<!-- octo-recovery-status: unknown -->   表示无法判断是否完成。",
 ].join("\n")
-const CONTINUATION_STARTUP_CHARS = 256
 const CONTINUATION_PERSIST_CHARS = 512
 const CONTINUATION_PERSIST_MS = 1_000
 
@@ -1263,15 +1262,14 @@ export const layer: Layer.Layer<
         let finishReason: string | undefined
         let toolCallDetected = false
         let outputChars = 0
-        let startup = ""
         let addedText = ""
         let invalidReason: string | undefined
-        let validated = false
         let finalized = false
         let dirtyChars = 0
         let lastPersistAt = Date.now()
         const splitter = createThinkingSplitter()
         const markerFilter = SessionRecovery.createRecoveryMarkerFilter()
+        let overlapMatcher = SessionRecovery.createContinuationOverlapMatcher(originalText)
 
         const persistTarget = Effect.fnUntraced(function* () {
           target.text = baseText + addedText
@@ -1303,26 +1301,14 @@ export const layer: Layer.Layer<
           dirtyChars += text.length
           yield* maybePersist()
         })
-        const validateStartup = Effect.fnUntraced(function* () {
-          if (validated || invalidReason) return
-          const merged = SessionRecovery.mergeContinuationText(originalText, startup)
-          if (!merged.ok) {
-            invalidReason = merged.reason
-            startup = ""
-            return
-          }
-          validated = true
-          startup = ""
-          yield* emitAdded(merged.added)
-        })
         const processVisible = Effect.fnUntraced(function* (text: string) {
           if (!text || invalidReason) return
-          if (!validated) {
-            startup += text
-            if (startup.length >= CONTINUATION_STARTUP_CHARS) yield* validateStartup()
+          const result = overlapMatcher.push(text)
+          if (result.status === "reject") {
+            invalidReason = result.reason
             return
           }
-          yield* emitAdded(text)
+          if (result.added) yield* emitAdded(result.added)
         })
         const persistThinking = Effect.fnUntraced(function* (text: string) {
           if (!text.trim()) return
@@ -1347,10 +1333,9 @@ export const layer: Layer.Layer<
           })
           yield* session.updatePart(part)
         })
-        const handleRewrite = Effect.fnUntraced(function* (text: string) {
-          startup = text
+        const handleRewrite = Effect.fnUntraced(function* () {
+          overlapMatcher = SessionRecovery.createContinuationOverlapMatcher(originalText)
           addedText = ""
-          validated = false
           invalidReason = undefined
           markerFilter.reset()
           target.text = baseText
@@ -1372,7 +1357,7 @@ export const layer: Layer.Layer<
         const applySplitterEvents = Effect.fnUntraced(function* (events: ThinkingSplitterEvent[]) {
           for (const event of events) {
             if (event.type === "text") yield* processStreamText(event.delta)
-            else if (event.type === "text-rewrite") yield* handleRewrite(event.text)
+            else if (event.type === "text-rewrite") yield* handleRewrite()
             else yield* persistThinking(event.text)
           }
         })
@@ -1380,7 +1365,9 @@ export const layer: Layer.Layer<
           // 正常结束与异常断流都必须释放 ThinkingSplitter 尾部；异常时丢弃残缺标签。
           yield* applySplitterEvents(splitter.endTextPart({ interrupted: streamFailed }))
           const marker = markerFilter.end()
-          if (!validated && !invalidReason) yield* validateStartup()
+          const overlap = overlapMatcher.end()
+          if (overlap.status === "reject") invalidReason = overlap.reason
+          else if (overlap.added) yield* emitAdded(overlap.added)
           addedText = addedText.replace(/\s+$/, "")
           const appended = !invalidReason && addedText.trim().length > 0
           let finalStatus: "complete" | "pending" | "unknown" =

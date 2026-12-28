@@ -231,6 +231,17 @@ export function taskRecoveryStatus(part: unknown): ContinuationStatus | undefine
   if (!state) return undefined
   if (state.status === "error") return "unknown"
   if (state.status !== "completed") return undefined
+  const taskStatus = state.metadata?.taskStatus
+  if (taskStatus === "failed") return "unknown"
+  if (taskStatus === "complete" || taskStatus === "pending" || taskStatus === "unknown") return taskStatus
+  // 旧版本明确失败结果没有结构化 metadata，只用严格限定的旧 TaskTool 输出头识别；
+  // 它比可能已经过期的 recoveryStatus 更能说明任务执行失败。
+  if (
+    typeof state.output === "string" &&
+    /^task_id: \S+\n\n<task_result status="error">/.test(state.output.trimStart())
+  ) {
+    return "unknown"
+  }
   const status = state.metadata?.recoveryStatus
   if (status === "complete" || status === "pending" || status === "unknown") return status
   return "complete"
@@ -283,6 +294,25 @@ export function effectiveRecoveryStatusFromParts(parts: readonly unknown[]): Con
   const taskStatus = latestTaskStatus(parts)
   if (taskStatus === "unknown") return "unknown"
   if (taskStatus === "pending") return textStatus === "unknown" ? "unknown" : "pending"
+  return textStatus
+}
+
+/**
+ * 子 Agent 最终结果状态：正文恢复标记只看最终 assistant 消息，工具与子任务风险
+ * 则检查整个逻辑任务链（有界）。明确失败不能被模型 complete 标记覆盖。
+ */
+export function effectiveTaskRecoveryStatus(input: {
+  finalParts: readonly unknown[]
+  taskParts?: readonly unknown[]
+  failed?: boolean
+}): ContinuationStatus | undefined {
+  const taskParts = input.taskParts ?? input.finalParts
+  const textStatus = recoveryStatusFromParts(input.finalParts)
+  if (hasUnconfirmedTool(taskParts)) return "unknown"
+  const taskStatus = latestTaskStatus(taskParts)
+  if (taskStatus === "unknown") return "unknown"
+  if (taskStatus === "pending") return textStatus === "unknown" ? "unknown" : "pending"
+  if (input.failed && textStatus !== "pending" && textStatus !== "unknown") return "unknown"
   return textStatus
 }
 
@@ -697,12 +727,165 @@ export function mergeContinuationText(original: string, next: string) {
   if (!next.trim()) return { ok: false as const, reason: "empty" as const }
   if (next.trim() === original.trim()) return { ok: false as const, reason: "repeat" as const }
   if (original.startsWith(next)) return { ok: false as const, reason: "repeat" as const }
-  if (looksLikeRewrite(original, next)) return { ok: false as const, reason: "rewrite" as const }
+  if (next.startsWith(original)) return { ok: false as const, reason: "rewrite" as const }
   const overlap = longestOverlap(original, next)
-  const overlapText = next.slice(0, overlap)
-  const added = overlap > 0 && hasEnoughOverlap(overlapText, original) ? next.slice(overlap) : next
-  if (!added.trim()) return { ok: false as const, reason: "repeat" as const }
-  return { ok: true as const, text: original + added, added }
+  if (overlap > 0) {
+    const added = next.slice(overlap)
+    if (!added.trim()) return { ok: false as const, reason: "repeat" as const }
+    return { ok: true as const, text: original + added, added }
+  }
+  if (looksLikeRewrite(original, next)) return { ok: false as const, reason: "rewrite" as const }
+  return { ok: true as const, text: original + next, added: next }
+}
+
+const CONTINUATION_OVERLAP_WINDOW = 8192
+
+type ContinuationOverlapState = {
+  next: Map<string, number>
+  link: number
+  len: number
+  maxEnd: number
+  secondMaxEnd: number
+}
+
+function addEndPosition(state: ContinuationOverlapState, position: number) {
+  if (position < 0) return
+  if (position > state.maxEnd) {
+    if (state.maxEnd >= 0) state.secondMaxEnd = state.maxEnd
+    state.maxEnd = position
+    return
+  }
+  if (position !== state.maxEnd && position > state.secondMaxEnd) state.secondMaxEnd = position
+}
+
+function buildContinuationAutomaton(text: string) {
+  const states: ContinuationOverlapState[] = [
+    { next: new Map(), link: -1, len: 0, maxEnd: -1, secondMaxEnd: -1 },
+  ]
+  let last = 0
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    const current = states.length
+    states.push({
+      next: new Map(),
+      link: 0,
+      len: states[last].len + 1,
+      maxEnd: -1,
+      secondMaxEnd: -1,
+    })
+    addEndPosition(states[current], i)
+    let cursor = last
+    while (cursor >= 0 && !states[cursor].next.has(ch)) {
+      states[cursor].next.set(ch, current)
+      cursor = states[cursor].link
+    }
+    if (cursor < 0) {
+      states[current].link = 0
+    } else {
+      const existing = states[cursor].next.get(ch)!
+      if (states[cursor].len + 1 === states[existing].len) {
+        states[current].link = existing
+      } else {
+        const clone = states.length
+        states.push({
+          next: new Map(states[existing].next),
+          link: states[existing].link,
+          len: states[cursor].len + 1,
+          maxEnd: -1,
+          secondMaxEnd: -1,
+        })
+        while (cursor >= 0 && states[cursor].next.get(ch) === existing) {
+          states[cursor].next.set(ch, clone)
+          cursor = states[cursor].link
+        }
+        states[existing].link = clone
+        states[current].link = clone
+      }
+    }
+    last = current
+  }
+  const order = states.map((_, index) => index).sort((left, right) => states[right].len - states[left].len)
+  for (const index of order) {
+    const state = states[index]
+    if (state.link < 0) continue
+    addEndPosition(states[state.link], state.maxEnd)
+    addEndPosition(states[state.link], state.secondMaxEnd)
+  }
+  return states
+}
+
+export type ContinuationOverlapResult =
+  | { status: "wait"; added: "" }
+  | { status: "append"; added: string }
+  | { status: "reject"; reason: string }
+
+/**
+ * 续写开头的增量重叠识别器。
+ *
+ * - WAIT：当前缓冲仍是原始正文某个后缀的前缀，等待更多正文。
+ * - APPEND：已确认新增正文，后续字符直接透传。
+ * - REJECT：确认整篇重写或无法安全合并。
+ *
+ * 只对原始正文的有限尾部窗口建立后缀自动机，按字符增量匹配，不扫描完整历史。
+ */
+export function createContinuationOverlapMatcher(original: string) {
+  const tail = original.length > CONTINUATION_OVERLAP_WINDOW ? original.slice(-CONTINUATION_OVERLAP_WINDOW) : original
+  const states = tail ? buildContinuationAutomaton(tail) : []
+  let mode: "wait" | "append" | "reject" = tail ? "wait" : "append"
+  let state = 0
+  let buffer = ""
+  let rejectReason = "rewrite"
+
+  const push = (text: string): ContinuationOverlapResult => {
+    if (!text) {
+      if (mode === "reject") return { status: "reject", reason: rejectReason }
+      if (mode === "append") return { status: "append", added: "" }
+      return { status: "wait", added: "" }
+    }
+    if (mode === "append") return { status: "append", added: text }
+    if (mode === "reject") return { status: "reject", reason: rejectReason }
+
+    let added = ""
+    for (let index = 0; index < text.length; index++) {
+      const ch = text[index]
+      buffer += ch
+      const nextState = states[state]?.next.get(ch)
+      if (nextState === undefined) {
+        const overlap = longestOverlap(tail, buffer)
+        if (overlap === 0 && looksLikeRewrite(original, buffer)) {
+          mode = "reject"
+          rejectReason = "rewrite"
+          buffer = ""
+          return { status: "reject", reason: rejectReason }
+        }
+        const rest = buffer.slice(overlap)
+        buffer = ""
+        mode = "append"
+        if (rest) added += rest
+        if (index + 1 < text.length) added += text.slice(index + 1)
+        return { status: "append", added }
+      }
+      state = nextState
+      const node = states[state]
+      if (node.maxEnd === tail.length - 1 && node.secondMaxEnd < 0) {
+        buffer = ""
+        mode = "append"
+        if (index + 1 < text.length) added += text.slice(index + 1)
+        return { status: "append", added }
+      }
+    }
+    return { status: "wait", added: "" }
+  }
+
+  const end = (): ContinuationOverlapResult => {
+    if (mode === "reject") return { status: "reject", reason: rejectReason }
+    if (mode === "append") return { status: "append", added: "" }
+    // 仍处于 WAIT：只收到可能继续的重复前缀，保守丢弃并保留原始正文。
+    buffer = ""
+    return { status: "wait", added: "" }
+  }
+
+  return { push, end }
 }
 
 /** 未闭合代码块不适合自动续写。 */

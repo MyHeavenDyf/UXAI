@@ -5,6 +5,7 @@ import { Config } from "@/config/config"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import { Session } from "@/session/session"
 import { MessageV2 } from "../../src/session/message-v2"
+import { SessionRecovery } from "../../src/session/recovery"
 import type { SessionPrompt } from "../../src/session/prompt"
 import { MessageID, PartID, SessionID } from "../../src/session/schema"
 import { ModelID, ProviderID } from "../../src/provider/schema"
@@ -580,6 +581,162 @@ describe("tool.task", () => {
         expect(result.output).toContain("子代理执行失败:body timeout after connection resets")
         expect(result.output).toContain(`task_id: ${result.metadata.sessionId}`)
       }),
+  )
+
+  it.instance("execute marks an explicit subagent failure as failed in structured metadata", () =>
+    Effect.gen(function* () {
+      const { chat, assistant } = yield* seed()
+      const tool = yield* TaskTool
+      const def = yield* tool.init()
+      const promptOps = stubOps({ failure: { message: "SSE read timed out", text: "partial report" } })
+
+      const result = yield* def.execute(
+        {
+          description: "checkin page",
+          prompt: "build the checkin page",
+          subagent_type: "general",
+        },
+        {
+          sessionID: chat.id,
+          messageID: assistant.id,
+          agent: "build",
+          abort: new AbortController().signal,
+          extra: { promptOps },
+          messages: [],
+          metadata: () => Effect.void,
+          ask: () => Effect.void,
+        },
+      )
+
+      expect(result.output).toContain(`<task_result status="error">`)
+      expect(result.metadata.recoveryStatus).toBe("unknown")
+      expect(result.metadata.taskStatus).toBe("failed")
+      const parentTask = taskToolPart(
+        {
+          description: "checkin page",
+          prompt: "build the checkin page",
+          subagent_type: "general",
+        },
+        {
+          status: "completed",
+          input: {
+            description: "checkin page",
+            prompt: "build the checkin page",
+            subagent_type: "general",
+          },
+          title: "checkin page",
+          output: result.output,
+          metadata: result.metadata,
+          time: { start: 1, end: 2 },
+        },
+        chat.id,
+        assistant.id,
+        "call_failed_task",
+      )
+      expect(SessionRecovery.taskRecoveryStatus(parentTask)).toBe("unknown")
+    }),
+  )
+
+  it.instance("execute includes earlier unconfirmed tools from the same child task", () =>
+    Effect.gen(function* () {
+      const { chat, assistant } = yield* seed()
+      const sessions = yield* Session.Service
+      const child = yield* sessions.create({ parentID: chat.id, title: "Existing child" })
+      const tool = yield* TaskTool
+      const def = yield* tool.init()
+      const promptOps: TaskPromptOps = {
+        cancel: () => Effect.void,
+        resolvePromptParts: (template) => Effect.succeed([{ type: "text" as const, text: template }]),
+        autoCandidates: () => Effect.succeed(undefined),
+        prompt: (input) =>
+          Effect.gen(function* () {
+            const userID = input.messageID ?? MessageID.ascending()
+            const agentName = input.agent ?? "general"
+            const modelID = input.model?.modelID ?? ref.modelID
+            const providerID = input.model?.providerID ?? ref.providerID
+            const user = yield* sessions.updateMessage({
+              id: userID,
+              role: "user",
+              sessionID: input.sessionID,
+              time: { created: Date.now() },
+              agent: agentName,
+              model: { providerID, modelID },
+            })
+            const first = yield* sessions.updateMessage({
+              id: MessageID.ascending(),
+              role: "assistant",
+              parentID: user.id,
+              sessionID: input.sessionID,
+              mode: agentName,
+              agent: agentName,
+              cost: 0,
+              path: { cwd: "/tmp", root: "/tmp" },
+              tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+              modelID,
+              providerID,
+              time: { created: Date.now() },
+              finish: "tool-calls",
+            } satisfies MessageV2.Assistant)
+            yield* sessions.updatePart({
+              id: PartID.ascending(),
+              messageID: first.id,
+              sessionID: input.sessionID,
+              type: "tool",
+              tool: "bash",
+              callID: "call_unconfirmed",
+              state: { status: "running", input: { command: "touch file" }, time: { start: Date.now() } },
+            })
+            const final = yield* sessions.updateMessage({
+              id: MessageID.ascending(),
+              role: "assistant",
+              parentID: user.id,
+              sessionID: input.sessionID,
+              mode: agentName,
+              agent: agentName,
+              cost: 0,
+              path: { cwd: "/tmp", root: "/tmp" },
+              tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+              modelID,
+              providerID,
+              time: { created: Date.now() + 1 },
+              finish: "stop",
+            } satisfies MessageV2.Assistant)
+            const finalPart: MessageV2.TextPart = {
+              id: PartID.ascending(),
+              messageID: final.id,
+              sessionID: input.sessionID,
+              type: "text",
+              text: "final success",
+              time: { start: Date.now(), end: Date.now() },
+            }
+            yield* sessions.updatePart(finalPart)
+            return { info: final, parts: [finalPart] }
+          }),
+      }
+
+      const result = yield* def.execute(
+        {
+          description: "resume child",
+          prompt: "finish the task",
+          subagent_type: "general",
+          task_id: child.id,
+        },
+        {
+          sessionID: chat.id,
+          messageID: assistant.id,
+          agent: "build",
+          abort: new AbortController().signal,
+          extra: { promptOps, bypassAgentCheck: true },
+          messages: [],
+          metadata: () => Effect.void,
+          ask: () => Effect.void,
+        },
+      )
+
+      expect(result.output).toContain(`<task_result status="partial">`)
+      expect(result.metadata.recoveryStatus).toBe("unknown")
+      expect(result.metadata.taskStatus).toBe("unknown")
+    }),
   )
 
   it.instance("execute keeps partial text alongside a subagent failure", () =>
