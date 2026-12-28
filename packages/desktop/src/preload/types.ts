@@ -1,5 +1,5 @@
 export type UpdateProgress = "checking" | "installing" | number
-export type UpdateIssue = "busy" | "unavailable" | "download" | "install" | "unknown"
+export type UpdateIssue = "busy" | "download" | "install" | "unknown"
 
 export type InitStep = { phase: "server_waiting" } | { phase: "sqlite_waiting" } | { phase: "done" }
 

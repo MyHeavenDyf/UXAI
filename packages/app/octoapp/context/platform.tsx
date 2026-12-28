@@ -10,7 +10,7 @@ type SaveFilePickerOptions = { title?: string; defaultPath?: string }
 type UpdateInfo = { updateAvailable: boolean; version?: string; releaseNotes?: string; forceUpdate?: boolean; failed?: boolean }
 
 export type UpdateProgress = "checking" | "installing" | number
-export type UpdateIssue = "busy" | "unavailable" | "download" | "install" | "unknown"
+export type UpdateIssue = "busy" | "download" | "install" | "unknown"
 
 export type Platform = {
   prepareSharedSession?(uniqueId: string, operationID?: string): Promise<{ token: string; agent?: string; module: "design" | "insight" | "pattern" | "studio" }>

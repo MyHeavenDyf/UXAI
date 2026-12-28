@@ -860,7 +860,7 @@ async function checkUpdate(download = false) {
 
 async function installUpdate(): Promise<import("../preload/types").UpdateIssue | undefined> {
   const before = await updateReadiness()
-  if (!before.ready) return "unavailable" in before ? "unavailable" : "busy"
+  if (!before.ready) return "busy"
   if (!downloadedUpdateVersion && availableUpdateVersion) {
     logger.log("downloading update before install", { version: availableUpdateVersion })
     sendUpdateProgress(0)
@@ -881,7 +881,7 @@ async function installUpdate(): Promise<import("../preload/types").UpdateIssue |
   })
   sendUpdateProgress("checking")
   const after = await updateReadiness()
-  if (!after.ready) return "unavailable" in after ? "unavailable" : "busy"
+  if (!after.ready) return "busy"
   sendUpdateProgress("installing")
   if (autoUpdater instanceof WindowsUpdater) {
     const started = await autoUpdater.launchInstaller().then(() => true).catch((error: unknown) => {
@@ -963,7 +963,6 @@ async function checkForUpdates(alertOnFail: boolean) {
         title: "软件更新",
         message: {
           busy: "还有任务正在进行，等任务结束后就可以更新了。",
-          unavailable: "暂时无法确认任务进度，请稍后再试。",
           download: "更新包下载未完成，请检查网络后重试。",
           install: "更新包已下载，请稍后再试。",
           unknown: "暂时无法完成更新，请稍后再试。",

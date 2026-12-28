@@ -93,7 +93,6 @@ test.each(["windows", "macos"] as const)("forced %s updates block all dismissal 
 
 test.each([
   ["busy", "还有任务正在进行，等任务结束后就可以更新了。", "重新检查"],
-  ["unavailable", "暂时无法确认任务进度，请稍后再试。", "重新检查"],
   ["download", "更新包下载未完成，请检查网络后重试。", "重新下载"],
   ["install", "更新包已下载，请稍后再试。", "重试安装"],
 ] as const)("Windows update resumes directly after %s", async (issue, message, action) => {
