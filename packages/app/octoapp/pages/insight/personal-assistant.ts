@@ -40,19 +40,8 @@ export function createInsightAssistant(sdk: ReturnType<typeof useGlobalSDK>, syn
     const service = lifetime()
     if (!service) return
     const turns = new Map<string, string>()
-    // 定时执行的 idle 早于 Worker 补存卡片。仅首轮等待对应 run 完成，后续追问照常推送。
-    const runs = new Map<string, { sessionID: string; finish?: () => void }>()
     const off = sdk.event.listen(({ name: directory, details: event }) => {
       if (directory === "global") return
-      if (event.type === "schedule.run.session") {
-        runs.set(event.properties.runID, { sessionID: event.properties.sessionID })
-        return
-      }
-      if (event.type === "schedule.run.finished") {
-        runs.get(event.properties.runID)?.finish?.()
-        runs.delete(event.properties.runID)
-        return
-      }
       if (event.type === "message.updated") {
         const info = event.properties.info
         // 仅本次登录期间观察到的用户消息可以建立归属，旧轮次的回复不能认领会话。
@@ -90,20 +79,6 @@ export function createInsightAssistant(sdk: ReturnType<typeof useGlobalSDK>, syn
           const sent = assistantSend({ ...ctx, questionId: request.id }, formatQuestionRequest(request))
           if (sent.accepted) reported.add(request.id)
           return
-        }
-        const pending = Array.from(runs).find(([, run]) => run.sessionID === sessionID && !run.finish)
-        if (pending) {
-          const [id, run] = pending
-          // SSE 断线可能错过 finished，超过桌面端 30 秒下载时限后仍可发送已有结果。
-          const done = Promise.withResolvers<void>()
-          run.finish = () => done.resolve()
-          const timer = setTimeout(run.finish, 60_000)
-          service.signal.addEventListener("abort", run.finish, { once: true })
-          await done.promise
-          clearTimeout(timer)
-          service.signal.removeEventListener("abort", run.finish)
-          runs.delete(id)
-          if (!service.active()) return
         }
         const turn = await loadAssistantTurn(client, sessionID, messageID, service.signal)
         if (!turn || !service.active() || reported.has(turn.messageID)) return
