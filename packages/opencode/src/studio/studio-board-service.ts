@@ -11,7 +11,8 @@ import {
   BoardSettings,
   BoardSnapshot,
   BoardSubmission,
-  boardEdgeError,
+  boardSavedEdgeError,
+  boardReferenceCapacityError,
   boardDraftReferences,
   boardGenerationError,
   boardImageOperationName,
@@ -427,10 +428,7 @@ export function saveBoard(sessionID: string, revision: number, value: unknown) {
                 JSON.stringify(original) ===
                 JSON.stringify({
                   ...reference,
-                  role:
-                    card.kind === "video" && original.role !== "reference" && reference.role !== "reference"
-                      ? original.role
-                      : reference.role,
+                  role: card.kind === "video" ? original.role : reference.role,
                 }),
             ),
         )
@@ -499,15 +497,17 @@ export function saveBoard(sessionID: string, revision: number, value: unknown) {
             throw new BoardError("媒体类型与卡片不匹配")
         })
     })
-    document.draftEdges.forEach((edge, index) => {
-      const error = boardEdgeError(
-        { ...document, draftEdges: document.draftEdges.slice(0, index) },
-        edge.sourceID,
-        edge.targetID,
-        edge.role,
-        edge.purpose,
-        edge.reference,
-      )
+    const previousEdges = previous.document.draftEdges.filter((edge) =>
+      (cards.get(edge.targetID)?.draft.settings.videoInputMode ?? "first-last-frame") ===
+        (previousCards.get(edge.targetID)?.draft.settings.videoInputMode ?? "first-last-frame"),
+    )
+    const referenceBaseline = { ...previous.document, draftEdges: previousEdges }
+    document.cards.forEach((card) => {
+      const error = boardReferenceCapacityError(document, card.id, referenceBaseline)
+      if (error) throw new BoardError(error)
+    })
+    document.draftEdges.forEach((edge) => {
+      const error = boardSavedEdgeError(document, edge, previousEdges)
       if (error) throw new BoardError(error)
       if (edge.reference) {
         const source = cards.get(edge.sourceID)
