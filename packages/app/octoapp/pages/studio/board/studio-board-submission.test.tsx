@@ -1009,6 +1009,33 @@ test.each([[1000, 1000], [1600, 900], [900, 1600]])("history layout keeps matchi
   }
 })
 
+test.each([false, true])("history expands for mixed ratios without resizing recent pairs (video %s)", (video) => {
+  const ratios = [1, 1, 16 / 9, 16 / 9, 9 / 16, 9 / 16, 1, 16 / 9, 1]
+  const media = ratios.map((width, index) => ({ generationID: index < 4 ? "latest" : "older", width, height: 1 }))
+  const recent = boardResultsLayout(media.slice(0, 4))
+  const layout = boardResultsLayout(media, undefined, 8, video)
+  expect(layout.width).toBeGreaterThan(640)
+  expect(layout.width).toBeLessThanOrEqual(800)
+  const measured = boardResultsLayout(media, layout.width - 32, 8, video)
+  expect(measured).toEqual(layout)
+  expect(measured.rows.slice(0, 2)).toEqual(recent.rows)
+  expect(measured.rows[2].sizes).toHaveLength(4)
+  for (const gap of [8, 18]) {
+    for (const width of [400, 608, layout.width - 32]) {
+      const rows = boardResultsLayout(media, width, gap, video).rows.slice(2)
+      expect(rows.flatMap((row) => row.sizes)).toHaveLength(5)
+      for (const row of rows) {
+        const used = row.sizes.reduce((sum, item) => sum + item.width, gap * (row.sizes.length - 1))
+        expect(used).toBeLessThanOrEqual(width + 0.001)
+        row.sizes.forEach((item, index) => {
+          expect(item.width / item.height).toBeCloseTo(ratios[row.start + index])
+          if (video) expect(item.width).toBeGreaterThanOrEqual(92)
+        })
+      }
+    }
+  }
+})
+
 test("history layout packs earlier mixed ratios in order and keeps the final row small", () => {
   const layout = boardResultsLayout([
     { generationID: "latest", width: 900, height: 1600 },
