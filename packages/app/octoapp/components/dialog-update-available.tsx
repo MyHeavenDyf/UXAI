@@ -171,7 +171,7 @@ export function DialogUpdateAvailable(props: {
           margin: 16px 0 0;
           font-size: 13px;
           line-height: 20px;
-          color: rgba(0, 0, 0, 0.65);
+          color: #cf1322;
         }
         .octo-update-dialog-progress > div:first-child {
           display: flex;

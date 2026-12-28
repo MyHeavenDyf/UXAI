@@ -1,12 +1,10 @@
-import { initI18n, t } from "./i18n"
-
 export async function runUpdater({ alertOnFail }: { alertOnFail: boolean }) {
-  await initI18n()
   try {
     await window.api.runUpdater(alertOnFail)
-  } catch {
+  } catch (error) {
+    console.warn("Update check failed", error)
     if (alertOnFail) {
-      window.alert(t("desktop.updater.checkFailed.message"))
+      window.alert("暂时无法检查更新，请稍后再试。")
     }
   }
 }

@@ -195,7 +195,7 @@ const createPlatform = (): Platform => {
     storage,
 
     checkUpdate: async () => {
-      const config = await window.api.getWindowConfig().catch(() => ({ updaterEnabled: false }))
+      const config = await window.api.getWindowConfig()
       if (!config.updaterEnabled) return { updateAvailable: false }
       return window.api.checkUpdate()
     },

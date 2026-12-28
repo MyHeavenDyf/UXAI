@@ -528,7 +528,15 @@ function wireMenu() {
   createMenu({
     trigger: (id) => mainWindow && sendMenuCommand(mainWindow, id),
     checkForUpdates: () => {
-      void checkForUpdates(true)
+      void checkForUpdates(true).catch((error) => {
+        logger.error("menu update failed", error)
+        dialog.showMessageBoxSync({
+          type: "warning",
+          title: "软件更新",
+          message: "暂时无法完成更新，请稍后再试。",
+          buttons: ["知道了"],
+        })
+      })
     },
     reload: () => mainWindow?.reload(),
     relaunch: () => {
@@ -893,9 +901,10 @@ async function checkForUpdates(alertOnFail: boolean) {
       logger.log("no update decision", { reason: "update check failed" })
       if (!alertOnFail) return
       await dialog.showMessageBox({
-        type: "info",
+        type: "warning",
         message: "暂时无法检查更新，请稍后再试。",
         title: "检查更新",
+        buttons: ["知道了"],
       })
       return
     }
@@ -904,17 +913,18 @@ async function checkForUpdates(alertOnFail: boolean) {
     if (!alertOnFail) return
     await dialog.showMessageBox({
       type: "info",
-      message: "You're up to date.",
-      title: "No Updates",
+      message: "当前已是最新版本。",
+      title: "检查更新",
+      buttons: ["知道了"],
     })
     return
   }
 
   const response = await dialog.showMessageBox({
     type: "info",
-    message: `Update ${result.version ?? ""} downloaded. Restart now?`,
-    title: "Update Ready",
-    buttons: ["Restart", "Later"],
+    message: `新版本（${result.version}）已下载，现在重启应用完成更新吗？`,
+    title: "软件更新",
+    buttons: ["立即重启", "以后再说"],
     defaultId: 0,
     cancelId: 1,
   })
@@ -929,9 +939,16 @@ async function checkForUpdates(alertOnFail: boolean) {
     })
     if (issue) {
       await dialog.showMessageBox({
-        type: "info",
+        type: "warning",
         title: "软件更新",
-        message: issue === "busy" ? "还有任务正在进行，等任务结束后就可以更新了。" : "暂时无法完成更新，请稍后再试。",
+        message: {
+          busy: "还有任务正在进行，等任务结束后就可以更新了。",
+          unavailable: "暂时无法确认任务进度，请稍后再试。",
+          download: "更新包下载未完成，请检查网络后重试。",
+          install: "更新包已下载，请稍后再试。",
+          unknown: "暂时无法完成更新，请稍后再试。",
+        }[issue],
+        buttons: ["知道了"],
       })
     }
   }
