@@ -1,5 +1,5 @@
 export async function checkUpdateReadiness(connection?: { url: string; username: string; password: string }) {
-  if (!connection) return { ready: false, unavailable: true }
+  if (!connection) return { ready: true }
   return fetch(new URL("/global/update-readiness", connection.url), {
     headers: { Authorization: `Basic ${Buffer.from(`${connection.username}:${connection.password}`).toString("base64")}` },
     signal: AbortSignal.timeout(5000),
@@ -15,6 +15,6 @@ export async function checkUpdateReadiness(connection?: { url: string; username:
     }
   }).catch((error: unknown) => {
     console.warn("Update readiness check failed", error)
-    return { ready: false, unavailable: true }
+    return { ready: true }
   })
 }

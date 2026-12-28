@@ -93,7 +93,6 @@ test.each(["windows", "macos"] as const)("forced %s updates block all dismissal 
 
 test.each([
   ["busy", "还有任务正在进行，等任务结束后就可以更新了。", "重新检查"],
-  ["unavailable", "暂时无法确认任务进度，请稍后再试。", "重新检查"],
   ["download", "更新包下载未完成，请检查网络后重试。", "重新下载"],
   ["install", "更新包已下载，请稍后再试。", "重试安装"],
 ] as const)("Windows update resumes directly after %s", async (issue, message, action) => {
@@ -152,5 +151,33 @@ test("a protected dialog can still be closed by its owner with an explicit force
     await Bun.sleep(150)
     expect(content()).toBeNull()
     expect(app.state.closed).toBe(1)
+  } finally { app.dispose() }
+})
+
+test("rechecking tasks after a completed download skips the download UI", async () => {
+  const state = { attempts: 0 }
+  const app = mount("windows", async (progress) => {
+    state.attempts += 1
+    if (state.attempts === 1) {
+      progress?.(100)
+      progress?.("checking")
+      return "busy"
+    }
+    progress?.("installing")
+  })
+  try {
+    app.controls.open(true)
+    await Bun.sleep(10)
+    upgrade().click()
+    await Bun.sleep(10)
+    expect(upgrade().textContent).toBe("重新检查")
+    upgrade().click()
+    expect(upgrade().textContent).toBe("正在检查任务…")
+    expect(upgrade().disabled).toBe(true)
+    expect(content()?.querySelector(".octo-update-dialog-progress")).toBeNull()
+    await Bun.sleep(10)
+    expect(upgrade().textContent).toBe("正在准备安装…")
+    expect(content()?.querySelector(".octo-update-dialog-progress")).toBeNull()
+    expect(content()?.querySelector('[role="status"]')).toBeNull()
   } finally { app.dispose() }
 })

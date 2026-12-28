@@ -124,7 +124,7 @@ export function createUpdateChecker(input: {
 
     let cancelled = false
     let timer: ReturnType<typeof setTimeout> | undefined
-    void platform.checkUpdateReadiness().catch(() => ({ ready: false })).then((result) => {
+    void platform.checkUpdateReadiness().catch(() => ({ ready: true })).then((result) => {
       if (cancelled) return
       if (result.ready && !input.dialog.active && !input.onboarding() && !hasOpenDialog()) {
         show()

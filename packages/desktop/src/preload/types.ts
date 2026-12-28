@@ -1,4 +1,5 @@
-export type UpdateIssue = "busy" | "unavailable" | "download" | "install" | "unknown"
+export type UpdateProgress = "checking" | "installing" | number
+export type UpdateIssue = "busy" | "download" | "install" | "unknown"
 
 export type InitStep = { phase: "server_waiting" } | { phase: "sqlite_waiting" } | { phase: "done" }
 
@@ -237,7 +238,7 @@ export type ElectronAPI = {
   checkUpdate: () => Promise<{ updateAvailable: boolean; version?: string; releaseNotes?: string; forceUpdate?: boolean; failed?: boolean }>
   checkUpdateReadiness: () => Promise<{ ready: boolean; reason?: string }>
   installUpdate: () => Promise<UpdateIssue | undefined>
-  onUpdateDownloadProgress: (callback: (percent: number) => void) => () => void
+  onUpdateDownloadProgress: (callback: (progress: UpdateProgress) => void) => () => void
   onResume: (callback: () => void) => () => void
   onReopen: (callback: () => void) => () => void
   setBackgroundColor: (color: string) => Promise<void>

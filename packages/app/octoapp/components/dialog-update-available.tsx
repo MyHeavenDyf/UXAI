@@ -1,6 +1,6 @@
 import { Dialog } from "@opencode-ai/ui/dialog"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
-import { usePlatform, type UpdateIssue } from "@/context/platform"
+import { usePlatform, type UpdateIssue, type UpdateProgress } from "@/context/platform"
 import { updateFeedback } from "@/utils/update-feedback"
 import { createStore } from "solid-js/store"
 import { UpdateDescription } from "./update-description"
@@ -39,28 +39,36 @@ export function DialogUpdateAvailable(props: {
   version: string
   releaseNotes?: string
   forceUpdate?: boolean
-  onUpgrade: (onProgress: (percent: number) => void) => void | Promise<void | UpdateIssue>
+  onUpgrade: (onProgress: (progress: UpdateProgress) => void) => void | Promise<void | UpdateIssue>
 }) {
   const dialog = useDialog()
-  const [state, setState] = createStore({ downloading: false, progress: 0, issue: undefined as UpdateIssue | undefined })
+  const [state, setState] = createStore({ progress: undefined as UpdateProgress | undefined, issue: undefined as UpdateIssue | undefined })
   const feedback = () => state.issue && updateFeedback[state.issue]
-  const setProgress = (percent: number) => setState("progress", percent)
+  const setProgress = (progress: UpdateProgress) => setState("progress", progress)
+  const pending = () => state.progress !== undefined
+  const percent = () => typeof state.progress === "number" ? state.progress : undefined
+  const action = () => {
+    if (state.progress === "checking") return "正在检查任务…"
+    if (state.progress === "installing") return "正在准备安装…"
+    if (typeof state.progress === "number") return `下载中 ${Math.round(state.progress)}%`
+    return feedback()?.action ?? "立即升级"
+  }
   const upgrade = () => {
     if (props.os === "macos") {
       if (!props.forceUpdate) dialog.close()
       void props.onUpgrade(setProgress)
       return
     }
-    if (state.downloading) return
-    setState({ downloading: true, progress: 0, issue: undefined })
+    if (pending()) return
+    setState({ progress: "checking", issue: undefined })
     void Promise.resolve()
       .then(() => props.onUpgrade(setProgress))
       .then((issue) => {
-        if (issue) setState({ downloading: false, issue })
+        if (issue) setState({ progress: undefined, issue })
       })
       .catch((error: unknown) => {
         console.warn("Update request failed", error)
-        setState({ downloading: false, issue: "unknown" })
+        setState({ progress: undefined, issue: "unknown" })
       })
   }
 
@@ -79,25 +87,25 @@ export function DialogUpdateAvailable(props: {
         <h2>检测到更新（v{props.version.replace(/^v/i, "")}）</h2>
         <UpdateDescription releaseNotes={props.releaseNotes} />
         {feedback() && <p role="status" class="octo-update-dialog-status">{feedback()?.message}</p>}
-        {state.downloading && (
+        {percent() !== undefined && (
           <div class="octo-update-dialog-progress">
             <div>
               <span>正在下载更新</span>
-              <span>{Math.round(state.progress)}%</span>
+              <span>{Math.round(percent() ?? 0)}%</span>
             </div>
             <div class="octo-update-dialog-progress-track">
-              <div style={{ width: `${Math.max(0, Math.min(100, state.progress))}%` }} />
+              <div style={{ width: `${Math.max(0, Math.min(100, percent() ?? 0))}%` }} />
             </div>
           </div>
         )}
-        <div class="octo-update-dialog-actions" data-os={props.os} data-forced={props.forceUpdate ? true : undefined} data-progress={state.downloading ? true : undefined}>
+        <div class="octo-update-dialog-actions" data-os={props.os} data-forced={props.forceUpdate ? true : undefined} data-progress={percent() !== undefined ? true : undefined}>
           {props.os === "windows" && !props.forceUpdate && (
-            <button type="button" class="octo-update-dialog-later" disabled={state.downloading} onClick={() => dialog.close()}>
+            <button type="button" class="octo-update-dialog-later" disabled={pending()} onClick={() => dialog.close()}>
               以后再说
             </button>
           )}
-          <button type="button" class="octo-update-dialog-upgrade" disabled={state.downloading} onClick={upgrade}>
-            {state.downloading ? `下载中 ${Math.round(state.progress)}%` : feedback()?.action ?? "立即升级"}
+          <button type="button" class="octo-update-dialog-upgrade" disabled={pending()} onClick={upgrade}>
+            {action()}
           </button>
         </div>
       </section>
