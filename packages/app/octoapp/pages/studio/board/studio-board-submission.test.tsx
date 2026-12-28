@@ -5689,18 +5689,31 @@ test("NC-020 minimap tracks graph members and closes without navigation", async 
   expect(value.container.querySelector(".studio-board-minimap")).toBeNull()
 })
 
-test.each(["新节点 <>& 中文", "", "x".repeat(201)])("NC-024 NC-068 node rename and undo %s", async (title) => {
+test("legacy card title stays intact when leaving rename without edits", async () => {
+  const card = newBoardCard("legacy", "image", { x: 100, y: 100 })
+  card.title = "长".repeat(200)
+  using value = await canvasReview({ document: { ...emptyBoard(), cards: [card] } })
+  const name = value.node(card.id).querySelector<HTMLElement>(".studio-board-card-name")!
+  expect(name.title).toBe(card.title)
+  expect(name.textContent).toBe(card.title)
+  name.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))
+  value.node(card.id).querySelector(".studio-board-card-title input")!.dispatchEvent(new Event("blur"))
+  await value.save()
+  expect(value.stored.document.cards[0].title).toBe(card.title)
+})
+
+test.each(["新节点 <>& 中文", "", "字".repeat(101)])("NC-024 NC-068 node rename and undo %s", async (title) => {
   using value = await canvasReview()
   const original = value.stored.document.cards[0].title
   value.node("review-a").querySelector(".studio-board-card-title")!
     .dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))
   const input = value.container.querySelector<HTMLInputElement>('[aria-label="节点名称"]')!
-  expect(input.maxLength).toBe(200)
+  expect(input.maxLength).toBe(100)
   input.value = title
   input.dispatchEvent(new Event("input", { bubbles: true }))
   input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
   await value.save()
-  expect(value.stored.document.cards[0].title).toBe(title ? title.slice(0, 200) : original)
+  expect(value.stored.document.cards[0].title).toBe(title ? title.slice(0, 100) : original)
   if (!title) return
   value.key("z", true)
   await Bun.sleep(50)
@@ -6295,6 +6308,38 @@ test.each(["reference", "output"])("NC-033 NC-034 clicking %s creates a preview 
   expect(value.container.querySelector(".studio-board-create-menu")).toBeNull()
   expect(value.container.querySelectorAll(".x6-edge")).toHaveLength(0)
   expect(value.container.querySelectorAll(".studio-board-card")).toHaveLength(2)
+})
+
+test.each([
+  { kind: "image", seedream: true, video: true, limit: 4 },
+  { kind: "image", seedream: false, video: false, limit: 3 },
+  { kind: "video", seedream: false, video: true, limit: 4 },
+] as const)("selection generation %o respects permissions and undoes all links together", async (options) => {
+  const cards = [4, 3, 2, 1, 0].map((i) => newBoardCard(String(i), "image", { x: 100, y: i * 350 }))
+  cards.push(newBoardCard("clip", "video", { x: 450, y: 0 }))
+  using value = await canvasReview({ ...options, document: { ...emptyBoard(), cards } })
+  await Bun.sleep(50)
+  cards.forEach((card, i) => value.select(card.id, i > 0))
+  const tools = value.container.querySelector<HTMLElement>(".studio-board-selection-tools")!
+  expect(Array.from(tools.querySelectorAll("button"), (item) => item.textContent?.trim())).toEqual(
+    options.video ? ["创建编组", "图片生成", "视频生成", "整理"] : ["创建编组", "图片生成", "整理"],
+  )
+  button(tools, options.kind === "video" ? "视频生成" : "图片生成").click()
+  await value.save()
+  const document = value.stored.document
+  expect(document.cards).toHaveLength(cards.length + 1)
+  const target = document.cards.at(-1)!
+  expect(target.kind).toBe(options.kind)
+  expect(target.position).toEqual({ x: 870, y: 700 })
+  if (options.kind === "video") expect(target.draft.settings.videoInputMode).toBe("multi-reference")
+  if (options.kind === "image") expect(target.draft.settings.styleModel).toBe(options.seedream ? "seedream-5-pro" : "qwen")
+  expect(document.draftEdges.map((edge) => [edge.sourceID, edge.targetID, edge.role])).toEqual(
+    Array.from({ length: options.limit }, (_, i) => [String(i), target.id, "reference"]),
+  )
+  value.key("z", true)
+  await Bun.sleep(50)
+  expect(value.stored.document.cards).toHaveLength(cards.length)
+  expect(value.stored.document.draftEdges).toEqual([])
 })
 
 test("NC-051 NC-052 NC-053 NC-057 groups are single-level and ungrouping preserves nodes", async () => {

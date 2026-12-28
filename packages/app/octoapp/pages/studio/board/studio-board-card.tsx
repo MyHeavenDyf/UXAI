@@ -1,7 +1,7 @@
 import { createEffect, createMemo, on, Show } from "solid-js"
 import { createStore } from "solid-js/store"
-import { BOARD_TITLE_LIMIT } from "@opencode-ai/core/studio-board"
 import {
+  BOARD_CARD_TITLE_LIMIT,
   boardDisplayedMedia,
   boardFailed,
   boardMedia,
@@ -78,8 +78,9 @@ export function StudioBoardCardView(props: {
   )
   const rename = () => {
     if (!media.renaming) return
-    const title = media.title.trim().slice(0, BOARD_TITLE_LIMIT)
     setMedia("renaming", false)
+    if (media.title === props.card.title) return
+    const title = media.title.trim().slice(0, BOARD_CARD_TITLE_LIMIT)
     if (title && title !== props.card.title) props.onRename?.(title)
   }
   let element!: HTMLElement
@@ -143,10 +144,13 @@ export function StudioBoardCardView(props: {
           }}
         >
           <span class="studio-board-card-icon" aria-hidden="true" />
-          <Show when={media.renaming} fallback={props.card.title}>
+          <Show
+            when={media.renaming}
+            fallback={<span class="studio-board-card-name" title={props.card.title}>{props.card.title}</span>}
+          >
             <input
               aria-label="节点名称"
-              maxlength={BOARD_TITLE_LIMIT}
+              maxlength={BOARD_CARD_TITLE_LIMIT}
               value={media.title}
               onInput={(event) => setMedia("title", event.currentTarget.value)}
               onBlur={rename}

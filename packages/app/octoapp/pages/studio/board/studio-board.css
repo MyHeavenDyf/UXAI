@@ -312,7 +312,8 @@
 .studio-board-tool-menu button[aria-checked="true"] {
   background: #1919190d;
 }
-.studio-board-tools img {
+.studio-board-tools img,
+.studio-board-selection-tools > button > img.studio-board-tool-icon {
   width: 16px;
   height: 16px;
   object-fit: none;
@@ -455,6 +456,9 @@
   font-family: "HarmonyOS Sans SC", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
   line-height: 22px;
   flex: 1;
+  min-width: 0;
+}
+.studio-board-card-name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1749,10 +1753,12 @@
 .studio-board-card-title .studio-board-card-icon {
   mask-image: var(--studio-board-card-title-icon);
 }
+.studio-board-card-title input {
+  flex: 1;
+}
 .studio-board-card-title input,
 .studio-board-group-name {
   min-width: 0;
-  width: 140px;
   padding: 1px 4px;
   border: 1px solid #2f6bff;
   border-radius: 4px;
