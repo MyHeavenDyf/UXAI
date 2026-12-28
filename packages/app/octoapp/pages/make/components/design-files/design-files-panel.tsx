@@ -135,8 +135,11 @@ export function DesignFilesPanel(props: Props): JSX.Element {
   const isExternal = createMemo(() => !!local.model.current()?.isExternal)
 
   // 代码工作区「拉取/提交代码」:git 经桌面端 git-command IPC 执行(白名单子命令),
-  // 浏览器 dev 环境无 window.api.gitCommand 时按钮保持禁用
+  // 浏览器 dev 环境无 window.api.gitCommand 时按钮保持禁用。
+  // gitMissing 区分「机器上没找到 git 二进制」与「目录不是代码仓/未关联远程」,
+  // 两者置灰提示不同(见 toolbar gitHint)。
   const [gitAvailable, setGitAvailable] = createSignal(false)
+  const [gitMissing, setGitMissing] = createSignal(false)
   const [gitBusy, setGitBusy] = createSignal<"pull" | "commit" | null>(null)
 
   // 外网模型上传限制:仅允许 .txt .html .md .png .jpg .jpeg,单文件 ≤ 2MB;不符合 toast 提示并跳过
@@ -485,7 +488,8 @@ export function DesignFilesPanel(props: Props): JSX.Element {
     tracker.interaction({ module: "design", name: "files-open-in-explorer" })
   }
 
-  // git 执行入口:桌面端 git-command IPC;不可用(浏览器 dev/无目录)或 spawn 级失败返回 undefined
+  // git 执行入口:桌面端 git-command IPC;不可用(浏览器 dev/无目录)或 spawn 级失败返回 undefined。
+  // IPC 报 GIT_NOT_FOUND(主进程没找到 git 二进制)时置 gitMissing 供置灰提示区分真因。
   async function runGit(args: string[]): Promise<{ ok: boolean; code: number; stdout: string; stderr: string } | undefined> {
     const api = getDesktopApi()
     const dir = sdk.directory
@@ -493,6 +497,13 @@ export function DesignFilesPanel(props: Props): JSX.Element {
     try {
       return await api.gitCommand(dir, args)
     } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      if (message.startsWith("GIT_NOT_FOUND")) {
+        setGitMissing(true)
+        setGitAvailable(false)
+        console.error("[DesignFilesPanel] git not found:", message)
+        return undefined
+      }
       console.error("[DesignFilesPanel] git spawn failed:", args.join(" "), err)
       return undefined
     }
@@ -500,7 +511,9 @@ export function DesignFilesPanel(props: Props): JSX.Element {
 
   async function detectGit() {
     if (!projectScope()) return
+    setGitMissing(false)
     const result = await runGit(["remote", "-v"])
+    if (gitMissing()) return
     setGitAvailable(!!result && result.ok && result.stdout.trim() !== "")
   }
 
@@ -1004,6 +1017,7 @@ export function DesignFilesPanel(props: Props): JSX.Element {
           onBatchDelete={handleBatchDelete}
           showDelete={!projectScope()}
           gitEnabled={projectScope() ? gitAvailable : undefined}
+          gitMissing={projectScope() ? gitMissing : undefined}
           gitBusy={projectScope() ? gitBusy : undefined}
           onGitPull={projectScope() ? handleGitPull : undefined}
           onGitPush={projectScope() ? handleGitCommitPush : undefined}

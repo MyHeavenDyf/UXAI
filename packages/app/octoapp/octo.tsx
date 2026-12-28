@@ -56,6 +56,7 @@ import { MakeSidebar } from "@/pages/make/sidebar"
 import { PatternSidebar } from "@/pages/pattern/modules/sidebar/sidebar"
 import { InsightSidebar } from "@/pages/insight/sidebar"
 import { InsightQueueRunner } from "@/pages/insight/queue-runner"
+import { InsightAssistantBridge } from "@/pages/insight/personal-assistant"
 import { ChatFollowupQueueRunner } from "@/pages/chat/followup-runner"
 import { PersonalAssistantRunner } from "@/pages/make/personal-assistant-runner"
 import { ProjectInfo } from "@/components/project-info"
@@ -778,6 +779,9 @@ export function AppInterface(props: {
                 {/* SPEC-INS-027:insight 排队 drain 运行器。挂在 Router 之外,跨 tab/路由常驻,
                     使会话后台跑完时排队仍能继续 flush(不随 insight 页面卸载而死)。headless。 */}
                 <InsightQueueRunner />
+                {/* Insight 个人助手桥:向 make 侧分发中枢注册 INSIGHT_AGENT 裁决权
+                    (registerAssistantHandler)——域接入走正门,分发 Runner 不 import insight。headless。 */}
+                <InsightAssistantBridge />
                 {/* chat followup 排队 drain 运行器。通过 localStorage 桥接 session.tsx 的
                     persisted followup store,在 chat 页面卸载后继续 drain 排队消息。headless。 */}
                 <ChatFollowupQueueRunner />

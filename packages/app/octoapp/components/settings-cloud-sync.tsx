@@ -134,7 +134,7 @@ export const SettingsCloudSync: Component = () => {
               生成原型云端同步并在WeLink内原型推送
             </span>
             <span style={{ "font-size": "12px", "line-height": "20px", color: "rgba(0, 0, 0, 0.6)" }}>
-              开启后将生成后的设计原型自动同步云端，并通过应用号推送云端链接，可在WeLink Octo Agent小助手内查看
+              开启后将生成后的设计原型自动同步云端，并通过Welink个人助手推送云端链接，可在WeLink Octo Agent小助手内查看
             </span>
           </div>
           <div style={{ display: "flex", "align-items": "center", "flex-shrink": 0 }}>

@@ -296,6 +296,7 @@ function CanvasEditDropdown(props: {
   workspaceKind?: import("@/context/server").WorkspaceKind
   observedUrlsGetter?: () => string[]
     onFilesRefresh?: () => void
+    iframeElementGetter?: () => HTMLIFrameElement | undefined
     disabled?: boolean
    }): JSX.Element {
   const [open, setOpen] = createSignal(false)
@@ -341,6 +342,7 @@ function CanvasEditDropdown(props: {
         extractCodeBlock,
         observedUrlsGetter: props.observedUrlsGetter,
         usePixsoTransport,
+        iframeElementGetter: props.iframeElementGetter,
         sdkDirectory: props.sdkDirectory,
         workspaceKind: props.workspaceKind,
         onFilesRefresh: props.onFilesRefresh,
@@ -777,6 +779,7 @@ export function ActionBar(props: {
     skillConfig?: SkillConfig
     onAssessmentActivate?: () => void
     postMessageToIframe?: (data: unknown) => void
+    iframeElementGetter?: () => HTMLIFrameElement | undefined
     onFilesRefresh?: () => void
     disabled?: boolean
   }): JSX.Element {
@@ -1152,6 +1155,7 @@ export function ActionBar(props: {
               workspaceKind={props.workspaceKind}
               observedUrlsGetter={props.observedResourceUrls}
               onFilesRefresh={props.onFilesRefresh}
+              iframeElementGetter={props.iframeElementGetter}
             />
           )}
           {showAssessment() && (

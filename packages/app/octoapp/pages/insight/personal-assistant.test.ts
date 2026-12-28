@@ -103,7 +103,7 @@ test("仅推送 Insight 主会话的最终回复，重复 idle、切换账号和
   h.idle(session.id)
   h.idle(session.id)
   await Bun.sleep(0)
-  expect(h.frames).toEqual([{ action: "send", account: "demo", ctx: { ...ctx, sessionTitle: session.title }, text: "结论" }])
+  expect(h.frames).toEqual([{ action: "send", account: "demo", ctx: { ...ctx, sessionTitle: session.title, ip: "" }, text: "结论" }])
   localStorage.setItem("userInfo", JSON.stringify({ account: "other" }))
   await h.handle("旧账号的消息", ctx)
   stopAssistantService()
