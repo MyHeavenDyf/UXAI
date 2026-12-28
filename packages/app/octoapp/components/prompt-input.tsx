@@ -674,14 +674,19 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         type: "builtin" as const,
       }))
 
-    const custom = sync.data.command.map((cmd) => ({
-      id: `custom.${cmd.name}`,
-      trigger: cmd.name,
-      title: cmd.name,
-      description: cmd.description,
-      type: "custom" as const,
-      source: cmd.source,
-    }))
+    // 技能改走 @ 引用，`/` 菜单只保留 MCP 命令；内置命令由 command.options
+    // 提供，同名条目不再从服务端命令表重复加入。
+    const builtinNames = new Set(builtin.map((opt) => opt.trigger))
+    const custom = sync.data.command
+      .filter((cmd) => cmd.source === "mcp" && !builtinNames.has(cmd.name))
+      .map((cmd) => ({
+        id: `custom.${cmd.name}`,
+        trigger: cmd.name,
+        title: cmd.name,
+        description: cmd.description,
+        type: "custom" as const,
+        source: cmd.source,
+      }))
 
     return [...custom, ...builtin]
   })

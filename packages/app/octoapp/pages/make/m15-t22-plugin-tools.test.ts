@@ -11,12 +11,14 @@ describe("M15 T2.2 plugin command and tool availability", () => {
     expect(make).toContain("prompt.plugins.tools.sourceUnknown")
   })
 
-  test("make lists the loaded command sources instead of hiding non-MCP commands", async () => {
+  test("make and insight slash menus keep only MCP host commands", async () => {
     const make = await read("./index.tsx")
-    expect(make).not.toContain('if (cmd.source !== "mcp") continue')
+    const insight = await read("../insight/index.tsx")
+    expect(make).toContain('if (cmd.source !== "mcp" || builtin.has(cmd.name)) continue')
     expect(make).toContain('source: cmd.source ?? "command"')
     expect(make).toContain("for (const command of sync.data.command)")
     expect(make).toContain("prompt.slash.badge.skill")
+    expect(insight).toContain('if (command.source !== "mcp" || builtin.has(command.name)) continue')
   })
 
   test("insight executes loaded host commands and carries the plugin intent per turn", async () => {

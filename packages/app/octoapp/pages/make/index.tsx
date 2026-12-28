@@ -2344,8 +2344,12 @@ const sessionMessagesLoaded = createMemo(() => {
     // Commands from the current session's native command list. The SDK does
     // not expose a plugin definition id, so a "command" source stays unknown
     // instead of guessing a plugin owner.
+    // `/` 菜单不再引用 skill（技能改走 @ 引用）；内置/配置 command 已由下方
+    // 产品内置项提供，这里只保留 MCP prompt 这类外部命令，避免同名重复。
+    const builtin = new Set(["goal", "plan", "compact", "workflow", "preview"])
     const customCommands = sync.data?.command ?? []
     for (const cmd of customCommands) {
+      if (cmd.source !== "mcp" || builtin.has(cmd.name)) continue
       list.push({
         trigger: cmd.name,
         title: cmd.name,

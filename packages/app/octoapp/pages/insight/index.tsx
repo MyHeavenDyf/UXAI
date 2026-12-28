@@ -839,7 +839,8 @@ function InsightContent() {
     ]
     const builtin = new Set(["goal", "plan", "compact", "workflow"])
     for (const command of sync.data.command ?? []) {
-      if (command.source !== "command" || builtin.has(command.name)) continue
+      // 技能改走 @ 引用，`/` 菜单只保留 MCP 命令；内置命令由下方产品内置项提供。
+      if (command.source !== "mcp" || builtin.has(command.name)) continue
       list.push({
         trigger: command.name,
         title: command.name,

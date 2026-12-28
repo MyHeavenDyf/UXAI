@@ -8,7 +8,7 @@ describe("M15 T14 command, attachment and skill availability", () => {
     expect(source).toContain('if (!rawText.startsWith("/")) return undefined')
     expect(source).toContain("const nextChar = rawText[fullCmd.length]")
     expect(source).toContain("nextChar === undefined || /\\s/.test(nextChar)")
-    expect(source).toContain("...sync.data.command")
+    expect(source).toContain("for (const command of sync.data.command)")
     expect(source).toContain("isPureControlCommand")
   })
 
