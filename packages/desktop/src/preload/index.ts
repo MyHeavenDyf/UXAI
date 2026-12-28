@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron"
-import type { AsrResultEvent, DownloadSavePathInfo, ElectronAPI, InitStep, SessionTransferProgress, SqliteMigrationProgress } from "./types"
+import type { UpdateProgress, AsrResultEvent, DownloadSavePathInfo, ElectronAPI, InitStep, SessionTransferProgress, SqliteMigrationProgress } from "./types"
 
 const api: ElectronAPI = {
   killSidecar: () => ipcRenderer.invoke("kill-sidecar"),
@@ -132,7 +132,7 @@ const api: ElectronAPI = {
   checkUpdateReadiness: () => ipcRenderer.invoke("check-update-readiness"),
   installUpdate: () => ipcRenderer.invoke("install-update"),
   onUpdateDownloadProgress: (callback) => {
-    const handler = (_event: Electron.IpcRendererEvent, percent: number) => callback(percent)
+    const handler = (_event: Electron.IpcRendererEvent, progress: UpdateProgress) => callback(progress)
     ipcRenderer.on("update-download-progress", handler)
     return () => ipcRenderer.removeListener("update-download-progress", handler)
   },

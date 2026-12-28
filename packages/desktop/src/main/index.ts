@@ -7,7 +7,7 @@ import { homedir, tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { getCACertificates, setDefaultCACertificates } from "node:tls"
 import type { DownloadItem, Event, WebContents } from "electron"
-import { app, BrowserWindow, dialog, nativeTheme, powerMonitor, session, systemPreferences } from "electron"
+import { app, autoUpdater as electronUpdater, BrowserWindow, dialog, nativeTheme, powerMonitor, session, systemPreferences } from "electron"
 import pkg from "electron-updater"
 import semver from "semver"
 import {shellPath} from "shell-path"
@@ -46,9 +46,9 @@ app.setAppUserModelId(appId)
 app.setPath("userData", onboardingTestRoot ? join(onboardingTestRoot, "desktop") : join(app.getPath("appData"), appId))
 if (onboardingTestRoot) app.setPath("sessionData", join(onboardingTestRoot, "session"))
 const logger = initLogging()
-const { autoUpdater } = pkg
+const autoUpdater = process.platform === "win32" ? new WindowsUpdater() : pkg.autoUpdater
 
-import type { InitStep, ServerReadyData, SqliteMigrationProgress, WslConfig } from "../preload/types"
+import type { UpdateProgress, InitStep, ServerReadyData, SqliteMigrationProgress, WslConfig } from "../preload/types"
 import { checkAppExists, resolveAppPath, wslPath } from "./apps"
 import { CHANNEL, UPDATER_ENABLED } from "./constants"
 // jk-j60099994-replace-with-index-1-start
@@ -73,6 +73,7 @@ import { isProxyConfigV2, proxyConfigFile, readProxyConfig, maskProxyUrl } from 
 import { isProxyEncryptionAvailable } from "./proxy-secret"
 import { migrateProxyConfigToV2, resolveProxyEnv } from "./proxy-resolve"
 import { normalizeReleaseNotes } from "./normalize-release-notes"
+import { WindowsUpdater } from "./windows-updater"
 import { checkUpdateReadiness } from "./update-readiness"
 import { createMenu } from "./menu"
 import { setUploadsDir, startPreviewServer } from "./preview-server"
@@ -770,6 +771,10 @@ function serializeError(error: unknown) {
   return { message: String(error) }
 }
 
+function sendUpdateProgress(progress: UpdateProgress) {
+  BrowserWindow.getAllWindows().forEach((win) => win.webContents.send("update-download-progress", progress))
+}
+
 function setupAutoUpdater() {
   if (!UPDATER_ENABLED) return
   autoUpdater.logger = logger
@@ -779,7 +784,7 @@ function setupAutoUpdater() {
   autoUpdater.autoDownload = false
   autoUpdater.autoInstallOnAppQuit = false
   autoUpdater.on("download-progress", (progress) => {
-    BrowserWindow.getAllWindows().forEach((win) => win.webContents.send("update-download-progress", progress.percent))
+    sendUpdateProgress(progress.percent)
   })
   logger.log("auto updater configured", {
     channel: autoUpdater.channel,
@@ -858,6 +863,7 @@ async function installUpdate(): Promise<import("../preload/types").UpdateIssue |
   if (!before.ready) return "unavailable" in before ? "unavailable" : "busy"
   if (!downloadedUpdateVersion && availableUpdateVersion) {
     logger.log("downloading update before install", { version: availableUpdateVersion })
+    sendUpdateProgress(0)
     const downloaded = await downloadUpdate(availableUpdateVersion).then(() => true).catch((error: unknown) => {
       logger.error("update download failed", error)
       return false
@@ -873,8 +879,22 @@ async function installUpdate(): Promise<import("../preload/types").UpdateIssue |
   logger.log("installing downloaded update", {
     version: downloadedUpdateVersion,
   })
+  sendUpdateProgress("checking")
   const after = await updateReadiness()
   if (!after.ready) return "unavailable" in after ? "unavailable" : "busy"
+  sendUpdateProgress("installing")
+  if (autoUpdater instanceof WindowsUpdater) {
+    const started = await autoUpdater.launchInstaller().then(() => true).catch((error: unknown) => {
+      logger.error("update install failed", error)
+      if (!autoUpdater.hasInstaller) downloadedUpdateVersion = undefined
+      return false
+    })
+    if (!started) return "install"
+    await killSidecar().catch((error: unknown) => logger.error("sidecar shutdown failed", error))
+    electronUpdater.emit("before-quit-for-update")
+    app.quit()
+    return
+  }
   return killSidecar().then(() => {
     autoUpdater.quitAndInstall(true, true)
     return undefined
