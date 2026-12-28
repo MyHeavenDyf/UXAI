@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 208" preserveAspectRatio="xMidYMid slice" width="100%" height="100%"><defs>
+      <linearGradient id="art3_bg" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#E0FAEF"/><stop offset="100%" stop-color="#B2E9D3"/>
+      </linearGradient>
+      <radialGradient id="art3_rg" cx="50%" cy="46%" r="54%">
+        <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.82"/><stop offset="100%" stop-color="#B2E9D3" stop-opacity="0"/>
+      </radialGradient>
+      <filter id="art3_sh" x="-15%" y="-15%" width="130%" height="150%">
+        <feDropShadow dx="0" dy="11" stdDeviation="12" flood-color="#065F46" flood-opacity="0.16"/>
+      </filter>
+      <filter id="art3_sh2" x="-15%" y="-20%" width="130%" height="160%">
+        <feDropShadow dx="0" dy="4" stdDeviation="5" flood-color="#065F46" flood-opacity="0.10"/>
+      </filter>
+      <linearGradient id="art3_btn" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#10B981"/><stop offset="100%" stop-color="#047857"/>
+      </linearGradient>
+      <linearGradient id="art3_sp" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#34D399"/><stop offset="100%" stop-color="#059669"/>
+      </linearGradient></defs>
+      <rect width="360" height="208" fill="url(#art3_bg)"/>
+      <rect width="360" height="208" fill="url(#art3_rg)"/>
+      <g filter="url(#art3_sh2)">
+        <rect x="50" y="28" width="122" height="24" rx="12" fill="#FFFFFF" fill-opacity="0.9"/>
+        <path d="M64 35 Q64 40 69 40 Q64 40 64 45 Q64 40 59 40 Q64 40 64 35Z" fill="#10B981"/>
+        <text x="75" y="43" fill="#065F46" font-size="8.5" font-weight="600" font-family='-apple-system,BlinkMacSystemFont,Inter,Segoe UI,Roboto,sans-serif'>Generate UI kit</text>
+        <rect x="182" y="28" width="128" height="24" rx="12" fill="#FFFFFF" fill-opacity="0.9"/>
+        <path d="M196 35 Q196 40 201 40 Q196 40 196 45 Q196 40 191 40 Q196 40 196 35Z" fill="#0D9488"/>
+        <text x="207" y="43" fill="#065F46" font-size="8.5" font-weight="600" font-family='-apple-system,BlinkMacSystemFont,Inter,Segoe UI,Roboto,sans-serif'>Refine spacing</text>
+      </g>
+      <g filter="url(#art3_sh)">
+        <rect x="34" y="64" width="292" height="114" rx="22" fill="#FFFFFF" stroke="#D1FAE5" stroke-width="1"/>
+      </g>
+      <rect x="50" y="80" width="24" height="24" rx="8" fill="url(#art3_sp)"/>
+      <path d="M62 85.5 Q62 92 68.5 92 Q62 92 62 98.5 Q62 92 55.5 92 Q62 92 62 85.5Z" fill="#FFFFFF"/>
+      <text x="84" y="95.5" fill="#0F172A" font-size="11.5" font-weight="500" font-family='-apple-system,BlinkMacSystemFont,Inter,Segoe UI,Roboto,sans-serif'>Design a modern pricing card</text>
+      <rect x="247" y="84" width="2" height="15" rx="1" fill="#10B981"/>
+      <rect x="84" y="106" width="70" height="16" rx="8" fill="#ECFDF5"/>
+      <circle cx="94" cy="114" r="2.6" fill="#10B981"/>
+      <text x="101" y="116.8" fill="#047857" font-size="7.5" font-weight="600" font-family='-apple-system,BlinkMacSystemFont,Inter,Segoe UI,Roboto,sans-serif'>tokens.json</text>
+      <line x1="50" y1="132" x2="310" y2="132" stroke="#ECFDF5" stroke-width="1.2"/>
+      <g fill="none" stroke="#475569" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="50" y="142" width="26" height="24" rx="8" fill="#F4FBF8" stroke="none"/>
+        <path d="M67 151.5 L61 157.5 A3 3 0 0 1 56.8 153.3 L63.2 146.9 A4.5 4.5 0 0 1 69.6 153.3 L63.5 159.4"/>
+        <rect x="82" y="142" width="26" height="24" rx="8" fill="#F4FBF8" stroke="none"/>
+        <rect x="88.5" y="148.5" width="13" height="11" rx="2"/>
+        <circle cx="92.5" cy="152" r="1.1" fill="#475569" stroke="none"/>
+        <path d="M89.5 158 L93.5 154 L96.5 156.5 L98.5 154.5 L101 157.5"/>
+        <rect x="114" y="142" width="26" height="24" rx="8" fill="#F4FBF8" stroke="none"/>
+        <rect x="124.5" y="147.5" width="5" height="8" rx="2.5"/>
+        <path d="M122 153.5 A5 5 0 0 0 132 153.5 M127 158.5 V160.5"/>
+      </g>
+      <rect x="148" y="143" width="60" height="22" rx="11" fill="#ECFDF5" stroke="#A7F3D0" stroke-width="1"/>
+      <circle cx="159" cy="154" r="3" fill="#10B981"/>
+      <text x="166" y="157" fill="#065F46" font-size="8.2" font-weight="700" font-family='-apple-system,BlinkMacSystemFont,Inter,Segoe UI,Roboto,sans-serif'>AI Pro</text>
+      <circle cx="297" cy="154" r="14.5" fill="url(#art3_btn)"/>
+      <path d="M297 160 V148.5 M292.5 153 L297 148.5 L301.5 153" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>

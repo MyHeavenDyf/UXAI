@@ -1,0 +1,27 @@
+/* Keep the native menu and keyboard behaviour, with consistent arrow spacing. */
+body select:not([multiple]):not([size]) {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 40px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23696969' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 13px center;
+  background-size: 16px;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+select:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+select:disabled {
+  cursor: default;
+  opacity: 0.75;
+}
+@media (forced-colors: active) {
+  body select:not([multiple]):not([size]) {
+    appearance: auto;
+    background-image: none;
+    padding-right: 10px;
+  }
+}

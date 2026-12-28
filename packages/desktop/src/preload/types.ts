@@ -11,6 +11,14 @@ export type ServerReadyData = {
   password: string | null
 }
 
+export type DesignHubStatus = {
+  running: boolean
+  url: string | null
+  dir: string | null
+  dataDir: string | null
+  error?: string
+}
+
 /** fastui 卡片的目标:工程在哪由主进程按 SPEC-DES-008 §3.7 查,渲染进程不拼路径 */
 export type FastuiTarget = { workspaceDir: string; sessionId: string; name?: string }
 /** `needsPrepare`:工程在本机跑不起来(分享导入未接手等),先调 fastuiPreviewPrepare 再 open(octo-agent SPEC-DES-009) */
@@ -368,4 +376,10 @@ export type ElectronAPI = {
   }>
   // jk-j60099994-replace-with-yjt-pixso-preload-types-1-start
   // jk-j60099994-replace-with-yjt-pixso-preload-types-1-end
+  /** ICT Design Hub 本机服务状态（由主进程托管子进程） */
+  designHubStatus: () => Promise<DesignHubStatus>
+  designHubStart: () => Promise<DesignHubStatus>
+  designHubStop: () => Promise<DesignHubStatus>
+  designHubOpen: () => Promise<DesignHubStatus>
+  designHubChooseDataDir: () => Promise<DesignHubStatus>
 }

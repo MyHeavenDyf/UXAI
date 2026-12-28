@@ -4,6 +4,7 @@ import { MEMORY_NAV_KEY, isNavItemActive, resolveNavItems } from "./sidebar-shel
 // 与 SidebarShell 的默认导航同构(只保留测试需要的字段)
 const defaults = [
   { key: "schedule", label: "定时任务" },
+  { key: "ccae_assets", label: "CCAE资产" },
   { key: "memory", label: "记忆" },
   { key: "design_system", label: "设计系统" },
   { key: "skill_market", label: "技能库" },
@@ -16,6 +17,7 @@ describe("SidebarShell 导航项:记忆入口为显式开启的可选能力", ()
   test("默认(未开启)不显示记忆入口,其余入口保持不变", () => {
     expect(keys(resolveNavItems({ defaults, showMemoryEntry: false }))).toEqual([
       "schedule",
+      "ccae_assets",
       "design_system",
       "skill_market",
       "knowledge_base",
@@ -26,6 +28,7 @@ describe("SidebarShell 导航项:记忆入口为显式开启的可选能力", ()
   test("显式开启后显示记忆入口,位置与默认导航一致", () => {
     expect(keys(resolveNavItems({ defaults, showMemoryEntry: true }))).toEqual([
       "schedule",
+      "ccae_assets",
       "memory",
       "design_system",
       "skill_market",

@@ -8,6 +8,8 @@ type Deps = {
   checkForUpdates: () => void
   reload: () => void
   relaunch: () => void
+  openDesignHub: () => void
+  chooseDesignHubDataDir: () => void
 }
 
 export function createMenu(deps: Deps) {
@@ -27,6 +29,15 @@ export function createMenu(deps: Deps) {
           label: "Settings",
           accelerator: "Cmd+,",
           click: () => deps.trigger("settings.open"),
+        },
+        {
+          label: "打开 ICT Design Hub",
+          accelerator: "Cmd+Shift+H",
+          click: () => deps.openDesignHub(),
+        },
+        {
+          label: "选择 Design Hub 数据目录...",
+          click: () => deps.chooseDesignHubDataDir(),
         },
         {
           label: "Reload Webview",

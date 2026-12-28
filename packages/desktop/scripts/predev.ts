@@ -16,6 +16,7 @@ if (process.platform === "darwin") {
 }
 
 await $`bun ./scripts/copy-icons.ts ${process.env.OCTO_CHANNEL ?? "dev"}`
+await $`bun ./scripts/prepare-design-hub.ts`
 
 await $`cd ../opencode && bun script/build-node.ts`
 

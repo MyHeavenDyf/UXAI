@@ -82,7 +82,7 @@ export type AgentSidebarProps = {
   retainSessionOnRefresh?: (session: Session) => boolean
   /** Called after successful local deletion or a matching server deletion event. May be called more than once. */
   onSessionDeleted?: (session: Session) => void
-  onNavigation?: (target: "project" | "skills" | "assets" | "design_system" | "best_practices" | "schedule" | "settings" | "update") => void
+  onNavigation?: (target: "project" | "skills" | "assets" | "ccae_assets" | "design_system" | "best_practices" | "schedule" | "settings" | "update") => void
   // ── Data ──
   /** Current project directory. Caller is responsible for resolving this. */
   directory: string | null | undefined
@@ -1392,18 +1392,21 @@ export function AgentSidebar(props: AgentSidebarProps) {
             ? "skill_market"
             : location.pathname === "/assets"
               ? "knowledge_base"
-              : location.pathname === "/design-system"
-                ? "design_system"
-                : location.pathname === "/best-practices"
-                  ? "best_practice"
-                  : location.pathname === "/schedule"
-                    ? "schedule"
-                    : activeNav()
+              : location.pathname === "/ccae-assets"
+                ? "ccae_assets"
+                : location.pathname === "/design-system"
+                  ? "design_system"
+                  : location.pathname === "/best-practices"
+                    ? "best_practice"
+                    : location.pathname === "/schedule"
+                      ? "schedule"
+                      : activeNav()
         }
         onNavClick={(key) => {
           if (
             key === "skill_market" ||
             key === "knowledge_base" ||
+            key === "ccae_assets" ||
             key === "design_system" ||
             key === "best_practice" ||
             key === "schedule"
@@ -1417,11 +1420,13 @@ export function AgentSidebar(props: AgentSidebarProps) {
                   ? "/skills"
                   : key === "knowledge_base"
                     ? "/assets"
-                    : key === "design_system"
-                      ? "/design-system"
-                      : key === "schedule"
-                        ? "/schedule"
-                        : "/best-practices",
+                    : key === "ccae_assets"
+                      ? "/ccae-assets"
+                      : key === "design_system"
+                        ? "/design-system"
+                        : key === "schedule"
+                          ? "/schedule"
+                          : "/best-practices",
               )
             }
             return

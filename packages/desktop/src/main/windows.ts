@@ -49,6 +49,12 @@ const isAllowedRendererPermission = (permission: string, details: unknown) => {
 }
 const apiBaseUrl = import.meta.env.VITE_OCTO_BASE_URL || process.env.VITE_OCTO_BASE_URL || "https://octo.hdesign.huawei.com"
 const webRequestAuthUrlPatterns = getWebRequestAuthUrlPatterns()
+// CCAE 资产页以同应用 iframe 嵌入;目标站点返回 CSP frame-ancestors 'none',
+// 会阻止 Electron 将其渲染在 frame 中。仅对该来源的子框架响应剥离限制头。
+// 该站点还依赖 Cookie 判断登录态,但跨站 iframe 下 SameSite 限制会导致 Cookie
+// 无法回传,这里集中做 Cookie 桥接(见 captureCcaeResponseCookies / buildCcaeCookieHeader)。
+const ccaeAssetsOrigin = "https://0tltlllo45.execute-api.us-east-2.amazonaws.com"
+const ccaeAssetsCookies = new Map<string, string>()
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -208,8 +214,19 @@ export function createMainWindow() {
     return { action: "deny" }
   })
 
-  win.webContents.session.webRequest.onBeforeSendHeaders({ urls: webRequestAuthUrlPatterns }, (details, callback) => {
+  const requestUrlPatterns = [...webRequestAuthUrlPatterns, `${ccaeAssetsOrigin}/*`]
+  win.webContents.session.webRequest.onBeforeSendHeaders({ urls: requestUrlPatterns }, (details, callback) => {
     const requestHeaders = details.requestHeaders
+    if (isCcaeAssetsUrl(details.url)) {
+      void buildCcaeCookieHeader(win).then(
+        (cookie) => {
+          if (cookie) upsertKeyValue(requestHeaders, "Cookie", cookie)
+          callback({ requestHeaders })
+        },
+        () => callback({ requestHeaders }),
+      )
+      return
+    }
     upsertKeyValue(requestHeaders, "Access-Control-Allow-Origin", ["*"])
     if (details.webContentsId !== win.webContents.id || !shouldInjectWebRequestAuth(details.resourceType)) {
       callback({ requestHeaders })
@@ -239,8 +256,18 @@ export function createMainWindow() {
     if (details.webContentsId === win.webContents.id && shouldInjectWebRequestAuth(details.resourceType)) {
       void writeLocalStorageAuth(win, responseAuth(responseHeaders)).then(undefined, () => {})
     }
+    if (isCcaeAssetsUrl(details.url)) {
+      captureCcaeResponseCookies(win, responseHeaders)
+      rewriteCcaeSetCookieHeaders(responseHeaders)
+    }
+    if (details.resourceType === "subFrame" && isCcaeAssetsUrl(details.url)) {
+      deleteKey(responseHeaders, "content-security-policy")
+      deleteKey(responseHeaders, "x-frame-options")
+    }
     upsertKeyValue(responseHeaders, "Access-Control-Allow-Origin", ["*"])
     upsertKeyValue(responseHeaders, "Access-Control-Allow-Headers", ["*"])
+    // 本机 ICT Design Hub 以 iframe 嵌入主界面时可能触发 Private Network Access 预检。
+    upsertKeyValue(responseHeaders, "Access-Control-Allow-Private-Network", ["true"])
     callback({ responseHeaders })
   })
 
@@ -625,6 +652,61 @@ function getWebRequestAuthUrlPatterns() {
 
 function shouldInjectWebRequestAuth(resourceType: string) {
   return resourceType === "xhr" || resourceType === "other" || resourceType === "webSocket"
+}
+
+function isCcaeAssetsUrl(value: string) {
+  return URL.canParse(value) && new URL(value).origin === ccaeAssetsOrigin
+}
+
+function captureCcaeResponseCookies(win: BrowserWindow, headers: Record<string, string | string[]>) {
+  for (const raw of headerValues(headers, "set-cookie")) {
+    const pair = raw.split(";")[0]?.trim()
+    const separator = pair?.indexOf("=") ?? -1
+    if (!pair || separator <= 0) continue
+    const name = pair.slice(0, separator).trim()
+    const value = pair.slice(separator + 1).trim()
+    const maxAgeMatch = /(?:^|;)\s*max-age\s*=\s*(-?\d+)/i.exec(raw)
+    if (maxAgeMatch && Number(maxAgeMatch[1]) <= 0) {
+      ccaeAssetsCookies.delete(name)
+      void win.webContents.session.cookies.remove(`${ccaeAssetsOrigin}/`, name)
+      continue
+    }
+    ccaeAssetsCookies.set(name, value)
+    const expiresMatch = /(?:^|;)\s*expires\s*=\s*([^;]+)/i.exec(raw)
+    const expirationDate = maxAgeMatch
+      ? Date.now() / 1000 + Number(maxAgeMatch[1])
+      : expiresMatch
+        ? Date.parse(expiresMatch[1]) / 1000
+        : undefined
+    void win.webContents.session.cookies.set({
+      url: `${ccaeAssetsOrigin}/`,
+      name,
+      value,
+      path: "/",
+      secure: true,
+      httpOnly: /\bhttponly\b/i.test(raw),
+      sameSite: "no_restriction",
+      ...(expirationDate && Number.isFinite(expirationDate) ? { expirationDate } : {}),
+    })
+  }
+}
+
+function rewriteCcaeSetCookieHeaders(headers: Record<string, string | string[]>) {
+  const key = Object.keys(headers).find((item) => item.toLowerCase() === "set-cookie")
+  if (!key) return
+  const values = Array.isArray(headers[key]) ? headers[key] : [headers[key]]
+  headers[key] = values.map((raw) => {
+    const withoutSameSite = raw.replace(/;\s*sameSite\s*=[^;]*/gi, "")
+    const withSameSite = `${withoutSameSite}; SameSite=None`
+    return /;\s*secure\b/i.test(withSameSite) ? withSameSite : `${withSameSite}; Secure`
+  })
+}
+
+async function buildCcaeCookieHeader(win: BrowserWindow) {
+  const stored = await win.webContents.session.cookies.get({ url: `${ccaeAssetsOrigin}/` })
+  const merged = new Map(stored.map((cookie) => [cookie.name, cookie.value] as const))
+  ccaeAssetsCookies.forEach((value, name) => merged.set(name, value))
+  return Array.from(merged, ([name, value]) => `${name}=${value}`).join("; ")
 }
 
 export async function localStorageAuth(win: BrowserWindow) {

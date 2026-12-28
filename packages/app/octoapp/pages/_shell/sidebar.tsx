@@ -175,14 +175,19 @@ export function OctoSidebar() {
       activeNav={
         location.pathname === "/skills"
           ? "skill_market"
-          : location.pathname === "/schedule"
-            ? "schedule"
-            : activeNav()
+          : location.pathname === "/ccae-assets"
+            ? "ccae_assets"
+            : location.pathname === "/schedule"
+              ? "schedule"
+              : activeNav()
       }
       onNavClick={(key) => {
         if (key === "skill_market") {
           layout.sidebarSource.set("cowork")
           navigate("/skills")
+        } else if (key === "ccae_assets") {
+          layout.sidebarSource.set("cowork")
+          navigate("/ccae-assets")
         } else if (key === "schedule") {
           navigate("/schedule")
         } else {

@@ -82,6 +82,7 @@ const MakePage = lazy(() => import("@/pages/make"))
 const PatternPage = lazy(() => import("@/pages/pattern"))
 const SkillsPage = lazy(() => import("@/pages/skills"))
 const AssetsPage = lazy(() => import("@/pages/assets"))
+const CcaeAssetsPage = lazy(() => import("@/pages/ccae-assets"))
 const DesignSystemPage = lazy(() => import("@/pages/design-system"))
 const BestPracticesPage = lazy(() => import("@/pages/best-practices"))
 const SchedulePage = lazy(() => import("@/pages/schedule"))
@@ -507,6 +508,10 @@ function RouterInner(props: ParentProps<{ appChildren?: JSX.Element }>) {
     return location.pathname === "/best-practices"
   }
 
+  const isCcaeAssetsPage = () => {
+    return location.pathname === "/ccae-assets"
+  }
+
   const isDesignSystemPage = () => {
     return location.pathname === "/design-system"
   }
@@ -565,6 +570,10 @@ function RouterInner(props: ParentProps<{ appChildren?: JSX.Element }>) {
                 <Show when={isBestPracticesPage()}>
                   <SidebarDispatchLayout>{props.children}</SidebarDispatchLayout>
                 </Show>
+                {/* CCAE资产:同 assets,复用 SidebarDispatchLayout 分发侧栏 */}
+                <Show when={isCcaeAssetsPage()}>
+                  <SidebarDispatchLayout>{props.children}</SidebarDispatchLayout>
+                </Show>
                 {/* Design system: 同 assets,复用 SidebarDispatchLayout 分发侧栏 */}
                 <Show when={isDesignSystemPage()}>
                   <SidebarDispatchLayout>{props.children}</SidebarDispatchLayout>
@@ -573,7 +582,7 @@ function RouterInner(props: ParentProps<{ appChildren?: JSX.Element }>) {
                 <Show when={isSchedulePage()}>
                   <SidebarDispatchLayout>{props.children}</SidebarDispatchLayout>
                 </Show>
-                <Show when={!isInsightPage() && !isMakePage() && !isPatternPage() && !isSkillsPage() && !isAssetsPage() && !isBestPracticesPage() && !isDesignSystemPage() && !isSchedulePage()}>
+                <Show when={!isInsightPage() && !isMakePage() && !isPatternPage() && !isSkillsPage() && !isAssetsPage() && !isBestPracticesPage() && !isCcaeAssetsPage() && !isDesignSystemPage() && !isSchedulePage()}>
                   {props.appChildren}
                   {props.children}
                 </Show>
@@ -799,6 +808,7 @@ export function AppInterface(props: {
                   <Route path="/pattern/:id?" component={PatternPage} />
                   <Route path="/skills" component={SkillsPage} />
                   <Route path="/assets" component={AssetsPage} />
+                  <Route path="/ccae-assets" component={CcaeAssetsPage} />
                   <Route path="/best-practices" component={BestPracticesPage} />
                   <Route path="/design-system" component={DesignSystemPage} />
                   <Route path="/schedule" component={SchedulePage} />

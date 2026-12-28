@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  /><title>空间管理 · ICT Design Hub</title
+  ><link rel="stylesheet" href="/admin.css" />
+  <link rel="stylesheet" href="/controls.css" />
+  <header>
+    <b>◩　ICT Design Hub</b>　 /　 空间管理<a href="/">返回资源库 ↗</a>
+  </header>
+  <main>
+    <h1>空间管理</h1>
+    <div id="status">正在验证管理员权限…</div>
+    <section hidden>
+      <nav></nav>
+      <div class="tools">
+        <input type="search" placeholder="搜索名称、成员或记录" /><select
+          id="filter"
+        >
+          <option>全部操作</option>
+          <option>仅上传</option></select
+        ><button id="refresh">刷新</button><button id="new">创建邀请</button>
+      </div>
+      <div class="wrap"><table></table></div>
+      <p id="note"></p>
+    </section>
+  </main>
+  <dialog></dialog>
+  <script src="/admin.js"></script>
+</html>

@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 208" preserveAspectRatio="xMidYMid slice" width="100%" height="100%"><defs>
+      <linearGradient id="art1_bg" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#EDF4FF"/><stop offset="100%" stop-color="#CFE2FF"/>
+      </linearGradient>
+      <radialGradient id="art1_rg" cx="50%" cy="42%" r="55%">
+        <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.75"/><stop offset="100%" stop-color="#CFE2FF" stop-opacity="0"/>
+      </radialGradient>
+      <filter id="art1_sh" x="-15%" y="-15%" width="130%" height="145%">
+        <feDropShadow dx="0" dy="10" stdDeviation="11" flood-color="#1E3A8A" flood-opacity="0.14"/>
+      </filter>
+      <linearGradient id="art1_ar" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#3B82F6" stop-opacity="0.30"/><stop offset="100%" stop-color="#3B82F6" stop-opacity="0.01"/>
+      </linearGradient>
+      <linearGradient id="art1_ln" x1="0" y1="0" x2="1" y2="0">
+        <stop offset="0%" stop-color="#60A5FA"/><stop offset="55%" stop-color="#2563EB"/><stop offset="100%" stop-color="#1D4ED8"/>
+      </linearGradient>
+      <linearGradient id="art1_ic" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#3B82F6"/><stop offset="100%" stop-color="#1D4ED8"/>
+      </linearGradient></defs>
+      <rect width="360" height="208" fill="url(#art1_bg)"/>
+      <rect width="360" height="208" fill="url(#art1_rg)"/>
+      <g filter="url(#art1_sh)">
+        <rect x="38" y="18" width="284" height="172" rx="16" fill="#FFFFFF" stroke="#DCE8FA" stroke-width="1"/>
+      </g>
+      <rect x="52" y="30" width="20" height="20" rx="6" fill="url(#art1_ic)"/>
+      <rect x="57" y="40" width="2.5" height="6" rx="1" fill="#FFFFFF"/>
+      <rect x="61" y="36" width="2.5" height="10" rx="1" fill="#FFFFFF"/>
+      <rect x="65" y="38" width="2.5" height="8" rx="1" fill="#BFDBFE"/>
+      <text x="79" y="39" fill="#0F172A" font-size="10.5" font-weight="700" font-family='-apple-system,BlinkMacSystemFont,Inter,Segoe UI,Roboto,sans-serif'>Analytics</text>
+      <text x="79" y="48.5" fill="#64748B" font-size="7.5" font-family='-apple-system,BlinkMacSystemFont,Inter,Segoe UI,Roboto,sans-serif'>Monthly revenue</text>
+      <rect x="224" y="31" width="84" height="18" rx="6" fill="#F1F5F9"/>
+      <text x="238" y="42.5" fill="#64748B" font-size="7.5" font-weight="600" text-anchor="middle" font-family='-apple-system,BlinkMacSystemFont,Inter,Segoe UI,Roboto,sans-serif'>7D</text>
+      <rect x="252" y="33" width="28" height="14" rx="4.5" fill="#FFFFFF"/>
+      <text x="266" y="42.5" fill="#2563EB" font-size="7.5" font-weight="700" text-anchor="middle" font-family='-apple-system,BlinkMacSystemFont,Inter,Segoe UI,Roboto,sans-serif'>30D</text>
+      <text x="294" y="42.5" fill="#64748B" font-size="7.5" font-weight="600" text-anchor="middle" font-family='-apple-system,BlinkMacSystemFont,Inter,Segoe UI,Roboto,sans-serif'>1Y</text>
+      <text x="52" y="76" fill="#0F172A" font-size="21" font-weight="700" letter-spacing="-0.6" font-family='-apple-system,BlinkMacSystemFont,Inter,Segoe UI,Roboto,sans-serif'>$48,290</text>
+      <rect x="137" y="62" width="42" height="15" rx="7.5" fill="#DCFCE7"/>
+      <text x="158" y="72.2" fill="#15803D" font-size="8" font-weight="700" text-anchor="middle" font-family='-apple-system,BlinkMacSystemFont,Inter,Segoe UI,Roboto,sans-serif'>+18.4%</text>
+      <rect x="200" y="59" width="50" height="26" rx="7" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="0.8"/>
+      <text x="207" y="70" fill="#0F172A" font-size="9" font-weight="700" font-family='-apple-system,BlinkMacSystemFont,Inter,Segoe UI,Roboto,sans-serif'>2,840</text>
+      <text x="207" y="79.5" fill="#64748B" font-size="6.8" font-family='-apple-system,BlinkMacSystemFont,Inter,Segoe UI,Roboto,sans-serif'>Users</text>
+      <rect x="256" y="59" width="52" height="26" rx="7" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="0.8"/>
+      <text x="263" y="70" fill="#0F172A" font-size="9" font-weight="700" font-family='-apple-system,BlinkMacSystemFont,Inter,Segoe UI,Roboto,sans-serif'>94.6%</text>
+      <text x="263" y="79.5" fill="#64748B" font-size="6.8" font-family='-apple-system,BlinkMacSystemFont,Inter,Segoe UI,Roboto,sans-serif'>Retention</text>
+      <g stroke="#EEF2F6" stroke-width="1">
+        <line x1="52" y1="104" x2="308" y2="104"/>
+        <line x1="52" y1="126" x2="308" y2="126"/>
+        <line x1="52" y1="148" x2="308" y2="148"/>
+        <line x1="52" y1="166" x2="308" y2="166"/>
+      </g>
+      <path d="M54 155 C82 152 96 132 122 137 C148 142 162 117 190 122 C208 125 216 105 236 106 C258 107 276 119 306 99 L306 166 L54 166 Z" fill="url(#art1_ar)"/>
+      <path d="M54 155 C82 152 96 132 122 137 C148 142 162 117 190 122 C208 125 216 105 236 106 C258 107 276 119 306 99" fill="none" stroke="url(#art1_ln)" stroke-width="2.6" stroke-linecap="round"/>
+      <line x1="236" y1="106" x2="236" y2="166" stroke="#93C5FD" stroke-width="1.2" stroke-dasharray="3 3"/>
+      <circle cx="236" cy="106" r="9.5" fill="#3B82F6" opacity="0.18"/>
+      <circle cx="236" cy="106" r="4.5" fill="#FFFFFF" stroke="#2563EB" stroke-width="2.5"/>
+      <rect x="214" y="83" width="44" height="17" rx="5.5" fill="#0F172A"/>
+      <path d="M233 100 L236 103.5 L239 100 Z" fill="#0F172A"/>
+      <text x="236" y="94.2" fill="#FFFFFF" font-size="8" font-weight="600" text-anchor="middle" font-family='-apple-system,BlinkMacSystemFont,Inter,Segoe UI,Roboto,sans-serif'>$14.8k</text>
+      <text x="56" y="177" fill="#94A3B8" font-size="7.2" text-anchor="middle" font-family='-apple-system,BlinkMacSystemFont,Inter,Segoe UI,Roboto,sans-serif'>Mon</text><text x="97" y="177" fill="#94A3B8" font-size="7.2" text-anchor="middle" font-family='-apple-system,BlinkMacSystemFont,Inter,Segoe UI,Roboto,sans-serif'>Tue</text><text x="138" y="177" fill="#94A3B8" font-size="7.2" text-anchor="middle" font-family='-apple-system,BlinkMacSystemFont,Inter,Segoe UI,Roboto,sans-serif'>Wed</text><text x="179" y="177" fill="#94A3B8" font-size="7.2" text-anchor="middle" font-family='-apple-system,BlinkMacSystemFont,Inter,Segoe UI,Roboto,sans-serif'>Thu</text><text x="220" y="177" fill="#94A3B8" font-size="7.2" text-anchor="middle" font-family='-apple-system,BlinkMacSystemFont,Inter,Segoe UI,Roboto,sans-serif'>Fri</text><text x="261" y="177" fill="#94A3B8" font-size="7.2" text-anchor="middle" font-family='-apple-system,BlinkMacSystemFont,Inter,Segoe UI,Roboto,sans-serif'>Sat</text><text x="302" y="177" fill="#94A3B8" font-size="7.2" text-anchor="middle" font-family='-apple-system,BlinkMacSystemFont,Inter,Segoe UI,Roboto,sans-serif'>Sun</text></svg>

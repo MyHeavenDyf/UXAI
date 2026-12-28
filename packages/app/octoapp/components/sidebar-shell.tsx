@@ -124,6 +124,7 @@ export function SidebarSectionHeader(props: {
 // ── NAV_ITEMS config ──
 const DEFAULT_NAV_ITEMS = [
   { key: "schedule", label: "定时任务", Icon: IconSchedule, IconActive: IconSchedule1, trailingIcon: ScheduleBadge },
+  { key: "ccae_assets", label: "CCAE资产", Icon: IconAsset, IconActive: IconAsset1 },
   // 记忆图标:从设计稿导出(public/ 下的静态资源按仓库惯例用字符串路径引用,便于 bun 测试解析)
   {
     key: "memory",
@@ -137,16 +138,17 @@ const DEFAULT_NAV_ITEMS = [
   { key: "best_practice", label: "优秀实践", Icon: IconPractice, IconActive: IconPractice1 /*, trailingIcon: NavTrailingIcon */ },
 ] as const
 
-const NAV_TARGET: Record<string, "skills" | "assets" | "design_system" | "best_practices" | "schedule"> = {
+const NAV_TARGET: Record<string, "skills" | "assets" | "ccae_assets" | "design_system" | "best_practices" | "schedule"> = {
   skill_market: "skills",
   knowledge_base: "assets",
+  ccae_assets: "ccae_assets",
   design_system: "design_system",
   best_practice: "best_practices",
   schedule: "schedule",
 }
 
 export type SidebarShellProps = ParentProps & {
-  onNavigation?: (target: "project" | "skills" | "assets" | "design_system" | "best_practices" | "schedule" | "settings" | "update") => void
+  onNavigation?: (target: "project" | "skills" | "assets" | "ccae_assets" | "design_system" | "best_practices" | "schedule" | "settings" | "update") => void
   /** Show ProjectInfo at top. Default true. */
   showProjectInfo?: boolean
   /** Show bottom nav (技能库 etc). Default true. */

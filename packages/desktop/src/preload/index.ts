@@ -200,6 +200,11 @@ const api: ElectronAPI = {
   pipelineRequest: (url, method, uiplusToken, body, headers) =>
     ipcRenderer.invoke("pipeline-request", url, method, uiplusToken, body, headers),
   getAssetsConfig: () => ipcRenderer.invoke("get-assets-config"),
+  designHubStatus: () => ipcRenderer.invoke("design-hub:status"),
+  designHubStart: () => ipcRenderer.invoke("design-hub:start"),
+  designHubStop: () => ipcRenderer.invoke("design-hub:stop"),
+  designHubOpen: () => ipcRenderer.invoke("design-hub:open"),
+  designHubChooseDataDir: () => ipcRenderer.invoke("design-hub:choose-data-dir"),
   // jk-j60099994-replace-with-index-1-start
   startLogin: () => ipcRenderer.invoke("auth:start-login"),
   cancelLogin: () => ipcRenderer.invoke("auth:cancel-login"),

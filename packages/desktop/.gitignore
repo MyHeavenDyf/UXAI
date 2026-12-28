@@ -27,4 +27,5 @@ out/
 resources/opencode-cli*
 resources/icons
 resources/plugin-sdk
+resources/design-hub
 resources/.plugin-sdk-staging

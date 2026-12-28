@@ -46,7 +46,7 @@ const getBase = (): Configuration => ({
   // jk-j60099994-replace-with-dyf-bridge-builder-files-start
   // resources/plugin-sdk 排除出 asar：它经 extraResources 单独放入安装目录 resources/plugin-sdk，
   // 若不排除会双份打包（rg 二进制的老问题）
-  files: ["out/**/*", "resources/**/*", "!resources/plugin-sdk/**"],
+  files: ["out/**/*", "resources/**/*", "!resources/plugin-sdk/**", "!resources/design-hub/**"],
   // jk-j60099994-replace-with-dyf-bridge-builder-files-end
   extraResources: [
     {
@@ -74,6 +74,13 @@ const getBase = (): Configuration => ({
     {
       from: "resources/plugin-sdk",
       to: "plugin-sdk",
+      filter: ["**/*"],
+    },
+    // ICT Design Hub 运行时单独放入 resources/design-hub（含最小 node_modules），
+    // Electron 主进程拉起其中的 server.js，前端与后端不嵌入 asar。
+    {
+      from: "resources/design-hub",
+      to: "design-hub",
       filter: ["**/*"],
     },
     {

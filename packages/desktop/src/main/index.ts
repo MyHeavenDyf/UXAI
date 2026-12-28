@@ -63,6 +63,13 @@ import {
 // jk-j60099994-replace-with-60062650-desktop-main-index-3-start
 // jk-j60099994-replace-with-60062650-desktop-main-index-3-end
 import { registerIpcHandlers, sendDeepLinks, sendMenuCommand, sendSqliteMigrationProgress } from "./ipc"
+import {
+  chooseDesignHubDataDir,
+  openDesignHubWindow,
+  registerDesignHubIpc,
+  startDesignHub,
+  stopDesignHub,
+} from "./design-hub"
 import { parseSharedSessionLink } from "./shared-session"
 import * as FastuiDevServer from "./fastui-devserver"
 import * as FastuiExport from "./fastui-export"
@@ -230,6 +237,7 @@ function setupApp() {
     stopTokenExpirationCheck()
     stopTokenRefresh()
   // jk-j60099994-replace-with-index-3-end
+    stopDesignHub()
     void killSidecar()
   })
 
@@ -237,6 +245,7 @@ function setupApp() {
     // fastui dev server 由主进程持有,退出时统一清理(SPEC-DES-004 §3.8)——
     // 没有数量上限,不清理的话设计师做几个页面就会留下一堆常驻 webpack,每个吃数百 MB
     FastuiDevServer.stopAll()
+    stopDesignHub()
     void killSidecar()
   })
 
@@ -298,6 +307,10 @@ function setupApp() {
       BrowserWindow.getAllWindows().forEach((win) => win.webContents.send("power-resume"))
     })
     await initialize(storage)
+    registerDesignHubIpc()
+    if (process.env.OCTO_DESIGN_HUB_AUTOSTART !== "0") {
+      void startDesignHub().catch((error) => logger.warn("design hub start failed", error))
+    }
   })
 }
 
@@ -531,6 +544,12 @@ function wireMenu() {
       void checkForUpdates(true)
     },
     reload: () => mainWindow?.reload(),
+    openDesignHub: () => {
+      void openDesignHubWindow()
+    },
+    chooseDesignHubDataDir: () => {
+      void chooseDesignHubDataDir().catch((error) => logger.warn("choose design hub data dir failed", error))
+    },
     relaunch: () => {
       void killSidecar().finally(() => {
         app.relaunch()
