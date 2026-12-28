@@ -1,5 +1,7 @@
 # 进度
 
+> **M16（2026-12-28 起）**：按 `docs/goal/OctoAgent_M16_能力分界契约与Plan原语任务书_V1.1.md` 推进（用户裁决：DSH 零改动，只改隔离层）；执行记录见 `docs/goal/OctoAgent_M16_能力分界契约与Plan原语验收记录_V1.md`。开发分支 `exp/m16-boundary-plan`（自 `exp/harness-base-switch` @ `0a5bd3334` 分叉）。
+
 > **M11（2026-12-19 起）**：按 `docs/goal/OctoAgent_DSH_M11合入收口与多Agent工作台任务书_20261219.md` 推进；执行记录与四向核对见 `m11/README.md`。
 > **范围调整（用户 2026-12-20）**：M11-D 整阶段不做；M11-D-4（缺脱敏副本）与 M11-0-5 的 D-R165-1（Studio board FK）不做；M11-A-7 正式集成不做（不合入 dev、不推送、不打 tag、不发布、不签名）。其余 M11-0/A/B/C/E 继续。
 > **第一百四十批（`c26e95c27`）**：M11-0-1 安全裁决包（7 条按建议执行登记）、M11-0-2 R-166 修复（8 个处理器不持久登记 + URL 校验，desktop harness 39 pass）、

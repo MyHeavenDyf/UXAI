@@ -1683,6 +1683,26 @@
 - 验证：真实 DSH 0.3.0-rc.2 下 native/legacy 工具掩码、`/goal` 查询不产生模型请求、命令历史、自动续轮与轮次上限、长请求在途暂停、暂停中编辑/resume、模型完成目标与重启后 `activation=disarmed`、两个真实子 Agent 通过 `team_task_*` 认领并完成共享任务、回退开关不影响已绑定会话均已跑；旧计划/读写桥/profile 回归通过。全量结果见 `m13/README.md`。A01–A32 全矩阵中其余项、性能 UI P95、完整回退演练仍属未完成项；A32 端到端（含暂停/重启/编辑/恢复）已通过。
 - 残余：模型请求底层 abort 传播未确认；桌面 `.app` 已用 DSH 0.3.0-rc.2 + Node 24.23.0 重建并通过 packaged runtime/Electron smoke，DMG 生成受当前宿主 `hdiutil` 限制；分享能力按宿主限制禁用。
 
+### D-122 M16：DSH 零改动边界宪章（用户裁决；D1 显式化）
+
+- 背景：用户 2026-12-28 裁决「不改 DSH 任何代码，只修改隔离层」。审计基线 `0a5bd3334` 确认现状合规：octo-* 与 host 侧对 `@deepseek-ai/*` 静态 import 均为 0（仅 JSDoc 引用 cordis Context）；「cordis patch」为 DSH 官方 profile 配置机制（patch 的是插件配置，非源码）；DSH 安装为 pristine npm 包。
+- 结论：
+  - **边界**：隔离层接触 DSH 仅四个公开面——stdio JSON-RPC（①）、profile 组合（②）、cordis 插件注入（③）、自有回环控制面（④）。契约：`CONTRACTS/boundary-charter.md`。
+  - **禁止清单**：改 DSH 安装目录任何文件；fork/源码级 patch；隔离层对 `@deepseek-ai/*` 的 import（JSDoc 类型仅 cordis `Context`，octo-* package.json 不得声明 `@deepseek-ai/*` 依赖）；绕 API 直写其 storages；依赖内部文件布局（profile `!!js` 解析白名单，当前仅 `@deepseek-ai/dsh-agent-preset`）。
+  - **D1 显式化**：模型/工具/MCP 经回环桥由 Octo 资源层执行（`model-bridge`/`tool-bridge`/`mcp-bridge`），DSH 只拥有循环语义；不迁移（防腐层模式）。
+  - **能力分界**：七项核心能力 + 跨切面（权限审批/队列/会话权限）见 `CONTRACTS/capability-ownership.md`；Plan Mode 批准原语为唯一真缺口（M16-T1），revision 由隔离层自维护，不要求 DSH 配合。
+- 影响：新增守护测试三件套 `test/runtime/boundary-{imports,yaml-js,manifest}.test.ts` 与 `dsh-manifest.json`（0.3.0-rc.2，837 文件，聚合 `72572de5…`）；DSH 升级流程固化为「换包 → `OCTO_BOUNDARY_MANIFEST_UPDATE=1` 重签 → 跑版本矩阵」；五个桥模块与 `octo-runtime` 头部加契约指针。
+- 验证：boundary-imports 5 pass / boundary-yaml-js 3 pass / boundary-manifest 签名与验证各 2 pass（无 `OCTO_DSH_BIN` 时整组 skip，3 skip）；opencode typecheck exit 0。
+- 残余：T4 升级演练批（npm `0.4.0-rc.1` 矩阵）未执行；守护测试的 CI 挂载待做。
+
+### D-123 M16：注入服务清单基线（公开面③）
+
+- 背景：边界耦合风险集中在 `octo-runtime` 消费的 cordis 注入服务形状，需要显式基线供版本矩阵锁定。
+- 结论：基线为 `sessionController`、`sessions`、`sessionPersistence`、`agents`、`agentTeams`、`goals`、`jobs`、`subagents`、`pluginManager`、`pluginMarket`；新增服务消费 = 契约变更（charter 递增版本 + 本文件登记）。
+- 影响：DSH 升级矩阵须覆盖上述服务形状；M16-T1/T3 新原语只允许从该清单与公开面①②④组合。
+- 验证：与 D-122 同批守护测试。
+- 残余：服务形状的显式 schema 契约测试未写，列入 T4 版本矩阵范围。
+
 ## 待决策
 
 | 编号 | 决策 | 依赖 | 期限 |

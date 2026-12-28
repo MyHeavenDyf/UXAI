@@ -8,6 +8,8 @@
 | `persistence-semantics.md` | 持久化选型、所有权、耐久、崩溃恢复、读模型、格式演进 | 阶段 4 |
 | `adapter-contract.md` | Runtime Adapter 接口、错误码、生命周期、取消与审批 | 阶段 2 |
 | `event-mapping.md` | 产品层 SSE 事件 ↔ Runtime 事件 ↔ DSH 事件映射表 | 阶段 2、8 |
+| `boundary-charter.md` | DSH 零改动边界:四个公开面、禁止清单、注入服务清单、manifest 与守护测试 | M16 起,全程 |
+| `capability-ownership.md` | 七项核心能力 + 跨切面能力的 DSH/隔离层分界、D1 回环桥定位、引擎互斥 | M16 起,全程 |
 
 ## 契约版本规则
 
