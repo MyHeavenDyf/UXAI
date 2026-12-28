@@ -1,4 +1,6 @@
 import { afterEach, describe, expect } from "bun:test"
+import path from "node:path"
+import { mkdir, readdir, readFile, symlink, writeFile } from "node:fs/promises"
 import { Effect, Exit, Layer, Scope } from "effect"
 import { eq } from "drizzle-orm"
 import { Bus } from "@/bus"
@@ -10,6 +12,8 @@ import { ScheduleRunID, type ScheduleID } from "@/schedule/schema"
 import { ScheduleRunTable, ScheduleTaskTable } from "@/schedule/schedule.sql"
 import { tick, reapStale } from "@/schedule/worker"
 import { Session } from "@/session/session"
+import { MessageID, PartID } from "@/session/schema"
+import { scheduledResources } from "@/schedule/insight-resources"
 import { InstanceState } from "@/effect/instance-state"
 import { Database } from "@/storage/db"
 import type { MessageV2 } from "@/session/message-v2"
@@ -19,19 +23,18 @@ import { testEffect } from "../lib/effect"
 const it = testEffect(Layer.mergeAll(Schedule.defaultLayer, Session.defaultLayer, Bus.layer))
 
 afterEach(async () => {
+  prompts.length = 0
   await disposeAllInstances()
 })
 
 // Stub prompt service: the worker logic under test is claim/skip/advance/
 // expiry, not the LLM loop (covered by session prompt tests)。
-// promptedModels 捕获每次 prompt 收到的 model —— 验证默认模型任务的
-// 兜底解析结果被显式下发(「解放默认模型」的接线证明)。
-const promptedModels: Array<{ providerID: string; modelID: string } | undefined> = []
+const prompts: SessionPrompt.PromptInput[] = []
 const stubPrompts: SessionPrompt.Interface = {
   cancel: () => Effect.succeed(true),
   prompt: (input) =>
     Effect.sync(() => {
-      promptedModels.push(input.model)
+      prompts.push(input)
       return {} as MessageV2.WithParts
     }),
   loop: () => Effect.succeed({} as MessageV2.WithParts),
@@ -86,14 +89,14 @@ const forceDue = (id: ScheduleID) =>
 const dailyTask = (schedule: Schedule.Interface, prompt: string, name?: string) =>
   schedule.create({ name, prompt, schedule_kind: "daily", time: "23:59", source: "user" })
 
-const runTick = (schedule: Schedule.Interface, provider: Provider.Interface = stubProvider) =>
+const runTick = (schedule: Schedule.Interface, provider: Provider.Interface = stubProvider, service = stubPrompts) =>
   Effect.gen(function* () {
     const sessions = yield* Session.Service
     const bus = yield* Bus.Service
     const directory = yield* InstanceState.directory
     const state = { directory, active: new Set<string>(), workerScope: yield* Scope.make() }
-    yield* tick({ bus, schedule, sessions, prompts: stubPrompts, provider }, state)
-    yield* Effect.sleep(100)
+    yield* tick({ bus, schedule, sessions, prompts: service, provider }, state)
+    yield* Effect.sleep(10).pipe(Effect.repeat({ while: () => state.active.size > 0, times: 150 }))
     yield* Scope.close(state.workerScope, Exit.void)
   })
 
@@ -115,7 +118,182 @@ describe("schedule.worker", () => {
       expect(taskRuns[0]?.status).toBe("success")
       expect(taskRuns[0]?.session_id).toBeTruthy()
       // 任务未配置模型 → worker 用 provider.defaultModel() 兜底解析并显式下发
-      expect(promptedModels.at(-1)).toEqual({ providerID: "stub", modelID: "stub-model" })
+      expect(prompts.at(-1)?.model).toEqual({
+        providerID: ProviderID.make("stub"),
+        modelID: ModelID.make("stub-model"),
+      })
+      expect(prompts.at(-1)?.system).toBeUndefined()
+    }),
+  )
+
+  it.instance("gives each Insight run its own delivery directory without changing the task text", () =>
+    Effect.gen(function* () {
+      const schedule = yield* Schedule.Service
+      const directory = yield* InstanceState.directory
+      const prompt = "每天 08:30 生成 HTML 日报并维护历史索引"
+      const info = yield* schedule.create({
+        agent: "octo_insight",
+        prompt,
+        schedule_kind: "daily",
+        time: "08:30",
+        source: "user",
+      })
+      forceDue(info.id)
+      yield* runTick(schedule)
+      forceDue(info.id)
+      yield* runTick(schedule)
+
+      expect(task(info.id)?.prompt).toBe(prompt)
+      const history = runs(info.id)
+      expect(history).toHaveLength(2)
+      expect(history[0].session_id).not.toBe(history[1].session_id)
+      expect(prompts).toHaveLength(2)
+      for (const input of prompts) {
+        expect(history.map((run) => run.session_id)).toContain(input.sessionID)
+        expect(input.parts).toEqual([{ type: "text", text: prompt }])
+        expect(input.system).toContain(path.join(directory, ".octo", input.sessionID, "outputs"))
+        expect(input.system).toContain("不要再次调用 schedule_create")
+        expect(input.system).toContain("交付副本")
+      }
+    }),
+  )
+
+  it.instance("delivers only this run's completed local cards, retaining the final version and original files", () =>
+    Effect.gen(function* () {
+      const schedule = yield* Schedule.Service
+      const sessions = yield* Session.Service
+      const directory = yield* InstanceState.directory
+      const daily = path.join(directory, ".octo", "octo-radar", "dailies", "daily.html")
+      const index = path.join(directory, ".octo", "octo-radar", "INDEX.md")
+      const other = path.join(directory, ".octo", "ses_other", "outputs")
+      const info = yield* schedule.create({
+        agent: "octo_insight",
+        prompt: "daily report",
+        schedule_kind: "daily",
+        time: "08:30",
+        source: "user",
+      })
+      forceDue(info.id)
+      yield* runTick(schedule, stubProvider, {
+        ...stubPrompts,
+        prompt: (input) =>
+          Effect.gen(function* () {
+            const sessionID = input.sessionID
+            const outputs = path.join(directory, ".octo", sessionID, "outputs")
+            yield* Effect.promise(async () => {
+              await mkdir(path.dirname(daily), { recursive: true })
+              await mkdir(outputs, { recursive: true })
+              await mkdir(other, { recursive: true })
+              await writeFile(path.join(other, "other.md"), "private")
+              await symlink(other, path.join(directory, "alias"), "junction")
+              await writeFile(daily, "draft")
+              await writeFile(index, "index")
+              await writeFile(path.join(directory, "INDEX.md"), "index")
+              await writeFile(path.join(directory, "ignored.html"), "not a card")
+              await writeFile(path.join(directory, "broken.html"), '<img src="./missing.png">')
+              await writeFile(path.join(directory, "linked.html"), '<img src="alias/report.png">')
+              await writeFile(path.join(directory, "chart.html"), '<img src="chart.png">')
+              await writeFile(path.join(directory, "chart.png"), "local chart")
+              await writeFile(path.join(other, "report.png"), "private")
+              await writeFile(path.join(directory, "script.py"), "script")
+              await writeFile(path.join(outputs, "daily.html"), "existing")
+            })
+            const message = yield* sessions.updateMessage({
+              id: MessageID.ascending(),
+              sessionID,
+              role: "assistant",
+              parentID: MessageID.ascending(),
+              agent: "octo_insight",
+              mode: "octo_insight",
+              modelID: ModelID.make("stub"),
+              providerID: ProviderID.make("stub"),
+              time: { created: 2, completed: 3 },
+              path: { cwd: directory, root: directory },
+              cost: 0,
+              tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+            })
+            const add = (tool: string, filepath: string) =>
+              sessions.updatePart({
+                id: PartID.ascending(),
+                messageID: message.id,
+                sessionID,
+                type: "tool",
+                tool,
+                callID: PartID.ascending(),
+                state: {
+                  status: "completed",
+                  time: { start: 2, end: 3 },
+                  title: "ok",
+                  output: "",
+                  input:
+                    tool === "execute_tool"
+                      ? { tool_name: "write", params: { filePath: filepath } }
+                      : { filePath: filepath },
+                  metadata: tool === "edit" ? { filediff: { file: filepath } } : { filepath },
+                },
+              })
+            yield* add("execute_tool", daily)
+            yield* Effect.promise(() => writeFile(daily, "final"))
+            yield* add("edit", daily)
+            yield* add("write", index)
+            yield* add("write", path.join(outputs, "daily.html"))
+            yield* add("write", path.join(directory, "script.py"))
+            yield* add("write", path.join(directory, "missing.md"))
+            yield* add("write", path.join(directory, "INDEX.md"))
+            yield* add("write", path.join(other, "other.md"))
+            yield* add("write", path.join(directory, "alias", "other.md"))
+            yield* add("bash", path.join(directory, "ignored.html"))
+            yield* add("write", path.join(directory, "chart.html"))
+            yield* add("write", path.join(directory, "broken.html"))
+            yield* add("write", path.join(directory, "linked.html"))
+            return { info: message, parts: [] }
+          }),
+      })
+      const run = runs(info.id)[0]
+      expect(run.status).toBe("success")
+      if (!run.session_id) throw new Error("missing execution session")
+      expect(scheduledResources.has(run.session_id)).toBe(false)
+      const outputs = path.join(directory, ".octo", run.session_id, "outputs")
+      expect((yield* Effect.promise(() => readdir(outputs))).sort()).toEqual([
+        "INDEX.md",
+        expect.stringMatching(/^chart-/),
+        "daily (2).html",
+        "daily.html",
+      ])
+      const copy = path.join(outputs, "daily (2).html")
+      expect(yield* Effect.promise(() => readFile(copy, "utf8"))).toBe("final")
+      expect(yield* Effect.promise(() => readFile(daily, "utf8"))).toBe("final")
+      expect(yield* Effect.promise(() => readFile(path.join(outputs, "daily.html"), "utf8"))).toBe("existing")
+      const saved = yield* sessions.messages({ sessionID: run.session_id })
+      const paths = saved.flatMap((m) =>
+        m.parts.flatMap((p) =>
+          p.type === "tool" && p.state.status === "completed" ? [p.state.metadata.filepath] : [],
+        ),
+      )
+      expect(paths.slice(0, 4)).toEqual([copy, copy, path.join(outputs, "INDEX.md"), path.join(outputs, "daily.html")])
+      expect(paths.slice(-2)).toEqual([path.join(directory, "broken.html"), path.join(directory, "linked.html")])
+      const chart = paths.at(-3)
+      if (typeof chart !== "string") throw new Error("missing chart path")
+      expect(path.dirname(path.dirname(chart))).toBe(outputs)
+      expect(path.basename(chart)).toBe("chart.html")
+      expect(yield* Effect.promise(() => readFile(path.join(path.dirname(chart), "chart.png"), "utf8"))).toBe("local chart")
+    }),
+  )
+
+  it.instance("leaves Design runs free of Insight delivery instructions", () =>
+    Effect.gen(function* () {
+      const schedule = yield* Schedule.Service
+      const info = yield* schedule.create({
+        agent: "octo_make",
+        prompt: "design",
+        schedule_kind: "daily",
+        time: "08:30",
+        source: "user",
+      })
+      forceDue(info.id)
+      yield* runTick(schedule)
+      expect(prompts.at(-1)?.agent).toBe("octo_make")
+      expect(prompts.at(-1)?.system).toBeUndefined()
     }),
   )
 
