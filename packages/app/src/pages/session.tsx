@@ -1,3 +1,4 @@
+import { octoWarn } from "@/utils/octo-log"
 import type { Project, UserMessage } from "@opencode-ai/sdk/v2"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { createQuery, skipToken, useMutation, useQueryClient } from "@tanstack/solid-query"
@@ -610,7 +611,7 @@ export default function Page() {
               .diff({ mode })
               .then((result) => list(result.data))
               .catch((error) => {
-                console.debug("[session-review] failed to load vcs diff", { mode, error })
+                octoWarn("[session-review] failed to load vcs diff", { mode, error })
                 return []
               })
         : skipToken,

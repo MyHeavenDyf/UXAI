@@ -181,7 +181,8 @@ export class SpeedTracker {
     if (this.samples.length < config.minSamples) {
       // 样本不足时不得沿用旧结论：下一次 add 必须重新走完整判定。
       this.state = "unknown"
-      return { state: "unknown", samples: this.samples.length, source: this.source }
+      const successSamples = this.samples.filter((item) => !item.failed).length
+      return { state: "unknown", samples: this.samples.length, successSamples, source: this.source }
     }
     const successful = this.samples.filter((item) => !item.failed)
     const sorted = successful.map((item) => item.ttftMs).sort((a, b) => a - b)

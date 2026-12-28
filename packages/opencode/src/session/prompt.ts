@@ -1214,8 +1214,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       const memCfg = (yield* traceStage("prepare.config", traceFields, config.get())).memory
       // 跨会话记忆注入:主 agent 顶层会话才注入(统一开关 + hidden/subagent/子会话跳过)。
       // 注入为合并块:个人记忆(所有项目,scope=personal 提取)+ 项目记忆(当前目录);
-      // memory.personal=false 时只注入项目段。索引预算按模型上下文动态收缩
-      // (不超过窗口 1/8,下限 300 tokens,个人段优先保留)。
+      // memory.personal=false 时只注入项目段。索引预算:未配置时随模型上下文窗口自动放大
+      // (约为窗口的 1%,范围 2000~16000),配置了 budget_tokens 时以配置为准;
+      // 任何情况下不超过窗口的 1/8,下限 300 tokens,个人段优先保留。
       const memory = !MemoryStore.disabled(memCfg) &&
         input.agent.hidden !== true &&
         input.agent.mode !== "subagent" &&
@@ -1225,10 +1226,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 // 记忆作用域按会话目录派生,独立于全局 projectID——
                 // 会话/项目/工作区身份与存量数据不受 memory 任何影响
                 MemoryStore.scopeID(input.session.directory),
-                MemoryStore.effectiveBudget(
-                  memCfg?.budget_tokens ?? MemoryStore.DEFAULT_BUDGET_TOKENS,
-                  input.model.limit?.context,
-                ),
+                MemoryStore.effectiveBudget(memCfg?.budget_tokens, input.model.limit?.context),
                 !MemoryStore.personalDisabled(memCfg),
               ),
             )

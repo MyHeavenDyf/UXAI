@@ -1,4 +1,5 @@
 import { describe, expect } from "bun:test"
+import path from "path"
 import { Effect, Layer } from "effect"
 import { Auth } from "../../src/auth"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
@@ -192,6 +193,56 @@ describe("Auth", () => {
           expect(changes[2]?.change.next).toBeUndefined()
         } finally {
           off()
+        }
+      }),
+    ),
+  )
+})
+
+describe("Auth stat-signature cache", () => {
+  it.live("重复 all() 不重复读盘;外部修改/自身写入后缓存自动失效", () =>
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        const auth = yield* Auth.Service
+
+        yield* auth.set("https://cache.test", {
+          type: "wellknown",
+          key: "TOKEN",
+          token: "v1",
+        })
+
+        // set 后缓存已失效:首次 all() 读盘并重建缓存
+        const first = yield* auth.all()
+        expect(first["https://cache.test"]).toBeDefined()
+        if (first["https://cache.test"]?.type === "wellknown") {
+          expect(first["https://cache.test"].token).toBe("v1")
+        }
+
+        // 缓存命中:内容一致(缓存层对调用方完全透明,这里验证返回值仍正确)
+        const second = yield* auth.all()
+        expect(second).toEqual(first)
+
+        // 自身写入后失效 → 新值可见
+        yield* auth.set("https://cache.test", {
+          type: "wellknown",
+          key: "TOKEN",
+          token: "v2",
+        })
+        const third = yield* auth.all()
+        if (third["https://cache.test"]?.type === "wellknown") {
+          expect(third["https://cache.test"].token).toBe("v2")
+        }
+
+        // 外部修改(绕过 auth 服务直接写文件,mtime/size 变化)→ 签名失效 → 新值可见
+        const { Global } = yield* Effect.promise(() => import("@opencode-ai/core/global"))
+        const authFile = Bun.file(path.join(Global.Path.data, "auth.json"))
+        const raw = (yield* Effect.promise(() => authFile.json())) as Record<string, unknown>
+        raw["https://cache.test"] = { type: "wellknown", key: "TOKEN", token: "v3-external" }
+        yield* Effect.promise(() => Bun.write(authFile, JSON.stringify(raw)))
+
+        const fourth = yield* auth.all()
+        if (fourth["https://cache.test"]?.type === "wellknown") {
+          expect(fourth["https://cache.test"].token).toBe("v3-external")
         }
       }),
     ),

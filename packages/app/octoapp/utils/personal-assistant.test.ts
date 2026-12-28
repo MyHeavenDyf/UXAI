@@ -26,6 +26,7 @@ import {
   classifyUnbindResult,
   currentAccount,
   extractInitPhase,
+  mapCtxAgent,
   readAssistantPhase,
   splitSendText,
   startAssistantService,
@@ -226,6 +227,13 @@ describe("§7 连接状态机协议（create / register / phase）", () => {
     expect(buildUnbindFrame()).toEqual({ action: "unbind" })
   })
 
+  test("mapCtxAgent：octo_make → octo_design（需求方契约），其余透传", () => {
+    expect(mapCtxAgent("octo_make")).toBe("octo_design")
+    expect(mapCtxAgent("octo_design")).toBe("octo_design")
+    expect(mapCtxAgent("octo_insight")).toBe("octo_insight")
+    expect(mapCtxAgent("")).toBe("")
+  })
+
   test("classifyUnbindResult：当且仅当 ok===true 成功；非 unbind_result/畸形 → undefined", () => {
     expect(classifyUnbindResult({ type: "unbind_result", ok: true, msg: "" })).toEqual({ ok: true, msg: "" })
     expect(classifyUnbindResult({ type: "unbind_result", ok: false, msg: "服务繁忙" })).toEqual({ ok: false, msg: "服务繁忙" })
@@ -378,7 +386,7 @@ describe("assistantSubscribe / send 回执（集成用例）", () => {
     stopAssistantService()
   })
 
-  test("assistantGreet：ACTIVE 后发送欢迎语（ctx sessionId 置空 → 回声走新建 session 分支）", () => {
+  test("assistantGreet：ACTIVE 后发送欢迎语（ctx sessionId 置空 → 回声走新建 session 分支；agent 出站映射 octo_design）", () => {
     const socket = new FakeSocket()
     start(socket)
     activate(socket)
@@ -387,6 +395,7 @@ describe("assistantSubscribe / send 回执（集成用例）", () => {
     expect(last?.action).toBe("send")
     expect(last?.text).toBe(ASSISTANT_GREETING_TEXT)
     expect((last?.ctx as Record<string, unknown> | undefined)?.sessionId).toBe("")
+    expect((last?.ctx as Record<string, unknown> | undefined)?.agent).toBe("octo_design")
     stopAssistantService()
   })
 

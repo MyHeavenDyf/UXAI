@@ -3,6 +3,7 @@
 // content/delete/archive/delete-batch 复用站内 artifact 分组的同款端点(它们按绝对 path 操作,
 // 与存储目录无关,insight 文件同样是 projectDir 下的绝对路径),故此处只封 list/upload/upload-folder。
 
+import { octoLog } from "@/utils/octo-log"
 import { directoryHeader } from "@/utils/headers"
 import { getDesktopApi } from "../lib/electron-api"
 import { extOf, resolveOutputType } from "./output-type"
@@ -172,7 +173,7 @@ export async function fetchInsightFiles(
     throw new Error(`列出文件失败: ${res.statusText}`)
   }
   const data = (await res.json()) as { files: InsightFileEntry[] }
-  console.log("[octo:insight-files] list-ok", { sessionId, category, subPath, count: data.files.length })
+  octoLog("[octo:insight-files] list-ok", { sessionId, category, subPath, count: data.files.length })
   return data.files
 }
 

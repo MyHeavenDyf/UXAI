@@ -150,6 +150,17 @@ export const Event = {
       runID: ScheduleRunID,
     }),
   ),
+  // 执行会话创建成功即回填 run.session_id 并广播:前端(会话头闹钟入口、侧栏
+  // 定时任务分区)从执行一开始就能建立 session ↔ task 映射,不必等 run 结束;
+  // run 被中断(进程退出/实例销毁)时归属也已落库。
+  RunSession: BusEvent.define(
+    "schedule.run.session",
+    Schema.Struct({
+      taskID: ScheduleID,
+      runID: ScheduleRunID,
+      sessionID: SessionID,
+    }),
+  ),
   RunFinished: BusEvent.define(
     "schedule.run.finished",
     Schema.Struct({

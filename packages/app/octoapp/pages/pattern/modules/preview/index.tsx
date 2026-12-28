@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Button } from "@opencode-ai/ui/button"
@@ -93,7 +94,7 @@ export function PreviewPage(props: {
   }
 
   function handleTitleBarOptionChange(type: "preview" | "device" | "zoom" | "theme", value: string) {
-    console.log(`切换类型: ${type}, 选中值: ${value}`)
+    octoLog(`切换类型: ${type}, 选中值: ${value}`)
 
     if (type === "device") {
       const dims = DEVICE_DIMENSIONS[value]
@@ -131,7 +132,7 @@ export function PreviewPage(props: {
 
   function sendToPreview(data: unknown) {
     if (!previewIframeRef?.contentWindow) {
-      console.log("[preview] sendToPreview skipped: no iframe")
+      octoLog("[preview] sendToPreview skipped: no iframe")
       return
     }
     previewIframeRef.contentWindow.postMessage({ type: "od:a2ui-update", payload: data }, "*")
@@ -378,7 +379,7 @@ export function PreviewPage(props: {
     setPropertyEditor('show', false)
     queueMicrotask(() => {
       const compType = data.domPickerComponent || data.tagName || ''
-      console.log("[preview] open property editor:", { elementId: data.id, componentType: compType, class: data.domPickerClass, props: data.elementProps })
+      octoLog("[preview] open property editor:", { elementId: data.id, componentType: compType, class: data.domPickerClass, props: data.elementProps })
       // 解构出 rect 字段，避免把 scale 误带入 elementRect（该字段只含 top/left/width/height）
       const { top, left, width, height } = computeElementRect(data.rawRect)
       setPropertyEditor({
@@ -492,7 +493,7 @@ export function PreviewPage(props: {
     if (annotating()) return
     if (ctxMenu.show) { closeCtxMenu(); return }
     const { id, domPickerComponent, domPickerClass, elementProps, tagName, rect, clickX, clickY } = e.data
-    console.log("[preview] od:dom-picker-context-menu:", { id, domPickerComponent, domPickerClass, elementProps, tagName })
+    octoLog("[preview] od:dom-picker-context-menu:", { id, domPickerComponent, domPickerClass, elementProps, tagName })
     const pos = iframeToPage(clickX, clickY)
     setCtxMenu({
       show: true,

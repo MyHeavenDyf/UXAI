@@ -119,6 +119,7 @@ function subscribeProviderUpdated(ctx: InstanceContext, checker: ModelStatusHeal
       const providerIDs = event.properties.providerIDs
       if (providerIDs === undefined) {
         // Legacy/unscoped event: keep the conservative full invalidation.
+        ModelStatus.clearInferenceFailures(ctx)
         ModelStatus.invalidateHealth(ctx)
         checker.invalidate()
         return

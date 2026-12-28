@@ -282,6 +282,12 @@ function createSidecarEnv(proxyEnv: ResolvedProxyEnv | null): Record<string, str
     no_proxy: proxyEnv?.noProxy,
   })
 
+  // DB checkpoint 去 fsync(桌面端默认开启;系统级 OPENCODE_DB_SYNCHRONOUS 显式
+  // 设置可覆盖,设 "NORMAL" 恢复默认持久性):慢盘/杀毒机器上 1MB WAL
+  // checkpoint 实测 ~1s,关 fsync 后降到 ~0.2s。代价:仅掉电场景丢失最近
+  // 几秒已提交事务(进程崩溃不丢);会话/消息数据可再生,桌面端接受该权衡。
+  if (!env.OPENCODE_DB_SYNCHRONOUS) env.OPENCODE_DB_SYNCHRONOUS = "off"
+
   // 把内网知识库 base 注入 sidecar 供 knowledge_search 读(sidecar 进程读不到 .env / VITE_,
   // 故从 main 的编译期常量 import.meta.env.OCTO_KB_BASE_URL 透传)。
   // 已通过 shell/cross-env 显式设置 OCTO_KB_BASE_URL(如外网指 mock)时不覆盖。
@@ -306,6 +312,10 @@ function createSidecarEnv(proxyEnv: ResolvedProxyEnv | null): Record<string, str
   // 同 OCTO_UXR_MCP_URL:sidecar 读不到 .env / VITE_,从 main 编译期常量透传;显式设置时不覆盖。
   if (!env.OCTO_UPLOAD_ENDPOINT && import.meta.env.OCTO_UPLOAD_ENDPOINT) {
     env.OCTO_UPLOAD_ENDPOINT = import.meta.env.OCTO_UPLOAD_ENDPOINT
+  }
+  // 模型用量上报接口地址,经 sidecar 读取;留空时后端不上报。
+  if (!env.OCTO_MODEL_USAGE_URL && import.meta.env.OCTO_MODEL_USAGE_URL) {
+    env.OCTO_MODEL_USAGE_URL = import.meta.env.OCTO_MODEL_USAGE_URL
   }
   if (!env.OCTO_REPORT_BASE_URL && import.meta.env.OCTO_REPORT_BASE_URL) {
     env.OCTO_REPORT_BASE_URL = import.meta.env.OCTO_REPORT_BASE_URL

@@ -266,6 +266,9 @@ describe("Auto selection failure diagnostics", () => {
     expect(ModelRouting.selectionMessage({ ...base, reasons: { healthUnknown: 1 } })).toContain("健康")
     expect(ModelRouting.selectionMessage({ ...base, reasons: { attempted: 1 } })).toContain("已尝试")
     expect(ModelRouting.selectionMessage(base)).toBeUndefined()
+    expect(ModelRouting.selectionMessage({ ...base, reasons: { inferenceCooldown: 1 } })).toContain("超时冷却")
+    expect(ModelRouting.selectionMessage({ ...base, reasons: { inferenceVerifying: 1 } })).toContain("恢复验证")
+    expect(new ModelRouting.RoutingInferenceCooling(61_000).message).toContain("约 61 秒")
   })
 
   test("deduplicates requested candidates and matches special model IDs", () => {
@@ -311,6 +314,24 @@ describe("Auto same-model retry health relaxation", () => {
     const retryAfter = { ...healthy, availability: "unavailable" as const, reasonCode: "PROVIDER_RATE_LIMITED" as const, retryAfterMs: 30_000 }
     expect(ModelRouting.relaxHealthForRetry(retryAfter)).toEqual(retryAfter)
   })
+
+  test("same-request retry bypasses only the target model's inference cooldown", () => {
+    const inference = {
+      failureCount: 1,
+      failedAtMono: 1,
+      cooldownUntilMono: 60_001,
+      expiresAtMono: 900_001,
+      lastFailureSeq: 1,
+      trialInFlight: false,
+      cooldownActive: true,
+      pendingVerification: false,
+      cooldownRemainingMs: 60_000,
+    }
+    const relaxed = ModelRouting.relaxHealthForRetry({ ...healthy, inference })
+    expect(relaxed.inference?.cooldownActive).toBe(false)
+    expect(relaxed.inference?.pendingVerification).toBe(false)
+    expect(relaxed.inference?.trialInFlight).toBe(false)
+  })
 })
 
 describe("Auto health recovery classification", () => {
@@ -343,6 +364,61 @@ describe("Auto hard filters and deterministic health tiers", () => {
       ranked([{ ...healthy, performanceFresh: false }, healthy, { ...healthy, availability: "busy" }])[0].model.id,
     ).toBe(ModelID.make("b"))
   })
+  test("a probe-only model never outranks a model with real inference performance evidence", () => {
+    const probeOnly = {
+      ...healthy,
+      healthConfidence: "high" as const,
+      performanceFresh: false,
+      ttftMs: null,
+      tokensPerSecond: null,
+      sampleCount: 0,
+    }
+    const verified = { ...healthy, healthConfidence: "medium" as const }
+    const health = (key: string) => (key.endsWith("::a") ? probeOnly : key.endsWith("::b") ? verified : probeOnly)
+    expect(ModelRouting.rank(models, { ...req, seed: "probe-vs-real" }, health, new Set())[0].model.id).toBe(
+      ModelID.make("b"),
+    )
+    // Missing performance data must not make a probe-only candidate look fastest
+    // merely because its latency is unknown.
+    const slowVerified = { ...healthy, healthConfidence: "medium" as const, ttftMs: 5_000, tokensPerSecond: 10 }
+    const slowHealth = (key: string) =>
+      key.endsWith("::a") ? probeOnly : key.endsWith("::b") ? slowVerified : probeOnly
+    expect(ModelRouting.rank(models, { ...req, seed: "probe-vs-slow" }, slowHealth, new Set())[0].model.id).toBe(
+      ModelID.make("b"),
+    )
+  })
+
+  test("a cooling inference-verified model yields to a qualifying probe-only model", () => {
+    const probeOnly = {
+      ...healthy,
+      healthConfidence: "high" as const,
+      performanceFresh: false,
+      ttftMs: null,
+      tokensPerSecond: null,
+      sampleCount: 0,
+    }
+    const inference = {
+      failureCount: 1,
+      failedAtMono: 1,
+      cooldownUntilMono: 60_001,
+      expiresAtMono: 900_001,
+      lastFailureSeq: 1,
+      trialInFlight: false,
+      cooldownActive: true,
+      pendingVerification: false,
+      cooldownRemainingMs: 60_000,
+    }
+    const health = (key: string) =>
+      key.endsWith("::a")
+        ? { ...healthy, inference }
+        : key.endsWith("::b")
+          ? probeOnly
+          : { ...healthy, availability: "unavailable" as const, reasonCode: "AUTH_FAILED" as const }
+    const order = ModelRouting.rank(models, { ...req, seed: "cooling-probe" }, health, new Set())
+    expect(order.map((item) => item.model.id)).not.toContain(ModelID.make("a"))
+    expect(order[0].model.id).toBe(ModelID.make("b"))
+  })
+
   test("freshness and missing metrics keep stable order without disabling measured speeds", () => {
     expect(ranked([{ ...healthy, ttftMs: null }, healthy, healthy])[0].model.id).toBe(ModelID.make("b"))
     expect(
@@ -464,7 +540,7 @@ describe("Auto hard filters and deterministic health tiers", () => {
     )
     expect(order[0].model.id).toBe(ModelID.make("c"))
   })
-  test("uncomparable long-context and reasoning tasks do not run ineffective exploration", () => {
+  test("long-context tasks skip exploration while reasoning models explore within the same tier", () => {
     const missing = { ...healthy, performanceFresh: false, ttftMs: null, tokensPerSecond: null, sampleCount: 0 }
     const long = (seed: string) =>
       ModelRouting.rank(models, { ...req, seed, inputTokens: 20_000 }, () => missing, new Set())[0].model.id
@@ -475,8 +551,14 @@ describe("Auto hard filters and deterministic health tiers", () => {
       capabilities: { ...model.capabilities, reasoning: true },
     }))
     const run = (seed: string) => ModelRouting.rank(reasoning, { ...req, seed }, () => missing, new Set())[0].model.id
-    expect(run("reason-seed-a")).toBe(ModelID.make("a"))
-    expect(run("reason-seed-b")).toBe(ModelID.make("a"))
+    expect(run("reason-seed-a")).toBe(run("reason-seed-a"))
+    const seen = new Set(Array.from({ length: 64 }, (_, index) => run(`reason-seed-${index}`)))
+    expect(seen.size).toBeGreaterThan(1)
+    expect(seen.has(ModelID.make("a"))).toBe(true)
+    const reversed = [...reasoning].reverse()
+    expect(
+      ModelRouting.rank(reversed, { ...req, seed: "reason-seed-a" }, () => missing, new Set())[0].model.id,
+    ).toBe(run("reason-seed-a"))
   })
   test("suspectedSlow temporarily demotes a fast green model behind a normal green model", () => {
     const suspected = { ...healthy, ttftMs: 50, suspectedSlow: true }
@@ -831,6 +913,24 @@ describe("Auto hard filters and deterministic health tiers", () => {
   })
 })
 
+describe("Auto idle timeout defaults and recovery budget", () => {
+  test("unconfigured idle timeout defaults to 120s and explicit values are preserved", () => {
+    expect(ModelRouting.autoIdleTimeoutMs()).toBe(120_000)
+    expect(ModelRouting.autoIdleTimeoutMs({})).toBe(120_000)
+    expect(ModelRouting.autoIdleTimeoutMs({ idleTimeoutMs: 60_000 })).toBe(60_000)
+    expect(ModelRouting.autoIdleTimeoutMs({ idleTimeoutMs: 180_000 })).toBe(180_000)
+  })
+
+  test("timeout keeps the existing retry cap and recovery budget limits", () => {
+    expect(ModelRouting.autoMaxDispatches(new ModelRouting.IdleTimeout())).toBe(2)
+    expect(ModelRouting.autoMaxDispatches({ statusCode: 503, message: "unavailable" })).toBe(3)
+    expect(ModelRouting.autoRecoveryBudget(60_000)).toBe(180_000)
+    expect(ModelRouting.autoRecoveryBudget(120_000)).toBe(360_000)
+    expect(ModelRouting.autoRecoveryBudget(180_000)).toBe(540_000)
+    expect(ModelRouting.autoRecoveryBudget(600_000)).toBe(600_000)
+  })
+})
+
 describe("parsed-stream watchdog and attempt fence", () => {
   const event = (type: "text-delta" | "reasoning-delta", text: string) => ({ type, id: "1", text })
   const gate = () => {
@@ -1048,6 +1148,64 @@ describe("parsed-stream watchdog and attempt fence", () => {
       expect(ModelRouting.isLocalWait(sleeping.ctrl.signal.reason)).toBe(true)
       expect(ModelRouting.recoverable(sleeping.ctrl.signal.reason)).toBe(false)
     }
+  })
+
+  test("default 120s idle timeout fires only when no output arrives", async () => {
+    const clock = fakeClock()
+    const watchdog = new ModelRouting.Watchdog(
+      ModelRouting.DEFAULT_AUTO_IDLE_TIMEOUT_MS,
+      new AbortController(),
+      () => true,
+      undefined,
+      clock.clock,
+    )
+    async function* silent() {
+      await new Promise(() => {})
+      yield event("text-delta", "late")
+    }
+    watchdog.start()
+    const result = watchdog.events(silent()).next()
+    clock.state.now = ModelRouting.DEFAULT_AUTO_IDLE_TIMEOUT_MS - 1
+    clock.run(clock.state.now)
+    expect(watchdog.ctrl.signal.aborted).toBe(false)
+    clock.state.now = ModelRouting.DEFAULT_AUTO_IDLE_TIMEOUT_MS
+    clock.run(clock.state.now)
+    await expect(result).rejects.toBeInstanceOf(ModelRouting.IdleTimeout)
+  })
+
+  test("continuous output keeps a 120s idle watchdog alive past 120s of total generation", async () => {
+    const clock = fakeClock()
+    const watchdog = new ModelRouting.Watchdog(
+      ModelRouting.DEFAULT_AUTO_IDLE_TIMEOUT_MS,
+      new AbortController(),
+      () => true,
+      undefined,
+      clock.clock,
+    )
+    const gates = Array.from({ length: 13 }, gate)
+    async function* source() {
+      for (const item of gates) {
+        await item.promise
+        yield event("text-delta", "chunk")
+      }
+      yield { type: "finish" } as never
+    }
+    watchdog.start()
+    const iterator = watchdog.events(source())[Symbol.asyncIterator]()
+    for (const item of gates) {
+      const next = iterator.next()
+      clock.state.now += 10_000
+      clock.run(clock.state.now)
+      item.resolve()
+      const result = await next
+      expect(result.done).toBe(false)
+      expect(result.value).toMatchObject({ type: "text-delta" })
+    }
+    expect(clock.state.now).toBeGreaterThan(ModelRouting.DEFAULT_AUTO_IDLE_TIMEOUT_MS)
+    const finish = await iterator.next()
+    expect(finish.value).toMatchObject({ type: "finish" })
+    expect(watchdog.ctrl.signal.aborted).toBe(false)
+    await iterator.next()
   })
 
   test("downstream processing time does not consume the idle budget", async () => {
@@ -1753,6 +1911,149 @@ describe("parsed-stream watchdog and attempt fence", () => {
   })
 })
 
+describe("Auto inference timeout avoidance", () => {
+  const inference = (overrides: Record<string, unknown> = {}) => ({
+    failureCount: 1,
+    failedAtMono: 1,
+    cooldownUntilMono: 60_001,
+    expiresAtMono: 900_001,
+    lastFailureSeq: 1,
+    trialInFlight: false,
+    cooldownActive: true,
+    pendingVerification: false,
+    cooldownRemainingMs: 60_000,
+    ...overrides,
+  })
+  const missing = { ...healthy, performanceFresh: false, ttftMs: null, tokensPerSecond: null, sampleCount: 0 }
+
+  test("cooldown excludes a model even when base health is available", () => {
+    const health = (key: string) =>
+      key.endsWith("::a") ? { ...missing, inference: inference() } : missing
+    const order = ModelRouting.rank(models, { ...req, seed: "new-session" }, health, new Set())
+    expect(order.map((item) => item.model.id)).not.toContain(ModelID.make("a"))
+    expect(order[0].model.id).toBe(ModelID.make("b"))
+  })
+
+  test("a fresh speed sample cannot override a recent inference timeout", () => {
+    const health = (key: string) =>
+      key.endsWith("::a") ? { ...healthy, inference: inference() } : missing
+    const order = ModelRouting.rank(models, { ...req, seed: "speed-timeout" }, health, new Set())
+    expect(order.map((item) => item.model.id)).not.toContain(ModelID.make("a"))
+  })
+
+  test("pending verification sorts after normal candidates and stays out of exploration", () => {
+    const health = (key: string) =>
+      key.endsWith("::a")
+        ? { ...missing, inference: inference({ cooldownActive: false, pendingVerification: true }) }
+        : missing
+    const order = ModelRouting.rank(models, { ...req, seed: "verify-session" }, health, new Set())
+    expect(order[0].model.id).not.toBe(ModelID.make("a"))
+    const pendingIndex = order.findIndex((item) => item.model.id === ModelID.make("a"))
+    expect(pendingIndex).toBeGreaterThan(0)
+    expect(order[pendingIndex]?.inferencePending).toBe(true)
+  })
+
+  test("all eligible cooling models report the earliest remaining time", () => {
+    const health = (key: string) =>
+      key.endsWith("::a")
+        ? { ...missing, inference: inference({ cooldownRemainingMs: 30_000 }) }
+        : { ...missing, inference: inference({ cooldownRemainingMs: 10_000 }) }
+    const diagnosis = ModelRouting.diagnoseSelection(
+      models,
+      { ...req, candidates: ["openai/a", "openai/b"] },
+      health,
+      new Set(),
+    )
+    expect(diagnosis.inferenceCooldownRemainingMs).toBe(10_000)
+    expect(diagnosis.counts.reasons.inferenceCooldown).toBe(2)
+  })
+
+  test("explicit quota failure is not reported as all models cooling", () => {
+    const health = (key: string) => {
+      if (key.endsWith("::a")) return { ...missing, inference: inference({ cooldownRemainingMs: 30_000 }) }
+      if (key.endsWith("::b"))
+        return { ...healthy, availability: "unavailable" as const, reasonCode: "QUOTA_EXHAUSTED" as const }
+      return healthy
+    }
+    const diagnosis = ModelRouting.diagnoseSelection(
+      models,
+      { ...req, candidates: ["openai/a", "openai/b"] },
+      health,
+      new Set(),
+    )
+    expect(diagnosis.counts.reasons.inferenceCooldown).toBe(1)
+    expect(diagnosis.counts.reasons.explicitFailure).toBe(1)
+    expect(ModelRouting.selectionMessage(diagnosis.counts)).toContain("健康或授权")
+  })
+
+  test("image constraints keep unsupported shorter cooling candidates out of recovery time", () => {
+    const imageCapabilities = {
+      ...ProviderTest.model().capabilities,
+      input: { ...ProviderTest.model().capabilities.input, image: true },
+    }
+    const imageModel = ProviderTest.model({ id: ModelID.make("a"), capabilities: imageCapabilities })
+    const textModel = ProviderTest.model({ id: ModelID.make("b") })
+    const health = (key: string) =>
+      key.endsWith("::a")
+        ? { ...missing, inference: inference({ cooldownRemainingMs: 30_000 }) }
+        : { ...missing, inference: inference({ cooldownRemainingMs: 5_000 }) }
+    const diagnosis = ModelRouting.diagnoseSelection(
+      [imageModel, textModel],
+      {
+        ...req,
+        candidates: ["openai/a", "openai/b"],
+        modalities: new Set(["image"]) as ModelRouting.Requirements["modalities"],
+      },
+      health,
+      new Set(),
+    )
+    expect(diagnosis.inferenceCooldownRemainingMs).toBe(30_000)
+    expect(diagnosis.counts.reasons.inferenceCooldown).toBe(1)
+    expect(diagnosis.counts.reasons.unsupportedModality).toBe(1)
+  })
+
+  test("inference-owned timeout status is not reclassified as an explicit health failure", () => {
+    const health = (key: string) =>
+      key.endsWith("::a")
+        ? {
+            ...missing,
+            availability: "unavailable" as const,
+            reasonCode: "REQUEST_TIMEOUT" as const,
+            inference: inference({ failureCount: 3, cooldownRemainingMs: 30_000 }),
+          }
+        : missing
+    const diagnosis = ModelRouting.diagnoseSelection(
+      models,
+      { ...req, candidates: ["openai/a"] },
+      health,
+      new Set(),
+    )
+    expect(diagnosis.counts.reasons.inferenceCooldown).toBe(1)
+    expect(diagnosis.counts.reasons.explicitFailure).toBeUndefined()
+  })
+
+  test("a pending model in trial is not selected twice", () => {
+    const health = (key: string) =>
+      key.endsWith("::a")
+        ? {
+            ...missing,
+            inference: inference({
+              cooldownActive: false,
+              pendingVerification: true,
+              trialInFlight: true,
+            }),
+          }
+        : missing
+    const diagnosis = ModelRouting.diagnoseSelection(
+      models.map((model) => (model.id === ModelID.make("a") ? model : models[1]!)),
+      { ...req, candidates: ["openai/a"] },
+      health,
+      new Set(),
+    )
+    expect(diagnosis.counts.reasons.inferenceVerifying).toBe(1)
+  })
+})
+
 describe("Auto reasoning preference", () => {
   const reasoningModel = (
     id: string,
@@ -1875,9 +2176,12 @@ describe("Auto reasoning preference", () => {
     expect(result.every((item) => !item.variantSupported)).toBe(true)
   })
 
-  test("unspecified variant keeps the original cold-start exploration behavior", () => {
+  test("unspecified variant includes reasoning models in cold-start exploration", () => {
     const list = [reasoningModel("a", { max: {} }), ProviderTest.model({ id: ModelID.make("b") })]
-    expect(rankWith(list, { ...req, seed: "ses_1" }, () => cold)[0].model.id).toBe(ModelID.make("b"))
+    const run = (seed: string) => rankWith(list, { ...req, seed }, () => cold)[0].model.id
+    expect(run("ses_1")).toBe(run("ses_1"))
+    const seen = new Set(Array.from({ length: 32 }, (_, index) => run(`ses_${index}`)))
+    expect(seen.size).toBeGreaterThan(1)
   })
 
   test("explicit thinking prefers reasoning models over faster non-reasoning models", () => {

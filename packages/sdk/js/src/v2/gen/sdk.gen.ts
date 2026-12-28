@@ -122,6 +122,7 @@ import type {
   MemoryCreateErrors,
   MemoryCreateResponses,
   MemoryListResponses,
+  MemoryPageResponses,
   MemoryRemoveErrors,
   MemoryRemoveResponses,
   MemoryUpdateErrors,
@@ -2921,6 +2922,44 @@ export class Memory extends HeyApiClient {
         ...options?.headers,
         ...params.headers,
       },
+    })
+  }
+
+  /**
+   * List one page of memories
+   *
+   * Return one page of memories sorted by update time (newest first): the current project scope (default), the personal cross-project scope (scope=personal), or both merged (scope=all). Optional q filters by title, content or linked session title (case-insensitive substring). Returns the page items and the total number of matching memories, so the table never has to load every memory. Secrets are redacted.
+   */
+  public page<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      scope?: "project" | "personal" | "all"
+      q?: string
+      limit?: number
+      offset?: number
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "scope" },
+            { in: "query", key: "q" },
+            { in: "query", key: "limit" },
+            { in: "query", key: "offset" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<MemoryPageResponses, unknown, ThrowOnError>({
+      url: "/memory/page",
+      ...options,
+      ...params,
     })
   }
 

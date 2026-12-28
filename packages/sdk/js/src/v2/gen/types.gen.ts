@@ -5,6 +5,17 @@ export type ClientOptions = {
 }
 
 export type Event =
+  | EventSkillUsed
+  | EventModelStatusUpdated
+  | EventModelStatusSnapshot
+  | EventModelStatusCheckStarted
+  | EventModelStatusCheckCompleted
+  | EventTuiPromptAppend
+  | EventTuiCommandExecute
+  | EventTuiToastShow1
+  | EventTuiSessionSelect
+  | EventServerConnected
+  | EventGlobalDisposed
   | EventServerInstanceDisposed
   | EventFileEdited
   | EventFileWatcherUpdated
@@ -18,11 +29,6 @@ export type Event =
   | EventInstallationUpdated
   | EventInstallationUpdateAvailable
   | EventProviderUpdated
-  | EventSkillUsed
-  | EventModelStatusUpdated
-  | EventModelStatusSnapshot
-  | EventModelStatusCheckStarted
-  | EventModelStatusCheckCompleted
   | EventQuestionAsked
   | EventQuestionReplied
   | EventQuestionRejected
@@ -32,11 +38,8 @@ export type Event =
   | EventSessionCompacted
   | EventSessionCompactionEstimated
   | EventScheduleRunStarted
+  | EventScheduleRunSession
   | EventScheduleRunFinished
-  | EventTuiPromptAppend
-  | EventTuiCommandExecute
-  | EventTuiToastShow1
-  | EventTuiSessionSelect
   | EventMcpToolsChanged
   | EventMcpBrowserOpenFailed
   | EventCommandExecuted
@@ -88,8 +91,6 @@ export type Event =
   | EventScheduleUpdated
   | EventScheduleDeleted
   | EventSchedulePaused
-  | EventServerConnected
-  | EventGlobalDisposed
 
 export type OAuth = {
   type: "oauth"
@@ -115,6 +116,107 @@ export type WellKnownAuth = {
 }
 
 export type Auth = OAuth | ApiAuth | WellKnownAuth
+
+export type ModelStatus = {
+  modelKey: string
+  providerId: string
+  providerInstanceId: string
+  modelId: string
+  availability: "available" | "busy" | "unavailable" | "unknown"
+  activeRequests: number
+  queuedRequests: number
+  checkedAt: number
+  updatedAt: number
+  latencyMs?: number
+  reasonCode?:
+    | "IDLE"
+    | "LOCAL_REQUEST_ACTIVE"
+    | "LOCAL_REQUEST_QUEUED"
+    | "PROVIDER_BUSY"
+    | "PROVIDER_RATE_LIMITED"
+    | "HIGH_LATENCY"
+    | "AUTH_FAILED"
+    | "QUOTA_EXHAUSTED"
+    | "MODEL_NOT_FOUND"
+    | "MODEL_ACCESS_DENIED"
+    | "MODEL_NOT_LISTED"
+    | "LOCAL_SPEED_SLOW"
+    | "LOCAL_INFLIGHT_SLOW"
+    | "PROVIDER_UNAVAILABLE"
+    | "NETWORK_ERROR"
+    | "STREAM_INCOMPLETE"
+    | "REQUEST_TIMEOUT"
+    | "PROVIDER_ERROR_TRANSIENT"
+    | "CHECKING"
+    | "STATUS_STALE"
+    | "STATUS_UNKNOWN"
+  reason?: string
+  retryAfter?: number
+  source: "provider_api" | "runtime" | "inference" | "mixed"
+  healthConfidence?: "high" | "medium" | "low"
+  performanceConfidence?: "unknown" | "low" | "medium" | "high"
+  performanceSamples?: number
+  performanceMinSamples?: number
+  speed?: "unknown" | "normal" | "slow"
+  speedDetail?: string
+  inflightWaitMs?: number
+  sequence: number
+}
+
+export type EventTuiPromptAppend = {
+  id: string
+  type: "tui.prompt.append"
+  properties: {
+    text: string
+  }
+}
+
+export type EventTuiCommandExecute = {
+  id: string
+  type: "tui.command.execute"
+  properties: {
+    command:
+      | "session.list"
+      | "session.new"
+      | "session.share"
+      | "session.interrupt"
+      | "session.compact"
+      | "session.page.up"
+      | "session.page.down"
+      | "session.line.up"
+      | "session.line.down"
+      | "session.half.page.up"
+      | "session.half.page.down"
+      | "session.first"
+      | "session.last"
+      | "prompt.clear"
+      | "prompt.submit"
+      | "agent.cycle"
+      | string
+  }
+}
+
+export type EventTuiToastShow = {
+  id: string
+  type: "tui.toast.show"
+  properties: {
+    title?: string
+    message: string
+    variant: "info" | "success" | "warning" | "error"
+    duration?: number
+  }
+}
+
+export type EventTuiSessionSelect = {
+  id: string
+  type: "tui.session.select"
+  properties: {
+    /**
+     * Session ID to navigate to
+     */
+    sessionID: string
+  }
+}
 
 export type PermissionRequest = {
   id: string
@@ -222,50 +324,6 @@ export type StreamIncompleteError = {
   }
 }
 
-export type ModelStatus = {
-  modelKey: string
-  providerId: string
-  providerInstanceId: string
-  modelId: string
-  availability: "available" | "busy" | "unavailable" | "unknown"
-  activeRequests: number
-  queuedRequests: number
-  checkedAt: number
-  updatedAt: number
-  latencyMs?: number
-  reasonCode?:
-    | "IDLE"
-    | "LOCAL_REQUEST_ACTIVE"
-    | "LOCAL_REQUEST_QUEUED"
-    | "PROVIDER_BUSY"
-    | "PROVIDER_RATE_LIMITED"
-    | "HIGH_LATENCY"
-    | "AUTH_FAILED"
-    | "QUOTA_EXHAUSTED"
-    | "MODEL_NOT_FOUND"
-    | "MODEL_ACCESS_DENIED"
-    | "MODEL_NOT_LISTED"
-    | "LOCAL_SPEED_SLOW"
-    | "LOCAL_INFLIGHT_SLOW"
-    | "PROVIDER_UNAVAILABLE"
-    | "NETWORK_ERROR"
-    | "STREAM_INCOMPLETE"
-    | "REQUEST_TIMEOUT"
-    | "PROVIDER_ERROR_TRANSIENT"
-    | "CHECKING"
-    | "STATUS_STALE"
-    | "STATUS_UNKNOWN"
-  reason?: string
-  retryAfter?: number
-  source: "provider_api" | "runtime" | "inference" | "mixed"
-  healthConfidence?: "high" | "medium" | "low"
-  performanceConfidence?: "unknown" | "low" | "medium" | "high"
-  speed?: "unknown" | "normal" | "slow"
-  speedDetail?: string
-  inflightWaitMs?: number
-  sequence: number
-}
-
 export type QuestionOption = {
   /**
    * Display text (1-5 words, concise)
@@ -356,61 +414,6 @@ export type SessionStatus =
   | {
       type: "busy"
     }
-
-export type EventTuiPromptAppend = {
-  id: string
-  type: "tui.prompt.append"
-  properties: {
-    text: string
-  }
-}
-
-export type EventTuiCommandExecute = {
-  id: string
-  type: "tui.command.execute"
-  properties: {
-    command:
-      | "session.list"
-      | "session.new"
-      | "session.share"
-      | "session.interrupt"
-      | "session.compact"
-      | "session.page.up"
-      | "session.page.down"
-      | "session.line.up"
-      | "session.line.down"
-      | "session.half.page.up"
-      | "session.half.page.down"
-      | "session.first"
-      | "session.last"
-      | "prompt.clear"
-      | "prompt.submit"
-      | "agent.cycle"
-      | string
-  }
-}
-
-export type EventTuiToastShow = {
-  id: string
-  type: "tui.toast.show"
-  properties: {
-    title?: string
-    message: string
-    variant: "info" | "success" | "warning" | "error"
-    duration?: number
-  }
-}
-
-export type EventTuiSessionSelect = {
-  id: string
-  type: "tui.session.select"
-  properties: {
-    /**
-     * Session ID to navigate to
-     */
-    sessionID: string
-  }
-}
 
 export type Project = {
   id: string
@@ -927,6 +930,17 @@ export type GlobalEvent = {
   project?: string
   workspace?: string
   payload:
+    | EventSkillUsed
+    | EventModelStatusUpdated
+    | EventModelStatusSnapshot
+    | EventModelStatusCheckStarted
+    | EventModelStatusCheckCompleted
+    | EventTuiPromptAppend
+    | EventTuiCommandExecute
+    | EventTuiToastShow
+    | EventTuiSessionSelect
+    | EventServerConnected
+    | EventGlobalDisposed
     | EventServerInstanceDisposed
     | EventFileEdited
     | EventFileWatcherUpdated
@@ -940,11 +954,6 @@ export type GlobalEvent = {
     | EventInstallationUpdated
     | EventInstallationUpdateAvailable
     | EventProviderUpdated
-    | EventSkillUsed
-    | EventModelStatusUpdated
-    | EventModelStatusSnapshot
-    | EventModelStatusCheckStarted
-    | EventModelStatusCheckCompleted
     | EventQuestionAsked
     | EventQuestionReplied
     | EventQuestionRejected
@@ -954,11 +963,8 @@ export type GlobalEvent = {
     | EventSessionCompacted
     | EventSessionCompactionEstimated
     | EventScheduleRunStarted
+    | EventScheduleRunSession
     | EventScheduleRunFinished
-    | EventTuiPromptAppend
-    | EventTuiCommandExecute
-    | EventTuiToastShow
-    | EventTuiSessionSelect
     | EventMcpToolsChanged
     | EventMcpBrowserOpenFailed
     | EventCommandExecuted
@@ -1010,8 +1016,6 @@ export type GlobalEvent = {
     | EventScheduleUpdated
     | EventScheduleDeleted
     | EventSchedulePaused
-    | EventServerConnected
-    | EventGlobalDisposed
     | SyncEventMessageUpdated
     | SyncEventMessageRemoved
     | SyncEventMessagePartUpdated
@@ -2847,6 +2851,70 @@ export type SyncEventSchedulePaused = {
   }
 }
 
+export type EventSkillUsed = {
+  id: string
+  type: "skill.used"
+  properties: {
+    skillName: string
+  }
+}
+
+export type EventModelStatusUpdated = {
+  id: string
+  type: "model.status.updated"
+  properties: {
+    modelKey: string
+    status: ModelStatus
+    sequence: number
+  }
+}
+
+export type EventModelStatusSnapshot = {
+  id: string
+  type: "model.status.snapshot"
+  properties: {
+    models: Array<ModelStatus>
+    sequence: number
+    reason: "init" | "config-changed" | "check-batch-completed" | "reconnect"
+  }
+}
+
+export type EventModelStatusCheckStarted = {
+  id: string
+  type: "model.status.check.started"
+  properties: {
+    providerInstanceId: string
+    taskId: string
+    manual: boolean
+  }
+}
+
+export type EventModelStatusCheckCompleted = {
+  id: string
+  type: "model.status.check.completed"
+  properties: {
+    providerInstanceId: string
+    taskId: string
+    result: "success" | "failed" | "reused" | "cancelled"
+  }
+}
+
+export type EventServerConnected = {
+  id: string
+  type: "server.connected"
+  properties: {
+    [key: string]: unknown
+  }
+}
+
+export type EventGlobalDisposed = {
+  id: string
+  type: "global.disposed"
+  properties: {
+    [key: string]: unknown
+  }
+}
+
 export type EventServerInstanceDisposed = {
   id: string
   type: "server.instance.disposed"
@@ -2969,54 +3037,6 @@ export type EventProviderUpdated = {
   }
 }
 
-export type EventSkillUsed = {
-  id: string
-  type: "skill.used"
-  properties: {
-    skillName: string
-  }
-}
-
-export type EventModelStatusUpdated = {
-  id: string
-  type: "model.status.updated"
-  properties: {
-    modelKey: string
-    status: ModelStatus
-    sequence: number
-  }
-}
-
-export type EventModelStatusSnapshot = {
-  id: string
-  type: "model.status.snapshot"
-  properties: {
-    models: Array<ModelStatus>
-    sequence: number
-    reason: "init" | "config-changed" | "check-batch-completed" | "reconnect"
-  }
-}
-
-export type EventModelStatusCheckStarted = {
-  id: string
-  type: "model.status.check.started"
-  properties: {
-    providerInstanceId: string
-    taskId: string
-    manual: boolean
-  }
-}
-
-export type EventModelStatusCheckCompleted = {
-  id: string
-  type: "model.status.check.completed"
-  properties: {
-    providerInstanceId: string
-    taskId: string
-    result: "success" | "failed" | "reused" | "cancelled"
-  }
-}
-
 export type EventQuestionAsked = {
   id: string
   type: "question.asked"
@@ -3088,6 +3108,16 @@ export type EventScheduleRunStarted = {
   properties: {
     taskID: string
     runID: string
+  }
+}
+
+export type EventScheduleRunSession = {
+  id: string
+  type: "schedule.run.session"
+  properties: {
+    taskID: string
+    runID: string
+    sessionID: string
   }
 }
 
@@ -3686,22 +3716,6 @@ export type EventSchedulePaused = {
   properties: {
     taskID: string
     reason: "expired" | "completed"
-  }
-}
-
-export type EventServerConnected = {
-  id: string
-  type: "server.connected"
-  properties: {
-    [key: string]: unknown
-  }
-}
-
-export type EventGlobalDisposed = {
-  id: string
-  type: "global.disposed"
-  properties: {
-    [key: string]: unknown
   }
 }
 
@@ -5743,6 +5757,45 @@ export type MemoryCreateResponses = {
 
 export type MemoryCreateResponse = MemoryCreateResponses[keyof MemoryCreateResponses]
 
+export type MemoryPageData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+    scope?: "project" | "personal" | "all"
+    q?: string
+    limit?: number
+    offset?: number
+  }
+  url: "/memory/page"
+}
+
+export type MemoryPageResponses = {
+  /**
+   * One page of memories
+   */
+  200: {
+    items: Array<{
+      topic: string
+      type: string
+      content: string
+      summary: string
+      time_updated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      scope?: "project" | "personal"
+      title?: string
+      origin?: "user" | "ai"
+      locked?: boolean
+      source?: string
+      source_session_id?: string
+      source_session_title?: string
+    }>
+    total: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  }
+}
+
+export type MemoryPageResponse = MemoryPageResponses[keyof MemoryPageResponses]
+
 export type MemoryRemoveData = {
   body?: never
   path: {
@@ -7764,6 +7817,10 @@ export type SessionContinueErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * Forbidden
+   */
+  403: EffectHttpApiErrorForbidden
   /**
    * NotFoundError
    */

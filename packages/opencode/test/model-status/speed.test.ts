@@ -179,6 +179,23 @@ describe("ModelStatusSpeed", () => {
     tracker.add({ ttftMs: 120, tokensPerSec: 50, at: NOW + 4_000 }, calibrated)
     expect(tracker.evaluate(calibrated, NOW + 4_000).state).toBe("normal")
   })
+  test("window update drops the old slow conclusion when current samples recover", () => {
+    const tracker = new SpeedTracker()
+    const cfg = { ...config, minSamples: 3, window: 3, consecutiveSlow: 2, recoverConsecutive: 2, absoluteTtftMs: 1_000 }
+    for (const ttftMs of [5_000, 5_100, 5_200]) tracker.add({ ttftMs, at: NOW }, cfg)
+    expect(tracker.evaluate(cfg, NOW).state).toBe("slow")
+    tracker.add({ ttftMs: 100, at: NOW + 1_000 }, cfg)
+    tracker.add({ ttftMs: 110, at: NOW + 2_000 }, cfg)
+    const recovered = tracker.evaluate(cfg, NOW + 2_000)
+    expect(recovered.state).toBe("normal")
+    expect(recovered.samples).toBe(3)
+    expect(recovered.successSamples).toBe(3)
+    tracker.add({ ttftMs: 120, at: NOW + 3_000 }, cfg)
+    const slid = tracker.evaluate(cfg, NOW + 3_000)
+    expect(slid.state).toBe("normal")
+    expect(slid.p90Ms).toBeLessThan(200)
+  })
+
   test("probe samples use an absolute threshold and their own streak", () => {
     const tracker = new SpeedTracker("probe")
     for (const ttftMs of [3_500, 3_600, 3_700, 3_800]) tracker.add({ ttftMs, at: NOW }, config)

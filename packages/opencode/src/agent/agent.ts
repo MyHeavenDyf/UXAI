@@ -338,7 +338,7 @@ export const layer = Layer.effect(
             mode: "primary",
             native: false,
             skills: ["interview-analysis"],
-            mcp: ["uxr-tool"],
+            mcp: ["uxr-tool", "octo-d2c"],  // uxr-tool(用研)+ 内置 D2C(与 make 链同源,供洞察页取设计数据)
           },
           // SPEC-INS-032:多文档通读的分治子代理 —— 一份材料一个子会话,读完只回传结论。
           // 价值是**上下文隔离**不是并发(串行同样能把父上下文从十几万 token 压到几千)。

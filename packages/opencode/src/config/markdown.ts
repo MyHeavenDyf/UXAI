@@ -67,12 +67,18 @@ export function fallbackSanitization(content: string): string {
   return content.replace(frontmatter, () => processed)
 }
 
-export async function parse(filePath: string) {
-  const template = await Filesystem.readText(filePath)
+// matter 解析结果缓存:慢机(2026-12-21 用户机,AV 拦截每次文件操作)实测
+// 156 个 command/skill .md 全量重建 18.6s,其中 YAML 解析段冻结主线程 4.4s
+// (stall.stacks DURING=readPlainScalar/composeNode/readBlockMapping);而
+// Command.refresh(invalidateAll) 在 skill 变化时即触发全量重建。mtime+size
+// 命中即跳过读+解析——重建只剩异步 stat,主线程不再冻结。命中返回浅克隆,
+// 防调用方改写污染缓存;解析失败不缓存。
+const PARSE_CACHE_LIMIT = 4096
+const parseCache = new Map<string, { mtimeMs: number; size: number; md: ReturnType<typeof matter> }>()
 
+function parseFrontmatter(template: string, filePath: string) {
   try {
-    const md = matter(template)
-    return md
+    return matter(template)
   } catch {
     try {
       return matter(fallbackSanitization(template))
@@ -86,6 +92,26 @@ export async function parse(filePath: string) {
       )
     }
   }
+}
+
+export async function parse(filePath: string) {
+  const stats = await Filesystem.statAsync(filePath)
+  const mtimeMs = stats ? Number(stats.mtimeMs) : 0
+  const size = stats ? Number(stats.size) : 0
+  const hit = stats ? parseCache.get(filePath) : undefined
+  if (hit && stats && hit.mtimeMs === mtimeMs && hit.size === size) {
+    // structuredClone:嵌套结构(tools/permissions 等)与缓存共享引用的话,
+    // 调用方改写嵌套值会污染缓存;YAML frontmatter 恒为 JSON 兼容数据
+    return { ...hit.md, data: structuredClone(hit.md.data) }
+  }
+  const md = parseFrontmatter(await Filesystem.readText(filePath), filePath)
+  if (stats) {
+    if (parseCache.size >= PARSE_CACHE_LIMIT) {
+      for (const key of Array.from(parseCache.keys()).slice(0, 1024)) parseCache.delete(key)
+    }
+    parseCache.set(filePath, { mtimeMs, size, md })
+  }
+  return { ...md, data: structuredClone(md.data) }
 }
 
 export const FrontmatterError = NamedError.create(

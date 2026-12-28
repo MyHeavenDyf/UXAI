@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 import type { SubtypeHandler, CanvasEditResult, SubtypeHandlerContext, HistoryTriggerEvent } from './types'
 import type { ModelEditConfig } from '../components/model-edit-items/types'
 import { defaultModelEditConfig } from './default'
@@ -14,7 +15,7 @@ import { saveCanvasDownload } from './c2d-save'
 registerCustomBridge('components-theme', {
   script: `
 (function() {
-  console.log('[ComponentsTheme] Loaded')
+  octoLog('[ComponentsTheme] Loaded')
   window.parent.postMessage({ type: 'od:components-theme-loaded' }, '*')
   window.addEventListener('message', function(e) {
     var d = e && e.data

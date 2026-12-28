@@ -34,16 +34,16 @@ export const SettingsModels: Component = () => {
   const [saving, setSaving] = createSignal(false)
   const [saveError, setSaveError] = createSignal<string>()
   let pendingRouting: { failoverEnabled?: boolean; idleTimeoutMs?: number } | undefined
-  const [secondsDraft, setSecondsDraft] = createSignal(String((routing()?.idleTimeoutMs ?? 60_000) / 1000))
+  const [secondsDraft, setSecondsDraft] = createSignal(String((routing()?.idleTimeoutMs ?? 120_000) / 1000))
 
   createEffect(() => {
-    setSecondsDraft(String((routing()?.idleTimeoutMs ?? 60_000) / 1000))
+    setSecondsDraft(String((routing()?.idleTimeoutMs ?? 120_000) / 1000))
   })
 
   const saveRouting = async (patch: { failoverEnabled?: boolean; idleTimeoutMs?: number }) => {
     const current = routing()
     if (patch.failoverEnabled !== undefined && (current?.failoverEnabled !== false) === patch.failoverEnabled) return true
-    if (patch.idleTimeoutMs !== undefined && (current?.idleTimeoutMs ?? 60_000) === patch.idleTimeoutMs) return true
+    if (patch.idleTimeoutMs !== undefined && (current?.idleTimeoutMs ?? 120_000) === patch.idleTimeoutMs) return true
     if (saving()) {
       pendingRouting = { ...pendingRouting, ...patch }
       return true
@@ -68,11 +68,11 @@ export const SettingsModels: Component = () => {
     const raw = secondsDraft().trim()
     const seconds = Number(raw)
     if (!/^\d+$/.test(raw) || !Number.isInteger(seconds) || seconds < 15 || seconds > 600) {
-      setSecondsDraft(String((routing()?.idleTimeoutMs ?? 60_000) / 1000))
+      setSecondsDraft(String((routing()?.idleTimeoutMs ?? 120_000) / 1000))
       return
     }
     void saveRouting({ idleTimeoutMs: seconds * 1000 }).then((saved) => {
-      if (!saved) setSecondsDraft(String((routing()?.idleTimeoutMs ?? 60_000) / 1000))
+      if (!saved) setSecondsDraft(String((routing()?.idleTimeoutMs ?? 120_000) / 1000))
     })
   }
 
@@ -174,7 +174,7 @@ export const SettingsModels: Component = () => {
         </Show>
       </div>
       <Show when={routing()?.enabled !== false}>
-        <div class="flex flex-col gap-3 py-4">
+        <div hidden class="flex flex-col gap-3 py-4">
           <Switch
             checked={routing()?.failoverEnabled !== false}
             disabled={saving()}

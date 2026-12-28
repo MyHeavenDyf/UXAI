@@ -9,6 +9,7 @@ import { Agent } from "../agent/agent"
 import type { SessionPrompt } from "../session/prompt"
 import { ModelRouting } from "../session/model-routing"
 import { Config } from "@/config/config"
+import { errorMessage } from "@/util/error"
 import { Effect, Exit, Schema } from "effect"
 import { EffectBridge } from "@/effect/bridge"
 import { insertCategory } from "@/session/session-category-query"
@@ -174,6 +175,17 @@ export const TaskTool = Tool.define(
               parts,
             })
 
+            // 失败轮次必须对父代理可见:processor 对非 summary 的终态错误只写 info.error、
+            // 不产文本(错误轮次刻意不落 finish,是恢复子系统「错误后可续跑」语义的一部分,
+            // 不可改)。只取 text 会得到空 <task_result> —— 父代理无法区分「失败」与「空
+            // 结果」(内网事故:主代理据此误报任务失败并盲目重试,而子会话实际仍在自动
+            // 续跑)。这里显式透出错误摘要,子代理已产出的部分文本(流中断前已落盘的
+            // 部分)也一并带回,父代理「如实转述」才有输入。
+            const failure =
+              result.info.role === "assistant" && result.info.error
+                ? errorMessage(result.info.error)
+                : undefined
+            const text = result.parts.findLast((item) => item.type === "text")?.text ?? ""
             return {
               title: params.description,
               metadata: {
@@ -183,9 +195,14 @@ export const TaskTool = Tool.define(
               output: [
                 `task_id: ${nextSession.id} (for resuming to continue this task if needed)`,
                 "",
-                "<task_result>",
-                result.parts.findLast((item) => item.type === "text")?.text ?? "",
-                "</task_result>",
+                failure === undefined
+                  ? ["<task_result>", text, "</task_result>"].join("\n")
+                  : [
+                      `<task_result status="error">`,
+                      `子代理执行失败:${failure}`,
+                      ...(text ? ["", text] : []),
+                      "</task_result>",
+                    ].join("\n"),
               ].join("\n"),
             }
           }),

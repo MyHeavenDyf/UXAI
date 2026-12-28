@@ -14,6 +14,7 @@ import { Provider } from "../../src/provider/provider"
 import { ModelID, ProviderID } from "../../src/provider/schema"
 import { SessionID, MessageID, PartID } from "../../src/session/schema"
 import { WithInstance } from "../../src/project/with-instance"
+import { Instance } from "../../src/project/instance"
 import { tmpdir } from "../fixture/fixture"
 import { Config } from "../../src/config/config"
 import { Auth } from "../../src/auth"
@@ -195,6 +196,38 @@ function seedSpeed(modelID: string, kind: "text" | "vision", ttftMs: number) {
       kind,
     })
   }
+}
+
+function spyAuthListeners() {
+  const original = Auth.onChange
+  let active = 0
+  const spy = spyOn(Auth, "onChange").mockImplementation((listener) => {
+    active += 1
+    const off = original(listener)
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      active -= 1
+      off()
+    }
+  })
+  return {
+    active: () => active,
+    restore: () => spy.mockRestore(),
+  }
+}
+
+function seedInference(modelID: string, cooldownMs: number, requestID: string) {
+  const key = `routing::${modelID}`
+  const record = ModelStatus.recordInferenceTimeout(key, requestID)!
+  record.cooldownUntilMono = performance.now() + cooldownMs
+  record.cooldownUntilWall = Date.now() + cooldownMs
+  return record
+}
+
+function expireRoutingCooldown(modelID: string) {
+  ModelStatus.peek(Instance.directory)?.routingCooldown?.set(`routing::${modelID}`, performance.now() - 1)
 }
 
 describe("Auto through the real Provider SDK and LLM stream", () => {
@@ -885,6 +918,95 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       },
     )
   }, 30000)
+  test("a pre-dispatch local exception releases the lease and auth listener without recording a timeout", async () => {
+    const listeners = spyAuthListeners()
+    try {
+      state.handler = (model) => (model === "a" ? failure() : success())
+      await project(
+        async (input) => {
+          const baseline = listeners.active()
+          const exit = await drain({
+            ...input,
+            onModelSelected: (model) => {
+              if (model.id === "b") throw new Error("local-prep")
+            },
+          })
+          expect(Exit.isFailure(exit)).toBe(true)
+          if (Exit.isFailure(exit)) {
+            const error = Cause.squash(exit.cause)
+            expect(error instanceof Error ? error.message : String(error)).toContain("local-prep")
+          }
+          expect(state.sends).toEqual(["a"])
+          expect(listeners.active()).toBe(baseline)
+          expect(ModelStatus.inferenceFailure("routing::a")).toBeUndefined()
+          expect(ModelStatus.inferenceFailure("routing::b")).toBeUndefined()
+          expect(ModelStatus.routingEligible("routing::b")).toBe(true)
+        },
+        {},
+        2,
+      )
+    } finally {
+      listeners.restore()
+    }
+  })
+
+  test("a failed pre-dispatch status update releases resources and allows the next attempt", async () => {
+    const listeners = spyAuthListeners()
+    try {
+      let first = true
+      state.handler = () => {
+        if (!first) return success()
+        first = false
+        return failure()
+      }
+      await project(
+        async (input) => {
+          const baseline = listeners.active()
+          let statusCalls = 0
+          const exit = await drain({
+            ...input,
+            onRoutingStatus: () => {
+              statusCalls += 1
+              return Effect.die(new Error("status-failed"))
+            },
+          })
+          expect(Exit.isFailure(exit)).toBe(true)
+          expect(statusCalls).toBe(1)
+          expect(state.sends).toEqual(["a"])
+          expect(listeners.active()).toBe(baseline)
+          expect(Exit.isSuccess(await drain(input))).toBe(true)
+          expect(state.sends).toHaveLength(2)
+          expect(state.sends[0]).toBe("a")
+          expect(listeners.active()).toBe(baseline)
+        },
+        {},
+        2,
+      )
+    } finally {
+      listeners.restore()
+    }
+  })
+
+  test("normal failure and failover release resources while retaining failure cooldown", async () => {
+    const listeners = spyAuthListeners()
+    try {
+      state.handler = (model) => (model === "a" ? failure() : success())
+      await project(
+        async (input) => {
+          const baseline = listeners.active()
+          expect(Exit.isSuccess(await drain(input))).toBe(true)
+          expect(state.sends).toEqual(["a", "b"])
+          expect(listeners.active()).toBe(baseline)
+          expect(ModelStatus.routingEligible("routing::a")).toBe(false)
+        },
+        {},
+        2,
+      )
+    } finally {
+      listeners.restore()
+    }
+  })
+
   test("final invalidation shrinks candidate default output before switching to a larger model", async () => {
     state.handler = () => success()
     await project(
@@ -1525,9 +1647,500 @@ describe("Auto through the real Provider SDK and LLM stream", () => {
       expect(state.sends).toEqual(["a", "b"])
       expect(ModelStatus.health("routing::a")?.consecutiveFailures).toBe(1)
       expect(ModelStatus.health("routing::a")?.errorCode).toBe("REQUEST_TIMEOUT")
-      expect(ModelStatus.routingSnapshot("routing::a").availability).toBe("unknown")
-    })
+      expect(ModelStatus.routingSnapshot("routing::a")).toMatchObject({
+        availability: "busy",
+        reasonCode: "REQUEST_TIMEOUT",
+      })
+      expect(ModelStatus.get("routing::a")?.source).toBe("inference")
+      expect(ModelStatus.inferenceFailure("routing::a")?.failureCount).toBe(1)
+
+      // A later successful list probe may refresh base health, but the real
+      // inference timeout record must still keep A out of the next new session.
+      ModelStatus.applyProbeResult("routing::a", {
+        status: "healthy",
+        checkedAt: Date.now(),
+        consecutiveFailures: 0,
+        source: "provider_api",
+        generation: ModelStatus.nextGeneration(),
+      })
+      expect(ModelStatus.routingSnapshot("routing::a").availability).toBe("busy")
+      expect(Exit.isSuccess(await drain(input))).toBe(true)
+      expect(state.sends).toEqual(["a", "b", "b"])
+    }, {}, 2)
   }, 25000)
+  test("timeout keeps the existing two-dispatch retry cap", async () => {
+    state.handler = (model) =>
+      model === "a"
+        ? new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.enqueue(new TextEncoder().encode(": heartbeat\n\n"))
+              },
+            }),
+            { headers: { "content-type": "text/event-stream" } },
+          )
+        : failure()
+    await project(
+      async (input) => {
+        const started = performance.now()
+        const exit = await drain(input)
+        expect(Exit.isFailure(exit)).toBe(true)
+        expect(performance.now() - started).toBeGreaterThanOrEqual(14900)
+        // A real timeout allows only one extra dispatch (maxExtraRetries = 1),
+        // even though the generic recovery budget would allow three.
+        expect([...state.sends].sort()).toEqual(["a", "b"])
+        expect(state.sends).toHaveLength(2)
+        expect(ModelStatus.inferenceFailure("routing::a")?.failureCount).toBe(1)
+        expect(ModelStatus.health("routing::b")?.consecutiveFailures).toBe(1)
+      },
+      {},
+      3,
+    )
+  }, 25000)
+  test("recovery trial passes final validation and all-cooling messages stay accurate", async () => {
+    let first = true
+    state.handler = (model) => {
+      if (model !== "a") return success()
+      if (!first) return success()
+      first = false
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(": heartbeat\n\n"))
+          },
+        }),
+        { headers: { "content-type": "text/event-stream" } },
+      )
+    }
+    await project(
+      async (input) => {
+        const started = performance.now()
+        const timedOut = await drain(input)
+        expect(Exit.isFailure(timedOut)).toBe(true)
+        if (Exit.isFailure(timedOut)) {
+          const error = Cause.squash(timedOut.cause)
+          expect(error instanceof ModelRouting.IdleTimeout).toBe(true)
+        }
+        expect(performance.now() - started).toBeGreaterThanOrEqual(14900)
+        expect(state.sends).toEqual(["a"])
+        const record = ModelStatus.inferenceFailure("routing::a")!
+        expect(record.failureCount).toBe(1)
+
+        record.cooldownUntilMono = performance.now() + 5_000
+        record.cooldownUntilWall = Date.now() + 5_000
+        const five = await drain(input)
+        expect(Exit.isFailure(five)).toBe(true)
+        if (Exit.isFailure(five)) {
+          const error = Cause.squash(five.cause)
+          expect(error instanceof Error ? error.message : String(error)).toContain("约 5 秒")
+        }
+        expect(state.sends).toEqual(["a"])
+
+        record.cooldownUntilMono = performance.now() + 16_000
+        record.cooldownUntilWall = Date.now() + 16_000
+        const sixteen = await drain(input)
+        expect(Exit.isFailure(sixteen)).toBe(true)
+        if (Exit.isFailure(sixteen)) {
+          const error = Cause.squash(sixteen.cause)
+          expect(error instanceof Error ? error.message : String(error)).toContain("约 16 秒")
+        }
+        expect(state.sends).toEqual(["a"])
+
+        record.cooldownUntilMono = performance.now() - 1
+        record.cooldownUntilWall = Date.now() - 1
+        const recovered = await drain(input)
+        if (Exit.isFailure(recovered)) {
+          const error = Cause.squash(recovered.cause)
+          throw new Error(`recovery failed: ${error instanceof Error ? error.message : String(error)}`)
+        }
+        expect(Exit.isSuccess(recovered)).toBe(true)
+        expect(state.sends).toEqual(["a", "a"])
+        expect(ModelStatus.inferenceFailure("routing::a")).toBeUndefined()
+      },
+      {},
+      1,
+    )
+  }, 25000)
+
+  test("concurrent recovery attempts share one trial, dispatch once and release listeners", async () => {
+    const listeners = spyAuthListeners()
+    try {
+      state.handler = () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              setTimeout(() => {
+                controller.enqueue(
+                  new TextEncoder().encode(chunk({ content: "ok" }) + chunk({}, "stop") + "data: [DONE]\n\n"),
+                )
+                controller.close()
+              }, 300)
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        )
+      await project(
+        async (input) => {
+          const baseline = listeners.active()
+          ModelStatus.recordInferenceTimeout("routing::a", "seed")
+          const record = ModelStatus.inferenceFailure("routing::a")!
+          record.cooldownUntilMono = performance.now() - 1
+          record.cooldownUntilWall = Date.now() - 1
+          const [one, two] = await Promise.all([
+            drain(input),
+            drain({ ...input, sessionID: SessionID.make("ses_routing_trial_2") }),
+          ])
+          expect([Exit.isSuccess(one), Exit.isSuccess(two)].filter(Boolean)).toHaveLength(1)
+          expect(state.sends).toEqual(["a"])
+          expect(ModelStatus.inferenceFailure("routing::a")).toBeUndefined()
+          expect(listeners.active()).toBe(baseline)
+        },
+        {},
+        1,
+      )
+    } finally {
+      listeners.restore()
+    }
+  })
+
+  test("trusted recovery ignores whitespace text and accepts a complete tool call", async () => {
+    state.handler = () => sse(chunk({ content: "   " }) + chunk({}, "stop") + "data: [DONE]\n\n")
+    await project(
+      async (input) => {
+        const seed = () => {
+          ModelStatus.recordInferenceTimeout("routing::a", `seed-${state.sends.length}`)
+          const record = ModelStatus.inferenceFailure("routing::a")!
+          record.cooldownUntilMono = performance.now() - 1
+          record.cooldownUntilWall = Date.now() - 1
+        }
+        seed()
+        expect(Exit.isSuccess(await drain(input))).toBe(true)
+        expect(ModelStatus.inferenceFailure("routing::a")).toBeDefined()
+
+        state.handler = () =>
+          sse(
+            chunk({
+              tool_calls: [
+                { index: 0, id: "call_1", type: "function", function: { name: "write", arguments: "{}" } },
+              ],
+            }) +
+              chunk({}, "tool_calls") +
+              "data: [DONE]\n\n",
+          )
+        expect(
+          Exit.isSuccess(
+            await drain({
+              ...input,
+              tools: {
+                write: tool({
+                  inputSchema: z.object({}),
+                  execute: async () => "done",
+                }),
+              },
+            }),
+          ),
+        ).toBe(true)
+        expect(ModelStatus.inferenceFailure("routing::a")).toBeUndefined()
+      },
+      {},
+      1,
+    )
+  })
+
+  test("many valid deltas record trusted recovery progress once per attempt", async () => {
+    state.handler = () =>
+      sse(
+        Array.from({ length: 50 }, () => chunk({ content: "x" })).join("") +
+          chunk({}, "stop") +
+          "data: [DONE]\n\n",
+      )
+    const progress = spyOn(ModelStatus.track, "progress")
+    try {
+      await project(
+        async (input) => {
+          ModelStatus.recordInferenceTimeout("routing::a", "seed-many")
+          const record = ModelStatus.inferenceFailure("routing::a")!
+          record.cooldownUntilMono = performance.now() - 1
+          record.cooldownUntilWall = Date.now() - 1
+          expect(Exit.isSuccess(await drain(input))).toBe(true)
+          expect(progress).toHaveBeenCalledTimes(1)
+          expect(ModelStatus.inferenceFailure("routing::a")).toBeUndefined()
+        },
+        {},
+        1,
+      )
+    } finally {
+      progress.mockRestore()
+    }
+  })
+
+  test("image cooling error reports the compatible candidate wait time", async () => {
+    state.handler = () => success()
+    await project(
+      async (input) => {
+        seedInference("a", 30_000, "seed-image-30")
+        const exit = await drain({
+          ...input,
+          messages: [
+            {
+              role: "user",
+              content: [
+                { type: "text", text: "describe" },
+                { type: "file", mediaType: "image/png", data: "data:image/png;base64,AAAA" },
+              ],
+            },
+          ],
+        })
+        expect(Exit.isFailure(exit)).toBe(true)
+        if (Exit.isFailure(exit)) {
+          const error = Cause.squash(exit.cause)
+          expect(error instanceof ModelRouting.RoutingInferenceCooling).toBe(true)
+          expect(error instanceof Error ? error.message : String(error)).toContain("约 30 秒")
+          expect(error instanceof Error ? error.message : String(error)).toContain("支持当前请求的模型近期响应超时")
+        }
+        expect(state.sends).toEqual([])
+      },
+      {},
+      2,
+      false,
+      undefined,
+      { model: (id) => (id === "a" ? { modalities: { input: ["text", "image"], output: ["text"] } } : {}) },
+    )
+  })
+
+  test("image cooling ignores a shorter wait from an unsupported candidate", async () => {
+    state.handler = () => success()
+    await project(
+      async (input) => {
+        seedInference("a", 30_000, "seed-image-30-short")
+        seedInference("b", 5_000, "seed-image-5-short")
+        const exit = await drain({
+          ...input,
+          messages: [
+            {
+              role: "user",
+              content: [
+                { type: "text", text: "describe" },
+                { type: "file", mediaType: "image/png", data: "data:image/png;base64,AAAA" },
+              ],
+            },
+          ],
+        })
+        expect(Exit.isFailure(exit)).toBe(true)
+        if (Exit.isFailure(exit)) {
+          const error = Cause.squash(exit.cause)
+          expect(error instanceof ModelRouting.RoutingInferenceCooling).toBe(true)
+          expect(error instanceof Error ? error.message : String(error)).toContain("约 30 秒")
+        }
+      },
+      {},
+      2,
+      false,
+      undefined,
+      { model: (id) => (id === "a" ? { modalities: { input: ["text", "image"], output: ["text"] } } : {}) },
+    )
+  })
+
+  test("tool cooling error reports only tool-capable candidates", async () => {
+    state.handler = () => success()
+    await project(
+      async (input) => {
+        seedInference("a", 20_000, "seed-tool-20")
+        const exit = await drain({
+          ...input,
+          tools: {
+            write: tool({
+              inputSchema: z.object({}),
+              execute: async () => "done",
+            }),
+          },
+        })
+        expect(Exit.isFailure(exit)).toBe(true)
+        if (Exit.isFailure(exit)) {
+          const error = Cause.squash(exit.cause)
+          expect(error instanceof ModelRouting.RoutingInferenceCooling).toBe(true)
+          expect(error instanceof Error ? error.message : String(error)).toContain("约 20 秒")
+        }
+      },
+      {},
+      2,
+      false,
+      undefined,
+      { model: (id) => (id === "b" ? { tool_call: false } : {}) },
+    )
+  })
+
+  test("all image-incompatible candidates still report capability mismatch", async () => {
+    state.handler = () => success()
+    await project(
+      async (input) => {
+        const exit = await drain({
+          ...input,
+          messages: [
+            {
+              role: "user",
+              content: [
+                { type: "text", text: "describe" },
+                { type: "file", mediaType: "image/png", data: "data:image/png;base64,AAAA" },
+              ],
+            },
+          ],
+        })
+        expect(Exit.isFailure(exit)).toBe(true)
+        if (Exit.isFailure(exit)) {
+          const error = Cause.squash(exit.cause)
+          expect(error instanceof ModelRouting.RoutingNoCandidates).toBe(true)
+          expect(error instanceof Error ? error.message : String(error)).toContain("能力")
+          expect(error instanceof Error ? error.message : String(error)).not.toContain("近期响应超时")
+        }
+        expect(state.sends).toEqual([])
+      },
+      {},
+      2,
+    )
+  })
+
+  test("explicit quota failure is not hidden by a cooling candidate", async () => {
+    state.handler = () => success()
+    await project(
+      async (input) => {
+        seedInference("a", 30_000, "seed-quota")
+        ModelStatus.applyProbeResult("routing::b", {
+          status: "unavailable",
+          checkedAt: Date.now(),
+          consecutiveFailures: 3,
+          source: "provider_api",
+          errorCode: "QUOTA_EXHAUSTED",
+          generation: ModelStatus.nextGeneration(),
+        })
+        const exit = await drain(input)
+        expect(Exit.isFailure(exit)).toBe(true)
+        if (Exit.isFailure(exit)) {
+          const error = Cause.squash(exit.cause)
+          expect(error instanceof ModelRouting.RoutingNoCandidates).toBe(true)
+          expect(error instanceof Error ? error.message : String(error)).toContain("健康或授权")
+          expect(error instanceof Error ? error.message : String(error)).not.toContain("支持当前请求的模型近期响应超时")
+        }
+      },
+      {},
+      2,
+    )
+  })
+
+  test("a normal compatible candidate is selected without a cooling error", async () => {
+    state.handler = () => success()
+    await project(
+      async (input) => {
+        seedInference("a", 30_000, "seed-normal-b")
+        expect(Exit.isSuccess(await drain(input))).toBe(true)
+        expect(state.sends).toEqual(["b"])
+      },
+      {},
+      2,
+    )
+  })
+
+  test("a Retry-After candidate is not treated as an all-cooling pool", async () => {
+    state.handler = () => success()
+    await project(
+      async (input) => {
+        seedInference("a", 30_000, "seed-retry-after")
+        ModelStatus.applyProbeResult("routing::b", {
+          status: "degraded",
+          checkedAt: Date.now(),
+          consecutiveFailures: 1,
+          source: "provider_api",
+          errorCode: "PROVIDER_RATE_LIMITED",
+          retryAfter: Date.now() + 60_000,
+          retryAfterMono: performance.now() + 60_000,
+          generation: ModelStatus.nextGeneration(),
+        })
+        const exit = await drain(input)
+        expect(Exit.isFailure(exit)).toBe(true)
+        if (Exit.isFailure(exit)) {
+          const error = Cause.squash(exit.cause)
+          expect(error instanceof ModelRouting.RoutingNoCandidates).toBe(true)
+          expect(error instanceof Error ? error.message : String(error)).toContain("超时冷却")
+          expect(error instanceof Error ? error.message : String(error)).toContain("健康或授权")
+        }
+      },
+      {},
+      2,
+    )
+  })
+
+  test("recovery verification ordinary failure applies 15s cooldown and allows later recovery", async () => {
+    let first = true
+    state.handler = (model) => {
+      if (model !== "a") return success()
+      if (first) {
+        first = false
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode(": heartbeat\n\n"))
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        )
+      }
+      return failure()
+    }
+    await project(
+      async (input) => {
+        const timedOut = await drain(input)
+        expect(Exit.isFailure(timedOut)).toBe(true)
+        expect(state.sends).toEqual(["a"])
+        const record = ModelStatus.inferenceFailure("routing::a")!
+        expect(record.failureCount).toBe(1)
+        record.cooldownUntilMono = performance.now() - 1
+        record.cooldownUntilWall = Date.now() - 1
+
+        const busy = await drain(input)
+        expect(Exit.isFailure(busy)).toBe(true)
+        expect(state.sends).toEqual(["a", "a"])
+        expect(ModelStatus.inferenceFailure("routing::a")?.failureCount).toBe(1)
+        expect(ModelStatus.routingEligible("routing::a")).toBe(false)
+
+        const immediate = await drain(input)
+        expect(Exit.isFailure(immediate)).toBe(true)
+        if (Exit.isFailure(immediate)) {
+          const error = Cause.squash(immediate.cause)
+          expect(error instanceof Error ? error.message : String(error)).toContain("冷却")
+        }
+        expect(state.sends).toEqual(["a", "a"])
+
+        expireRoutingCooldown("a")
+        state.handler = () => success()
+        expect(Exit.isSuccess(await drain(input))).toBe(true)
+        expect(state.sends).toEqual(["a", "a", "a"])
+        expect(ModelStatus.inferenceFailure("routing::a")).toBeUndefined()
+      },
+      {},
+      1,
+    )
+  }, 25000)
+
+  test("recovery verification honors Retry-After after ordinary cooldown expires", async () => {
+    state.handler = () =>
+      Response.json({ error: { message: "rate limited" } }, { status: 429, headers: { "retry-after": "120" } })
+    await project(
+      async (input) => {
+        seedInference("a", -1, "seed-429")
+        const limited = await drain(input)
+        expect(Exit.isFailure(limited)).toBe(true)
+        expect(state.sends).toEqual(["a"])
+        expect((ModelStatus.health("routing::a")?.retryAfterMono ?? 0) - performance.now()).toBeGreaterThan(110000)
+
+        expireRoutingCooldown("a")
+        expect(Exit.isFailure(await drain(input))).toBe(true)
+        expect(state.sends).toEqual(["a"])
+      },
+      {},
+      1,
+    )
+  })
+
   test("timeout with failover disabled retries the same model even if the setting changes in flight", async () => {
     let first = true
     state.handler = (model) => {

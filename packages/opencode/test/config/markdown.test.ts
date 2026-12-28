@@ -1,4 +1,7 @@
 import { expect, test, describe } from "bun:test"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
 import { ConfigMarkdown } from "@/config/markdown"
 
 describe("ConfigMarkdown: normal template", () => {
@@ -233,5 +236,38 @@ describe("ConfigMarkdown: frontmatter has weird model id", async () => {
     expect(result.data["stuff"]).toBe("This is some stuff\n")
 
     expect(result.content.trim()).toBe("Strictly follow da rules")
+  })
+})
+
+describe("ConfigMarkdown: mtime 解析缓存", () => {
+  test("命中跳过读+解析,克隆防污染,mtime 变化后重新读取", async () => {
+    const target = path.join(os.tmpdir(), `octo-md-cache-${Date.now()}-${Math.random().toString(36).slice(2)}.md`)
+    // 文件系统 mtime 有亚毫秒精度而 Date 只有毫秒,统一钉到整秒避免精度歧义
+    const stamp1 = new Date(1_000_000)
+    const stamp2 = new Date(2_000_000)
+    fs.writeFileSync(target, "---\ndescription: v1\n---\nbody1")
+    fs.utimesSync(target, stamp1, stamp1)
+    const first = await ConfigMarkdown.parse(target)
+    expect(first.data.description).toBe("v1")
+    expect(first.content.trim()).toBe("body1")
+
+    // 克隆保护:调用方改写返回值不得污染缓存
+    first.data.description = "hacked"
+    first.content = "hacked"
+    const cached = await ConfigMarkdown.parse(target)
+    expect(cached.data.description).toBe("v1")
+    expect(cached.content.trim()).toBe("body1")
+
+    // 内容变了但 mtime+size 相同(v1/v2 等长构造) → 仍命中(证明读+解析被跳过)
+    fs.writeFileSync(target, "---\ndescription: v2\n---\nbody2")
+    fs.utimesSync(target, stamp1, stamp1)
+    expect((await ConfigMarkdown.parse(target)).data.description).toBe("v1")
+
+    // mtime 变化 → 失效重读
+    fs.utimesSync(target, stamp2, stamp2)
+    const fresh = await ConfigMarkdown.parse(target)
+    expect(fresh.data.description).toBe("v2")
+    expect(fresh.content.trim()).toBe("body2")
+    fs.rmSync(target)
   })
 })

@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 import { Binary } from "@opencode-ai/core/util/binary"
 import { produce, reconcile, type SetStoreFunction, type Store } from "solid-js/store"
 import type {
@@ -88,11 +89,11 @@ function isDefaultSessionTitle(title: string | undefined): boolean {
 function keepRealSessionTitle(prev: Session | undefined, next: Session): Session {
   if (next.agent !== INSIGHT_AGENT) return next
   if (prev && !isDefaultSessionTitle(prev.title) && isDefaultSessionTitle(next.title)) {
-    console.log("[octo:title] kept", { sessionID: next.id, kept: prev.title })
+    octoLog("[octo:title] kept", { sessionID: next.id, kept: prev.title })
     return { ...next, title: prev.title }
   }
   if (!isDefaultSessionTitle(next.title) && next.title !== prev?.title) {
-    console.log("[octo:title] set", { sessionID: next.id, title: next.title })
+    octoLog("[octo:title] set", { sessionID: next.id, title: next.title })
   }
   return next
 }
@@ -104,7 +105,7 @@ export function applyGlobalEvent(input: {
   refresh: () => void
 }) {
   if (input.event.type === "global.disposed" || input.event.type === "server.connected") {
-    console.log("[octo:evt] global event → refresh", { type: input.event.type, t: Date.now() })
+    octoLog("[octo:evt] global event → refresh", { type: input.event.type, t: Date.now() })
     input.refresh()
     return
   }

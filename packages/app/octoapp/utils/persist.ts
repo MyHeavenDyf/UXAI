@@ -14,6 +14,7 @@ type PersistedWithReady<T> = [
 ]
 
 type PersistTarget = {
+  onReadError?: (error: unknown) => void
   storage?: string
   legacyStorageNames?: string[]
   key: string
@@ -710,6 +711,15 @@ export function persisted<T>(
     return api
   })()
 
+  // Handle opt-in read failures before makePersisted attaches its hydration callback.
+  if (isDesktop && config.onReadError) {
+    const api = storage as AsyncStorage
+    const read = api.getItem
+    api.getItem = (key) => read(key).catch((error) => {
+      config.onReadError?.(error)
+      return null
+    })
+  }
   const [state, setState, init] = makePersisted(store, { name: config.key, storage })
 
   const isAsync = init instanceof Promise

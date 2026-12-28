@@ -6,6 +6,8 @@ export type TrackedState = "active" | "queued"
 export interface TrackedRequest {
   /** Health/config generation captured by the manager; late old-scope outcomes are ignored. */
   healthGeneration?: number
+  /** Observation generation allocated when this attempt began; older results must not win races. */
+  observationGeneration?: number
   requestID: string
   sessionID?: string
   /** Directory that owns the request; used to clean up when an instance is disposed. */
@@ -27,6 +29,10 @@ export interface TrackedRequest {
   speedKind?: "text" | "vision"
   performanceEligible?: boolean
   usedTools?: boolean
+  /** Non-empty model output or a real tool call; independent from speed TTFT. */
+  recoveryProgress?: boolean
+  /** Inference-timeout sequence observed when this logical request began. */
+  inferenceSeqAtStart?: number
 }
 
 export interface BeginInput {
@@ -105,6 +111,13 @@ export class RequestTracker {
     const entry = this.entries.get(requestID)
     if (!entry) return
     entry.usedTools = true
+  }
+
+  /** Real, non-empty model output or an actual tool call; used only for recovery trust. */
+  progress(requestID: string): void {
+    const entry = this.entries.get(requestID)
+    if (!entry) return
+    entry.recoveryProgress = true
   }
 
   firstToken(requestID: string, latencyMs: number, now = Date.now(), nowMono = performance.now()): void {

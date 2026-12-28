@@ -13,6 +13,7 @@
 
 import { assetUploadBaseUrl, isAssetLibraryLoggedIn, sanitizeAssetFileName } from "./asset-upload"
 import { checksum } from "@opencode-ai/core/util/encode"
+import { octoInfo } from "@/utils/octo-log"
 
 export interface AutoArchiveResult {
   success: boolean
@@ -135,7 +136,7 @@ export function uploadZipPackage(options: {
 
 export async function sendFastuiDeliveryNotification(
   sessionTitle: string,
-  log = (stage: string) => console.info("[Design 交付通知]", stage),
+  log = (stage: string) => octoInfo("[Design 交付通知]", stage),
 ): Promise<AutoArchiveResult> {
   const loggedIn = isAssetLibraryLoggedIn()
   log("08 进入发送函数，已登录=" + loggedIn)

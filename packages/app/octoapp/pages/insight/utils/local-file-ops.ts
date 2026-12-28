@@ -1,6 +1,7 @@
 // 本地文件的"用系统应用打开" / "在文件夹中定位"——path 源(write 产物)和新增的文件管理面板
 // (SPEC-INS-014 §10)共用同一套实现,原先各自内联在 action-bar.tsx,这里提出来去重。
 
+import { octoLog, octoWarn } from "@/utils/octo-log"
 import { showToast } from "@opencode-ai/ui/toast"
 import { getDesktopApi } from "../lib/electron-api"
 
@@ -21,7 +22,7 @@ export async function openFileLocally(filePath: string): Promise<void> {
     showToast({ title: "桌面端能力缺失", description: "缺少 window.api.openPath", variant: "error" })
     return
   }
-  console.log("[octo:path] open-local", { filePath })
+  octoLog("[octo:path] open-local", { filePath })
   try {
     const r = (await api.openPath(filePath)) as unknown as string | undefined
     if (typeof r === "string" && r.length > 0) {
@@ -41,7 +42,7 @@ export async function revealFileInFolder(filePath: string): Promise<void> {
     showToast({ title: "桌面端能力缺失", description: "缺少 window.api.showItemInFolder", variant: "error" })
     return
   }
-  console.log("[octo:path] reveal-local", { filePath })
+  octoLog("[octo:path] reveal-local", { filePath })
   try {
     const r = await api.showItemInFolder(filePath)
     if (r && r.ok === false) {
@@ -70,7 +71,7 @@ export async function openFileOrReveal(filePath: string, parentDir?: string): Pr
   // 让"开父目录"这步在所有权限类型下都可用,而非只在传了 parentDir 时才兜得住。
   const sep = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"))
   const dir = parentDir ?? (sep > 0 ? filePath.slice(0, sep) : undefined)
-  console.log("[octo:path] open-or-reveal", { filePath, dir })
+  octoLog("[octo:path] open-or-reveal", { filePath, dir })
   const openResult = await api
     .openPath(filePath)
     .catch((err: unknown) => (err instanceof Error ? err.message : String(err)))
@@ -124,7 +125,7 @@ export async function copyFilesToSessionUploads(
     }
     if (!srcPath) {
       failed++
-      console.warn("[octo:worktree] upload-copy skipped (no source path)", { filename: file.name })
+      octoWarn("[octo:worktree] upload-copy skipped (no source path)", { filename: file.name })
       continue
     }
     try {
@@ -134,10 +135,10 @@ export async function copyFilesToSessionUploads(
         try {
           finalPath = await api.movePendingUploadToSession(dest, baseDir, sessionId)
         } catch (err) {
-          console.warn("[octo:worktree] upload-move failed, kept in pending area", { dest, err })
+          octoWarn("[octo:worktree] upload-move failed, kept in pending area", { dest, err })
         }
       }
-      console.log("[octo:worktree] upload-copy ok", { srcPath, dest: finalPath, sessionId })
+      octoLog("[octo:worktree] upload-copy ok", { srcPath, dest: finalPath, sessionId })
       ok++
     } catch (err) {
       failed++

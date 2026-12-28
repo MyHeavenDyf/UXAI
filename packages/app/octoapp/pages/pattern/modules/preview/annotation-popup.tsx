@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 import { createSignal, For, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 
@@ -40,7 +41,7 @@ export function AnnotationPopup(props: AnnotationPopupProps) {
 
   function handleSend() {
     const trimmed = text().trim()
-    console.log("[AnnotationPopup] handleSend", { text: trimmed, attachmentsCount: attachments().length, onSendType: typeof props.onSend })
+    octoLog("[AnnotationPopup] handleSend", { text: trimmed, attachmentsCount: attachments().length, onSendType: typeof props.onSend })
     if (!trimmed && attachments().length === 0) return
     try {
       props.onSend(trimmed, attachments())

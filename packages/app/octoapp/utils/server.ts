@@ -35,6 +35,10 @@ export function createSdkForServer({
     (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
       const headers = new Headers(input instanceof Request ? input.headers : undefined)
       new Headers(init?.headers).forEach((value, key) => headers.set(key, value))
+      // A long-lived SDK must not keep sending credentials after storage is cleared.
+      headers.delete("uiplustoken")
+      headers.delete("x-auth-token")
+      headers.delete("x-opencode-w3-account")
       Object.entries(modelsApiHeaders()).forEach(([key, value]) => headers.set(key, value))
       return fetcher(new Request(input, { ...init, headers }))
     },
@@ -48,7 +52,6 @@ export function createSdkForServer({
     headers: {
       ...(config.headers instanceof Headers ? Object.fromEntries(config.headers.entries()) : config.headers),
       ...auth,
-      ...modelsApiHeaders(),
     },
     fetch: fetchWithModelsApiHeaders,
     baseUrl: server.url,

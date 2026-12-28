@@ -101,6 +101,8 @@ test("shared Insight/Design selector selects Auto in the model submenu and retur
   try {
     const submenu = await view.openModels()
     const auto = submenu.querySelector<HTMLButtonElement>('button[data-slot="model-selector-option"]')!
+    expect(auto.hidden).toBe(true)
+    expect(submenu.querySelector('[role="separator"]')?.hasAttribute("hidden")).toBe(true)
     expect(auto.querySelector("span")!.textContent).toBe("自动 (Manual)")
     const subtitle = auto.querySelector<HTMLSpanElement>('[data-slot="model-selector-option-subtitle"]')!
     expect(subtitle.textContent).toBe("根据状态自动匹配模型")

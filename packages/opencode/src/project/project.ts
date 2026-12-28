@@ -18,6 +18,7 @@ import { NodePath } from "@effect/platform-node"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import { zod } from "@/util/effect-zod"
+import { Process } from "@/util/process"
 import { NonNegativeInt, optionalOmitUndefined, withStatics } from "@/util/schema"
 import { serviceUse } from "@/effect/service-use"
 
@@ -151,12 +152,14 @@ export const layer: Layer.Layer<
         const handle = yield* spawner.spawn(
           ChildProcess.make("git", args, { cwd: opts?.cwd, extendEnv: true, stdin: "ignore" }),
         )
-        const [text, stderr] = yield* Effect.all(
-          [Stream.mkString(Stream.decodeText(handle.stdout)), Stream.mkString(Stream.decodeText(handle.stderr))],
+        // 先收原始字节再解码:decodeText 的非严格 UTF-8 会把 GBK 输出(中文 Windows
+        // 上 git/cmd 的 ANSI 代码页错误消息)静默替换成 U+FFFD 乱码透传给前端
+        const [stdout, stderr] = yield* Effect.all(
+          [Stream.mkUint8Array(handle.stdout), Stream.mkUint8Array(handle.stderr)],
           { concurrency: 2 },
         )
         const code = yield* handle.exitCode
-        return { code, text, stderr } satisfies GitResult
+        return { code, text: Process.decodeProcessOutput(stdout), stderr: Process.decodeProcessOutput(stderr) } satisfies GitResult
       },
       Effect.scoped,
       Effect.catch(() => Effect.succeed({ code: 1, text: "", stderr: "" } satisfies GitResult)),

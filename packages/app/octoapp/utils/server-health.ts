@@ -111,3 +111,70 @@ export function useCheckServerHealth() {
     return promise
   }
 }
+
+// health 轮询器:固定间隔 → SSE 判活让路 + 失败指数退避。
+// - SSE 近期有事件(含 10s 心跳):服务端确定活着,直接上报 healthy、不发 HTTP
+//   探测,把连接池留给业务请求(卡顿期 3s 超时的探测只会加剧排队);
+// - HTTP 探测失败:间隔翻倍(封顶),成功后回到基础间隔——避免「每 10s 必失败」
+//   既反复烧连接又长期把 UI 钉在「不健康」(2026-12-17 HAR:7 次轮询全失败);
+// - busy 保护:上一轮未完成不发起下一轮。
+export function createHealthPoller(input: {
+  check: () => Promise<ServerHealth>
+  onResult: (healthy: boolean) => void
+  sseAlive: (ms: number) => boolean
+  intervalMs?: number
+  maxIntervalMs?: number
+  sseGraceMs?: number
+}) {
+  const intervalMs = input.intervalMs ?? 10_000
+  const maxIntervalMs = input.maxIntervalMs ?? 60_000
+  const sseGraceMs = input.sseGraceMs ?? 15_000
+  let alive = false
+  let busy = false
+  let current = intervalMs
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  const schedule = () => {
+    if (!alive) return
+    if (timer) clearTimeout(timer)
+    timer = setTimeout(run, current)
+  }
+
+  const run = async () => {
+    if (!alive || busy) return
+    if (input.sseAlive(sseGraceMs)) {
+      // SSE 活着 = 服务端健康:跳过探测的同时重置退避——否则上一轮故障拉长的
+      // 间隔会延续到下一次断流,首轮探测最坏要等 60s(2026-12-17 复核项)。
+      current = intervalMs
+      input.onResult(true)
+      schedule()
+      return
+    }
+    busy = true
+    const result = await input.check().then(
+      (r) => r,
+      () => ({ healthy: false }) as ServerHealth,
+    )
+    busy = false
+    if (alive) {
+      input.onResult(result.healthy)
+      current = result.healthy ? intervalMs : Math.min(current * 2, maxIntervalMs)
+    }
+    schedule()
+  }
+
+  return {
+    start() {
+      if (alive) return
+      alive = true
+      void run()
+    },
+    stop() {
+      alive = false
+      if (timer) {
+        clearTimeout(timer)
+        timer = undefined
+      }
+    },
+  }
+}

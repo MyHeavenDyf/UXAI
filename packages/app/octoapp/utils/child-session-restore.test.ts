@@ -133,6 +133,41 @@ describe("restoreChildSessions", () => {
     expect(synced).toEqual([])
   })
 
+  test("re-syncs a loaded-marked child when validate reports its cache is gone", async () => {
+    const synced: string[] = []
+    const loaded = new Set(["plan"])
+    // 模拟:标记留存但消息缓存被 bootstrap 风暴清掉(validate = false)
+    const caches = new Set<string>()
+
+    await restoreChildSessions({
+      sessionID: "parent",
+      fetchChildren: async () => ({ data: [child({ id: "plan" })] }),
+      syncSession: async (id) => {
+        synced.push(id)
+        caches.add(id)
+      },
+      isCurrent: () => true,
+      loaded,
+      validate: (id) => caches.has(id),
+    })
+
+    expect(synced).toEqual(["plan"])
+
+    // 缓存恢复后再次 restore:不再重复 sync
+    const syncedAgain: string[] = []
+    await restoreChildSessions({
+      sessionID: "parent",
+      fetchChildren: async () => ({ data: [child({ id: "plan" })] }),
+      syncSession: async (id) => {
+        syncedAgain.push(id)
+      },
+      isCurrent: () => true,
+      loaded,
+      validate: (id) => caches.has(id),
+    })
+    expect(syncedAgain).toEqual([])
+  })
+
   test("returns null and skips sync when the session is no longer current", async () => {
     let current = true
     const synced: string[] = []

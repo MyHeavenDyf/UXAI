@@ -6,6 +6,7 @@ import { tmpdir } from "node:os"
 import ts from "typescript"
 import { INSIGHT_AGENT } from "@/constants/agent"
 import { Identifier } from "@/utils/id"
+import { octoLog, octoLogLazy, octoWarn } from "@/utils/octo-log"
 import { buildChipDeclaration, buildChipTemplate, buildToolGate } from "../store/mcp-trigger"
 import { PRESET_PROMPTS } from "../store/preset-prompts"
 import { formatUploadsForPrompt, formatMentionedFilesForPrompt, formatDispatchNote, parseUploadedFiles } from "../lib/upload"
@@ -25,7 +26,7 @@ afterEach(async () => {
 function sender(api: { readFileBuffer: (path: string) => Promise<ArrayBuffer> }) {
   const toasts: unknown[] = []
   const dependencies = {
-    INSIGHT_AGENT, Identifier, buildChipDeclaration, buildChipTemplate, buildToolGate,
+    INSIGHT_AGENT, Identifier, buildChipDeclaration, buildChipTemplate, buildToolGate, octoLog, octoLogLazy, octoWarn,
     formatUploadsForPrompt, formatMentionedFilesForPrompt, formatDispatchNote,
     assembleInsightParts, decideInlineStrategy, INLINE_BUDGET, SINGLE_DOC_LIMIT,
     artifactTrackingExtra, currentAccount, currentUserId, formatPromptLocalDocuments, resolvePromptLocalDocuments,
@@ -61,6 +62,20 @@ async function asset() {
 }
 
 describe("产品资产按地址发送", () => {
+  test("WeLink 队列中的本地路径保持为纯文本，不探测或内联桌面文件", async () => {
+    const source = await asset()
+    const path = join(source.reference.path, "a.txt")
+    const probes: string[] = []
+    const api = { ...source.api, statFile: async (file: string) => { probes.push(file); return { size: 9 } } }
+    const result = sender(api)
+    await result.send({ directory: source.directory, text: path, assistantActive: () => true })
+    expect(result.sent[0].parts).toEqual([{ type: "text", text: path }])
+    expect(probes).toEqual([])
+    expect(source.reads).toEqual([])
+    await result.send({ directory: source.directory, text: path })
+    expect(probes).toContain(path)
+  })
+
   test("排队发送透传每条消息保存的推理等级，包括关闭推理", async () => {
     const source = await asset()
     const result = sender(source.api)

@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 import { createMemo, createResource, createSignal, createEffect, onCleanup, Show, Switch, Match } from "solid-js"
 import { Portal } from "solid-js/web"
 import { createStore } from "solid-js/store"
@@ -274,11 +275,11 @@ function LocalFileTabBody(props: {
       if (typeof api?.readFileBuffer !== "function") {
         throw new Error("缺少 window.api.readFileBuffer,无法读取本地产物")
       }
-      console.log("[octo:local] read start", { path: src.path })
+      octoLog("[octo:local] read start", { path: src.path })
       const buf = await api.readFileBuffer(src.path)
       // 读原字节自己解码,不经服务端 —— 尾部换行等空白逐字保留
       const text = buf ? decodeHtmlBytes(new Uint8Array(buf)) : ""
-      console.log("[octo:local] read ok", { path: src.path, bytes: text.length })
+      octoLog("[octo:local] read ok", { path: src.path, bytes: text.length })
       // 回写 cache 供 ActionBar 复制/下载;显示仍渲染 resource() 以保证是刚读到的那份
       props.onCacheContent?.(props.tab.id, text)
       return text
@@ -600,7 +601,7 @@ function FileFallback(props: { tab: ResultTab }): JSX.Element {
     const api = getDesktopApi()!
     setOpenBusy(true)
     const fname = defaultFilename()
-    console.log("[octo:office] download-start", {
+    octoLog("[octo:office] download-start", {
       uri: props.tab.uri,
       namespace: props.tab.uri,
       filename: fname,
@@ -610,8 +611,8 @@ function FileFallback(props: { tab: ResultTab }): JSX.Element {
     try {
       // 幂等键传 uri(资源身份),不传 tab.id —— 见 utils/local-resource.ts 文件头。
       const localPath = await api.downloadResourceToTemp!(props.tab.uri, props.tab.uri, fname, projectDir() || undefined, params.id)
-      console.log("[octo:office] download-ok", { localPath })
-      console.log("[octo:office] open-path", { localPath })
+      octoLog("[octo:office] download-ok", { localPath })
+      octoLog("[octo:office] open-path", { localPath })
       // shell.openPath 返回值约定: 空字符串 = 成功,非空 = 错误说明。
       // preload types 声明为 Promise<void>,但实际透传 string;运行时按 string 处理。
       const openResult = (await api.openPath!(localPath)) as unknown as string | undefined
@@ -657,14 +658,14 @@ function FileFallback(props: { tab: ResultTab }): JSX.Element {
       // 幂等键传 uri(资源身份),与本地打开/文件夹打开共用同一份落地副本。
       const localPath = await api.resolveMaterializedPath!(props.tab.uri, projectBase || undefined, params.id)
       if (localPath) {
-        console.log("[octo:office] saveas-copy-local", { localPath, destPath: chosen })
+        octoLog("[octo:office] saveas-copy-local", { localPath, destPath: chosen })
         await api.copyFileTo!(localPath, chosen)
       } else {
         // 本地副本找不到 → 兜底 web 下载直落目标路径
-        console.log("[octo:office] saveas-web-fallback", { uri: props.tab.uri, destPath: chosen })
+        octoLog("[octo:office] saveas-web-fallback", { uri: props.tab.uri, destPath: chosen })
         await api.downloadResource!(props.tab.uri, chosen)
       }
-      console.log("[octo:office] saveas-ok", { destPath: chosen, source: localPath ? "local-copy" : "web" })
+      octoLog("[octo:office] saveas-ok", { destPath: chosen, source: localPath ? "local-copy" : "web" })
       showToast({ description: "已下载", variant: "success", duration: 2000 })
     } catch (err) {
       console.error("[octo:office] saveas-failed", { uri: props.tab.uri, err })
@@ -696,11 +697,11 @@ function FileFallback(props: { tab: ResultTab }): JSX.Element {
     const api = getDesktopApi()!
     setRevealBusy(true)
     const fname = defaultFilename()
-    console.log("[octo:office] reveal-start", { uri: props.tab.uri, namespace: props.tab.uri, filename: fname })
+    octoLog("[octo:office] reveal-start", { uri: props.tab.uri, namespace: props.tab.uri, filename: fname })
     try {
       // 幂等键传 uri(资源身份),不传 tab.id —— 见 utils/local-resource.ts 文件头。
       const localPath = await api.downloadResourceToTemp!(props.tab.uri, props.tab.uri, fname, projectDir() || undefined, params.id)
-      console.log("[octo:office] reveal-show", { localPath })
+      octoLog("[octo:office] reveal-show", { localPath })
       await revealFileInFolder(localPath)
     } catch (err) {
       console.error("[octo:office] reveal-failed", { uri: props.tab.uri, err })

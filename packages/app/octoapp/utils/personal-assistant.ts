@@ -242,6 +242,13 @@ const CREATE_STATUS_POLL_INTERVAL_MS = 2_000
 const CREATE_STATUS_POLL_MAX_MS = 180_000
 
 /**
+ * [welink] 控制台日志开关：默认关闭；控制台内输入 `__welinkLog = true` 开启、
+ */
+function welinkDebugEnabled(): boolean {
+  return (globalThis as Record<string, unknown>).__welinkLog === true
+}
+
+/**
  * - assistantSend 第三参：**这条 send 对应的 send_result 回执**
  *   含再拆/重试帧各自的后续回执
  */
@@ -336,6 +343,22 @@ export const readAssistantCreateResult: Accessor<AssistantCreateResult | undefin
 
 export function isAssistantServiceRunning(): boolean {
   return state.running
+}
+
+/** 运行中服务的 account(未运行返回 undefined)——Runner 防误重启判定用
+ *  (登录态抖动重估时,已在运行且账号相同则不重启) */
+export function assistantRunningAccount(): string | undefined {
+  return state.running ? state.account : undefined
+}
+
+/**
+ * 出站 ctx.agent 映射:**octo_make → octo_design**(需求方契约——ctx 示例即
+ * octo_design)。仅映射 send 帧的 ctx.agent 字段;session.prompt/create 的 agent
+ * 参数(真实会话 agent)不映射。入站分发侧同时接受两者(回声带映射后的
+ * octo_design;旧帧/未经映射的直发消息可能仍是 octo_make)。
+ */
+export function mapCtxAgent(agent: string): string {
+  return agent === "octo_make" ? "octo_design" : agent
 }
 
 /** 启动个人助手服务（重复调用自动先停旧连接；登录态/开关由调用方判定） */
@@ -438,7 +461,7 @@ export function assistantSubscribe(sessionId: string, onMessage: (message: Assis
 export function assistantGreet(): boolean {
   if (!state.running) return false
   state.outbound.push({
-    ctx: { sessionId: "", sessionTitle: "", agent: "octo_make" },
+    ctx: { sessionId: "", sessionTitle: "", agent: "octo_design" },
     text: ASSISTANT_GREETING_TEXT,
     retries: 0,
   })
@@ -583,6 +606,7 @@ function handleMessage(event: MessageEvent) {
     const text = typeof frame.text === "string" ? frame.text : ""
     const ctx = frame.ctx && typeof frame.ctx === "object" ? (frame.ctx as Record<string, unknown>) : {}
     const timestamp = typeof frame.timestamp === "string" ? frame.timestamp : undefined
+    if (welinkDebugEnabled()) console.info("[welink] ←", JSON.stringify(frame))
     state.opts?.onMessage(text, ctx)
     broadcastMessageEvent(text, ctx, timestamp)
   }
@@ -766,5 +790,7 @@ function pumpOutbound() {
       reconnectNow("send-timeout")
     }, SEND_RESULT_TIMEOUT_MS),
   }
-  socket.send(JSON.stringify(buildSendFrame(state.account, item.ctx, item.text)))
+  const frame = buildSendFrame(state.account, item.ctx, item.text)
+  if (welinkDebugEnabled()) console.info("[welink]", JSON.stringify(frame))
+  socket.send(JSON.stringify(frame))
 }
