@@ -7,7 +7,16 @@
  */
 import { describe, expect, test } from "bun:test"
 import type { Message, Part } from "@opencode-ai/sdk/v2/client"
-import { isContinueRecoveryTurn, isHiddenCompactionTurn, isHiddenTaskPromptMessage, isVisibleUserMessage } from "./visible-message"
+import {
+  isContinueRecoveryTurn,
+  isHiddenCompactionTurn,
+  isHiddenTaskPromptMessage,
+  isTaskChildAgent,
+  isVisibleUserMessage,
+  logicalRootUserMessageID,
+  selectLogicalUserMessages,
+  type PartLike,
+} from "./visible-message"
 
 const sessionID = "ses_1"
 
@@ -196,5 +205,70 @@ describe("isHiddenTaskPromptMessage", () => {
 
   test("主会话 id 为空时恒为 false", () => {
     expect(isHiddenTaskPromptMessage(childUser("octo_design"), undefined)).toBe(false)
+  })
+})
+
+describe("isTaskChildAgent", () => {
+  test("only task-dispatched agents are treated as task children", () => {
+    expect(isTaskChildAgent("octo_design")).toBe(true)
+    expect(isTaskChildAgent("octo_code")).toBe(true)
+    expect(isTaskChildAgent("plan")).toBe(true)
+    expect(isTaskChildAgent("octo_make_plan")).toBe(false)
+    expect(isTaskChildAgent("ict_pattern")).toBe(false)
+    expect(isTaskChildAgent(undefined)).toBe(false)
+  })
+})
+
+describe("selectLogicalUserMessages", () => {
+  const continuation = (id: string, messageID: string, root?: string): PartLike => ({
+    ...textPart(id, messageID),
+    synthetic: true,
+    metadata: { continue_recovery: true, ...(root ? { recovery_root_user_message_id: root } : {}) },
+  })
+
+  test("merges continuation messages into the previous real user turn", () => {
+    const messages = [userMessage("msg_1"), userMessage("msg_2"), userMessage("msg_3")]
+    const parts: Record<string, PartLike[]> = {
+      msg_1: [textPart("prt_1", "msg_1")],
+      msg_2: [continuation("prt_2", "msg_2", "msg_1")],
+      msg_3: [textPart("prt_3", "msg_3")],
+    }
+    expect(
+      selectLogicalUserMessages(messages, (id) => parts[id]).map((message) => message.id),
+    ).toEqual(["msg_1", "msg_3"])
+  })
+
+  test("keeps a leading continuation when there is no earlier turn", () => {
+    const messages = [userMessage("msg_1")]
+    const parts: Record<string, PartLike[]> = { msg_1: [continuation("prt_1", "msg_1")] }
+    expect(selectLogicalUserMessages(messages, (id) => parts[id]).map((message) => message.id)).toEqual([
+      "msg_1",
+    ])
+  })
+})
+
+describe("logicalRootUserMessageID", () => {
+  const continuation = (id: string, messageID: string, root?: string): PartLike => ({
+    ...textPart(id, messageID),
+    synthetic: true,
+    metadata: { continue_recovery: true, ...(root ? { recovery_root_user_message_id: root } : {}) },
+  })
+
+  test("follows explicit continue root and compaction continuation to the original turn", () => {
+    const messages = [userMessage("msg_1"), userMessage("msg_2"), userMessage("msg_3")]
+    const parts: Record<string, PartLike[]> = {
+      msg_1: [textPart("prt_1", "msg_1")],
+      msg_2: [continuation("prt_2", "msg_2", "msg_1")],
+      msg_3: [
+        {
+          ...textPart("prt_3", "msg_3"),
+          synthetic: true,
+          metadata: { compaction_continue: true },
+        },
+      ],
+    }
+    expect(logicalRootUserMessageID(messages, (id) => parts[id], "msg_2")).toBe("msg_1")
+    expect(logicalRootUserMessageID(messages, (id) => parts[id], "msg_3")).toBe("msg_1")
+    expect(logicalRootUserMessageID(messages, (id) => parts[id], "msg_1")).toBe("msg_1")
   })
 })

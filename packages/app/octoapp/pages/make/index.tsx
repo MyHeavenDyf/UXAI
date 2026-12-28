@@ -207,7 +207,14 @@ import { type IntentConfirmResult } from "../pattern/agents/proto-intent-confirm
 import { type BlockModuleItem, getPagePatternResource, readPagePatternMd, getBlockPatternResource, getBlockContent } from "../pattern/utils/pattern-resource"
 import { scanPatternMatchFromMessages, scanModuleListFromMessages, isPatternSubConfirmed, type ModuleListResult } from "./utils/pattern-sub-scanner"
 import { fastuiPreviewUrl, fastuiTargetOf, hasFastuiProject, isLocalPreviewUrl, parseFastuiPreview, absoluteLinkPath } from "./utils/fastui-export"
-import { isVisibleUserMessage, isHiddenCompactionTurn, isHiddenTaskPromptMessage } from "./utils/visible-message"
+import {
+  isVisibleUserMessage,
+  isHiddenCompactionTurn,
+  isHiddenTaskPromptMessage,
+  isTaskChildAgent,
+  logicalRootUserMessageID,
+  selectLogicalUserMessages,
+} from "./utils/visible-message"
 import { createReportedSet } from "./utils/track-dedup"
 import { uploadZipPackage, sendFastuiDeliveryNotification, codeArchiveDedupKey, pageArchiveDedupKey, startArchivePoll, pauseArchivePolls, resumeArchivePolls, enqueueArchiveTask, type AutoArchiveResult, type PendingArchivePoll } from "./utils/auto-archive"
 import { assistantSend, isAssistantServiceRunning, mapCtxAgent, readAssistantPhase } from "@/utils/personal-assistant"
@@ -1733,12 +1740,23 @@ const sessionMessagesLoaded = createMemo(() => {
   const userMessages = createMemo((): Message[] => {
     const sid = params.id
     if (!sid) return []
-    const visible = (message: Message) => isVisibleUserMessage(message, sync.data.part[message.id])
-    const mainMsgs = ((sync.data.message?.[sid] ?? []) as Message[]).filter(visible)
-    const allMsgs: Message[] = [...mainMsgs]
+    const allMsgs: Message[] = []
+    const addSession = (messages: Message[], taskChild: boolean) => {
+      if (taskChild) return
+      allMsgs.push(
+        ...selectLogicalUserMessages(messages, (messageID) => sync.data.part[messageID] ?? []),
+      )
+    }
+    addSession((sync.data.message?.[sid] ?? []) as Message[], false)
     for (const childId of childSessionIDs()) {
-      const childMsgs = ((sync.data.message?.[childId] ?? []) as Message[]).filter(visible)
-      allMsgs.push(...childMsgs)
+      const childMsgs = (sync.data.message?.[childId] ?? []) as Message[]
+      const childAgent = sync.session.get(childId)?.agent
+      // task 子会话的正文由任务卡片内联展示，不再作为顶层轮次；octo_make_plan/ict_pattern
+      // 这类界面主动创建的子会话仍保留顶层展示。
+      const taskChild =
+        isTaskChildAgent(childAgent) ||
+        (!childAgent && childMsgs.some((message) => message.role === "user" && isTaskChildAgent(message.agent)))
+      addSession(childMsgs, taskChild)
     }
     const sorted = sortMessages(allMsgs)
     // 回退指针：id >= revert.messageID 的消息（含被回退轮次）不再渲染；发新消息时 server cleanup 会物理删除
@@ -6306,8 +6324,14 @@ const sessionMessagesLoaded = createMemo(() => {
       const messages = (sync.data.message?.[sessionID] ?? []) as Message[]
       const last = messages.at(-1)
       const lastUser = [...messages].reverse().find((item) => item.role === "user")
-      if (lastUser?.id !== messageID) return
-      if (!last || last.role !== "assistant" || last.parentID !== messageID) return
+      if (!lastUser) return
+      const root = logicalRootUserMessageID(
+        messages,
+        (id) => sync.data.part[id] ?? [],
+        lastUser.id,
+      )
+      if (root !== messageID) return
+      if (!last || last.role !== "assistant") return
     }
     continuing.add(sessionID)
     try {
@@ -8547,6 +8571,7 @@ onPreview={(url) => {
                                 onFormSubmit={(text) => setPrompt(text)}
                                 compactDisabled={contextCompactionDisabled()}
                                 onCompact={() => confirmCompactContext(messageSessionID)}
+                                onCompactSession={(sessionID) => confirmCompactContext(sessionID)}
                                 hasQuestionRequest={!!questionRequest()}
                                 hasRunningTool={hasRunningTool() && !toolStale()}
                                 onFilesRefresh={() => {
