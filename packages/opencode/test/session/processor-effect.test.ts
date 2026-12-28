@@ -1018,6 +1018,67 @@ it.live("creates a summary after completed tools without summary text", () =>
   30_000,
 )
 
+it.live("does not append auto-continuation to pre-tool text", () =>
+  provideTmpdirServer(
+    ({ dir, llm }) =>
+      Effect.gen(function* () {
+        const { processors, session, provider } = yield* boot()
+        yield* llm.push(reply().text(" ").streamError("connection reset"))
+        yield* llm.text("答案是42。\n<!-- octo-recovery-status: complete -->")
+
+        const chat = yield* session.create({})
+        const parent = yield* user(chat.id, "read report")
+        const msg = yield* assistant(chat.id, parent.id, path.resolve(dir))
+        msg.finish = undefined
+        yield* session.updatePart({
+          id: PartID.ascending(),
+          messageID: msg.id,
+          sessionID: chat.id,
+          type: "text",
+          text: "我先查询一下。",
+        })
+        yield* session.updatePart(
+          bashToolPart(chat.id, msg.id, {
+            status: "completed",
+            input: { command: "cat report.md" },
+            output: "report body",
+            title: "bash",
+            metadata: {},
+            time: { start: 1, end: 2 },
+          }),
+        )
+        const mdl = yield* provider.getModel(ref.providerID, ref.modelID)
+        const handle = yield* processors.create({
+          assistantMessage: msg,
+          sessionID: chat.id,
+          model: mdl,
+        })
+
+        yield* handle.process({
+          ...streamIncompleteInput(parent, msg, chat.id, mdl),
+          interaction: "manual",
+          recoveryDelayMs: 0,
+        })
+        const parts = MessageV2.parts(msg.id)
+        const texts = parts.filter(
+          (part): part is MessageV2.TextPart => part.type === "text",
+        )
+        const toolIndex = parts.findIndex((part) => part.type === "tool")
+        const answerIndex = parts.findIndex(
+          (part) => part.type === "text" && part.text.includes("答案是42"),
+        )
+
+        expect(yield* llm.calls).toBe(2)
+        expect(texts.map((part) => part.text)).toEqual(["我先查询一下。", " ", "答案是42。"])
+        expect(answerIndex).toBeGreaterThan(toolIndex)
+        expect(handle.message.error).toBeUndefined()
+        expect(MessageV2.parts(msg.id).filter((part) => part.type === "tool")).toHaveLength(1)
+      }),
+    { git: true, config: (url) => providerCfg(url) },
+  ),
+  30_000,
+)
+
 it.live("does not let a model complete marker override a pending subtask result", () =>
   provideTmpdirServer(
     ({ dir, llm }) =>

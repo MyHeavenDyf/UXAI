@@ -1175,7 +1175,16 @@ export const layer: Layer.Layer<
         if (taskMessages.some((message) => SessionRecovery.hasCompactedTool(message.parts))) return skip("compacted_tool")
         if (taskMessages.some((message) => SessionRecovery.hasAutoContinueMarker(message.parts))) return skip("budget_used")
 
-        const existingTarget = texts.findLast((part) => part.text.trim().length > 0)
+        const lastToolIndex = currentParts.findLastIndex((part) => part.type === "tool")
+        const existingTarget = currentParts
+          .slice(lastToolIndex + 1)
+          .findLast(
+            (part): part is MessageV2.TextPart =>
+              part.type === "text" &&
+              !part.synthetic &&
+              !part.ignored &&
+              part.text.trim().length > 0,
+          )
         const hasReusableTools =
           SessionRecovery.hasReusableToolResult(currentParts) ||
           taskMessages.some((message) => SessionRecovery.hasReusableToolResult(message.parts))
@@ -1191,7 +1200,9 @@ export const layer: Layer.Layer<
             time: { start: Date.now(), end: Date.now() },
           }
         const baseText = target.text
-        const originalText = currentText
+        // 续写去重基线只针对最终正文目标的已有内容；工具前的过程说明不参与去重，
+        // 也不作为续写目标，避免恢复答案被追加到工具前 text part 后又被前端隐藏。
+        const originalText = baseText
 
         const currentModel = yield* MessageV2.toModelMessagesEffect(
           [{ info: ctx.assistantMessage, parts: currentParts }],

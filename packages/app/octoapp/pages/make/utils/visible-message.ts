@@ -212,16 +212,50 @@ export function finalReplyTextOfSegment(
   return finalReplyTextOfAssistant(last, partsOf(last.id))
 }
 
-function wordCount(value: string) {
-  return value.trim().split(/\s+/).filter(Boolean).length
+function hasMeaningfulOverlap(overlap: string) {
+  if (!overlap) return false
+  if (/^[\s\p{P}\p{S}]+$/u.test(overlap)) return false
+  if (/^\d+$/.test(overlap)) return true
+  if (/[\u4e00-\u9fff]/.test(overlap)) return overlap.length >= 2
+  return overlap.length >= 3
 }
 
-function hasMeaningfulOverlap(overlap: string, source: string) {
-  if (!overlap) return false
-  const cjk = /[\u4e00-\u9fff]/.test(overlap) || /[\u4e00-\u9fff]/.test(source)
-  const code = /```|`/.test(overlap) || /```|`/.test(source)
-  if (cjk || code) return overlap.length >= 12
-  return wordCount(overlap) >= 8
+function hasOpenCodeFence(text: string) {
+  let open = false
+  for (const line of text.replace(/\r\n?/g, "\n").split("\n")) {
+    if (/^\s*(`{3,}|~{3,})/.test(line)) open = !open
+  }
+  return open
+}
+
+function startsCodeFence(text: string) {
+  return /^\s*(`{3,}|~{3,})/.test(text)
+}
+
+/**
+ * 续写分段是文本流在任意字符位置被切开后的重组，默认必须保留原始字符边界。
+ * 只有下一段明确从 Markdown 块级结构或已知章节标题开始时才补分隔，避免把
+ * 数字、代码、URL、JSON 和表格从中间拆成新段落。
+ */
+function recoveryBoundarySeparator(current: string, next: string) {
+  if (current.endsWith("\n") || next.startsWith("\n")) return ""
+  const trimmed = next.trimStart()
+  if (!trimmed) return ""
+  const openFence = hasOpenCodeFence(current)
+  if (openFence) return startsCodeFence(trimmed) ? "\n" : ""
+  const lastLine = current.slice(current.lastIndexOf("\n") + 1).trim()
+  if (lastLine.startsWith("|") && !lastLine.endsWith("|")) return ""
+  if (trimmed.startsWith("|")) {
+    if (!lastLine.startsWith("|")) return "\n\n"
+    return lastLine.endsWith("|") ? "\n" : ""
+  }
+  if (/^(?:[-*+]\s|\d+[.)]\s)/.test(trimmed)) {
+    return /^(?:[-*+]\s|\d+[.)]\s)/.test(lastLine) ? "\n" : "\n\n"
+  }
+  if (trimmed.startsWith(">")) return lastLine.startsWith(">") ? "\n" : "\n\n"
+  if (/^(?:#{1,6}\s|`{3,}|~{3,}|---+\s*$|\*\*\*+\s*$|___+\s*$)/.test(trimmed)) return "\n\n"
+  if (/^第[0-9一二三四五六七八九十百千万零〇两]+[章节回部篇卷]/.test(trimmed)) return "\n\n"
+  return ""
 }
 
 function longestSuffixPrefixOverlap(left: string, right: string, window = 8192) {
@@ -246,22 +280,22 @@ function longestSuffixPrefixOverlap(left: string, right: string, window = 8192) 
   return j
 }
 
-/** 合并手动继续生成产生的多段正文，避免重复拼接，同时保留 Markdown 换行。 */
+/** 合并手动继续生成产生的多段正文：去重叠、保留原始字符边界，仅明确块级边界补分隔。 */
 export function joinRecoveryReplyTexts(parts: readonly string[]): string {
   return parts.reduce((current, next) => {
     if (!next.trim()) return current
     if (!current.trim()) return next
-    if (next.trim() === current.trim()) return current
-    if (next.startsWith(current)) return next
-    if (current.startsWith(next)) return current
+    if (next.trim() === current.trim() && hasMeaningfulOverlap(current)) return current
+    if (next.startsWith(current) && hasMeaningfulOverlap(current)) return next
+    const closesOpenFence = hasOpenCodeFence(current) && startsCodeFence(next)
+    if (current.startsWith(next) && !closesOpenFence && hasMeaningfulOverlap(next)) return current
     const overlap = longestSuffixPrefixOverlap(current, next)
-    if (overlap > 0 && hasMeaningfulOverlap(next.slice(0, overlap), current)) {
+    if (overlap > 0 && hasMeaningfulOverlap(next.slice(0, overlap))) {
       const added = next.slice(overlap)
       if (!added.trim()) return current
       return current + added
     }
-    if (current.endsWith("\n") || next.startsWith("\n")) return current + next
-    return `${current}\n\n${next}`
+    return current + recoveryBoundarySeparator(current, next) + next
   }, "")
 }
 

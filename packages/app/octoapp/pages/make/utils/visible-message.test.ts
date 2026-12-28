@@ -368,7 +368,7 @@ describe("恢复段正文收集", () => {
       msg_after: [{ type: "text", text: "压缩后正文" }],
     }
     const segments = collectAssistantTurnSegments(messages, (id) => parts[id], "msg_root")
-    expect(collectRecoveryReplyText(segments, (id) => parts[id])).toBe("压缩前正文\n\n压缩后正文")
+    expect(collectRecoveryReplyText(segments, (id) => parts[id])).toBe("压缩前正文压缩后正文")
   })
 
   test("自动续写已追加到原 text part 时不重复拼接", () => {
@@ -381,10 +381,74 @@ describe("恢复段正文收集", () => {
     expect(collectRecoveryReplyText(segments, (id) => parts[id])).toBe("第1章\n第2章\n第3章")
   })
 
-  test("拼接时避免整段重复并保留换行", () => {
+  test("工具后的自动续写正文正常展示，工具前过程说明不进入最终正文", () => {
+    const messages = [userMessage("msg_root"), assistantWith("msg_a1")]
+    const parts: Record<string, PartLike[]> = {
+      msg_root: [textPart("prt_root", "msg_root")],
+      msg_a1: [
+        { type: "text", text: "我先查询一下。" },
+        { type: "tool", tool: "read", state: { status: "completed" } },
+        { type: "text", text: "答案是42。" },
+      ],
+    }
+    const segments = collectAssistantTurnSegments(messages, (id) => parts[id], "msg_root")
+    expect(collectRecoveryReplyText(segments, (id) => parts[id])).toBe("答案是42。")
+  })
+
+  test("任意字符位置断流保持数字、代码、URL、JSON、表格与中文原文", () => {
+    const samples = [
+      "总金额为 12345 元。",
+      "const text = 'hello world'\nconst count = 123",
+      "Vue3 的响应式系统主要依赖于 Proxy 实现。",
+      "https://example.com/path?x=123&y=abc",
+      '{"value":123,"label":"hello"}',
+      "| 名称 | 数值 |\n| --- | --- |\n| A | 1 |",
+      "第一段。\n\n第二段。",
+      "```ts\nconst value = 1\n```",
+    ]
+    for (const sample of samples) {
+      for (let index = 1; index < sample.length; index++) {
+        expect(joinRecoveryReplyTexts([sample.slice(0, index), sample.slice(index)])).toBe(sample)
+      }
+    }
+  })
+
+  test("短重叠按连续性去重，不插入空行", () => {
+    expect(joinRecoveryReplyTexts(["总金额为 12", "12345 元"])).toBe("总金额为 12345 元")
+    expect(joinRecoveryReplyTexts(["const text = 'hello", "hello world'"])).toBe("const text = 'hello world'")
+    expect(joinRecoveryReplyTexts(["Vue3 的响应式系统主要依赖于", "依赖于Proxy 实现。"])).toBe(
+      "Vue3 的响应式系统主要依赖于Proxy 实现。",
+    )
+    expect(joinRecoveryReplyTexts(["https://example.com/path", "path?x=123"])).toBe(
+      "https://example.com/path?x=123",
+    )
+  })
+
+  test("无重叠断流默认保持字符边界，不再强制插入空行", () => {
+    expect(joinRecoveryReplyTexts(["总金额为 12", "345 元"])).toBe("总金额为 12345 元")
+    expect(joinRecoveryReplyTexts(["const text = 'hello", "world'"])).toBe("const text = 'helloworld'")
+    expect(joinRecoveryReplyTexts(["Vue3 的响应式系统主要依赖于", "Proxy 实现。"])).toBe(
+      "Vue3 的响应式系统主要依赖于Proxy 实现。",
+    )
+    expect(joinRecoveryReplyTexts(["第一段", "第二段"])).toBe("第一段第二段")
+  })
+
+  test("仅在明确 Markdown 块级结构或章节边界补分隔", () => {
+    expect(joinRecoveryReplyTexts(["第一段", "## 第二段"])).toBe("第一段\n\n## 第二段")
+    expect(joinRecoveryReplyTexts(["第一段", "```ts\nconst x = 1\n```"])).toBe(
+      "第一段\n\n```ts\nconst x = 1\n```",
+    )
+    expect(joinRecoveryReplyTexts(["- 第一项", "- 第二项"])).toBe("- 第一项\n- 第二项")
+    expect(joinRecoveryReplyTexts(["| a | b |", "| c | d |"])).toBe("| a | b |\n| c | d |")
+    expect(joinRecoveryReplyTexts(["第一段", "第6章\n第六段"])).toBe("第一段\n\n第6章\n第六段")
+    expect(joinRecoveryReplyTexts(["```ts\nconst x = 1", "2\n```"])).toBe("```ts\nconst x = 12\n```")
+    expect(joinRecoveryReplyTexts(["```ts\nconst x = 1", "```"])).toBe("```ts\nconst x = 1\n```")
+  })
+
+  test("拼接时避免整段重复并保留已有换行", () => {
     expect(joinRecoveryReplyTexts(["第一段", "第一段"])).toBe("第一段")
     expect(joinRecoveryReplyTexts(["第一段\n", "第二段"])).toBe("第一段\n第二段")
-    expect(joinRecoveryReplyTexts(["第一段", "第二段"])).toBe("第一段\n\n第二段")
+    expect(joinRecoveryReplyTexts(["第一段", "\n第二段"])).toBe("第一段\n第二段")
   })
 
   test("简单确认不视为有效最终总结", () => {
