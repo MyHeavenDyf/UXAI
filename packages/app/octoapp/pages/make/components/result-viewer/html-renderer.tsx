@@ -213,6 +213,8 @@ export function HtmlRenderer(props: {
   registerIframePostMessage?: (fn: (data: unknown) => void) => void
   /** 注册一个获取当前 iframe 元素的 getter（用于坐标换算 / source 匹配） */
   iframeElementGetter?: (getter: () => HTMLIFrameElement | undefined) => void
+  /** DMG 评审报告发来的消息(od:critic-hello / od:critic-fix,SPEC-DES-014) */
+  onCriticMessage?: (data: Record<string, unknown>) => void
   /** 当前 tab 的 subtype（用于调用 subtype handler 的归档钩子） */
   subtype?: string
   /** 当前 tab 的 id（用于构造 SubtypeHandlerContext） */
@@ -1718,6 +1720,10 @@ onMount(() => {
     if (e.source !== iframe.contentWindow) return
     const d = e.data
     if (!d || typeof d !== "object") return
+    if (d.type === "od:critic-hello" || d.type === "od:critic-fix") {
+      props.onCriticMessage?.(d)
+      return
+    }
     if (d.type === "od:page-dynamic") {
       // 动态：直接采信（粘性）。静态：二次验证（DOM vs 源码比对）后才采信
       if (d.dynamic === true) setPageDynamic(true)

@@ -66,5 +66,14 @@ export function boardResultsLayout(
       ratios = 0
     }
   }
-  return { count, width: desired + 32, rows }
+  const visible = rows.slice(0, 3)
+  const previewHeight = visible.length
+    ? visible.reduce(
+        (sum, row, index) => sum + (index < 2 ? row.sizes[0].height : Math.min(64, row.sizes[0].height * 0.2)),
+        0,
+      ) +
+      gap * (visible.length - 1) +
+      (visible.some((row) => row.start === count) ? 28 + gap : 0)
+    : undefined
+  return { count, width: desired + 32, rows, previewHeight }
 }

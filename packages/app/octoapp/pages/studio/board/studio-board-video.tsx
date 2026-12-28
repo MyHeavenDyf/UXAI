@@ -4,6 +4,7 @@ import {
   boardDraftReferences,
   boardGenerationError,
   boardReferenceActive,
+  changeBoardVideoInputMode,
   emptyBoard,
   newBoardCard,
   BOARD_VIDEO_REFERENCE_LIMIT,
@@ -148,7 +149,7 @@ export function StudioBoardVideo(props: {
       files.length + references().filter((ref) => role === "reference" || ref.role !== role).length >
       BOARD_VIDEO_REFERENCE_LIMIT
     ) {
-      props.onError("参考图数量超过当前模型上限")
+      props.onError(`上传失败：最多上传 ${BOARD_VIDEO_REFERENCE_LIMIT} 张参考图。`)
       return
     }
     setState({ menuTab: "", uploading: true })
@@ -201,6 +202,10 @@ export function StudioBoardVideo(props: {
       onDropUpload={(files, role) => void upload(files, role)}
       onPickUpload={(role) => {
         if (blocked() || !uploadInput) return
+        if (role === "reference" && references().length >= BOARD_VIDEO_REFERENCE_LIMIT) {
+          props.onError(`上传失败：最多上传 ${BOARD_VIDEO_REFERENCE_LIMIT} 张参考图。`)
+          return
+        }
         setState("menuTab", "")
         uploadRole = role
         uploadInput.multiple = role === "reference"
@@ -226,6 +231,14 @@ export function StudioBoardVideo(props: {
       onStyleModel={() => {}}
       onSetting={(key, value) => {
         if (blocked()) return
+        if (key === "videoInputMode" && (value === "first-last-frame" || value === "multi-reference")) {
+          const changed = changeBoardVideoInputMode(document(), card.id, value, references())
+          batch(() => {
+            setState("card", changed.cards[0])
+            setState("reference", changed.draftEdges.find((edge) => edge.id === "video-source")?.reference)
+          })
+          return
+        }
         setState("card", "draft", "settings", key, value)
       }}
       onGenerate={() => {

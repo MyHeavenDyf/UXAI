@@ -24,9 +24,25 @@ export const Info = Schema.Union([
       }),
     ),
     next: NonNegativeInt,
+    recovery: Schema.optional(
+      Schema.Union([
+        Schema.Literal("backoff"),
+        Schema.Literal("continuing"),
+        Schema.Literal("pending"),
+        Schema.Literal("unknown"),
+      ]),
+    ),
   }),
   Schema.Struct({
     type: Schema.Literal("busy"),
+    recovery: Schema.optional(
+      Schema.Union([
+        Schema.Literal("backoff"),
+        Schema.Literal("continuing"),
+        Schema.Literal("pending"),
+        Schema.Literal("unknown"),
+      ]),
+    ),
   }),
 ])
   .annotate({ identifier: "SessionStatus" })

@@ -4,6 +4,7 @@ import { ToolCalls } from "@/tracking/calls"
 import { resultFacts } from "@/tracking/call-data"
 import { mcpFacts, record, string } from "@/tracking/facts"
 import { withFiles } from "@/tracking/scripts"
+import { captureScheduledResources } from "@/schedule/insight-resources"
 import os from "os"
 import * as EffectZod from "@/util/effect-zod"
 import { SessionID, MessageID, PartID } from "./schema"
@@ -53,6 +54,8 @@ import { SessionProcessor } from "./processor"
 import { Tool } from "@/tool/tool"
 import { Permission } from "@/permission"
 import { SessionStatus } from "./status"
+import { SessionRecovery } from "./recovery"
+import { SessionRetry } from "./retry"
 import { LLM } from "./llm"
 import { Shell } from "@/shell/shell"
 import { ShellID } from "@/tool/shell/id"
@@ -208,6 +211,10 @@ const TITLE_TIMEOUT_MS = Number.isFinite(Number(process.env.OPENCODE_TITLE_TIMEO
   ? Number(process.env.OPENCODE_TITLE_TIMEOUT_MS)
   : 10_000
 
+// 流断开后同轮内的自动续跑上限:一次用户消息(一轮 loop)内最多注入 2 次恢复
+// 消息。仍失败则按现状终态,交给手动「继续生成」/父代理重派兜底。
+const AUTO_CONTINUE_MAX_ATTEMPTS = 2
+
 function isOrphanedInterruptedTool(part: MessageV2.ToolPart) {
   // cleanup() marks abandoned tool_use blocks this way after retries/aborts.
   // They are not pending work and must not trigger an assistant-prefill request.
@@ -217,11 +224,18 @@ function isOrphanedInterruptedTool(part: MessageV2.ToolPart) {
 export interface Interface {
   readonly cancel: (sessionID: SessionID, expectedGeneration?: string) => Effect.Effect<boolean>
   readonly prompt: (input: PromptInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts>
-  readonly loop: (input: LoopInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts>
+  readonly loop: (
+    input: LoopInput,
+    identity?: SessionRunState.TaskIdentity,
+    interaction?: "manual",
+    recoveryEligible?: boolean,
+    recoveryPropagate?: boolean,
+  ) => Effect.Effect<MessageV2.WithParts>
   /** 「继续生成」:错误中断后续跑前注入错误分析与重做指令的合成 user 消息(见实现注释)。 */
   readonly continue: (
     input: { sessionID: SessionID },
     identity?: SessionRunState.TaskIdentity,
+    interaction?: "manual",
   ) => Effect.Effect<MessageV2.WithParts>
   readonly shell: (input: ShellInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts>
   readonly command: (input: CommandInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts>
@@ -792,9 +806,10 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       model: Provider.Model
       session: Session.Info
       tools?: Record<string, boolean>
-      processor: Pick<SessionProcessor.Handle, "message" | "updateToolCall" | "completeToolCall">
+      processor: Pick<SessionProcessor.Handle, "message" | "updateToolCall" | "completeToolCall" | "observeTool">
       bypassAgentCheck: boolean
       messages: MessageV2.WithParts[]
+      recoveryPropagate?: boolean
       autoCandidates?: readonly string[]
     }) {
       using _ = log.time("resolveTools")
@@ -803,11 +818,11 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       const run = yield* runner()
       const promptOps = yield* ops()
 
-      // 渐进式披露(Flag.OPENCODE_TOOL_SEARCH):除交互协议核心工具(invalid/question/
-      // task/plan_exit/skill,见 CORE_DIRECT_TOOLS)外的全部内置工具与全部 MCP 工具
-      // 不进 API tools 数组,改由 search_tools/execute_tool 元工具按需发现与执行,长描述
-      // 从每轮固定成本变为用则支付,对所有 agent 全局生效。被 Permission deny 或用户
-      // 按消息关闭的工具在进桶前剔除,元工具无法触达,不存在绕过权限的路径。
+      // 渐进式披露(Flag.OPENCODE_TOOL_SEARCH):除 CORE_DIRECT_TOOLS(交互协议工具 +
+      // 基础工作工具 bash/read/write/edit 等,见 tool-search.ts)外的内置工具与全部
+      // MCP 工具不进 API tools 数组,改由 search_tools/execute_tool 元工具按需发现与执行,
+      // 长描述从每轮固定成本变为用则支付,对所有 agent 全局生效。被 Permission deny 或
+      // 用户按消息关闭的工具在进桶前剔除,元工具无法触达,不存在绕过权限的路径。
       const toolSearch = Flag.OPENCODE_TOOL_SEARCH
       const deferred: Record<string, ToolSearch.DeferredTool> = {}
       // execute_tool 委托执行时,借 options 携带元工具的原始入参({tool_name, params})。
@@ -821,7 +836,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         abort: options.abortSignal!,
         messageID: input.processor.message.id,
         callID: options.toolCallId,
-        extra: { model: input.model, bypassAgentCheck: input.bypassAgentCheck, promptOps, ...sessionExtras.get(input.session.id), autoCandidates: input.autoCandidates },
+        extra: { model: input.model, bypassAgentCheck: input.bypassAgentCheck, promptOps, ...sessionExtras.get(input.session.id), autoCandidates: input.autoCandidates, recoveryPropagate: input.recoveryPropagate === true },
         agent: input.agent.name,
         onExecute: artifactTracking
           ? (decoded) => ToolCalls.safely(() => {
@@ -894,10 +909,10 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         toolCount: Object.keys(mcpTools).length,
         tools: Object.keys(mcpTools).join(","),
       })
-      // 全局 defer:flag on 时除 CORE_DIRECT_TOOLS(交互协议工具)与保留名外的全部
-      // 内置工具进桶。defer 集合从 registry 实际可见清单派生,天然继承模型级工具
-      // 过滤(gpt 的 apply_patch/edit/write 互斥、insight 专属工具的 agent 过滤)。
-      // Studio 生图轮例外:生图工具保持直传(见 isStudioImageGeneration 注释)。
+      // 全局 defer:flag on 时除 CORE_DIRECT_TOOLS(交互协议 + 基础工作工具)与保留名
+      // 外的内置工具进桶(业务/长尾工具)。defer 集合从 registry 实际可见清单派生,天然
+      // 继承模型级工具过滤(gpt 的 apply_patch/edit/write 互斥、insight 专属工具的
+      // agent 过滤)。Studio 生图轮例外:生图工具保持直传(见 isStudioImageGeneration 注释)。
       const deferBuiltin = toolSearch && !metaBlocked
         ? new Set(
             items
@@ -926,6 +941,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             // Session parts may freeze SDK input while before-hooks await I/O.
             // Keep the tracked request snapshot separate from mutable execution arguments.
             const args = artifactTracking ? structuredClone(requestedArgs) : requestedArgs
+            input.processor.observeTool(options.toolCallId, { executionStartedAt: Date.now() })
             return run.promise(
               ToolCalls.observe({ messageID: input.processor.message.id, sessionID: input.session.id,
                 callID: options.toolCallId, tool: item.id, args: requestedArgs }, Effect.gen(function* () {
@@ -993,6 +1009,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         const transformed = ProviderTransform.schema(input.model, schema)
         const wrapped = (requestedArgs: any, opts: ToolExecutionOptions) => {
           const args = artifactTracking ? structuredClone(requestedArgs) : requestedArgs
+          input.processor.observeTool(opts.toolCallId, { executionStartedAt: Date.now() })
           return run.promise(
             ToolCalls.observe({ messageID: input.processor.message.id, sessionID: input.session.id,
               callID: opts.toolCallId, tool: key, args: requestedArgs }, Effect.gen(function* () {
@@ -1050,6 +1067,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 }
               }
 
+              captureScheduledResources(ctx.sessionID, key, result)
               const artifactDelivery = yield* Effect.sync(() => {
                 if (!ArtifactStore.enabled(input.processor.message.id)) return
                 return mcpFacts(
@@ -1110,11 +1128,14 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             },
             required: ["query"],
           }),
-          execute: async (args: any) => ({
-            title: "search_tools",
-            metadata: {},
-            output: ToolSearch.searchDeferredTools(deferred, String(args?.query ?? ""), args?.max_results),
-          }),
+          execute: async (args: any, options: ToolExecutionOptions) => {
+            input.processor.observeTool(options.toolCallId, { executionStartedAt: Date.now() })
+            return {
+              title: "search_tools",
+              metadata: {},
+              output: ToolSearch.searchDeferredTools(deferred, String(args?.query ?? ""), args?.max_results),
+            }
+          },
         })
         tools["execute_tool"] = tool({
           description: ToolSearch.EXECUTE_TOOL_DESCRIPTION,
@@ -1130,6 +1151,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             required: ["tool_name", "params"],
           }),
           execute: (args: any, options: ToolExecutionOptions) => {
+            input.processor.observeTool(options.toolCallId, { executionStartedAt: Date.now() })
             const name = String(args?.tool_name ?? "")
             const entry = deferred[name]
             if (!entry) {
@@ -1177,8 +1199,10 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       agent: Agent.Info
       session: Session.Info
       model: Provider.Model
-      processor: Pick<SessionProcessor.Handle, "message" | "updateToolCall" | "completeToolCall">
+      processor: Pick<SessionProcessor.Handle, "message" | "updateToolCall" | "completeToolCall" | "observeTool">
       onStructuredOutput: (output: unknown) => void
+      /** 本轮手动任务是否允许 task 直接子会话继承自动续写资格。 */
+      recoveryPropagate?: boolean
       // 估算/压缩调试等干跑路径:不落 auto-memory 注入埋点
       dryRun?: boolean
       // 主链路阶段打点用;干跑路径不传。
@@ -1197,6 +1221,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           processor: input.processor,
           bypassAgentCheck: lastUserMsg?.parts.some((part) => part.type === "agent") ?? false,
           messages: input.messages,
+          recoveryPropagate: input.recoveryPropagate,
           autoCandidates: userAutoCandidates(input.lastUser),
         }),
       )
@@ -1317,6 +1342,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         model: input.model,
         processor: {
           message: lastAssistant,
+          observeTool: () => {},
           updateToolCall: () => Effect.succeed(undefined),
           completeToolCall: () => Effect.succeed(undefined),
         },
@@ -1363,6 +1389,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           model: input.model,
           processor: {
             message: lastAssistant,
+            observeTool: () => {},
             updateToolCall: () => Effect.succeed(undefined),
             completeToolCall: () => Effect.succeed(undefined),
           },
@@ -1401,6 +1428,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       sessionID: SessionID
       session: Session.Info
       msgs: MessageV2.WithParts[]
+      recoveryPropagate?: boolean
     }) {
       const { task, model, lastUser, sessionID, session, msgs } = input
       const ctx = yield* InstanceState.context
@@ -1498,7 +1526,12 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           sessionID,
           abort: taskAbort.signal,
           callID: part.callID,
-          extra: { bypassAgentCheck: true, promptOps, autoCandidates: taskAutoCandidatesSnapshot },
+          extra: {
+            bypassAgentCheck: true,
+            promptOps,
+            autoCandidates: taskAutoCandidatesSnapshot,
+            ...(input.recoveryPropagate === true ? { recoveryPropagate: true } : {}),
+          },
           messages: msgs,
           metadata: (val: { title?: string; metadata?: Record<string, any> }) =>
             Effect.gen(function* () {
@@ -2593,12 +2626,15 @@ NOTE: At any point in time through this workflow you should feel free to ask the
 
     const prompt: (input: PromptInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts> = Effect.fn("SessionPrompt.prompt")(
       function* (input: PromptInput, identity?: SessionRunState.TaskIdentity) {
-        if (input.extra) sessionExtras.set(input.sessionID, input.extra)
+        const interaction = readManualInteraction(input.extra)
+        const recoveryEligible = readRecoveryEligibility(input.extra)
+        const extra = stripManualInteraction(input.extra)
+        if (extra && Object.keys(extra).length > 0) sessionExtras.set(input.sessionID, extra)
         const session = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
         yield* revert.cleanup(session)
         const message = yield* createUserMessage(input)
         yield* Effect.sync(() => ArtifactStore.begin({
-          messageID: message.info.id, sessionID: input.sessionID, directory: session.directory, extra: input.extra,
+          messageID: message.info.id, sessionID: input.sessionID, directory: session.directory, extra,
         })).pipe(Effect.catchDefect(() => Effect.logWarning("[octo:artifact] turn registration failed")))
         yield* sessions.touch(input.sessionID)
 
@@ -2613,7 +2649,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         // 故按"旁路观测绝不影响主流程"加双保险:①`readActivatedSkills` 对脏输入静默返回空(见其注释);
         // ②publish 用 catchDefect 兜底——`GlobalBus.emit` 是同步 EventEmitter,某个 SSE 订阅者抛错会
         // 顺着栈冒上来变成 defect,不兜就会让一次正常发送失败。上报失败宁可丢事件,不能丢消息。
-        for (const skillName of readActivatedSkills(input.extra)) {
+        for (const skillName of readActivatedSkills(extra)) {
           yield* bus.publish(SkillUsed, { skillName }).pipe(Effect.catchDefect(() => Effect.void))
         }
 
@@ -2626,8 +2662,15 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           yield* sessions.setPermission({ sessionID: session.id, permission: permissions })
         }
 
+        const recoveryPropagate =
+          message.info.role === "user" &&
+          recoveryPropagationAllowed({
+            interaction,
+            recoveryEligible,
+            model: message.info.model,
+          })
         if (input.noReply === true) return message
-        return yield* loop({ sessionID: input.sessionID }, identity)
+        return yield* loop({ sessionID: input.sessionID }, identity, interaction, recoveryEligible, recoveryPropagate)
       },
     )
 
@@ -2639,8 +2682,60 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       throw new Error("Impossible")
     })
 
-    const runLoop: (sessionID: SessionID) => Effect.Effect<MessageV2.WithParts> = Effect.fn("SessionPrompt.run")(
-      function* (sessionID: SessionID) {
+    // 错误轮续跑前的恢复注入:携带错误原文与「从中断处继续、不沿用残缺参数」指令
+    // 的 synthetic user 消息(metadata.continue_recovery 供前端隐藏气泡;RECOVERY_ROOT
+    // 标记恢复链根,与 PR #1363 的 continueSession 注入格式保持一致,前端
+    // visible-message 对两种注入统一处理)。手动「继续生成」(continueSession)与
+    // 流断开的自动断点重连(runLoop)共用同一注入。返回 false 表示没有可挂靠的
+    // user 消息,未注入。
+    const injectContinueRecovery = Effect.fn("SessionPrompt.injectContinueRecovery")(function* (
+      sessionID: SessionID,
+      failure: NonNullable<MessageV2.Assistant["error"]>,
+    ) {
+      const messages = yield* sessions.messages({ sessionID })
+      const lastUser = messages.findLast((message) => message.info.role === "user")
+      if (lastUser?.info.role !== "user") return false
+      const rootUserMessageID = MessageV2.recoveryRootUserMessageID({
+        sessionID,
+        userMessageID: lastUser.info.id,
+      })
+      const continueMsg = yield* sessions.updateMessage({
+        id: MessageID.ascending(),
+        role: "user",
+        sessionID,
+        time: { created: Date.now() },
+        agent: lastUser.info.agent,
+        model: lastUser.info.model,
+      })
+      yield* sessions.updatePart({
+        id: PartID.ascending(),
+        messageID: continueMsg.id,
+        sessionID,
+        type: "text",
+        metadata: {
+          continue_recovery: true,
+          [MessageV2.RECOVERY_ROOT_USER_MESSAGE_ID]: rootUserMessageID,
+        },
+        synthetic: true,
+        text: [
+          "上一轮生成因以下错误中断：",
+          errorMessage(failure),
+          "",
+          "请先简要分析该错误的原因，结合上下文中已保留的部分产出与已完成的工具调用，从中断处继续完成原任务。",
+          "重新调用工具或派发子代理时，必须给出完整且结构正确的参数；中断前的残缺调用参数不可参考，不要沿用其形状。",
+        ].join("\n"),
+        time: { start: Date.now(), end: Date.now() },
+      } satisfies MessageV2.TextPart)
+      return true
+    })
+
+    const runLoop: (
+      sessionID: SessionID,
+      interaction?: "manual",
+      recoveryEligible?: boolean,
+      recoveryPropagate?: boolean,
+    ) => Effect.Effect<MessageV2.WithParts> = Effect.fn("SessionPrompt.run")(
+      function* (sessionID: SessionID, interaction?: "manual", recoveryEligible?: boolean, recoveryPropagate?: boolean) {
         const ctx = yield* InstanceState.context
         const slog = elog.with({ sessionID })
         let structured: unknown
@@ -2649,6 +2744,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         // 3 次契约计数,超限后续跑一步回灌的场景(巨型 skill 重读)仍可再压,三次用尽
         // 才诚实拒绝。新一轮用户消息自然重置。
         let compactionAttempts = 0
+        // 同轮内流断开的自动续跑次数(断点重连):达到 AUTO_CONTINUE_MAX_ATTEMPTS
+        // 后按现状终态,防止坏网络下无限自旋烧 token。
+        let autoContinueAttempts = 0
         let autoExplored = false
         const session = yield* sessions.get(sessionID).pipe(Effect.orDie)
         let estimateAfterAutoCompaction: MessageV2.CompactionPart | undefined
@@ -2748,7 +2846,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           const task = tasks.pop()
 
           if (task?.type === "subtask") {
-            yield* handleSubtask({ task, model, lastUser, sessionID, session, msgs })
+            yield* handleSubtask({ task, model, lastUser, sessionID, session, msgs, recoveryPropagate })
             continue
           }
 
@@ -2900,7 +2998,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             }),
           )
 
-          const outcome: "break" | "continue" = yield* Effect.gen(function* () {
+          const outcome: "break" | "continue" | "auto-continue" = yield* Effect.gen(function* () {
             if (step === 1)
               yield* summary.summarize({ sessionID, messageID: lastUser.id }).pipe(Effect.ignore, Effect.forkIn(scope))
 
@@ -2934,6 +3032,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 model,
                 processor: handle,
                 step,
+                recoveryPropagate,
                 onStructuredOutput(output) {
                   structured = output
                 },
@@ -2992,6 +3091,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 permission: session.permission,
                 sessionID,
                 parentSessionID: session.parentID,
+                interaction,
+                recoveryEligible,
+                maxStepsSuffix: isLastStep,
                 system: request.system,
                 messages: [
                   ...request.modelMsgs,
@@ -3070,7 +3172,56 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               }
             }
 
-            if (result === "stop") return "break" as const
+            if (result === "stop") {
+              // 流断开后的自动断点重连:可恢复错误(连接重置/超时类,StreamIncomplete/
+              // APIError/UnknownError)且非确定性(权限/额度/内容过滤类——isRecoverable
+              // 只看错误名,APIError 401 也命中,必须叠加确定性排除,否则会连续注入
+              // 恢复消息对不可能成功的请求空转 3 次),且错误轮已有可回放内容(正文/
+              // 推理/工具历史)时,不终态退出——注入恢复消息在同轮内续跑。幂等性由回放
+              // 层保证:recoverableReplay 把错误轮已产出内容带入下一次请求(工具不重
+              // 执行,无内容重复),模型从断点上下文继续。子会话场景下父的 task 工具
+              // 仍在等待(runner 未回 idle),恢复对调用方完全透明——父代理不会看到
+              // 失败,也就不会重派、不会触发「继续生成」按钮。
+              //
+              // 与 PR #1363(processor 层 tryContinue 体系)的分工:manual 手动任务
+              // 与 recoveryPropagate 资格链已由 tryContinue 在同一请求内恢复,错误轮
+              // 不落终态即被消化;这里只兜底 PR 资格体系之外的会话——服务端派发的
+              // 子代理(octoagent/insight 分治/DMG 评审)、schedule 定时任务、API 直调
+              // 与旧版前端(不发 octoInteraction 标记)、Auto 模型的子会话链
+              // (recoveryPropagationAllowed 刻意排除)。这些场景无人在场也无人替它们
+              // 点「继续生成」,断流终态等于任务无声丢失,轮次级兜底值得;而 manual
+              // 链 PR 已尽力(8-12s 等待)后仍终态,应留给用户决策,不再叠加本层。
+              //
+              // 空内容断流不在此列:llm 层 failover 已对未吐内容的断流自动重试过,
+              // 这里再续会叠加重试;确定性错误维持终态语义,由用户手动决策。
+              // 撤销方式:config experimental.autoContinue=false 一键回到
+              // 「终态失败+手动继续生成」旧行为(与 compaction.auto 同款开关形态)。
+              const failure = handle.message.error
+              if (
+                failure !== undefined &&
+                interaction !== "manual" &&
+                recoveryEligible !== true &&
+                autoContinueAttempts < AUTO_CONTINUE_MAX_ATTEMPTS &&
+                SessionRecovery.isRecoverableAssistantError(failure) &&
+                !SessionRecovery.isDeterministicAssistantError(failure) &&
+                (yield* config.get()).experimental?.autoContinue !== false
+              ) {
+                const parts = (yield* sessions.messages({ sessionID })).at(-1)?.parts ?? []
+                if (SessionRecovery.hasReplayableContent(parts)) {
+                  autoContinueAttempts++
+                  const wait = SessionRetry.delay(autoContinueAttempts)
+                  yield* slog.info("auto-continue after recoverable stream failure", {
+                    sessionID,
+                    attempt: autoContinueAttempts,
+                    error: failure.name,
+                    waitMs: wait,
+                  })
+                  yield* Effect.sleep(wait)
+                  if (yield* injectContinueRecovery(sessionID, failure)) return "auto-continue" as const
+                }
+              }
+              return "break" as const
+            }
             if (result === "compact") {
               if (!AUTOMATIC_COMPACTION_ENABLED) return "break" as const
               const overflowTokens =
@@ -3107,6 +3258,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             return "continue" as const
           }).pipe(Effect.ensuring(instruction.clear(handle.message.id)))
           if (outcome === "break") break
+          // "auto-continue"(流断开的断点重连)与 "continue"(正常步进)同路径:
+          // 恢复消息注入与退避已在 process 分支内完成,直接进入下一轮迭代。
           continue
         }
 
@@ -3115,12 +3268,24 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       },
     )
 
-    const loop: (input: LoopInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts> =
-      Effect.fn("SessionPrompt.loop")(function* (input: LoopInput, identity?: SessionRunState.TaskIdentity) {
+    const loop: (
+      input: LoopInput,
+      identity?: SessionRunState.TaskIdentity,
+      interaction?: "manual",
+      recoveryEligible?: boolean,
+      recoveryPropagate?: boolean,
+    ) => Effect.Effect<MessageV2.WithParts> =
+      Effect.fn("SessionPrompt.loop")(function* (
+        input: LoopInput,
+        identity?: SessionRunState.TaskIdentity,
+        interaction?: "manual",
+        recoveryEligible?: boolean,
+        recoveryPropagate?: boolean,
+      ) {
         return yield* state.ensureRunning(
           input.sessionID,
           lastAssistant(input.sessionID),
-          runLoop(input.sessionID),
+          runLoop(input.sessionID, interaction, recoveryEligible, recoveryPropagate),
           identity,
         )
       })
@@ -3128,6 +3293,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
     const continueSession = Effect.fn("SessionPrompt.continue")(function* (
       input: { sessionID: SessionID },
       identity?: SessionRunState.TaskIdentity,
+      interaction?: "manual",
     ) {
       // 「继续生成」(session.continue 路由):错误中断后的续跑不能只回放残缺历史——
       // 失败原因只写在 assistant.info.error 里,模型在下一次请求中看不到;且中断前
@@ -3137,39 +3303,20 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       // compaction_continue),携带错误摘要与「分析错误、重新执行、不要沿用残缺参数」
       // 的指令;metadata.continue_recovery 供前端隐藏用户气泡(make 页 visible-message)。
       // 无 error 的续跑(如未完成的 tool-calls 轮)保持原语义,直接 loop。
+      // 注入体与 runLoop 的自动断点重连共用 injectContinueRecovery。
       const messages = yield* sessions.messages({ sessionID: input.sessionID })
       const last = messages.at(-1)
       const error = last?.info.role === "assistant" ? last.info.error : undefined
-      if (error !== undefined) {
-        const lastUser = messages.findLast((message) => message.info.role === "user")
-        if (lastUser?.info.role === "user") {
-          const continueMsg = yield* sessions.updateMessage({
-            id: MessageID.ascending(),
-            role: "user",
-            sessionID: input.sessionID,
-            time: { created: Date.now() },
-            agent: lastUser.info.agent,
-            model: lastUser.info.model,
-          })
-          yield* sessions.updatePart({
-            id: PartID.ascending(),
-            messageID: continueMsg.id,
-            sessionID: input.sessionID,
-            type: "text",
-            metadata: { continue_recovery: true },
-            synthetic: true,
-            text: [
-              "上一轮生成因以下错误中断：",
-              errorMessage(error),
-              "",
-              "请先简要分析该错误的原因，结合上下文中已保留的部分产出与已完成的工具调用，从中断处继续完成原任务。",
-              "重新调用工具或派发子代理时，必须给出完整且结构正确的参数；中断前的残缺调用参数不可参考，不要沿用其形状。",
-            ].join("\n"),
-            time: { start: Date.now(), end: Date.now() },
-          } satisfies MessageV2.TextPart)
-        }
-      }
-      return yield* loop({ sessionID: input.sessionID }, identity)
+      const lastUser = messages.findLast((message) => message.info.role === "user")
+      if (error !== undefined) yield* injectContinueRecovery(input.sessionID, error)
+      const recoveryPropagate =
+        lastUser !== undefined &&
+        lastUser.info.role === "user" &&
+        recoveryPropagationAllowed({
+          interaction,
+          model: lastUser.info.model,
+        })
+      return yield* loop({ sessionID: input.sessionID }, identity, interaction, false, recoveryPropagate)
     })
 
     const shell: (input: ShellInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts> =
@@ -3559,6 +3706,47 @@ export function readActivatedSkills(extra: PromptInput["extra"]): string[] {
   const raw = (extra as Record<string, unknown> | undefined)?.["skills"]
   if (!Array.isArray(raw)) return []
   return raw.filter((name): name is string => typeof name === "string" && name.length > 0)
+}
+
+/**
+ * 桌面端手动前台发送的内部来源标识。只接受明确的 "manual"，缺失或非法时沿用旧策略。
+ *
+ * @internal Exported for testing
+ */
+export function readManualInteraction(extra: PromptInput["extra"]): "manual" | undefined {
+  return (extra as Record<string, unknown> | undefined)?.["octoInteraction"] === "manual" ? "manual" : undefined
+}
+
+/** task 链显式传递的直接子会话自动续写资格。 */
+export function readRecoveryEligibility(extra: PromptInput["extra"]): boolean {
+  return (extra as Record<string, unknown> | undefined)?.["octoRecovery"] === "manual-task"
+}
+
+/**
+ * 恢复资格只沿已授权的 Make/Insight 手动选模任务链传递。
+ * 子会话继承的是 recoveryEligible（而非 interaction），因此两者都要检查；
+ * Auto 请求永远不因资格传递改变原有路由策略。
+ *
+ * @internal Exported for testing
+ */
+export function recoveryPropagationAllowed(input: {
+  interaction?: "manual"
+  recoveryEligible?: boolean
+  model: { providerID: string; modelID: string }
+}): boolean {
+  if (input.interaction !== "manual" && input.recoveryEligible !== true) return false
+  return !ModelRouting.isAuto(input.model)
+}
+
+/**
+ * 来源标识只用于传输，不进入工具上下文、ArtifactStore 或持久化字段。
+ *
+ * @internal Exported for testing
+ */
+export function stripManualInteraction(extra: PromptInput["extra"]): PromptInput["extra"] {
+  if (!extra || (!Object.hasOwn(extra, "octoInteraction") && !Object.hasOwn(extra, "octoRecovery"))) return extra
+  const { octoInteraction: _interaction, octoRecovery: _recovery, ...rest } = extra as Record<string, unknown>
+  return rest
 }
 
 /**

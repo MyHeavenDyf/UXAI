@@ -3,6 +3,7 @@ import {
   classifyErrorPresentation,
   friendlyErrorMessage,
   isDeterministicError,
+  isRecoveryContinuing,
   latestAssistantError,
   recoveryStatusMessage,
   resolveErrorPresentation,
@@ -12,6 +13,18 @@ const text = [{ type: "text", text: "partial" }]
 const completedTool = [{ type: "tool", state: { status: "completed" } }]
 const failedTool = [{ type: "tool", state: { status: "error", metadata: { resultUnknown: false } } }]
 const unknownTool = [{ type: "tool", state: { status: "error", metadata: { resultUnknown: true } } }]
+const interruptedTool = [
+  {
+    type: "tool",
+    state: {
+      status: "error",
+      input: {},
+      raw: "",
+      error: "Tool execution aborted",
+      metadata: { interrupted: true },
+    },
+  },
+]
 
 function api(data: Record<string, unknown>, name = "APIError") {
   return { name, data }
@@ -541,6 +554,88 @@ describe("error-presentation", () => {
     expect(secret.action).toBe("none")
   })
 
+  test("does not treat interrupted pre-execution tool placeholders as generated content", () => {
+    const error = api({
+      message: "terminated",
+      statusCode: 200,
+      metadata: { failureCategory: "connection_reset" },
+    })
+    expect(resolveErrorPresentation({ error, parts: interruptedTool })).toMatchObject({
+      reason: "connection_reset",
+      level: "fatal",
+      message: "连接中断，请重试。",
+      action: "retry",
+    })
+    expect(
+      resolveErrorPresentation({
+        error: api({
+          message: "terminated",
+          statusCode: 200,
+          metadata: { failureCategory: "timeout" },
+        }),
+        parts: interruptedTool,
+      }),
+    ).toMatchObject({
+      reason: "unknown_response",
+      level: "fatal",
+      message: "模型响应超时，请重试。",
+      action: "retry",
+    })
+    expect(
+      resolveErrorPresentation({
+        error: { name: "StreamIncompleteError", data: { message: "Response stream ended without a finish reason." } },
+        parts: interruptedTool,
+      }),
+    ).toMatchObject({
+      reason: "stream_incomplete",
+      message: "模型响应中断，请重试。",
+      action: "retry",
+    })
+    expect(
+      resolveErrorPresentation({
+        error,
+        parts: [...text, ...interruptedTool],
+      }),
+    ).toMatchObject({
+      reason: "connection_reset",
+      level: "partial",
+      message: "连接中断，已保留生成内容。",
+      action: "continue",
+    })
+  })
+
+  test("pending and provider-executed interrupted tools still require confirmation", () => {
+    const pending = [{ type: "tool", state: { status: "pending", input: {}, raw: "" } }]
+    expect(
+      resolveErrorPresentation({
+        error: api({ message: "upstream failed", statusCode: 200 }),
+        parts: [...text, ...pending],
+      }),
+    ).toMatchObject({
+      reason: "tool_unknown",
+      level: "fatal",
+      message: "无法确认操作是否完成，请先检查执行结果。",
+      action: "check-result",
+    })
+
+    const providerExecuted = [
+      {
+        type: "tool",
+        metadata: { providerExecuted: true },
+        state: { status: "error", input: {}, metadata: { interrupted: true } },
+      },
+    ]
+    expect(
+      resolveErrorPresentation({
+        error: api({ message: "upstream failed", statusCode: 200 }),
+        parts: [...text, ...providerExecuted],
+      }),
+    ).toMatchObject({
+      reason: "tool_unknown",
+      action: "check-result",
+    })
+  })
+
   test("uses tool-step wording when only a completed tool exists", () => {
     expect(
       resolveErrorPresentation({
@@ -666,7 +761,15 @@ describe("error-presentation", () => {
     expect(recoveryStatusMessage("RPM 超限")).toBe("已达到每分钟请求限制，正在等待恢复…")
     expect(recoveryStatusMessage("hourly limit")).toBe("已达到每小时请求限制，正在等待恢复…")
     expect(recoveryStatusMessage("正在尝试其他可用模型…")).toBe("当前模型繁忙，正在尝试其他可用模型…")
+    expect(recoveryStatusMessage("连接中断，正在恢复生成…")).toBe("连接中断，正在恢复生成…")
     expect(recoveryStatusMessage("service unavailable")).toBe("模型响应较慢，正在重试…")
+  })
+
+  test("recognizes only busy + continuing as the in-progress recovery state", () => {
+    expect(isRecoveryContinuing({ type: "busy", recovery: "continuing" })).toBe(true)
+    expect(isRecoveryContinuing({ type: "busy" })).toBe(false)
+    expect(isRecoveryContinuing({ type: "retry", recovery: "backoff" })).toBe(false)
+    expect(isRecoveryContinuing(undefined)).toBe(false)
   })
 
   test("turns raw provider errors into user-facing Chinese copy", () => {
@@ -685,5 +788,54 @@ describe("error-presentation", () => {
       "当前模型额度不足，请切换模型或检查账户。",
     )
     expect(friendlyErrorMessage({ name: "ProviderAuthError", data: {} })).toBe("登录已失效，请重新登录。")
+  })
+
+  test("shows pending and unknown recovery status with specific copy", () => {
+    const error = { name: "StreamIncompleteError", message: "connection reset" }
+    expect(
+      resolveErrorPresentation({
+        error,
+        parts: [{ type: "text", text: "partial", metadata: { recovery: { status: "pending" } } }],
+      }),
+    ).toMatchObject({
+      level: "partial",
+      reason: "recovery_pending",
+      action: "continue",
+      message: "已保留已完成的步骤，仍有操作尚未执行，请确认后继续。",
+    })
+    expect(
+      resolveErrorPresentation({
+        error,
+        parts: [{ type: "text", text: "partial", metadata: { recovery: { status: "unknown" } } }],
+      }),
+    ).toMatchObject({
+      level: "partial",
+      reason: "recovery_unknown",
+      action: "continue",
+      message: "已保留生成内容，可继续生成。",
+    })
+  })
+
+  test("business failures stay ahead of recovery status but tool risk still wins", () => {
+    const pending = [{ type: "text", text: "partial", metadata: { recovery: { status: "pending" } } }]
+    const unknown = [{ type: "text", text: "partial", metadata: { recovery: { status: "unknown" } } }]
+    expect(
+      resolveErrorPresentation({
+        error: api({ message: "unauthorized", statusCode: 401 }),
+        parts: pending,
+      }),
+    ).toMatchObject({ reason: "auth_login", action: "login" })
+    expect(
+      resolveErrorPresentation({
+        error: api({ message: "超出分钟限制", statusCode: 429 }),
+        parts: unknown,
+      }),
+    ).toMatchObject({ reason: "minute_limit", action: "continue" })
+    expect(
+      resolveErrorPresentation({
+        error: api({ message: "unauthorized", statusCode: 401 }),
+        parts: [...unknown, ...unknownTool],
+      }),
+    ).toMatchObject({ reason: "tool_unknown", action: "check-result" })
   })
 })

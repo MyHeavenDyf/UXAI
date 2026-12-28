@@ -13,6 +13,7 @@ import { batch, createEffect, For, on, Show } from "solid-js"
 import { createVoiceInput, VoiceInputButton, VoiceWave } from "../../make/components/voice-input"
 import {
   boardFrameSourceCount,
+  boardReferenceSlots,
   BOARD_VIDEO_REFERENCE_LIMIT,
   type BoardCard,
   type BoardDocument,
@@ -35,6 +36,7 @@ import { styleModelLabel } from "../data"
 import { StudioReferenceImages, StudioImageSettingsLabel, StudioMentionMenu } from "../studio-composer-parts"
 import { getDefaultDimensions, STUDIO_VIDEO_INPUT_MODES } from "../studio-shared"
 import { StudioBoardPrompt, type BoardPromptApi } from "./studio-board-prompt"
+import { showFloatingNotice } from "@/components/floating-notice"
 
 export function StudioBoardComposer(props: {
   card: BoardCard
@@ -47,11 +49,11 @@ export function StudioBoardComposer(props: {
   document: BoardDocument
   references: BoardReference[]
   referencesPending?: boolean
+  referenceCapacityWarning?: string
   anchor: { left: number; top: number; width: number }
   hidden?: boolean
   blocked: boolean
   canGenerate: boolean
-  notice?: string
   menusBlocked: boolean
   menuTab: string
   showMentionEntry: boolean
@@ -68,6 +70,7 @@ export function StudioBoardComposer(props: {
   onSwapFrames: () => void
   onPickUpload: (role: BoardReference["role"]) => void
   onRemoveReference: (reference: BoardReference) => void
+  onRemovePendingReference?: (edgeID: string) => void
   onPrompt: (value: string, mentions?: BoardMention[]) => void
   onMenuTab: (tab: string) => void
   onStyleModel: (model: string) => void
@@ -113,7 +116,9 @@ export function StudioBoardComposer(props: {
     voice.stop()
     props.onGenerate()
   }
+  const slots = () => boardReferenceSlots(props.document, props.card.id, props.references)
   const frame = (role: BoardReference["role"]) => props.references.find((ref) => ref.role === role)
+  const pendingFrame = (role: BoardReference["role"]) => slots().find((ref) => "pending" in ref && ref.role === role)
   const drop = (event: DragEvent, role: BoardReference["role"]) => {
     const files = Array.from(event.dataTransfer?.files ?? []).filter((file) => file.type.startsWith("image/"))
     if (!files.length || props.blocked) return
@@ -181,14 +186,15 @@ export function StudioBoardComposer(props: {
                       ? { dataUrl: props.mediaURL(frame(slot.role)!.image) ?? "", name: frame(slot.role)!.title }
                       : undefined
                   }
-                  disabled={
-                    props.blocked ||
-                    (!frame(slot.role) && !!boardFrameSourceCount(props.document, props.card.id, slot.role))
-                  }
+                  pending={pendingFrame(slot.role)?.title}
+                  disabled={props.blocked}
+                  pickDisabled={!frame(slot.role) && !!boardFrameSourceCount(props.document, props.card.id, slot.role)}
                   onPick={() => props.onPickUpload(slot.role)}
                   onRemove={() => {
                     const ref = frame(slot.role)
                     if (ref) props.onRemoveReference(ref)
+                    const pending = pendingFrame(slot.role)
+                    if (pending && "pending" in pending) props.onRemovePendingReference?.(pending.edgeID)
                   }}
                   onDrop={(event) => drop(event, slot.role)}
                 />
@@ -201,21 +207,20 @@ export function StudioBoardComposer(props: {
         <Show when={!firstLastFrame()}>
           <div onDragOver={(event) => event.preventDefault()} onDrop={(event) => drop(event, "reference")}>
             <StudioReferenceImages
-              assets={props.references}
+              assets={slots()}
               name={(ref) => ref.title}
-              source={(ref) => props.mediaURL(ref.image)}
+              source={(ref) => "image" in ref ? props.mediaURL(ref.image) : undefined}
+              placeholder={(ref) => "pending" in ref ? "待生成" : undefined}
               canAdd={
-                props.references.length <
+                slots().length <
                 (props.card.kind === "video"
                   ? BOARD_VIDEO_REFERENCE_LIMIT
                   : boardTemplateReferenceLimit(props.card.draft))
               }
-              disabled={
-                props.blocked ||
-                (!!props.card.draft.styleTemplate && boardTemplateReferenceLimit(props.card.draft) === 0)
-              }
+              disabled={props.blocked}
+              uploadUnavailable={props.card.draft.styleTemplate?.definition.reference_image_setting === "not_supported"}
               onPick={() => props.onPickUpload("reference")}
-              onRemove={props.onRemoveReference}
+              onRemove={(ref) => "pending" in ref ? props.onRemovePendingReference?.(ref.edgeID) : props.onRemoveReference(ref)}
             />
           </div>
         </Show>
@@ -297,11 +302,6 @@ export function StudioBoardComposer(props: {
           )}
         </Show>
       </div>
-      <Show when={props.notice}>
-        <p class="studio-board-reference-warning" role="status">
-          {props.notice}
-        </p>
-      </Show>
       <div class="studio-board-composer-footer">
         <div class="studio-board-parameters" classList={{ "voice-active": voice.recording() }}>
           <Show
@@ -406,14 +406,19 @@ export function StudioBoardComposer(props: {
         </div>
         <div class="flex items-center gap-1 flex-shrink-0">
           <VoiceInputButton input={voice} disabled={voiceDisabled()} />
-          <button
-            type="button"
-            class="studio-board-generate studio-composer-send"
-            title="发送新任务（Enter 发送，Shift + Enter 换行）"
-            aria-label="发送新任务"
-            disabled={!props.canGenerate}
-            onClick={generate}
-          />
+          <span title={props.referenceCapacityWarning} onClick={() => {
+            if (props.referenceCapacityWarning && !props.blocked) showFloatingNotice("info", props.referenceCapacityWarning)
+          }}>
+            <button
+              type="button"
+              class="studio-board-generate studio-composer-send"
+              title="发送新任务（Enter 发送，Shift + Enter 换行）"
+              aria-label="发送新任务"
+              disabled={!props.canGenerate || !!props.referenceCapacityWarning}
+              style={{ "pointer-events": props.referenceCapacityWarning ? "none" : undefined }}
+              onClick={generate}
+            />
+          </span>
         </div>
       </div>
       <Show when={props.menuTab && !props.menusBlocked}>

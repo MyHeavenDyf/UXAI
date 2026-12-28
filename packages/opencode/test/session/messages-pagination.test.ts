@@ -1205,3 +1205,86 @@ describe("MessageV2 consistency", () => {
     })
   })
 })
+
+describe("MessageV2.taskMessages", () => {
+  test("scopes to the current parent user message and preserves chronological order", async () => {
+    await WithInstance.provide({
+      directory: root,
+      fn: async () => {
+        const session = await svc.create({})
+        const firstUser = await addUser(session.id, "first")
+        const firstAssistant = await addAssistant(session.id, firstUser)
+        const secondUser = await addUser(session.id, "second")
+        const secondAssistant = await addAssistant(session.id, secondUser)
+        const thirdAssistant = await addAssistant(session.id, secondUser)
+
+        expect(
+          MessageV2.taskMessages({ sessionID: session.id, parentID: secondUser }).map((message) => message.info.id),
+        ).toEqual([secondAssistant, thirdAssistant])
+        expect(
+          MessageV2.taskMessages({ sessionID: session.id, parentID: firstUser }).map((message) => message.info.id),
+        ).toEqual([firstAssistant])
+
+        await svc.remove(session.id)
+      },
+    })
+  })
+
+  test("logicalTaskMessages follows synthetic continue messages back to the original user task", async () => {
+    await WithInstance.provide({
+      directory: root,
+      fn: async () => {
+        const session = await svc.create({})
+        const firstUser = await addUser(session.id, "first task")
+        const firstAssistant = await addAssistant(session.id, firstUser)
+
+        const syntheticUser = MessageID.ascending()
+        await svc.updateMessage({
+          id: syntheticUser,
+          sessionID: session.id,
+          role: "user",
+          time: { created: Date.now() },
+          agent: "test",
+          model: { providerID: "test", modelID: "test" },
+          tools: {},
+          mode: "",
+        } as unknown as MessageV2.Info)
+        await svc.updatePart({
+          id: PartID.ascending(),
+          sessionID: session.id,
+          messageID: syntheticUser,
+          type: "text",
+          text: "continue",
+          synthetic: true,
+          metadata: {
+            continue_recovery: true,
+            [MessageV2.RECOVERY_ROOT_USER_MESSAGE_ID]: firstUser,
+          },
+        })
+        const secondAssistant = await addAssistant(session.id, syntheticUser)
+
+        const nextUser = await addUser(session.id, "new task")
+        const nextAssistant = await addAssistant(session.id, nextUser)
+
+        expect(
+          MessageV2.recoveryRootUserMessageID({ sessionID: session.id, userMessageID: syntheticUser }),
+        ).toBe(firstUser)
+        expect(
+          MessageV2.logicalTaskMessages({ sessionID: session.id, userMessageID: syntheticUser }).map(
+            (message) => message.info.id,
+          ),
+        ).toEqual([firstAssistant, secondAssistant])
+        expect(
+          MessageV2.taskMessages({ sessionID: session.id, parentID: syntheticUser }).map((message) => message.info.id),
+        ).toEqual([secondAssistant])
+        expect(
+          MessageV2.logicalTaskMessages({ sessionID: session.id, userMessageID: nextUser }).map(
+            (message) => message.info.id,
+          ),
+        ).toEqual([nextAssistant])
+
+        await svc.remove(session.id)
+      },
+    })
+  })
+})

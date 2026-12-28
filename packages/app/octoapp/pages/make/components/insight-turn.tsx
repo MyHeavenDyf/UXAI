@@ -1,14 +1,15 @@
 import type { AssistantMessage, Message } from "@opencode-ai/sdk/v2/client"
 import type { SessionStatus } from "@opencode-ai/sdk/v2"
 import { useData, useI18n } from "@opencode-ai/ui/context"
-import { latestAssistantError, resolveErrorPresentation } from "@opencode-ai/ui/error-presentation"
+import { isRecoveryContinuing, latestAssistantError, resolveErrorPresentation } from "@opencode-ai/ui/error-presentation"
+import { Spinner } from "@opencode-ai/ui/spinner"
 import { SessionRecoveryNotice } from "@opencode-ai/ui/session-recovery-notice"
 import { SessionRetry } from "@opencode-ai/ui/session-retry"
 import { Markdown } from "@opencode-ai/ui/markdown"
 import { MessageDivider, unwrapMetaTool } from "@opencode-ai/ui/message-part"
 import { Button } from "@opencode-ai/ui/button"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
-import { createEffect, createMemo, createResource, createSignal, on, onCleanup, Show, For, Index, type JSX } from "solid-js"
+import { createEffect, createMemo, createResource, createRoot, createSignal, on, onCleanup, Show, For, Index, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
 import { IconCardTable, IconCardMindmap, IconCardJson, IconCardFile, IconCardMarkdown, IconCardHtml, IconCardDeck, IconCardSvg, IconCardReact, IconCardDiagram, IconUndo, IconTrash, IconEdit, IconWarn, IconCopy, IconCheckmark, IconRedo } from "../icons"
 import branchIcon from "../icons/branch.svg"
@@ -16,7 +17,22 @@ import { createArtifactParser, isTruncatedHtml, repairTruncatedHtml } from "../u
 import { splitOnQuestionForms, type FormSegment, type QuestionForm } from "../utils/question-form"
 import { collectRevertedFiles, buildRevertDraft, revertSkillsFromConfig, revertDocToClipboard, writeRichClipboard, type RevertDraftPart } from "../utils/restore-draft"
 import { dedupeArtifactCards, matchStreamingArtifacts, parseAllArtifactsFromText, scanArtifactHeaders } from "../utils/artifact-cards"
-import { isHiddenCompactionTurn, isContinueRecoveryTurn } from "../utils/visible-message"
+import {
+  collectAssistantTurnSegments,
+  collectRecoveryReplyText,
+  isContinueRecoveryTurn,
+  isHiddenCompactionTurn,
+  isTrivialAcknowledgement,
+  selectLogicalUserMessages,
+} from "../utils/visible-message"
+import {
+  groupChildMessagesByTask,
+  messagesInTaskWindow,
+  taskCallIdOfParts,
+  taskDisplayStatus,
+  taskResultOf,
+  type TaskDisplayStatus,
+} from "../utils/task-call"
 import { autoSaveArtifact, SAVEABLE_ARTIFACT_TYPES } from "../utils/artifact-auto-save"
 import { QuickBriefFormView } from "./quick-brief-form"
 import './quick-brief-form.css'
@@ -221,11 +237,30 @@ function formatBlockTime(secs: number): string {
 // ── Internal: WaitingPill ──────────────────────────────────
 
 type SubtaskInfo = {
+  key: string
+  callID: string
   taskDescription: string
   subSessionID: string
-  status: "running" | "done" | "error" | "cancelled"
+  childMessageID?: string
+  status: TaskDisplayStatus
   textParts: string[]
   artifactOutputs: Array<{ identifier: string; title: string; content: string }>
+  childMessages: Message[]
+  childUserMessages: Message[]
+  completedAt?: number
+}
+
+/** 稳定任务结构：只由父轮 task 工具调用派生，不依赖子会话流式正文。 */
+type SubtaskSpec = {
+  key: string
+  callID: string
+  taskDescription: string
+  subSessionID: string
+  childMessageID?: string
+  status: TaskDisplayStatus
+  output: string
+  timeStart?: number
+  timeEnd?: number
   completedAt?: number
 }
 
@@ -544,6 +579,8 @@ export function InsightTurn(props: {
   onFormSubmit?: (text: string) => void
   compactDisabled?: boolean
   onCompact?: () => void
+  /** 任务卡片内嵌子会话的上下文压缩入口（父页面按子会话 id 触发） */
+  onCompactSession?: (sessionID: string) => void
   hasQuestionRequest?: boolean
   hasRunningTool?: boolean
   onFilesRefresh?: () => void
@@ -553,6 +590,8 @@ export function InsightTurn(props: {
   mainSessionID?: string
   /** 隐藏用户气泡:task 子会话的 user 消息是路由派发的 task prompt,不是用户输入 */
   hideUserBubble?: boolean
+  /** 作为任务卡片内嵌子轮次渲染：保留内容与交互，不重复渲染主回复操作区。 */
+  embedded?: boolean
   /** 主会话下的子任务子会话 id 集合:回退面板的产物清单要预告子任务落盘文件(仅主 turn 使用) */
   childSessionIDs?: string[]
   canRevert?: boolean
@@ -591,6 +630,7 @@ export function InsightTurn(props: {
 
   // Lifted expand state for subtasks (persists across re-renders)
   const [subtaskExpandState, setSubtaskExpandState] = createStore<Record<string, boolean>>({})
+  const [subtaskToggled, setSubtaskToggled] = createStore<Record<string, boolean>>({})
 
   const userText = createMemo(() => {
     const parts = partStore?.[props.messageID] ?? []
@@ -656,21 +696,19 @@ export function InsightTurn(props: {
     ]
   })
 
-  // Collect ALL assistant messages between this user message and the next user message.
+  // Collect ALL assistant messages between this user message and the next real user message.
   // Backend agent loop can produce multiple assistant messages per user turn
   // (e.g. first does reasoning + tool calls, second generates the actual artifact).
-  const assistantMsgs = createMemo((): AssistantMessage[] => {
+  // 自动压缩/手动继续生成注入的续跑消息不截断逻辑轮次；手动继续生成会切成新的恢复段。
+  const assistantSegments = createMemo((): AssistantMessage[][] => {
     const messages = msgStore?.[props.sessionID] ?? []
-    const idx = messages.findIndex((m) => m.id === props.messageID)
-    if (idx === -1) return []
-    const result: AssistantMessage[] = []
-    for (let i = idx + 1; i < messages.length; i++) {
-      const m = messages[i]
-      if (m.role === "assistant") result.push(m as AssistantMessage)
-      if (m.role === "user") break
-    }
-    return result
+    return collectAssistantTurnSegments(
+      messages,
+      (messageID) => partStore?.[messageID] ?? [],
+      props.messageID,
+    ) as AssistantMessage[][]
   })
+  const assistantMsgs = createMemo((): AssistantMessage[] => assistantSegments().flat())
 
   // ict_pattern agent 的 turn：弱模型可能输出纯文字而非 <pattern-match>/<module-list> 标签，
   // 这类文字应作为"思考过程"（reasoning）展示，而非常规 prose 回复
@@ -680,17 +718,11 @@ export function InsightTurn(props: {
 
   const isLatestTurn = createMemo(() => {
     const messages = msgStore?.[props.sessionID] ?? []
-    let lastUser: Message | undefined
-    let lastUserTime = -1
-    for (const m of messages) {
-      if (m.role !== "user") continue
-      const t = (m as { time?: { created?: number } }).time?.created ?? 0
-      if (t >= lastUserTime) {
-        lastUserTime = t
-        lastUser = m
-      }
-    }
-    return lastUser?.id === props.messageID
+    const roots = selectLogicalUserMessages(
+      messages.filter((message) => message.role === "user"),
+      (messageID) => partStore?.[messageID] ?? [],
+    )
+    return roots.at(-1)?.id === props.messageID
   })
 
   // 手动 /compact 压缩 turn:用户消息带 compaction part(后端手动路径附带 synthetic text part 回显输入)。
@@ -702,8 +734,8 @@ export function InsightTurn(props: {
   })
 
   // 自动压缩回填轮(compaction_replay / compaction_continue):压缩后服务端重建的用户消息。
-  // 不渲染用户气泡(否则看起来像"自动重发了上次发送的内容"),改显示分割线提示;
-  // 续跑的 assistant 回复挂在该轮之下,仍正常渲染。
+  // 通常由上层 selectLogicalUserMessages 合并回原轮次；只有会话没有更早锚点时才作为
+  // 顶层轮次保留，此时不渲染用户气泡，改显示分割线提示。
   const isReplayTurn = createMemo(() => isHiddenCompactionTurn(partStore?.[props.messageID] ?? []))
   // session.continue 错误恢复注入的合成轮:分割线文案与自动压缩区分
   const replayTurnLabel = createMemo(() =>
@@ -751,6 +783,8 @@ export function InsightTurn(props: {
     // Aggregate parts from all assistant messages in order
     const allParts: { type: string; text?: string }[] = []
     for (const msg of msgs) {
+      // 压缩摘要 assistant 是内部消息，不进入工具/产物/思考等用户可见内容。
+      if ((msg as { summary?: unknown }).summary === true) continue
       const parts = partStore?.[msg.id] ?? []
       allParts.push(...parts)
     }
@@ -784,6 +818,12 @@ export function InsightTurn(props: {
     const last = assistantMsgs().at(-1)
     if (!last?.error || !isLatestTurn()) return false
     if (last.finish && last.finish !== "tool-calls" && last.finish !== "unknown") return false
+    // 子会话(task 子代理)的失败轮不提供「继续生成」:恢复主体是父会话——失败详情已
+    // 透出给父代理(父 busy 期间自行重派),父终态失败后由主会话的「继续生成」入口
+    // 恢复(服务端注入错误分析重派)。在子会话层给按钮,点它会续跑已被父代理放弃的
+    // 孤儿子会话,与父重派双轨竞争。身份判定(而非 active/status)不受状态同步与
+    // 跨会话盲区影响,与 canRevert 的主会话限制同款。
+    if (props.sessionID !== props.mainSessionID) return false
     return errorResolution().action === "continue"
   })
   const errorPresentation = createMemo(() => errorResolution().level)
@@ -792,7 +832,7 @@ export function InsightTurn(props: {
     const resolution = errorResolution()
     if (canContinue() && props.onSessionContinue) {
       return {
-        label: "继续生成",
+        label: resolution.reason === "recovery_pending" ? "继续执行" : "继续生成",
         onAction: () => {
           if (!canContinue() || props.active || !isLatestTurn()) return
           return props.onSessionContinue?.()
@@ -989,9 +1029,12 @@ export function InsightTurn(props: {
   }
 
   // ── NEW: subtask sessions (from Task tool calls) ──
-  const subtasks = createMemo((): SubtaskInfo[] => {
+  // P1: 任务结构（key/callID/subSessionID/...）只依赖父轮 task 工具调用。
+  // 子会话流式正文不再进入这里，父任务列表与每个任务的稳定对象引用保持不变。
+  const subtaskSpecs = createMemo((): SubtaskSpec[] => {
     const parts = assistantParts()
-    const tasks: SubtaskInfo[] = []
+    const specs: SubtaskSpec[] = []
+    const seen = new Set<string>()
     for (const p of parts) {
       if (p.type !== "tool") continue
       const raw = p as Record<string, unknown>
@@ -1002,65 +1045,119 @@ export function InsightTurn(props: {
       if (typeof toolName !== "string" || !/task/i.test(toolName) || !input) continue
 
       const metadata = state.metadata as Record<string, unknown> | undefined
+      // 不再隐藏 metadata.reused 的历史任务卡：旧会话里被错误跳过的调用也应可见。
       const subSessionID = (metadata?.sessionId as string)
         ?? (typeof state.output === "string" ? (state.output as string).match(/task_id:\s*(\S+)/)?.[1] : undefined)
+      const callID = typeof raw.callID === "string" ? raw.callID : ""
+      const childMessageID = typeof metadata?.childMessageID === "string" ? metadata.childMessageID : undefined
+      const time = state.time as { start?: number; end?: number } | undefined
+      const output = typeof state.output === "string" ? (state.output as string) : ""
+      const status = taskDisplayStatus({
+        stateStatus: typeof state.status === "string" ? state.status : undefined,
+        stateError: typeof state.error === "string" ? state.error : undefined,
+        metadata,
+        output,
+      })
+      const taskDescription = (input.description as string) ?? (input.prompt as string)?.slice(0, 60) ?? "子任务"
+      const key = callID || `${subSessionID || "task"}:${childMessageID ?? time?.start ?? taskDescription}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      specs.push({
+        key,
+        callID,
+        taskDescription,
+        subSessionID: subSessionID ?? "",
+        childMessageID,
+        status,
+        output,
+        timeStart: time?.start,
+        timeEnd: time?.end,
+        completedAt: getToolEndTime(state),
+      })
+    }
+    return specs
+  })
 
-const stateStatus = state.status as string | undefined
-      const stateError = state.error as string | undefined
-      const outputStr = typeof state.output === "string" ? (state.output as string) : ""
-      const hasOutput = outputStr.length > 0
-      const isCancelled = stateStatus === "error" && (stateError === "Cancelled" || stateError === "Tool execution aborted")
-      const isErrorFromStatus = stateStatus === "error" && !isCancelled
-      const isErrorFromMetadata = metadata?.exit !== undefined && (metadata.exit as number) !== 0
-      const isError = isErrorFromStatus || isErrorFromMetadata
+  function subtaskInfoOf(spec: SubtaskSpec): SubtaskInfo {
+    const textParts: string[] = []
+    const artifactOutputs: Array<{ identifier: string; title: string; content: string }> = []
+    const resultContent = taskResultOf(spec.output).content
 
-      const textParts: string[] = []
-      const artifactOutputs: Array<{ identifier: string; title: string; content: string }> = []
-
-      if (!subSessionID) {
-        // Degraded: subSessionID missing — still show as subtask card
-        const parsed = parseAllArtifactsFromText(outputStr)
-        for (const a of parsed) {
-          if (!subtaskArtifactSeen(artifactOutputs, a.artifactIdentifier, a.content)) {
-            artifactOutputs.push({ identifier: a.artifactIdentifier ?? "", title: a.title, content: a.content })
-          }
+    if (!spec.subSessionID) {
+      // Degraded: subSessionID missing — still show as subtask card
+      const parsed = parseAllArtifactsFromText(spec.output)
+      for (const a of parsed) {
+        if (!subtaskArtifactSeen(artifactOutputs, a.artifactIdentifier, a.content)) {
+          artifactOutputs.push({ identifier: a.artifactIdentifier ?? "", title: a.title, content: a.content })
         }
-        if (artifactOutputs.length === 0
-            && /<(?:div|section|style|nav|header|main|article|form|table|html)\b/i.test(outputStr)) {
-          artifactOutputs.push({ identifier: "degraded", title: "HTML 片段", content: outputStr })
-        }
-        tasks.push({
-          taskDescription: (input.description as string) ?? (input.prompt as string)?.slice(0, 60) ?? "子任务",
-          subSessionID: "",
-          status: isCancelled ? "cancelled" : isError ? "error" : hasOutput ? "done" : "running",
-          textParts: [],
-          artifactOutputs,
-          completedAt: getToolEndTime(state),
-        })
-        continue
       }
-
-      // Parse <task_result> content from Task tool output
-      const taskResultMatch = outputStr.match(/<task_result>([\s\S]*?)<\/task_result>/)
-      const resultContent = taskResultMatch?.[1]?.trim() ?? ""
-
-      if (resultContent.length > 0) {
-        const parsedArtifacts = parseAllArtifactsFromText(resultContent)
-        for (const a of parsedArtifacts) {
-          if (!subtaskArtifactSeen(artifactOutputs, a.artifactIdentifier, a.content)) {
-            artifactOutputs.push({ identifier: a.artifactIdentifier ?? "", title: a.title, content: a.content })
-          }
-        }
-        if (artifactOutputs.length === 0 && /<(?:div|section|style|nav|header|footer|main|article|form|table)\b/i.test(resultContent)) {
-          artifactOutputs.push({ identifier: "raw-fragment", title: "HTML 片段", content: resultContent })
-        }
-        const proseOnly = resultContent.replace(/<artifact[\s\S]*?<\/artifact>/gi, "").trim()
-        if (proseOnly.length > 0) textParts.push(proseOnly.length > 500 ? proseOnly.slice(0, 500) + "…" : proseOnly)
+      if (artifactOutputs.length === 0
+          && /<(?:div|section|style|nav|header|main|article|form|table|html)\b/i.test(spec.output)) {
+        artifactOutputs.push({ identifier: "degraded", title: "HTML 片段", content: spec.output })
       }
+      if (resultContent.length > 0) textParts.push(resultContent)
+      return {
+        key: spec.key,
+        callID: spec.callID,
+        taskDescription: spec.taskDescription,
+        subSessionID: "",
+        childMessageID: spec.childMessageID,
+        status: spec.status,
+        textParts,
+        artifactOutputs,
+        childMessages: [],
+        childUserMessages: [],
+        completedAt: spec.completedAt,
+      }
+    }
 
-      // Also try loading sub-session data from store as supplement
-      const subMessages = msgStore?.[subSessionID] ?? []
-      for (const msg of subMessages) {
+    if (resultContent.length > 0) {
+      const parsedArtifacts = parseAllArtifactsFromText(resultContent)
+      for (const a of parsedArtifacts) {
+        if (!subtaskArtifactSeen(artifactOutputs, a.artifactIdentifier, a.content)) {
+          artifactOutputs.push({ identifier: a.artifactIdentifier ?? "", title: a.title, content: a.content })
+        }
+      }
+      if (artifactOutputs.length === 0 && /<(?:div|section|style|nav|header|footer|main|article|form|table)\b/i.test(resultContent)) {
+        artifactOutputs.push({ identifier: "raw-fragment", title: "HTML 片段", content: resultContent })
+      }
+      const proseOnly = resultContent.replace(/<artifact[\s\S]*?<\/artifact>/gi, "").trim()
+      if (proseOnly.length > 0) textParts.push(proseOnly)
+    }
+
+    const allChildMessages = msgStore?.[spec.subSessionID] ?? []
+    const { groups } = groupChildMessagesByTask(
+      allChildMessages,
+      (messageID) => partStore?.[messageID] ?? [],
+    )
+    // 新任务按真实 task_call_id 精确切分；标记缺失时用本次 task 创建的 childMessageID 定位；
+    // 旧历史两者都没有时再用 task 工具调用时间窗兜底。
+    const anchoredMessages = (() => {
+      if (!spec.childMessageID) return undefined
+      const index = allChildMessages.findIndex((message) => message.id === spec.childMessageID)
+      if (index < 0) return undefined
+      const next = allChildMessages.findIndex(
+        (message, i) =>
+          i > index &&
+          message.role === "user" &&
+          taskCallIdOfParts(partStore?.[message.id] ?? []) !== undefined,
+      )
+      return allChildMessages.slice(index, next < 0 ? undefined : next)
+    })()
+    const childMessages =
+      (spec.callID ? groups.get(spec.callID) : undefined) ??
+      anchoredMessages ??
+      messagesInTaskWindow(allChildMessages, spec.timeStart, spec.timeEnd)
+    const childUserMessages = selectLogicalUserMessages(
+      childMessages.filter((message) => message.role === "user"),
+      (messageID) => partStore?.[messageID] ?? [],
+    )
+
+    // 子会话运行中且有可内联轮次时，正文/工具/产物由对应的 InsightTurn 自己订阅并渲染；
+    // 父卡片只在没有内联轮次、或任务已结束需要汇总产物数量时扫描子会话历史，
+    // 避免每次流式 delta 重复解析 30k 正文。
+    if (childUserMessages.length === 0 || spec.status !== "running") {
+      for (const msg of childMessages) {
         if (msg.role !== "assistant") continue
         const subParts = partStore?.[msg.id] ?? []
         for (const sp of subParts) {
@@ -1102,30 +1199,81 @@ const stateStatus = state.status as string | undefined
           }
         }
       }
-
-      tasks.push({
-        taskDescription: (input.description as string) ?? (input.prompt as string)?.slice(0, 60) ?? "子任务",
-        subSessionID,
-        status: isCancelled ? "cancelled" : isError ? "error" : hasOutput ? "done" : "running",
-        textParts,
-        artifactOutputs,
-        completedAt: getToolEndTime(state),
-      })
     }
-    return tasks
+
+    return {
+      key: spec.key,
+      callID: spec.callID,
+      taskDescription: spec.taskDescription,
+      subSessionID: spec.subSessionID,
+      childMessageID: spec.childMessageID,
+      status: spec.status,
+      textParts,
+      artifactOutputs,
+      childMessages,
+      childUserMessages,
+      completedAt: spec.completedAt,
+    }
+  }
+
+  const subtaskSpecByKey = createMemo(() => new Map(subtaskSpecs().map((spec) => [spec.key, spec])))
+
+  // 稳定对象引用 + 独立响应式数据：同一 key 的 task 对象只创建一次，子会话正文 delta
+  // 只更新该任务自己的 info memo，<For> 不会因引用变化重挂载任务卡片 / 子 InsightTurn / Markdown。
+  const subtaskViews = new Map<string, { info: SubtaskInfo; dispose: () => void }>()
+  const subtasks = createMemo((): SubtaskInfo[] => {
+    const specs = subtaskSpecs()
+    const activeKeys = new Set(specs.map((spec) => spec.key))
+    for (const [key, view] of subtaskViews) {
+      if (activeKeys.has(key)) continue
+      view.dispose()
+      subtaskViews.delete(key)
+    }
+    return specs.map((spec) => {
+      const existing = subtaskViews.get(spec.key)
+      if (existing) return existing.info
+      const view = createRoot((dispose) => {
+        const currentSpec = createMemo(() => subtaskSpecByKey().get(spec.key) ?? spec)
+        const currentInfo = createMemo(() => subtaskInfoOf(currentSpec()))
+        const info: SubtaskInfo = {
+          get key() { return spec.key },
+          get callID() { return currentInfo().callID },
+          get taskDescription() { return currentInfo().taskDescription },
+          get subSessionID() { return currentInfo().subSessionID },
+          get childMessageID() { return currentInfo().childMessageID },
+          get status() { return currentInfo().status },
+          get textParts() { return currentInfo().textParts },
+          get artifactOutputs() { return currentInfo().artifactOutputs },
+          get childMessages() { return currentInfo().childMessages },
+          get childUserMessages() { return currentInfo().childUserMessages },
+          get completedAt() { return currentInfo().completedAt },
+        }
+        return { info, dispose }
+      })
+      subtaskViews.set(spec.key, view)
+      return view.info
+    })
   })
+  onCleanup(() => {
+    for (const view of subtaskViews.values()) view.dispose()
+    subtaskViews.clear()
+  })
+
+  const subtaskKeys = createMemo(() => subtasks().map((task) => task.key))
+  const subtaskMap = createMemo(() => new Map(subtasks().map((task) => [task.key, task])))
 
   // ── NEW: prose text (stripped of artifacts, using parser for partial-tag safety) ──
   const proseText = createMemo(() => {
-    const parts = assistantParts()
-    const textPart = [...parts]
-      .reverse()
-      .find((p) => p.type === "text") as { type: "text"; text?: string } | undefined
-    if (!textPart?.text) return ""
+    // 按恢复段收集最终正文：手动继续生成前后两段都会保留，工具调用前的过程说明、
+    // 自动压缩摘要、reasoning 与 synthetic/ignored 文本不进入最终回复。
+    const raw = collectRecoveryReplyText(
+      assistantSegments(),
+      (messageID) => partStore?.[messageID] ?? [],
+    )
+    if (!raw) return ""
     // pattern 模式结构化标签 <pattern-match> / <module-list> 的 JSON 由
     // pattern-sub-scanner 解析用于 IntentConfirmCard，不应作为 prose 显示。
     // agent 仅输出标签时，输出一段引导文字，类似进入策略模式时的文字回复。
-    const raw = textPart.text
     const hasPatternMatch = /<pattern-match[^>]*>[\s\S]*?<\/pattern-match>/i.test(raw)
     const hasModuleList = /<module-list[^>]*>[\s\S]*?<\/module-list>/i.test(raw)
     const cleaned = raw
@@ -1152,6 +1300,26 @@ const stateStatus = state.status as string | undefined
     if (hasModuleList) return "已结合页面规范与业务需求生成模块列表，请在下方选择需要使用的模块模板。"
     if (hasPatternMatch) return "已根据你的需求匹配到候选页面布局，请在下方选择最合适的典型页面模板。"
     return ""
+  })
+
+  // 运行中默认展开；完成后默认折叠。父 Agent 没有有效最终总结时保持展开，保证子 Agent 成果
+  // 仍然可见；只有「已完成」等简单确认不视为有效总结；用户手动展开/收起后不再自动改动。
+  createEffect(() => {
+    const summaryText = proseText().trim()
+    const hasSummary = summaryText.length > 0 && !isTrivialAcknowledgement(summaryText)
+    for (const task of subtasks()) {
+      if (subtaskExpandState[task.key] === undefined) {
+        setSubtaskExpandState(task.key, task.status === "running" || !hasSummary)
+        continue
+      }
+      if (subtaskToggled[task.key] || task.status === "running") continue
+      if (!hasSummary && subtaskExpandState[task.key] === false) {
+        setSubtaskExpandState(task.key, true)
+      } else if (hasSummary && !props.active && subtaskExpandState[task.key]) {
+        // 生成中不自动收起，避免流式正文出现/消失时反复折叠；轮次结束后再收纳。
+        setSubtaskExpandState(task.key, false)
+      }
+    }
   })
 
   // ── NEW: prose segments (split on <question-form> blocks) ──
@@ -1181,12 +1349,23 @@ const stateStatus = state.status as string | undefined
     return false
   })
 
-  // Notify parent when subtasks with valid session IDs appear
+  // Notify parent when subtasks with valid session IDs appear.
+  // 去重：父轮工具状态更新时不再重复调用 ensureChildSession / setChildSessionIDs。
+  let notifiedChildTurn = ""
+  const notifiedChildSessions = new Set<string>()
   createEffect(() => {
+    const turn = `${props.sessionID}:${props.messageID}`
+    if (turn !== notifiedChildTurn) {
+      notifiedChildTurn = turn
+      notifiedChildSessions.clear()
+    }
     for (const t of subtasks()) {
-      if (t.subSessionID) props.onChildSession?.(t.subSessionID)
+      if (!t.subSessionID || notifiedChildSessions.has(t.subSessionID)) continue
+      notifiedChildSessions.add(t.subSessionID)
+      props.onChildSession?.(t.subSessionID)
     }
   })
+  onCleanup(() => notifiedChildSessions.clear())
 
   // ── NEW: streaming artifacts (live preview during generation, multiple) ──
   const streamingArtifacts = createMemo((): OutputCard[] => {
@@ -1270,7 +1449,7 @@ const stateStatus = state.status as string | undefined
   // 失败）时保留本 turn 指示，保证任何时刻都有状态反馈。
   const childTurnActive = createMemo(() =>
     subtasks().some(
-      (t) => t.status === "running" && t.subSessionID && (msgStore?.[t.subSessionID]?.length ?? 0) > 0,
+      (t) => t.status === "running" && t.subSessionID && t.childMessages.length > 0,
     ),
   )
 
@@ -1962,7 +2141,7 @@ const stateStatus = state.status as string | undefined
         >
 
           <Index each={proseSegments()}>
-            {(seg) => {
+            {(seg, segIndex) => {
               const text = createMemo(() => {
                 const s = seg()
                 return s.kind === "text" ? s.text : ""
@@ -1976,6 +2155,8 @@ const stateStatus = state.status as string | undefined
                   <Show when={text().trim().length > 0}>
                     <Markdown
                       text={text()}
+                      streaming={showGenerating()}
+                      cacheKey={`${props.sessionID}:${props.messageID}:${segIndex}`}
                       onOpenLocalFile={props.onOpenLocalFile}
                       projectDir={props.projectDir}
                     />
@@ -2009,122 +2190,183 @@ const stateStatus = state.status as string | undefined
         </Show>
 
         {/* 子任务进度（Task tool 调用的子 agent 会话） */}
-        <For each={subtasks()}>
-          {(task) => {
-          // Initialize expand state if not exists (defaults to true = expanded)
-          if (subtaskExpandState[task.subSessionID] === undefined) {
-            setSubtaskExpandState(task.subSessionID, true)
-          }
-          const expanded = () => subtaskExpandState[task.subSessionID] ?? true
-          const hasContent = task.textParts.length > 0 || task.artifactOutputs.length > 0
-          // 子会话消息已同步并内联渲染时,产物/文本由子会话 turn 完整展示,卡片只留头部防重复;
-          // 子会话 sync 失败时 msgStore 为空,自动降级回本卡片内的展示
-          const childInline = () => (msgStore?.[task.subSessionID]?.length ?? 0) > 0
-          const showExpandable = () => hasContent && !childInline()
-          return (
-            <div class="mx-3" style={{ "border-radius": "8px", border: "1px solid rgba(0,0,0,0.1)", background: "var(--octo-surface-page)" }}>
-              {/* Header */}
-              <button
-                type="button"
-                onClick={() => setSubtaskExpandState(task.subSessionID, !expanded())}
-                class="w-full px-2.5 py-1.5 flex items-center gap-2 text-xs text-left"
-                style={{ background: "transparent" }}
-              >
-                <Show when={showExpandable()}>
-                  <svg width="12" height="12" viewBox="0 0 12 12" fill="none"
-                    style={{ transform: expanded() ? "rotate(90deg)" : "rotate(0deg)", transition: "transform 0.15s", color: "var(--octo-text-disabled)" }}>
-                    <path d="M4 2l4 4-4 4" stroke="currentColor" stroke-width="1.5" fill="none" />
-                  </svg>
-                </Show>
-                <svg width="14" height="14" viewBox="0 0 14 14" fill="none" style={{ color: "var(--octo-brand, #3b82f6)" }}>
-                  <path d="M2 3h10M2 7h10M2 11h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-                </svg>
-                <span class="truncate flex-1 min-w-0" style={{ color: "var(--octo-text-primary)", "font-weight": 500 }}>{task.taskDescription}</span>
-                <Show when={task.status === "running"}>
-                  <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium" style={{ background: "rgba(59,130,246,0.1)", color: "#3b82f6" }}>
-                    <span class="w-1.5 h-1.5 rounded-full animate-pulse" style={{ background: "#3b82f6" }} />
-                    运行中
-                  </span>
-                </Show>
-                <Show when={task.status === "done"}>
-                  <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium" style={{ background: "rgba(34,197,94,0.1)", color: "#22c55e" }}>
-                    完成
-                  </span>
-                </Show>
-                <Show when={task.status === "cancelled"}>
-                  <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium" style={{ background: "rgba(156,163,175,0.1)", color: "#6b7280" }}>
-                    已中止
-                  </span>
-                </Show>
-                <Show when={task.status === "error"}>
-                  <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium" style={{ background: "rgba(0,0,0,0.05)", color: "rgba(0,0,0,0.6)" }}>
-                    错误
-                  </span>
-                </Show>
-                {/* childInline 时产物由子会话 turn 完整展示,卡片头不再显示输出计数 */}
-                <Show when={task.artifactOutputs.length > 0 && !childInline()}>
-                  <span class="text-[11px]" style={{ color: "var(--octo-text-disabled)" }}>
-                    {task.artifactOutputs.length} 输出
-                  </span>
-                </Show>
-              </button>
-              {/* Expandable content */}
-              <Show when={expanded() && showExpandable()}>
-                <div style={{ "border-top": "1px solid var(--octo-border-default)" }}>
-                  {/* Sub-agent text responses */}
-                  <Show when={task.textParts.length > 0}>
-                    <div class="px-2.5 py-1.5 text-xs leading-relaxed max-h-[120px] overflow-auto" style={{ color: "var(--octo-text-secondary)", "user-select": "text" }}>
-                      <For each={task.textParts}>
-                        {(text) => <div class="mb-1 whitespace-pre-wrap">{text}</div>}
-                      </For>
-                    </div>
-                  </Show>
-                  {/* Artifact outputs — clickable preview cards */}
-                  <Show when={task.artifactOutputs.length > 0}>
-                    <div class="px-2.5 py-1.5 flex flex-col gap-1.5" style={{ "border-top": task.textParts.length > 0 ? "1px solid var(--octo-border-default)" : "none" }}>
-                      <div class="text-[10px] mb-1" style={{ color: "var(--octo-text-disabled)" }}>输出结果</div>
-                      <For each={task.artifactOutputs}>
-                        {(artifact) => {
-                          const outputCard: OutputCard = {
-                            id: "subtask-" + task.subSessionID + "-" + artifact.identifier,
-                            title: artifact.title,
-                            type: "html",
-                            content: artifact.content,
-                            artifactIdentifier: artifact.identifier || undefined,
-                            createdAt: new Date(task.completedAt ?? Date.now()),
-                          }
-                          return (
-                            <button
-                              type="button"
-                              onClick={() => props.onOpenResult(outputCard)}
-                              class="px-2 py-1.5 rounded text-xs text-left w-full transition-all"
-                              style={{ background: "var(--octo-brand-a3)", "border-radius": "8px", border: "1px solid var(--octo-brand-a8)", color: "var(--octo-text-primary)" }}
-                              onMouseEnter={(e) => { e.currentTarget.style.borderColor = "var(--octo-brand)" }}
-                              onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--octo-brand-a8)" }}
-                            >
-                              <div class="flex" style={{ gap: "12px" }}>
-                                <span class="flex-shrink-0 flex items-center">
-                                  <img src={cardTypeIconSrc("html")} width={28} height={28} alt="" />
-                                </span>
-                                <div class="flex flex-col min-w-0 flex-1">
-                                  <span class="font-medium truncate" style={{ "font-size": "12px", "line-height": "22px", color: "rgb(25,25,25)" }}>{artifact.title}</span>
-                                  <div class="text-xs truncate" style={{ color: "rgb(25,25,25)", "line-height": "22px" }}>
-                                    {artifact.content.replace(/<[^>]+>/g, "").slice(0, 80)}{artifact.content.length > 80 ? "…" : ""}
-                                  </div>
-                                </div>
-                              </div>
-                            </button>
-                          )
+        <For each={subtaskKeys()}>
+          {(key) => {
+            const task = createMemo(() => subtaskMap().get(key))
+            return (
+              <Show when={task()} fallback={null}>
+                {(currentTask) => {
+                  const t = currentTask
+                  const expanded = () => subtaskExpandState[key] ?? t().status === "running"
+                  const hasChildTurns = () => t().childUserMessages.length > 0
+                  const hasContent = () => hasChildTurns() || t().textParts.length > 0 || t().artifactOutputs.length > 0
+                  const showExpandable = hasContent
+                  const childStatus = () => data.store.session_status[t().subSessionID] ?? { type: "idle" as const }
+                  const childActive = () => {
+                    const status = childStatus()
+                    return status.type === "busy" || status.type === "retry"
+                  }
+                  return (
+                    <div data-subtask-key={key} class="mx-3" style={{ "border-radius": "8px", border: "1px solid rgba(0,0,0,0.1)", background: "var(--octo-surface-page)" }}>
+                      {/* Header */}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSubtaskToggled(key, true)
+                          setSubtaskExpandState(key, !expanded())
                         }}
-                      </For>
+                        class="w-full px-2.5 py-1.5 flex items-center gap-2 text-xs text-left"
+                        style={{ background: "transparent" }}
+                      >
+                        <Show when={showExpandable()}>
+                          <svg width="12" height="12" viewBox="0 0 12 12" fill="none"
+                            style={{ transform: expanded() ? "rotate(90deg)" : "rotate(0deg)", transition: "transform 0.15s", color: "var(--octo-text-disabled)" }}>
+                            <path d="M4 2l4 4-4 4" stroke="currentColor" stroke-width="1.5" fill="none" />
+                          </svg>
+                        </Show>
+                        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" style={{ color: "var(--octo-brand, #3b82f6)" }}>
+                          <path d="M2 3h10M2 7h10M2 11h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                        </svg>
+                        <span class="truncate flex-1 min-w-0" style={{ color: "var(--octo-text-primary)", "font-weight": 500 }}>{t().taskDescription}</span>
+                        <Show when={t().status === "running"}>
+                          <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium" style={{ background: "rgba(59,130,246,0.1)", color: "#3b82f6" }}>
+                            <span class="w-1.5 h-1.5 rounded-full animate-pulse" style={{ background: "#3b82f6" }} />
+                            运行中
+                          </span>
+                        </Show>
+                        <Show when={t().status === "done"}>
+                          <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium" style={{ background: "rgba(34,197,94,0.1)", color: "#22c55e" }}>
+                            完成
+                          </span>
+                        </Show>
+                        <Show when={t().status === "partial"}>
+                          <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium" style={{ background: "rgba(234,179,8,0.12)", color: "#a16207" }}>
+                            部分完成
+                          </span>
+                        </Show>
+                        <Show when={t().status === "unknown"}>
+                          <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium" style={{ background: "rgba(156,163,175,0.1)", color: "#6b7280" }}>
+                            状态未知
+                          </span>
+                        </Show>
+                        <Show when={t().status === "cancelled"}>
+                          <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium" style={{ background: "rgba(156,163,175,0.1)", color: "#6b7280" }}>
+                            已中止
+                          </span>
+                        </Show>
+                        <Show when={t().status === "error"}>
+                          <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium" style={{ background: "rgba(0,0,0,0.05)", color: "rgba(0,0,0,0.6)" }}>
+                            错误
+                          </span>
+                        </Show>
+                        <Show when={t().artifactOutputs.length > 0}>
+                          <span class="text-[11px]" style={{ color: "var(--octo-text-disabled)" }}>
+                            {t().artifactOutputs.length} 输出
+                          </span>
+                        </Show>
+                      </button>
+                      {/* Expandable content: 折叠时保持挂载，产物自动保存/归档与 question 表单交互不被卸载 */}
+                      <Show when={showExpandable()}>
+                        <div
+                          style={{
+                            "border-top": "1px solid var(--octo-border-default)",
+                            display: expanded() ? "block" : "none",
+                          }}
+                        >
+                          {/* 子会话按真实 task 调用切分后内联展示：完整正文、思考、工具、产物与交互都留在卡片内 */}
+                          <Show when={hasChildTurns()}>
+                            <For each={t().childUserMessages}>
+                              {(childMsg) => (
+                                <InsightTurn
+                                  sessionID={t().subSessionID}
+                                  messageID={childMsg.id}
+                                  status={childStatus()}
+                                  active={childActive()}
+                                  mainSessionID={props.mainSessionID}
+                                  hideUserBubble
+                                  embedded
+                                  onOpenResult={props.onOpenResult}
+                                  onOpenLocalFile={props.onOpenLocalFile}
+                                  onOpenAttachment={props.onOpenAttachment}
+                                  projectDir={props.projectDir}
+                                  onChildSession={props.onChildSession}
+                                  deltaLog={props.deltaLog}
+                                  onFormSubmit={props.onFormSubmit}
+                                  hasQuestionRequest={props.hasQuestionRequest}
+                                  hasRunningTool={props.hasRunningTool}
+                                  onFilesRefresh={props.onFilesRefresh}
+                                  compactDisabled={props.compactDisabled}
+                                  onCompact={() => props.onCompactSession?.(t().subSessionID)}
+                                  onCompactSession={props.onCompactSession}
+                                  skillConfig={props.skillConfig}
+                                  childSessionIDs={props.childSessionIDs}
+                                  onArtifactSaved={props.onArtifactSaved}
+                                  onHtmlArtifactSaved={props.onHtmlArtifactSaved}
+                                  fastuiNotification={props.fastuiNotification}
+                                  onGtsLinkArtifact={props.onGtsLinkArtifact}
+                                  onPageLinkArtifact={props.onPageLinkArtifact}
+                                />
+                              )}
+                            </For>
+                          </Show>
+                          {/* 子会话尚未同步或旧历史缺少子消息时，回退到任务输出中的完整结果 */}
+                          <Show when={!hasChildTurns()}>
+                            <Show when={t().textParts.length > 0}>
+                              <div class="px-2.5 py-1.5 text-xs leading-relaxed" style={{ color: "var(--octo-text-secondary)", "user-select": "text" }}>
+                                <For each={t().textParts}>
+                                  {(text) => <div class="mb-1 whitespace-pre-wrap">{text}</div>}
+                                </For>
+                              </div>
+                            </Show>
+                            <Show when={t().artifactOutputs.length > 0}>
+                              <div class="px-2.5 py-1.5 flex flex-col gap-1.5" style={{ "border-top": t().textParts.length > 0 ? "1px solid var(--octo-border-default)" : "none" }}>
+                                <div class="text-[10px] mb-1" style={{ color: "var(--octo-text-disabled)" }}>输出结果</div>
+                                <For each={t().artifactOutputs}>
+                                  {(artifact) => {
+                                    const outputCard: OutputCard = {
+                                      id: "subtask-" + t().subSessionID + "-" + artifact.identifier,
+                                      title: artifact.title,
+                                      type: "html",
+                                      content: artifact.content,
+                                      artifactIdentifier: artifact.identifier || undefined,
+                                      createdAt: new Date(t().completedAt ?? Date.now()),
+                                    }
+                                    return (
+                                      <button
+                                        type="button"
+                                        onClick={() => props.onOpenResult(outputCard)}
+                                        class="px-2 py-1.5 rounded text-xs text-left w-full transition-all"
+                                        style={{ background: "var(--octo-brand-a3)", "border-radius": "8px", border: "1px solid var(--octo-brand-a8)", color: "var(--octo-text-primary)" }}
+                                        onMouseEnter={(e) => { e.currentTarget.style.borderColor = "var(--octo-brand)" }}
+                                        onMouseLeave={(e) => { e.currentTarget.style.borderColor = "var(--octo-brand-a8)" }}
+                                      >
+                                        <div class="flex" style={{ gap: "12px" }}>
+                                          <span class="flex-shrink-0 flex items-center">
+                                            <img src={cardTypeIconSrc("html")} width={28} height={28} alt="" />
+                                          </span>
+                                          <div class="flex flex-col min-w-0 flex-1">
+                                            <span class="font-medium truncate" style={{ "font-size": "12px", "line-height": "22px", color: "rgb(25,25,25)" }}>{artifact.title}</span>
+                                            <div class="text-xs truncate" style={{ color: "rgb(25,25,25)", "line-height": "22px" }}>
+                                              {artifact.content.replace(/<[^>]+>/g, "").slice(0, 80)}{artifact.content.length > 80 ? "…" : ""}
+                                            </div>
+                                          </div>
+                                        </div>
+                                      </button>
+                                    )
+                                  }}
+                                </For>
+                              </div>
+                            </Show>
+                          </Show>
+                        </div>
+                      </Show>
                     </div>
-                  </Show>
-                </div>
+                  )
+                }}
               </Show>
-            </div>
-          )
-        }}
-      </For>
+            )
+          }}
+        </For>
 
       {/* 文件操作摘要（生成完成后） */}
       <Show when={!showGenerating() && otherToolCalls().length > 0}>
@@ -2231,7 +2473,7 @@ const stateStatus = state.status as string | undefined
 
       {/* 回复完成后常驻的复制行（左下角，与最后内容间距 = turn gap-4 16px）。
           meta 悬浮行（agent · model · 耗时 · 中断）锚定在复制行上方 = 最后内容与复制按钮之间 */}
-      <Show when={turnMeta() || replyCopyable() || regeneratable() || branchable()}>
+      <Show when={!props.embedded && (turnMeta() || replyCopyable() || regeneratable() || branchable())}>
         <div class="octo-reply-copy-row">
           <Show when={turnMeta()}>
             <div class="octo-make-turn-meta-wrapper">
@@ -2344,6 +2586,16 @@ const stateStatus = state.status as string | undefined
         status={props.status}
         show={showGenerating() && !props.hasQuestionRequest && !props.hasRunningTool}
       />
+
+      <Show when={isRecoveryContinuing(props.status) && showGenerating()}>
+        <div
+          data-slot="session-turn-continuing"
+          class="mx-3 mt-2 flex items-center gap-2 text-13-regular text-text-weak"
+        >
+          <Spinner class="size-4" />
+          <span>正在继续生成…</span>
+        </div>
+      </Show>
 
       {/* 长时间无响应提示（自动恢复状态由 SessionRetry 负责） */}
       <Show

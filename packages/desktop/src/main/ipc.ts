@@ -58,11 +58,10 @@ import { previewDistDir, getUploadsDir, setUploadsDir } from "./preview-server"
 import { pipelineRequest } from "../network/pipelineRequest"
 import { codeToHtml } from "./page-capture"
 import { landingName } from "./landing-name"
+import { checkScheduledFolder, saveSessionResource, shareScheduledDownloads } from "./schedule-resources"
 import { ensureSaveDialogExtension, saveDialogFiltersFor } from "./save-dialog-path"
 import { toExactArrayBuffer } from "./buffer-slice"
 import { importSharedSession, inspectSharedSession, prepareSharedSession } from "./shared-session"
-// jk-j60099994-replace-with-dyf-bridge-ipc-import-qrcode-start
-// jk-j60099994-replace-with-dyf-bridge-ipc-import-qrcode-end
 
 const pickerFilters = (ext?: string[]) => {
   if (!ext || ext.length === 0) return undefined
@@ -950,15 +949,14 @@ export function registerIpcHandlers(deps: Deps) {
     },
   )
 
-  ipcMain.handle(
-    "download-resource-to-temp",
+  const download = shareScheduledDownloads(
     async (
-      _event: IpcMainInvokeEvent,
       url: string,
       namespace: string,
       filename: string,
       baseDir?: string,
       sessionId?: string,
+      scheduled = false,
     ) => {
       // 拒绝类失败响亮报错(SPEC-INS-026 §4.1):含分隔符 / `..` 的名字不静默改名。渲染端按
       // LANDING_NAME_REJECTED 前缀识别为「重试无用」,toast 提示并保留原链接供手动下载。
@@ -981,6 +979,7 @@ export function registerIpcHandlers(deps: Deps) {
       // 内存快路径的键带上 dir(已含 sessionId):Map 是模块级、跨会话共享,只按 URI 记会让「同一 URI 被
       // 会话 A、B 分别引用」时 B 命中 A 的落点、指向 A 的会话目录。带 dir 前缀后,Map 成为「本会话清单」的
       // 忠实缓存,与持久清单答案一致(纯提速、无跨会话 alias)。
+      if (scheduled) await checkScheduledFolder(dir, MATERIALIZED_MANIFEST)
       const cacheKey = `${dir}::${namespace}`
 
       // 幂等 ①:进程内快路径。命中且文件仍在 → 复用,绝不 re-fetch/覆盖。
@@ -995,9 +994,9 @@ export function registerIpcHandlers(deps: Deps) {
       // 幂等 ②:磁盘持久清单(跨重启/重装存活,#90)。同样按 URI 命中、且落地文件仍在 → 复用并回填内存 Map。
       if (persistent) {
         const entry = readMaterializedManifest(dir)[namespace]
-        if (entry?.file) {
+        if (entry?.file && (!scheduled || (basename(entry.file) === entry.file && !entry.file.startsWith(".")))) {
           const abs = join(dir, entry.file)
-          if (existsSync(abs)) {
+          if (existsSync(abs) && (!scheduled || (await lstat(abs)).isFile())) {
             materializedByNamespace.set(cacheKey, abs)
             console.log("[octo:worktree] result-materialize", {
               filename: safeName,
@@ -1010,11 +1009,13 @@ export function registerIpcHandlers(deps: Deps) {
         }
       }
 
-      // 未命中 → 落盘。撞名仍走 collisionFreePath(两个不同 URI 撞同名各留一份,不 alias),再把 URI→文件名 写回清单。
-      const destPath = collisionFreePath(dir, safeName)
+      // 会话目录可能在下载期间由 Worker 补存同名文件。只有临时目录沿用原选名时机。
+      const destination = persistent ? undefined : collisionFreePath(dir, safeName)
       // net.fetch 走 Chromium 网络栈,理由同 download-resource;失败落 main.log(electron-log),
       // 裸 console.log 进不了 main.log,内网远程排障只有这份文件可看。
-      const res = await net.fetch(url).catch((err: unknown) => {
+      const res = await net.fetch(url, scheduled ? {
+        credentials: "omit", redirect: "error", signal: AbortSignal.timeout(30_000),
+      } : undefined).catch((err: unknown) => {
         const reason = describeNetworkError(err)
         log.error("[octo:worktree] result-materialize-failed", { url, filename: safeName, sessionId, reason })
         throw new Error(`下载失败: ${reason} (${url})`)
@@ -1030,7 +1031,9 @@ export function registerIpcHandlers(deps: Deps) {
         throw new Error(`下载失败: HTTP ${res.status} ${res.statusText} (${url})`)
       }
       const buf = Buffer.from(await res.arrayBuffer())
-      await writeFile(destPath, buf)
+      if (scheduled) await checkScheduledFolder(dir, MATERIALIZED_MANIFEST)
+      const destPath = destination ?? await saveSessionResource(dir, safeName, buf)
+      if (destination) await writeFile(destination, buf)
       materializedByNamespace.set(cacheKey, destPath)
       if (persistent) recordMaterialized(dir, namespace, basename(destPath))
       console.log("[octo:worktree] result-materialize", {
@@ -1041,6 +1044,9 @@ export function registerIpcHandlers(deps: Deps) {
       })
       return destPath
     },
+  )
+  ipcMain.handle("download-resource-to-temp", (_event, url, namespace, filename, directory, sessionID) =>
+    download(url, namespace, filename, directory, sessionID),
   )
 
   ipcMain.handle("write-file-buffer", async (_event: IpcMainInvokeEvent, path: string, buffer: ArrayBuffer) => {
@@ -1584,8 +1590,6 @@ export function registerIpcHandlers(deps: Deps) {
       }
     },
   )
-  // jk-j60099994-replace-with-dyf-bridge-ipc-handlers-start
-  // jk-j60099994-replace-with-dyf-bridge-ipc-handlers-end
 
   ipcMain.handle("html-to-pdf", async (_event: IpcMainInvokeEvent, html: string) => {
     const win = new BrowserWindow({
@@ -2182,6 +2186,8 @@ export function registerIpcHandlers(deps: Deps) {
 
   // 查找topixso文件夹
   ipcMain.handle("get-topixso-dir", () => topixsoDir)
+  return (directory: string, sessionID: string, uri: string, name: string) =>
+    download(uri, uri, name, directory, sessionID, true)
 }
 
 export function sendSqliteMigrationProgress(win: BrowserWindow, progress: SqliteMigrationProgress) {

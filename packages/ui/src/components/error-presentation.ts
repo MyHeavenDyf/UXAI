@@ -20,6 +20,8 @@ export type ErrorReason =
   | "stream_incomplete"
   | "empty_response"
   | "connection_reset"
+  | "recovery_pending"
+  | "recovery_unknown"
   | "protocol"
   | "unknown_response"
   | "unknown"
@@ -42,9 +44,11 @@ const CHINESE_PATTERN = /[\u4e00-\u9fff]/
 type PartLike = {
   type?: unknown
   text?: unknown
+  metadata?: Record<string, unknown>
   state?: {
     status?: unknown
     raw?: unknown
+    input?: unknown
     metadata?: Record<string, unknown>
   }
 }
@@ -77,15 +81,47 @@ function toolState(part: PartLike) {
   return part.state && typeof part.state === "object" ? part.state : undefined
 }
 
+function isInterruptedPlaceholder(part: unknown) {
+  const value = part as PartLike
+  if (value?.type !== "tool") return false
+  if (value.metadata?.providerExecuted === true) return false
+  const state = toolState(value)
+  if (state?.status !== "error" || state.metadata?.interrupted !== true) return false
+  if (state.metadata?.resultUnknown === true) return false
+  if (state.metadata?.output !== undefined && state.metadata?.output !== null) return false
+  const stage = state.metadata?.interruptedStage
+  if (typeof stage === "string") return stage === "input"
+  const input = state.input
+  if (input === undefined || input === null) return true
+  return typeof input === "object" && !Array.isArray(input) && Object.keys(input).length === 0
+}
+
 export function hasUnconfirmedTool(parts: readonly unknown[]) {
   return parts.some((value) => {
     const part = value as PartLike
     if (part?.type !== "tool") return false
     const state = toolState(part)
     if (!state) return true
-    if (state.status === "running") return true
-    return state.status === "error" && state.metadata?.resultUnknown === true
+    if (state.status === "pending" || state.status === "running") return true
+    if (state.status !== "error") return false
+    if (state.metadata?.resultUnknown === true) return true
+    if (state.metadata?.interrupted !== true) return false
+    if (isInterruptedPlaceholder(part)) return false
+    return state.metadata?.output === undefined || state.metadata?.output === null
   })
+}
+
+function recoveryStatus(parts: readonly unknown[]) {
+  let status: "complete" | "pending" | "unknown" | undefined
+  for (const value of parts) {
+    const part = value as PartLike
+    if (part?.type !== "text") continue
+    const recovery = part.metadata?.recovery
+    if (!recovery || typeof recovery !== "object") continue
+    const valueStatus = (recovery as Record<string, unknown>).status
+    if (valueStatus === "complete" || valueStatus === "pending" || valueStatus === "unknown") status = valueStatus
+  }
+  return status
 }
 
 export function hasTextContent(parts: readonly unknown[]) {
@@ -108,10 +144,15 @@ export function hasReusableContent(parts: readonly unknown[]) {
     const part = value as PartLike
     if (part?.type === "text") return typeof part.text === "string" && part.text.trim().length > 0
     if (part?.type !== "tool") return false
+    if (isInterruptedPlaceholder(part)) return false
     const state = toolState(part)
     if (!state) return false
     if (state.status === "completed") return true
-    return state.status === "error" && state.metadata?.resultUnknown !== true
+    if (state.status !== "error") return false
+    if (state.metadata?.resultUnknown === true) return false
+    if (state.metadata?.interrupted !== true) return true
+    if (isInterruptedPlaceholder(part)) return false
+    return state.metadata?.output !== undefined && state.metadata?.output !== null
   })
 }
 
@@ -282,16 +323,6 @@ export function resolveErrorPresentation(input: {
     }
   }
 
-  if (isLocalInterruption(error)) {
-    const text = extractErrorSignal(error, { receivedAt: input.errorTime ?? 0 }).texts.find((item) => CHINESE_PATTERN.test(item))
-    return {
-      level: "partial",
-      reason: "local_interruption",
-      message: text || "本次请求未完成，可继续生成。",
-      action: "continue",
-    }
-  }
-
   if (name === "ProviderAuthError") {
     return resolveBusiness("auth_login", "", extractErrorSignal(error, { receivedAt: input.errorTime ?? 0 }), parts)
   }
@@ -308,6 +339,34 @@ export function resolveErrorPresentation(input: {
   const business = classifyBusinessError(error, { receivedAt: input.errorTime ?? 0 })
   if (business && business.source !== "fallback") {
     return resolveBusiness(business.reason, business.text, business.signal, parts)
+  }
+
+  const recovery = recoveryStatus(parts)
+  if (recovery === "pending") {
+    return {
+      level: "partial",
+      reason: "recovery_pending",
+      message: "已保留已完成的步骤，仍有操作尚未执行，请确认后继续。",
+      action: "continue",
+    }
+  }
+  if (recovery === "unknown") {
+    return {
+      level: "partial",
+      reason: "recovery_unknown",
+      message: "已保留生成内容，可继续生成。",
+      action: "continue",
+    }
+  }
+
+  if (isLocalInterruption(error)) {
+    const text = extractErrorSignal(error, { receivedAt: input.errorTime ?? 0 }).texts.find((item) => CHINESE_PATTERN.test(item))
+    return {
+      level: "partial",
+      reason: "local_interruption",
+      message: text || "本次请求未完成，可继续生成。",
+      action: "continue",
+    }
   }
 
   const signal = extractErrorSignal(error, { receivedAt: input.errorTime ?? 0 })
@@ -451,9 +510,15 @@ export function friendlyErrorMessage(error: ErrorLike | null | undefined, hasCon
   }).message
 }
 
+/** 正在补写状态：只认 busy + continuing，避免普通 busy 误显示恢复文案。 */
+export function isRecoveryContinuing(status: { type?: string; recovery?: string } | undefined) {
+  return status?.type === "busy" && status.recovery === "continuing"
+}
+
 /** 恢复状态文案：同模型重试、Auto 换模、限流等待分别使用不同提示。 */
 export function recoveryStatusMessage(message: string | undefined) {
   const text = message ?? ""
+  if (/连接中断，正在恢复生成/.test(text)) return text
   if (/每小时|小时限制|hourly/i.test(text)) return "已达到每小时请求限制，正在等待恢复…"
   if (/每分钟|分钟限制|rpm|tpm|tokens per minute|requests per minute/i.test(text)) {
     return "已达到每分钟请求限制，正在等待恢复…"

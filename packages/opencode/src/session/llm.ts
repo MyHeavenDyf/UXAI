@@ -128,6 +128,14 @@ export type StreamInput = {
    * “用户正在使用”。见 DECISIONS D-07。
    */
   modelRequestKind?: ModelStatusReason.RequestKind
+  /** Internal transient interaction source for the current run; never persisted. */
+  interaction?: "manual"
+  /** Internal transient flag: this session may auto-continue after an eligible failure. */
+  recoveryEligible?: boolean
+  /** Internal test seam for continuation delay; production uses 8-12s/server wait. */
+  recoveryDelayMs?: number
+  /** The request ends with the synthetic MAX_STEPS assistant suffix. */
+  maxStepsSuffix?: boolean
 }
 
 export type StreamRequest = StreamInput & {
@@ -1177,12 +1185,16 @@ const live: Layer.Layer<
                       const emptyExhausted =
                         responseFailure?.category === "empty_response" && emptyResponseRetries >= 1
                       if (streamIncomplete) {
+                        // `committed` is replay safety; Auto's failover gate below still uses
+                        // `watchdog.committed` (its existing `progressed` semantics).
                         incomplete = {
                           sessionID: input.sessionID,
                           messageID: input.trackingMessageID ?? "-",
                           requestID: input.modelRequest?.requestID ?? "-",
                           providerID: selected.model.providerID,
                           modelID: selected.model.id,
+                          parentSessionID: input.parentSessionID,
+                          agent: input.agent.name,
                           firstContent: watchdog.progress.firstContent,
                           finishStep: watchdog.progress.finishStep,
                           finish: watchdog.progress.finish,
@@ -1190,6 +1202,8 @@ const live: Layer.Layer<
                           toolState: watchdog.progress.toolState,
                           committed: watchdog.progress.committed,
                           exceptionType: StreamIncomplete.errorType(error),
+                          attempt: sent,
+                          ...StreamIncomplete.summary(watchdog.progress),
                         }
                         if (Cause.hasInterrupts(cause))
                           incompleteOutcome = { retrying: false, recoveryResult: "cancelled" }

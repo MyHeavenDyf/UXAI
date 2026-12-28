@@ -25,6 +25,12 @@ import { StudioDownloadIcon } from "./studio-download-icon"
 import { tracker } from "@/utils/tracker"
 import { StudioDetails, StudioEmptyState } from "./studio-conversation"
 import { StudioVideoPlayer } from "./studio-video-player"
+import { StudioLayerSeparationComposite } from "./studio-layer-separation-composite"
+import {
+  renderStudioLayerSeparationComposite,
+  studioLayerSeparationDownloadLabel,
+} from "./studio-layer-separation-export"
+import { StudioLayerEditDialog } from "./studio-layer-edit-dialog"
 import { getImageOrientation, isVideoMedia } from "./studio-shared"
 import { resolveStudioMediaUrl, resolveStudioThumbnailUrl } from "./studio-media"
 import { useServer } from "@/context/server"
@@ -197,8 +203,17 @@ export function StudioHistoryGallery(props: {
   const [selectedItems, setSelectedItems] = createStore<Record<string, boolean>>({})
   const [detailItem, setDetailItem] = createSignal<HistoryMedia | undefined>()
   const [detailResult, setDetailResult] = createSignal<(StudioGenerationResult & { sessionID: string }) | undefined>()
+  const detailLayerSeparation = createMemo(() => {
+    const item = detailItem()
+    const result = detailResult()
+    if (!item || !result || item.kind === "video" || item.mediaIndex !== 0) return undefined
+    if (result.capability !== "image.layer-separation" || result.status !== "succeeded") return undefined
+    if ((result.layers?.length ?? 0) === 0) return undefined
+    return result
+  })
   const [showDetailPanel, setShowDetailPanel] = createSignal(true)
   const [fullscreenItem, setFullscreenItem] = createSignal<HistoryMedia | undefined>()
+  const [layerEditState, setLayerEditState] = createSignal<{ result?: StudioGenerationResult }>()
   let noticeTimer: ReturnType<typeof setTimeout> | undefined
   let requestSeq = 0
   // 详情请求序号：快速连续切换条目时丢弃旧响应，避免慢请求覆盖新条目的数据。
@@ -241,6 +256,11 @@ export function StudioHistoryGallery(props: {
     return resolveStudioMediaUrl({ value: item.url, sdkUrl: props.globalSDK.url, directory: props.directory }) ?? item.url
   }
 
+  function openLayerEdit() {
+    const result = detailResult()
+    if (result) setLayerEditState({ result })
+  }
+
   async function downloadDetailMedia() {
     const item = detailItem()
     if (!item || state.downloading) return
@@ -248,13 +268,27 @@ export function StudioHistoryGallery(props: {
     try {
       const source = mediaUrl(item)
       const fallbackMime = item.kind === "video" ? "video/mp4" : "image/png"
-      const prepared = await prepareStudioMediaDownload({ source, fallbackMime })
+      const layerResult = detailLayerSeparation() ? detailResult() : undefined
+      const [prepared, compositeBlob] = await Promise.all([
+        prepareStudioMediaDownload({ source, fallbackMime }),
+        layerResult
+          ? renderStudioLayerSeparationComposite({
+              result: layerResult,
+              sdkUrl: props.globalSDK.url,
+              directory: props.directory,
+            }).catch((error) => {
+              console.warn("[studio.history] layer separation composite export failed", error)
+              return undefined
+            })
+          : undefined,
+      ])
+      const label = compositeBlob ? studioLayerSeparationDownloadLabel(prepared.label) : prepared.label
       tracker.interaction({
         module: "studio",
         name: "history-download",
-        extend: JSON.stringify({ name: prepared.label, url: source }),
+        extend: JSON.stringify({ name: label, url: source }),
       })
-      const result = await saveStudioMediaDownload({ source, ...prepared })
+      const result = await saveStudioMediaDownload({ source, label, blob: compositeBlob ?? prepared.blob })
       if (result.saved) showNotice("success", language.t("studio.download.success"))
       else if (result.fallback) showNotice("error", language.t("studio.download.fallback"))
     } catch (error) {
@@ -894,10 +928,26 @@ export function StudioHistoryGallery(props: {
                   const image = (): StudioImage => ({ id: item().id, kind: item().kind, url: mediaUrl(item()), remoteUrl: mediaUrl(item()) })
                   return (
                     <Show
-                      when={isVideoMedia(image())}
-                      fallback={<HistoryPreviewImage src={mediaUrl(item())} fallbackSrc={previewFallback(item())} class={`studio-canvas-image ${getImageOrientation(image())}`} onClick={() => { tracker.interaction({ module: "studio", name: "history-fullscreen-open" }); setFullscreenItem(item()) }} />}
+                      when={detailLayerSeparation()}
+                      fallback={
+                        <Show
+                          when={isVideoMedia(image())}
+                          fallback={<HistoryPreviewImage src={mediaUrl(item())} fallbackSrc={previewFallback(item())} class={`studio-canvas-image ${getImageOrientation(image())}`} onClick={() => { tracker.interaction({ module: "studio", name: "history-fullscreen-open" }); setFullscreenItem(item()) }} />}
+                        >
+                          <StudioVideoPlayer src={mediaUrl(item())} poster={previewFallback(item())} mount={props.fullscreenMount ?? (() => document.body)} />
+                        </Show>
+                      }
                     >
-                      <StudioVideoPlayer src={mediaUrl(item())} poster={previewFallback(item())} mount={props.fullscreenMount ?? (() => document.body)} />
+                      {(result) => (
+                        <StudioLayerSeparationComposite
+                          result={result()}
+                          sdkUrl={props.globalSDK.url}
+                          directory={props.directory}
+                          layerDraggable
+                          allowLayerOverflow
+                          onClick={() => { tracker.interaction({ module: "studio", name: "history-fullscreen-open" }); setFullscreenItem(item()) }}
+                        />
+                      )}
                     </Show>
                   )
                 }}</Show>
@@ -936,7 +986,10 @@ export function StudioHistoryGallery(props: {
                     return result().images.find((img) => img.id === item.id) ?? result().images[0]
                   })
                   return (
-                    <aside class="studio-history-detail-panel">
+                    <aside
+                      class="studio-history-detail-panel"
+                      classList={{ "studio-history-detail-panel--layer-separation": result().capability === "image.layer-separation" }}
+                    >
                       <StudioDetails
                         result={result()}
                         image={image()}
@@ -944,6 +997,8 @@ export function StudioHistoryGallery(props: {
                         imageLabel=""
                         regenerateDisabled={true}
                         showVideoGeneration={false}
+                        sdkUrl={props.globalSDK.url}
+                        directory={props.directory}
                         hideCover={true}
                         onSelectImage={() => {}}
                         onRegenerate={() => {}}
@@ -952,6 +1007,7 @@ export function StudioHistoryGallery(props: {
                         onCutout={() => {}}
                         onInpaint={() => {}}
                         onOutpaint={() => {}}
+                        onLayerEdit={openLayerEdit}
                       />
                     </aside>
                   )
@@ -992,6 +1048,16 @@ export function StudioHistoryGallery(props: {
           }}
         />
       </Show>
+      <Show when={layerEditState()}>
+        {(state) => (
+          <StudioLayerEditDialog
+            result={state().result}
+            sdkUrl={props.globalSDK.url}
+            directory={props.directory}
+            onClose={() => setLayerEditState(undefined)}
+          />
+        )}
+      </Show>
       <Show when={fullscreenItem()}>
         {(item) => (
           <Portal mount={props.fullscreenMount?.() || document.body}>
@@ -1001,7 +1067,20 @@ export function StudioHistoryGallery(props: {
                   <path d="M18 6L6 18M6 6l12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
                 </svg>
               </button>
-              <HistoryPreviewImage src={mediaUrl(item())} fallbackSrc={previewFallback(item())} class="studio-fullscreen-image" />
+              <Show
+                when={detailLayerSeparation() && detailItem()?.id === item().id ? detailResult() : undefined}
+                fallback={<HistoryPreviewImage src={mediaUrl(item())} fallbackSrc={previewFallback(item())} class="studio-fullscreen-image" />}
+              >
+                {(result) => (
+                  <div class="studio-fullscreen-layer-separation">
+                    <StudioLayerSeparationComposite
+                      result={result()}
+                      sdkUrl={props.globalSDK.url}
+                      directory={props.directory}
+                    />
+                  </div>
+                )}
+              </Show>
             </div>
           </Portal>
         )}

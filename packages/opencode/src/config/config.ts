@@ -332,6 +332,10 @@ export const Info = Schema.Struct({
       mcp_timeout: Schema.optional(PositiveInt).annotate({
         description: "Timeout in milliseconds for model context protocol (MCP) requests",
       }),
+      autoContinue: Schema.optional(Schema.Boolean).annotate({
+        description:
+          "Auto-continue within the same turn when the model stream breaks mid-generation (default: enabled). Set false to keep the legacy terminal-error behavior.",
+      }),
     }),
   ),
 })
