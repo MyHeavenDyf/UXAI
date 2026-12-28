@@ -204,9 +204,9 @@ const createPlatform = (): Platform => {
 
     updateAndRestart: async (onProgress) => {
       const config = await window.api.getWindowConfig().catch(() => ({ updaterEnabled: false }))
-      if (!config.updaterEnabled) return
+      if (!config.updaterEnabled) return "unknown" as const
       const unsubscribe = onProgress ? window.api.onUpdateDownloadProgress(onProgress) : undefined
-      await window.api.installUpdate().finally(() => unsubscribe?.())
+      return window.api.installUpdate().finally(() => unsubscribe?.())
     },
 
     onResume: (callback) => window.api.onResume(callback),

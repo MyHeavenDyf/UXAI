@@ -3,6 +3,7 @@ import { plugin } from "bun"
 import solid from "vite-plugin-solid"
 import { createComponent } from "solid-js"
 import { render } from "solid-js/web"
+import type { Platform } from "../context/platform"
 
 const transform = solid({ hot: false }).transform
 if (typeof transform !== "function") throw new Error("Solid transform is unavailable")
@@ -22,7 +23,7 @@ const { DialogProvider, useDialog } = await import("@opencode-ai/ui/context/dial
 const { PlatformProvider } = await import("../context/platform")
 const { useUpdateAvailableDialog } = await import("./dialog-update-available")
 
-function mount(os: "windows" | "macos", updateAndRestart = async () => {}) {
+function mount(os: "windows" | "macos", updateAndRestart: Platform["updateAndRestart"] = async () => {}) {
   const state = { openedLinks: 0, closed: 0 }
   const controls = { open: (_forced: boolean) => {}, close: () => {}, forceClose: () => {}, replace: () => {} }
   function Harness() {
@@ -90,16 +91,44 @@ test.each(["windows", "macos"] as const)("forced %s updates block all dismissal 
   } finally { app.dispose() }
 })
 
-test("forced Windows update remains locked and allows retry after download failure", async () => {
+test.each([
+  ["busy", "还有任务正在进行，等任务结束后就可以更新了。", "重新检查"],
+  ["unavailable", "暂时无法确认任务进度，请稍后再试。", "重新检查"],
+  ["download", "更新包下载未完成，请检查网络后重试。", "重新下载"],
+  ["install", "更新包已下载，请稍后再试。", "重试安装"],
+] as const)("Windows update resumes directly after %s", async (issue, message, action) => {
   const state = { attempts: 0 }
-  const app = mount("windows", async () => { state.attempts += 1; throw new Error("download failed") })
+  const app = mount("windows", async (progress) => {
+    state.attempts += 1
+    if (state.attempts === 1) return issue
+    progress?.(42)
+  })
   try {
     app.controls.open(true)
     await Bun.sleep(10)
     upgrade().click()
     await Bun.sleep(10)
-    expect(upgrade().textContent).toBe("重试下载")
-    expect(document.querySelector('[role="alert"]')?.textContent).toBe("download failed")
+    expect(content()?.querySelector('[role="status"]')?.textContent).toBe(message)
+    expect(content()?.querySelector(".octo-update-dialog-progress")).toBeNull()
+    expect(upgrade().textContent).toBe(action)
+    upgrade().click()
+    await Bun.sleep(10)
+    expect(state.attempts).toBe(2)
+    expect(upgrade().textContent).toBe("下载中 42%")
+    expect(content()?.querySelector('[role="status"]')).toBeNull()
+  } finally { app.dispose() }
+})
+
+test("forced Windows update hides unexpected IPC errors and allows retry", async () => {
+  const state = { attempts: 0 }
+  const app = mount("windows", async () => { state.attempts += 1; throw new Error("Error invoking remote method 'install-update': Agent") })
+  try {
+    app.controls.open(true)
+    await Bun.sleep(10)
+    upgrade().click()
+    await Bun.sleep(10)
+    expect(upgrade().textContent).toBe("重试")
+    expect(content()?.querySelector('[role="status"]')?.textContent).toBe("暂时无法完成更新，请稍后再试。")
     expect(upgrade().disabled).toBe(false)
     upgrade().click()
     await Bun.sleep(10)

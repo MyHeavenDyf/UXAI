@@ -1,6 +1,7 @@
 import { Dialog } from "@opencode-ai/ui/dialog"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
-import { usePlatform } from "@/context/platform"
+import { usePlatform, type UpdateIssue } from "@/context/platform"
+import { updateFeedback } from "@/utils/update-feedback"
 import { createStore } from "solid-js/store"
 import { UpdateDescription } from "./update-description"
 
@@ -23,7 +24,8 @@ export function useUpdateAvailableDialog() {
               platform.openLink(MAC_DOWNLOAD_PAGE_URL)
               return
             }
-            return platform.updateAndRestart?.(onProgress)
+            if (!platform.updateAndRestart) throw new Error("Updater unavailable")
+            return platform.updateAndRestart(onProgress)
           }}
         />
       ),
@@ -37,10 +39,11 @@ export function DialogUpdateAvailable(props: {
   version: string
   releaseNotes?: string
   forceUpdate?: boolean
-  onUpgrade: (onProgress: (percent: number) => void) => void | Promise<void>
+  onUpgrade: (onProgress: (percent: number) => void) => void | Promise<void | UpdateIssue>
 }) {
   const dialog = useDialog()
-  const [state, setState] = createStore({ downloading: false, progress: 0, error: "" })
+  const [state, setState] = createStore({ downloading: false, progress: 0, issue: undefined as UpdateIssue | undefined })
+  const feedback = () => state.issue && updateFeedback[state.issue]
   const setProgress = (percent: number) => setState("progress", percent)
   const upgrade = () => {
     if (props.os === "macos") {
@@ -49,10 +52,16 @@ export function DialogUpdateAvailable(props: {
       return
     }
     if (state.downloading) return
-    setState({ downloading: true, error: "" })
-    void Promise.resolve().then(() => props.onUpgrade(setProgress)).catch((error: unknown) => {
-      setState({ downloading: false, error: error instanceof Error ? error.message : "更新失败，请重试。" })
-    })
+    setState({ downloading: true, progress: 0, issue: undefined })
+    void Promise.resolve()
+      .then(() => props.onUpgrade(setProgress))
+      .then((issue) => {
+        if (issue) setState({ downloading: false, issue })
+      })
+      .catch((error: unknown) => {
+        console.warn("Update request failed", error)
+        setState({ downloading: false, issue: "unknown" })
+      })
   }
 
   return (
@@ -69,7 +78,7 @@ export function DialogUpdateAvailable(props: {
       <section class="octo-update-dialog-content">
         <h2>检测到更新（v{props.version.replace(/^v/i, "")}）</h2>
         <UpdateDescription releaseNotes={props.releaseNotes} />
-        {state.error && <p role="alert" class="octo-update-dialog-error">{state.error}</p>}
+        {feedback() && <p role="status" class="octo-update-dialog-status">{feedback()?.message}</p>}
         {state.downloading && (
           <div class="octo-update-dialog-progress">
             <div>
@@ -88,7 +97,7 @@ export function DialogUpdateAvailable(props: {
             </button>
           )}
           <button type="button" class="octo-update-dialog-upgrade" disabled={state.downloading} onClick={upgrade}>
-            {state.downloading ? `下载中 ${Math.round(state.progress)}%` : state.error ? "重试下载" : "立即升级"}
+            {state.downloading ? `下载中 ${Math.round(state.progress)}%` : feedback()?.action ?? "立即升级"}
           </button>
         </div>
       </section>
@@ -158,11 +167,11 @@ export function DialogUpdateAvailable(props: {
         .octo-update-dialog-progress {
           margin-top: 28px;
         }
-        .octo-update-dialog-error {
+        .octo-update-dialog-status {
           margin: 16px 0 0;
           font-size: 13px;
           line-height: 20px;
-          color: #b42318;
+          color: rgba(0, 0, 0, 0.65);
         }
         .octo-update-dialog-progress > div:first-child {
           display: flex;

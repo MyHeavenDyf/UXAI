@@ -230,6 +230,10 @@ export const SettingsGeneral: Component = () => {
     void platform
       .checkUpdate()
       .then((result) => {
+        if (result.failed) {
+          showToast({ title: "暂时无法检查更新，请稍后再试。" })
+          return
+        }
         if (!result.updateAvailable) {
           showToast({
             variant: "success",
@@ -244,8 +248,8 @@ export const SettingsGeneral: Component = () => {
         openAvailableUpdate({ version: result.version ?? "", releaseNotes: result.releaseNotes, forceUpdate: result.forceUpdate })
       })
       .catch((err: unknown) => {
-        const message = err instanceof Error ? err.message : String(err)
-        showToast({ title: language.t("common.requestFailed"), description: message })
+        console.warn("Update check failed", err)
+        showToast({ title: "暂时无法检查更新，请稍后再试。" })
       })
       .finally(() => setStore("checking", false))
   }

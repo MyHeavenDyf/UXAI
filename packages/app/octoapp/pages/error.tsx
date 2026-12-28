@@ -5,6 +5,7 @@ import { Button } from "@opencode-ai/ui/button"
 import { Component, createSignal, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { usePlatform } from "@/context/platform"
+import { updateFeedback } from "@/utils/update-feedback"
 import { useLanguage } from "@/context/language"
 import { Icon } from "@opencode-ai/ui/icon"
 import { sanitizeErrorText } from "@opencode-ai/core/error-business"
@@ -245,9 +246,10 @@ export const ErrorPage: Component<ErrorPageProps> = (props) => {
     if (!platform.updateAndRestart) return
     await platform
       .updateAndRestart()
-      .then(() => setStore("actionError", undefined))
+      .then((issue) => setStore("actionError", issue ? updateFeedback[issue].message : undefined))
       .catch((err) => {
-        setStore("actionError", formatError(err, language.t))
+        console.warn("Update request failed", err)
+        setStore("actionError", updateFeedback.unknown.message)
       })
   }
 

@@ -845,26 +845,35 @@ async function checkUpdate(download = false) {
   }
 }
 
-async function installUpdate() {
+async function installUpdate(): Promise<import("../preload/types").UpdateIssue | undefined> {
   const before = await updateReadiness()
-  if (!before.ready) throw new Error(before.reason)
+  if (!before.ready) return "unavailable" in before ? "unavailable" : "busy"
   if (!downloadedUpdateVersion && availableUpdateVersion) {
     logger.log("downloading update before install", { version: availableUpdateVersion })
-    await downloadUpdate(availableUpdateVersion)
+    const downloaded = await downloadUpdate(availableUpdateVersion).then(() => true).catch((error: unknown) => {
+      logger.error("update download failed", error)
+      return false
+    })
+    if (!downloaded) return "download"
   }
   if (!downloadedUpdateVersion) {
     logger.log("install update skipped", {
       reason: "no downloaded update ready",
     })
-    return
+    return "unknown"
   }
   logger.log("installing downloaded update", {
     version: downloadedUpdateVersion,
   })
   const after = await updateReadiness()
-  if (!after.ready) throw new Error(after.reason)
-  await killSidecar()
-  autoUpdater.quitAndInstall(true, true)
+  if (!after.ready) return "unavailable" in after ? "unavailable" : "busy"
+  return killSidecar().then(() => {
+    autoUpdater.quitAndInstall(true, true)
+    return undefined
+  }).catch((error: unknown) => {
+    logger.error("update install failed", error)
+    return "install" as const
+  })
 }
 
 function updateReadiness() {
@@ -884,9 +893,9 @@ async function checkForUpdates(alertOnFail: boolean) {
       logger.log("no update decision", { reason: "update check failed" })
       if (!alertOnFail) return
       await dialog.showMessageBox({
-        type: "error",
-        message: "Update check failed.",
-        title: "Update Error",
+        type: "info",
+        message: "暂时无法检查更新，请稍后再试。",
+        title: "检查更新",
       })
       return
     }
@@ -914,13 +923,17 @@ async function checkForUpdates(alertOnFail: boolean) {
     restartNow: response.response === 0,
   })
   if (response.response === 0) {
-    await installUpdate().catch(async (error: unknown) => {
-      await dialog.showMessageBox({
-        type: "warning",
-        title: "暂时无法更新",
-        message: error instanceof Error ? error.message : "请稍后重试更新。",
-      })
+    const issue = await installUpdate().catch((error: unknown) => {
+      logger.error("update failed", error)
+      return "unknown" as const
     })
+    if (issue) {
+      await dialog.showMessageBox({
+        type: "info",
+        title: "软件更新",
+        message: issue === "busy" ? "还有任务正在进行，等任务结束后就可以更新了。" : "暂时无法完成更新，请稍后再试。",
+      })
+    }
   }
 }
 
