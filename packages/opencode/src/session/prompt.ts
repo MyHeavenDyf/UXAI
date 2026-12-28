@@ -217,11 +217,18 @@ function isOrphanedInterruptedTool(part: MessageV2.ToolPart) {
 export interface Interface {
   readonly cancel: (sessionID: SessionID, expectedGeneration?: string) => Effect.Effect<boolean>
   readonly prompt: (input: PromptInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts>
-  readonly loop: (input: LoopInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts>
+  readonly loop: (
+    input: LoopInput,
+    identity?: SessionRunState.TaskIdentity,
+    interaction?: "manual",
+    recoveryEligible?: boolean,
+    recoveryPropagate?: boolean,
+  ) => Effect.Effect<MessageV2.WithParts>
   /** 「继续生成」:错误中断后续跑前注入错误分析与重做指令的合成 user 消息(见实现注释)。 */
   readonly continue: (
     input: { sessionID: SessionID },
     identity?: SessionRunState.TaskIdentity,
+    interaction?: "manual",
   ) => Effect.Effect<MessageV2.WithParts>
   readonly shell: (input: ShellInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts>
   readonly command: (input: CommandInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts>
@@ -792,9 +799,10 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       model: Provider.Model
       session: Session.Info
       tools?: Record<string, boolean>
-      processor: Pick<SessionProcessor.Handle, "message" | "updateToolCall" | "completeToolCall">
+      processor: Pick<SessionProcessor.Handle, "message" | "updateToolCall" | "completeToolCall" | "observeTool">
       bypassAgentCheck: boolean
       messages: MessageV2.WithParts[]
+      recoveryPropagate?: boolean
       autoCandidates?: readonly string[]
     }) {
       using _ = log.time("resolveTools")
@@ -821,7 +829,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         abort: options.abortSignal!,
         messageID: input.processor.message.id,
         callID: options.toolCallId,
-        extra: { model: input.model, bypassAgentCheck: input.bypassAgentCheck, promptOps, ...sessionExtras.get(input.session.id), autoCandidates: input.autoCandidates },
+        extra: { model: input.model, bypassAgentCheck: input.bypassAgentCheck, promptOps, ...sessionExtras.get(input.session.id), autoCandidates: input.autoCandidates, recoveryPropagate: input.recoveryPropagate === true },
         agent: input.agent.name,
         onExecute: artifactTracking
           ? (decoded) => ToolCalls.safely(() => {
@@ -926,6 +934,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             // Session parts may freeze SDK input while before-hooks await I/O.
             // Keep the tracked request snapshot separate from mutable execution arguments.
             const args = artifactTracking ? structuredClone(requestedArgs) : requestedArgs
+            input.processor.observeTool(options.toolCallId, { executionStartedAt: Date.now() })
             return run.promise(
               ToolCalls.observe({ messageID: input.processor.message.id, sessionID: input.session.id,
                 callID: options.toolCallId, tool: item.id, args: requestedArgs }, Effect.gen(function* () {
@@ -993,6 +1002,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         const transformed = ProviderTransform.schema(input.model, schema)
         const wrapped = (requestedArgs: any, opts: ToolExecutionOptions) => {
           const args = artifactTracking ? structuredClone(requestedArgs) : requestedArgs
+          input.processor.observeTool(opts.toolCallId, { executionStartedAt: Date.now() })
           return run.promise(
             ToolCalls.observe({ messageID: input.processor.message.id, sessionID: input.session.id,
               callID: opts.toolCallId, tool: key, args: requestedArgs }, Effect.gen(function* () {
@@ -1110,11 +1120,14 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             },
             required: ["query"],
           }),
-          execute: async (args: any) => ({
-            title: "search_tools",
-            metadata: {},
-            output: ToolSearch.searchDeferredTools(deferred, String(args?.query ?? ""), args?.max_results),
-          }),
+          execute: async (args: any, options: ToolExecutionOptions) => {
+            input.processor.observeTool(options.toolCallId, { executionStartedAt: Date.now() })
+            return {
+              title: "search_tools",
+              metadata: {},
+              output: ToolSearch.searchDeferredTools(deferred, String(args?.query ?? ""), args?.max_results),
+            }
+          },
         })
         tools["execute_tool"] = tool({
           description: ToolSearch.EXECUTE_TOOL_DESCRIPTION,
@@ -1130,6 +1143,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             required: ["tool_name", "params"],
           }),
           execute: (args: any, options: ToolExecutionOptions) => {
+            input.processor.observeTool(options.toolCallId, { executionStartedAt: Date.now() })
             const name = String(args?.tool_name ?? "")
             const entry = deferred[name]
             if (!entry) {
@@ -1177,8 +1191,10 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       agent: Agent.Info
       session: Session.Info
       model: Provider.Model
-      processor: Pick<SessionProcessor.Handle, "message" | "updateToolCall" | "completeToolCall">
+      processor: Pick<SessionProcessor.Handle, "message" | "updateToolCall" | "completeToolCall" | "observeTool">
       onStructuredOutput: (output: unknown) => void
+      /** 本轮手动任务是否允许 task 直接子会话继承自动续写资格。 */
+      recoveryPropagate?: boolean
       // 估算/压缩调试等干跑路径:不落 auto-memory 注入埋点
       dryRun?: boolean
       // 主链路阶段打点用;干跑路径不传。
@@ -1197,6 +1213,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           processor: input.processor,
           bypassAgentCheck: lastUserMsg?.parts.some((part) => part.type === "agent") ?? false,
           messages: input.messages,
+          recoveryPropagate: input.recoveryPropagate,
           autoCandidates: userAutoCandidates(input.lastUser),
         }),
       )
@@ -1317,6 +1334,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         model: input.model,
         processor: {
           message: lastAssistant,
+          observeTool: () => {},
           updateToolCall: () => Effect.succeed(undefined),
           completeToolCall: () => Effect.succeed(undefined),
         },
@@ -1363,6 +1381,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           model: input.model,
           processor: {
             message: lastAssistant,
+            observeTool: () => {},
             updateToolCall: () => Effect.succeed(undefined),
             completeToolCall: () => Effect.succeed(undefined),
           },
@@ -1401,6 +1420,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       sessionID: SessionID
       session: Session.Info
       msgs: MessageV2.WithParts[]
+      recoveryPropagate?: boolean
     }) {
       const { task, model, lastUser, sessionID, session, msgs } = input
       const ctx = yield* InstanceState.context
@@ -1498,7 +1518,12 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           sessionID,
           abort: taskAbort.signal,
           callID: part.callID,
-          extra: { bypassAgentCheck: true, promptOps, autoCandidates: taskAutoCandidatesSnapshot },
+          extra: {
+            bypassAgentCheck: true,
+            promptOps,
+            autoCandidates: taskAutoCandidatesSnapshot,
+            ...(input.recoveryPropagate === true ? { recoveryPropagate: true } : {}),
+          },
           messages: msgs,
           metadata: (val: { title?: string; metadata?: Record<string, any> }) =>
             Effect.gen(function* () {
@@ -2593,12 +2618,15 @@ NOTE: At any point in time through this workflow you should feel free to ask the
 
     const prompt: (input: PromptInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts> = Effect.fn("SessionPrompt.prompt")(
       function* (input: PromptInput, identity?: SessionRunState.TaskIdentity) {
-        if (input.extra) sessionExtras.set(input.sessionID, input.extra)
+        const interaction = readManualInteraction(input.extra)
+        const recoveryEligible = readRecoveryEligibility(input.extra)
+        const extra = stripManualInteraction(input.extra)
+        if (extra && Object.keys(extra).length > 0) sessionExtras.set(input.sessionID, extra)
         const session = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
         yield* revert.cleanup(session)
         const message = yield* createUserMessage(input)
         yield* Effect.sync(() => ArtifactStore.begin({
-          messageID: message.info.id, sessionID: input.sessionID, directory: session.directory, extra: input.extra,
+          messageID: message.info.id, sessionID: input.sessionID, directory: session.directory, extra,
         })).pipe(Effect.catchDefect(() => Effect.logWarning("[octo:artifact] turn registration failed")))
         yield* sessions.touch(input.sessionID)
 
@@ -2613,7 +2641,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         // 故按"旁路观测绝不影响主流程"加双保险:①`readActivatedSkills` 对脏输入静默返回空(见其注释);
         // ②publish 用 catchDefect 兜底——`GlobalBus.emit` 是同步 EventEmitter,某个 SSE 订阅者抛错会
         // 顺着栈冒上来变成 defect,不兜就会让一次正常发送失败。上报失败宁可丢事件,不能丢消息。
-        for (const skillName of readActivatedSkills(input.extra)) {
+        for (const skillName of readActivatedSkills(extra)) {
           yield* bus.publish(SkillUsed, { skillName }).pipe(Effect.catchDefect(() => Effect.void))
         }
 
@@ -2626,8 +2654,15 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           yield* sessions.setPermission({ sessionID: session.id, permission: permissions })
         }
 
+        const recoveryPropagate =
+          message.info.role === "user" &&
+          recoveryPropagationAllowed({
+            interaction,
+            recoveryEligible,
+            model: message.info.model,
+          })
         if (input.noReply === true) return message
-        return yield* loop({ sessionID: input.sessionID }, identity)
+        return yield* loop({ sessionID: input.sessionID }, identity, interaction, recoveryEligible, recoveryPropagate)
       },
     )
 
@@ -2639,8 +2674,13 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       throw new Error("Impossible")
     })
 
-    const runLoop: (sessionID: SessionID) => Effect.Effect<MessageV2.WithParts> = Effect.fn("SessionPrompt.run")(
-      function* (sessionID: SessionID) {
+    const runLoop: (
+      sessionID: SessionID,
+      interaction?: "manual",
+      recoveryEligible?: boolean,
+      recoveryPropagate?: boolean,
+    ) => Effect.Effect<MessageV2.WithParts> = Effect.fn("SessionPrompt.run")(
+      function* (sessionID: SessionID, interaction?: "manual", recoveryEligible?: boolean, recoveryPropagate?: boolean) {
         const ctx = yield* InstanceState.context
         const slog = elog.with({ sessionID })
         let structured: unknown
@@ -2748,7 +2788,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           const task = tasks.pop()
 
           if (task?.type === "subtask") {
-            yield* handleSubtask({ task, model, lastUser, sessionID, session, msgs })
+            yield* handleSubtask({ task, model, lastUser, sessionID, session, msgs, recoveryPropagate })
             continue
           }
 
@@ -2934,6 +2974,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 model,
                 processor: handle,
                 step,
+                recoveryPropagate,
                 onStructuredOutput(output) {
                   structured = output
                 },
@@ -2992,6 +3033,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 permission: session.permission,
                 sessionID,
                 parentSessionID: session.parentID,
+                interaction,
+                recoveryEligible,
+                maxStepsSuffix: isLastStep,
                 system: request.system,
                 messages: [
                   ...request.modelMsgs,
@@ -3115,12 +3159,24 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       },
     )
 
-    const loop: (input: LoopInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts> =
-      Effect.fn("SessionPrompt.loop")(function* (input: LoopInput, identity?: SessionRunState.TaskIdentity) {
+    const loop: (
+      input: LoopInput,
+      identity?: SessionRunState.TaskIdentity,
+      interaction?: "manual",
+      recoveryEligible?: boolean,
+      recoveryPropagate?: boolean,
+    ) => Effect.Effect<MessageV2.WithParts> =
+      Effect.fn("SessionPrompt.loop")(function* (
+        input: LoopInput,
+        identity?: SessionRunState.TaskIdentity,
+        interaction?: "manual",
+        recoveryEligible?: boolean,
+        recoveryPropagate?: boolean,
+      ) {
         return yield* state.ensureRunning(
           input.sessionID,
           lastAssistant(input.sessionID),
-          runLoop(input.sessionID),
+          runLoop(input.sessionID, interaction, recoveryEligible, recoveryPropagate),
           identity,
         )
       })
@@ -3128,6 +3184,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
     const continueSession = Effect.fn("SessionPrompt.continue")(function* (
       input: { sessionID: SessionID },
       identity?: SessionRunState.TaskIdentity,
+      interaction?: "manual",
     ) {
       // 「继续生成」(session.continue 路由):错误中断后的续跑不能只回放残缺历史——
       // 失败原因只写在 assistant.info.error 里,模型在下一次请求中看不到;且中断前
@@ -3140,9 +3197,13 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       const messages = yield* sessions.messages({ sessionID: input.sessionID })
       const last = messages.at(-1)
       const error = last?.info.role === "assistant" ? last.info.error : undefined
+      const lastUser = messages.findLast((message) => message.info.role === "user")
       if (error !== undefined) {
-        const lastUser = messages.findLast((message) => message.info.role === "user")
         if (lastUser?.info.role === "user") {
+          const rootUserMessageID = MessageV2.recoveryRootUserMessageID({
+            sessionID: input.sessionID,
+            userMessageID: lastUser.info.id,
+          })
           const continueMsg = yield* sessions.updateMessage({
             id: MessageID.ascending(),
             role: "user",
@@ -3156,7 +3217,10 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             messageID: continueMsg.id,
             sessionID: input.sessionID,
             type: "text",
-            metadata: { continue_recovery: true },
+            metadata: {
+              continue_recovery: true,
+              [MessageV2.RECOVERY_ROOT_USER_MESSAGE_ID]: rootUserMessageID,
+            },
             synthetic: true,
             text: [
               "上一轮生成因以下错误中断：",
@@ -3169,7 +3233,14 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           } satisfies MessageV2.TextPart)
         }
       }
-      return yield* loop({ sessionID: input.sessionID }, identity)
+      const recoveryPropagate =
+        lastUser !== undefined &&
+        lastUser.info.role === "user" &&
+        recoveryPropagationAllowed({
+          interaction,
+          model: lastUser.info.model,
+        })
+      return yield* loop({ sessionID: input.sessionID }, identity, interaction, false, recoveryPropagate)
     })
 
     const shell: (input: ShellInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts> =
@@ -3559,6 +3630,47 @@ export function readActivatedSkills(extra: PromptInput["extra"]): string[] {
   const raw = (extra as Record<string, unknown> | undefined)?.["skills"]
   if (!Array.isArray(raw)) return []
   return raw.filter((name): name is string => typeof name === "string" && name.length > 0)
+}
+
+/**
+ * 桌面端手动前台发送的内部来源标识。只接受明确的 "manual"，缺失或非法时沿用旧策略。
+ *
+ * @internal Exported for testing
+ */
+export function readManualInteraction(extra: PromptInput["extra"]): "manual" | undefined {
+  return (extra as Record<string, unknown> | undefined)?.["octoInteraction"] === "manual" ? "manual" : undefined
+}
+
+/** task 链显式传递的直接子会话自动续写资格。 */
+export function readRecoveryEligibility(extra: PromptInput["extra"]): boolean {
+  return (extra as Record<string, unknown> | undefined)?.["octoRecovery"] === "manual-task"
+}
+
+/**
+ * 恢复资格只沿已授权的 Make/Insight 手动选模任务链传递。
+ * 子会话继承的是 recoveryEligible（而非 interaction），因此两者都要检查；
+ * Auto 请求永远不因资格传递改变原有路由策略。
+ *
+ * @internal Exported for testing
+ */
+export function recoveryPropagationAllowed(input: {
+  interaction?: "manual"
+  recoveryEligible?: boolean
+  model: { providerID: string; modelID: string }
+}): boolean {
+  if (input.interaction !== "manual" && input.recoveryEligible !== true) return false
+  return !ModelRouting.isAuto(input.model)
+}
+
+/**
+ * 来源标识只用于传输，不进入工具上下文、ArtifactStore 或持久化字段。
+ *
+ * @internal Exported for testing
+ */
+export function stripManualInteraction(extra: PromptInput["extra"]): PromptInput["extra"] {
+  if (!extra || (!Object.hasOwn(extra, "octoInteraction") && !Object.hasOwn(extra, "octoRecovery"))) return extra
+  const { octoInteraction: _interaction, octoRecovery: _recovery, ...rest } = extra as Record<string, unknown>
+  return rest
 }
 
 /**

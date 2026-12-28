@@ -57,4 +57,27 @@ describe("SessionStatus.set idle 幂等守卫", () => {
       expect(statuses.length).toBe(7)
     }).pipe(Effect.provide(SessionStatus.layer.pipe(Layer.provideMerge(Bus.layer))), Effect.scoped),
   )
+
+  it.instance("保留 recovery 状态字段", () =>
+    Effect.gen(function* () {
+      const status = yield* SessionStatus.Service
+      const id = sid("ses_recovery")
+      yield* status.set(id, { type: "busy", recovery: "continuing" })
+      expect(yield* status.get(id)).toEqual({ type: "busy", recovery: "continuing" })
+      yield* status.set(id, {
+        type: "retry",
+        attempt: 1,
+        message: "连接中断，正在恢复生成…",
+        next: 1000,
+        recovery: "backoff",
+      })
+      expect(yield* status.get(id)).toEqual({
+        type: "retry",
+        attempt: 1,
+        message: "连接中断，正在恢复生成…",
+        next: 1000,
+        recovery: "backoff",
+      })
+    }).pipe(Effect.provide(SessionStatus.layer.pipe(Layer.provideMerge(Bus.layer))), Effect.scoped),
+  )
 })
