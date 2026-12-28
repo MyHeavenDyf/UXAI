@@ -1,4 +1,4 @@
-import { afterEach, describe, expect } from "bun:test"
+import { afterEach, describe, expect, spyOn } from "bun:test"
 import { Cause, Effect, Exit, Fiber, Layer } from "effect"
 import { Agent } from "../../src/agent/agent"
 import { Config } from "@/config/config"
@@ -577,12 +577,12 @@ describe("tool.task", () => {
         expect(result.output).toContain("earlier report")
         expect(result.metadata.taskStatus).toBe("pending")
         expect(result.metadata.recoveryStatus).toBe("pending")
-        expect(result.metadata.childMessageID).toBe(seen?.messageID)
+        expect(result.metadata.childMessageID).toBe(seen!.messageID!)
         const marker = seen?.parts[0]
         expect(marker?.type).toBe("text")
         if (marker?.type === "text") {
           expect(marker.metadata?.task_call_id).toBeTypeOf("string")
-          expect(marker.metadata?.task_child_message_id).toBe(seen?.messageID)
+          expect(marker.metadata?.task_child_message_id).toBe(seen!.messageID!)
         }
       }),
   )
@@ -618,7 +618,7 @@ describe("tool.task", () => {
   )
 
   it.instance(
-    "execute reuses a completed task_id within the same parent turn without re-running the child",
+    "execute runs the same task_id again within the same parent turn instead of reusing history",
     () =>
       Effect.gen(function* () {
         const sessions = yield* Session.Service
@@ -672,11 +672,98 @@ describe("tool.task", () => {
             ask: () => Effect.void,
           },
         )
-        expect(result.output).toBe("<task_result>\ndone\n</task_result>")
+        expect(result.output).toContain("done")
         expect(result.metadata.sessionId).toBe(child.id)
         expect(result.metadata.taskStatus).toBe("complete")
-        expect(result.metadata.reused).toBe(true)
-        expect(calls).toBe(0)
+        expect(result.metadata.reused).toBe(false)
+        expect(calls).toBe(1)
+      }),
+  )
+
+  it.instance(
+    "execute runs two different subtasks on the same task_id within one parent turn",
+    () =>
+      Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const { chat, assistant } = yield* seed()
+        const child = yield* sessions.create({ parentID: chat.id, title: "Existing child" })
+        const tool = yield* TaskTool
+        const def = yield* tool.init()
+        const prompts: string[] = []
+        const promptOps: TaskPromptOps = {
+          cancel: () => Effect.void,
+          resolvePromptParts: (template) => Effect.succeed([{ type: "text" as const, text: template }]),
+          autoCandidates: () => Effect.succeed(undefined),
+          prompt: (input) =>
+            Effect.sync(() => {
+              const prompt = input.parts[0]?.type === "text" ? input.parts[0].text : ""
+              prompts.push(prompt)
+              return reply(input, prompt === "generate the outline" ? "outline report" : "full report", "complete")
+            }),
+        }
+        const exec = (prompt: string) =>
+          def.execute(
+            { description: "write report", prompt, subagent_type: "general", task_id: child.id },
+            {
+              sessionID: chat.id,
+              messageID: assistant.id,
+              agent: "build",
+              abort: new AbortController().signal,
+              extra: { promptOps, bypassAgentCheck: true },
+              messages: [],
+              metadata: () => Effect.void,
+              ask: () => Effect.void,
+            },
+          )
+
+        const outline = yield* exec("generate the outline")
+        const report = yield* exec("generate the full report from the outline")
+        expect(outline.output).toContain("outline report")
+        expect(report.output).toContain("full report")
+        expect(report.metadata.reused).toBe(false)
+        expect(prompts).toEqual(["generate the outline", "generate the full report from the outline"])
+        expect(yield* sessions.children(chat.id)).toHaveLength(1)
+      }),
+  )
+
+  it.instance(
+    "does not scan the full assistant history when task_id is reused",
+    () =>
+      Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const { chat, assistant } = yield* seed()
+        const child = yield* sessions.create({ parentID: chat.id, title: "Existing child" })
+        const tool = yield* TaskTool
+        const def = yield* tool.init()
+        const history = Array.from({ length: 1000 }, () => ({
+          info: {
+            ...assistant,
+            id: MessageID.ascending(),
+            time: { created: Date.now() },
+          },
+          parts: [] as MessageV2.Part[],
+        }))
+        const spy = spyOn(MessageV2, "recoveryRootUserMessageID")
+        try {
+          const result = yield* def.execute(
+            { description: "inspect", prompt: "inspect the code", subagent_type: "general", task_id: child.id },
+            {
+              sessionID: chat.id,
+              messageID: assistant.id,
+              agent: "build",
+              abort: new AbortController().signal,
+              extra: { promptOps: stubOps(), bypassAgentCheck: true },
+              messages: history,
+              metadata: () => Effect.void,
+              ask: () => Effect.void,
+            },
+          )
+          expect(result.output).toContain("done")
+          // 仅解析当前父用户消息与子任务链各一次；不再对 1000 条历史 assistant 逐条查询。
+          expect(spy.mock.calls.length).toBe(2)
+        } finally {
+          spy.mockRestore()
+        }
       }),
   )
 

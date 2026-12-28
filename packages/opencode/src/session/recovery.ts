@@ -718,7 +718,12 @@ function looksLikeRewrite(original: string, next: string) {
   if (!original || !next) return false
   if (next.startsWith(original)) return true
   const prefix = commonPrefixLength(original, next)
-  if (prefix > 0 && hasEnoughOverlap(original.slice(0, prefix), original)) return true
+  if (prefix > 0) {
+    const matched = original.slice(0, prefix)
+    if (continuationPrefixSuspicious(matched)) return true
+    // 短原文上共享大部分内容才按重写处理；长原文开头的相同标题/常用词不算重写。
+    if (prefix * 2 >= original.length && hasEnoughOverlap(matched, original)) return true
+  }
   return next.length >= original.length && next.includes(original)
 }
 
@@ -738,7 +743,8 @@ export function mergeContinuationText(original: string, next: string) {
   return { ok: true as const, text: original + next, added: next }
 }
 
-const CONTINUATION_OVERLAP_WINDOW = 8192
+const CONTINUATION_PREFIX_SUSPICION_CHARS = 256
+const CONTINUATION_PREFIX_SUSPICION_WORDS = 48
 
 type ContinuationOverlapState = {
   next: Map<string, number>
@@ -819,39 +825,43 @@ export type ContinuationOverlapResult =
   | { status: "append"; added: string }
   | { status: "reject"; reason: string }
 
+function continuationPrefixSuspicious(value: string) {
+  if (!value) return false
+  const cjk = /[\u4e00-\u9fff]/.test(value)
+  if (cjk) return value.length >= CONTINUATION_PREFIX_SUSPICION_CHARS
+  return wordCount(value) >= CONTINUATION_PREFIX_SUSPICION_WORDS || value.length >= CONTINUATION_PREFIX_SUSPICION_CHARS * 2
+}
+
 /**
  * 续写开头的增量重叠识别器。
  *
- * - WAIT：当前缓冲仍是原始正文某个后缀的前缀，等待更多正文。
+ * - WAIT：当前缓冲仍是原始正文某个后缀/开头的前缀，等待更多正文。
  * - APPEND：已确认新增正文，后续字符直接透传。
  * - REJECT：确认整篇重写或无法安全合并。
  *
- * 只对原始正文的有限尾部窗口建立后缀自动机，按字符增量匹配，不扫描完整历史。
+ * 后缀自动机覆盖完整原文（不再只看 8192 尾部窗口），按字符增量匹配；另外对
+ * 「从文章开头重写」做轻量前缀守护：先暂存与原文开头连续匹配的内容，确认重复
+ * 整篇时跳过原文只追加新增部分，无法安全判断时进入 REJECT 保留原文。
  */
 export function createContinuationOverlapMatcher(original: string) {
-  const tail = original.length > CONTINUATION_OVERLAP_WINDOW ? original.slice(-CONTINUATION_OVERLAP_WINDOW) : original
-  const states = tail ? buildContinuationAutomaton(tail) : []
-  let mode: "wait" | "append" | "reject" = tail ? "wait" : "append"
+  const states = original ? buildContinuationAutomaton(original) : []
+  let mode: "wait" | "append" | "reject" = original ? "wait" : "append"
   let state = 0
   let buffer = ""
   let rejectReason = "rewrite"
+  let prefixActive = original.length > 0
+  let prefixBuffer = ""
 
-  const push = (text: string): ContinuationOverlapResult => {
-    if (!text) {
-      if (mode === "reject") return { status: "reject", reason: rejectReason }
-      if (mode === "append") return { status: "append", added: "" }
-      return { status: "wait", added: "" }
-    }
+  const pushSam = (text: string): ContinuationOverlapResult => {
     if (mode === "append") return { status: "append", added: text }
     if (mode === "reject") return { status: "reject", reason: rejectReason }
-
     let added = ""
     for (let index = 0; index < text.length; index++) {
       const ch = text[index]
       buffer += ch
       const nextState = states[state]?.next.get(ch)
       if (nextState === undefined) {
-        const overlap = longestOverlap(tail, buffer)
+        const overlap = longestOverlap(original, buffer)
         if (overlap === 0 && looksLikeRewrite(original, buffer)) {
           mode = "reject"
           rejectReason = "rewrite"
@@ -867,7 +877,7 @@ export function createContinuationOverlapMatcher(original: string) {
       }
       state = nextState
       const node = states[state]
-      if (node.maxEnd === tail.length - 1 && node.secondMaxEnd < 0) {
+      if (node.maxEnd === original.length - 1 && node.secondMaxEnd < 0) {
         buffer = ""
         mode = "append"
         if (index + 1 < text.length) added += text.slice(index + 1)
@@ -877,10 +887,53 @@ export function createContinuationOverlapMatcher(original: string) {
     return { status: "wait", added: "" }
   }
 
+  const push = (text: string): ContinuationOverlapResult => {
+    if (!text) {
+      if (mode === "reject") return { status: "reject", reason: rejectReason }
+      if (mode === "append") return { status: "append", added: "" }
+      return { status: "wait", added: "" }
+    }
+    if (mode === "append") return { status: "append", added: text }
+    if (mode === "reject") return { status: "reject", reason: rejectReason }
+    if (!prefixActive) return pushSam(text)
+
+    let index = 0
+    while (index < text.length) {
+      const ch = text[index]
+      if (prefixBuffer.length < original.length && ch === original[prefixBuffer.length]) {
+        prefixBuffer += ch
+        index += 1
+        if (prefixBuffer.length === original.length) {
+          // 续写从开头完整重复了原文：跳过原文，只透传后续新增内容。
+          prefixBuffer = ""
+          prefixActive = false
+          mode = "append"
+          return { status: "append", added: text.slice(index) }
+        }
+        continue
+      }
+      const matched = prefixBuffer
+      const rest = text.slice(index)
+      prefixBuffer = ""
+      prefixActive = false
+      // 匹配到的开头同时也是原文后缀时，属于正常尾部重叠，交给后缀自动机精确去重。
+      if (matched.length > 0 && original.endsWith(matched)) return pushSam(matched + rest)
+      if (continuationPrefixSuspicious(matched)) {
+        mode = "reject"
+        rejectReason = "rewrite"
+        return { status: "reject", reason: rejectReason }
+      }
+      // 短标题/常用词/标点的偶然相同不应误删正常新增正文。
+      return pushSam(matched + rest)
+    }
+    return { status: "wait", added: "" }
+  }
+
   const end = (): ContinuationOverlapResult => {
     if (mode === "reject") return { status: "reject", reason: rejectReason }
     if (mode === "append") return { status: "append", added: "" }
     // 仍处于 WAIT：只收到可能继续的重复前缀，保守丢弃并保留原始正文。
+    prefixBuffer = ""
     buffer = ""
     return { status: "wait", added: "" }
   }

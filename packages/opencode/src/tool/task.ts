@@ -91,60 +91,10 @@ export const TaskTool = Tool.define(
         providerID: msg.info.providerID,
       }
 
-      // 同一父轮次内已经成功完成的同一个 task_id 直接复用结果。
-      // 这里只按真实调用关系（父用户消息 + task_id）判断，不比较 prompt/description 文本，
-      // 避免误伤同一用户请求下合法的多个不同子任务；换一个用户轮次仍可正常继续该子会话。
-      if (params.task_id) {
-        const currentParts = MessageV2.parts(ctx.messageID)
-        const historyParts = ctx.messages
-          .filter(
-            (message) =>
-              message.info.role === "assistant" &&
-              MessageV2.recoveryRootUserMessageID({
-                sessionID: ctx.sessionID,
-                userMessageID: message.info.parentID,
-              }) === parentUserMessageID,
-          )
-          .flatMap((message) => message.parts)
-        const previous = [...historyParts, ...currentParts].findLast((part) => {
-          if (part.type !== "tool" || part.tool !== id || part.callID === ctx.callID) return false
-          if (part.state.status !== "completed") return false
-          const metadata: Record<string, unknown> =
-            "metadata" in part.state && part.state.metadata ? part.state.metadata : {}
-          if (metadata.sessionId !== params.task_id) return false
-          if (SessionRecovery.taskRecoveryStatus(part) !== "complete") return false
-          const output = "output" in part.state ? part.state.output : undefined
-          const result =
-            typeof output === "string"
-              ? output.match(/<task_result(?:\s+status="([^"]+)")?>([\s\S]*?)<\/task_result>/)
-              : undefined
-          const resultStatus = result?.[1]?.toLowerCase()
-          if (resultStatus === "partial" || resultStatus === "error" || resultStatus === "failed") return false
-          const content = result?.[2]?.trim()
-          return metadata.taskStatus === "complete" || (content?.length ?? 0) > 0
-        })
-        if (previous?.type === "tool" && previous.state.status === "completed") {
-          const previousMetadata = previous.state.metadata ?? {}
-          return {
-            title: previous.state.title ?? params.description,
-            metadata: {
-              ...previousMetadata,
-              sessionId: SessionID.make(params.task_id),
-              childMessageID:
-                typeof previousMetadata.childMessageID === "string"
-                  ? previousMetadata.childMessageID
-                  : undefined,
-              model: previousMetadata.model,
-              userMessageID: parentUserMessageID,
-              recoveryStatus: "complete",
-              taskStatus: "complete",
-              reused: true,
-            },
-            output: previous.state.output,
-          }
-        }
-      }
-
+      // task_id 代表可复用的子会话，而不是「同一次任务」。同一父轮次里复用同一个
+      // task_id 执行不同子任务是合法行为；这里不做基于 parentUserMessageID + task_id
+      // 的结果复用。SSE 自动恢复不会重新执行已完成的工具（processor 走已落库结果），
+      // 因此也不需要工具层用历史扫描来兜底重放。
       // resume 必须锁定本会话的子会话:task_id 命中其它会话(主会话/别家的子会话)时,
       // ops.prompt 会向那个会话写入用户消息并无条件覆盖其 permission(setPermission),
       // 模型幻觉或提示注入拿到任意 sessionID 即可越权改写。归属不符时显式报错,

@@ -1448,35 +1448,97 @@ export function taskMessages(input: { sessionID: SessionID; parentID: MessageID;
 /** synthetic 继续生成消息携带的原始用户任务关联字段。 */
 export const RECOVERY_ROOT_USER_MESSAGE_ID = "recovery_root_user_message_id"
 
+type UserContinuation = { continuation: boolean; root?: string }
+
 /**
- * 跟随 session.continue 注入的 synthetic 用户消息，找到原始逻辑用户任务。
- * 只读取消息 part 上的内部 metadata，不做全量历史扫描，最多回溯 8 层。
+ * 判断 user 消息是否属于前一个逻辑轮次的续跑注入：
+ * - 自动压缩生成的 compaction 消息（auto=true）不产生新轮次；
+ * - compaction_replay / compaction_continue 是压缩后重建的续跑消息；
+ * - continue_recovery 是 session.continue 注入的错误恢复消息。
+ * 手动 /compact 的 auto=false compaction 消息是独立轮次，不在此列。
+ */
+function userContinuation(parts: readonly Part[]): UserContinuation {
+  let continuation = false
+  let root: string | undefined
+  for (const part of parts) {
+    if (part.type === "compaction" && part.auto === true) continuation = true
+    if (part.type !== "text") continue
+    const metadata = part.metadata as Record<string, unknown> | undefined
+    if (metadata?.compaction_replay === true || metadata?.compaction_continue === true) continuation = true
+    if (metadata?.continue_recovery === true) {
+      continuation = true
+      if (typeof metadata[RECOVERY_ROOT_USER_MESSAGE_ID] === "string") root = metadata[RECOVERY_ROOT_USER_MESSAGE_ID] as string
+    }
+  }
+  return { continuation, root }
+}
+
+/** 有界查找当前用户消息之前最近一条真实用户消息（跳过续跑/自动压缩注入）。 */
+function previousRealUserMessage(input: { sessionID: SessionID; before: MessageID }): WithParts | undefined {
+  const row = Database.use((db) =>
+    db
+      .select({ id: MessageTable.id, time: MessageTable.time_created })
+      .from(MessageTable)
+      .where(and(eq(MessageTable.id, input.before), eq(MessageTable.session_id, input.sessionID)))
+      .get(),
+  )
+  if (!row) return undefined
+  const rows = Database.use((db) =>
+    db
+      .select()
+      .from(MessageTable)
+      .where(
+        and(
+          eq(MessageTable.session_id, input.sessionID),
+          sql`json_extract(${MessageTable.data}, '$.role') = 'user'`,
+          older({ id: row.id as MessageID, time: row.time }),
+        ),
+      )
+      .orderBy(desc(MessageTable.time_created), desc(MessageTable.id))
+      .limit(100)
+      .all(),
+  )
+  for (const candidate of rows) {
+    const candidateParts = parts(candidate.id as MessageID)
+    if (!userContinuation(candidateParts).continuation) {
+      return { info: info(candidate), parts: candidateParts }
+    }
+  }
+  return undefined
+}
+
+/**
+ * 跟随 session.continue / 自动压缩注入的用户消息，找到原始逻辑用户任务。
+ * 显式 recovery_root_user_message_id 优先；旧历史或压缩续跑消息缺少显式 root 时，
+ * 有界回溯最近一条真实用户消息（最多 100 条用户消息），不做全量历史扫描。
  */
 export function recoveryRootUserMessageID(input: { sessionID: SessionID; userMessageID: MessageID }): MessageID {
   let current = input.userMessageID
   for (let depth = 0; depth < 8; depth++) {
-    const marker = parts(current).find((part) => {
-      if (part.type !== "text") return false
-      const metadata = part.metadata as Record<string, unknown> | undefined
-      return metadata?.continue_recovery === true && typeof metadata?.[RECOVERY_ROOT_USER_MESSAGE_ID] === "string"
-    })
-    if (!marker || marker.type !== "text") return current
-    const metadata = marker.metadata as Record<string, unknown> | undefined
-    const next = MessageID.make(metadata?.[RECOVERY_ROOT_USER_MESSAGE_ID] as string)
-    if (next === current) return current
-    current = next
+    const currentParts = parts(current)
+    const marker = userContinuation(currentParts)
+    if (!marker.continuation) return current
+    if (marker.root) {
+      const next = MessageID.make(marker.root)
+      if (next === current) return current
+      current = next
+      continue
+    }
+    const previous = previousRealUserMessage({ sessionID: input.sessionID, before: current })
+    if (!previous || previous.info.id === current) return current
+    current = previous.info.id
   }
   return current
 }
 
 /**
- * 读取同一原始用户任务链（原始消息 + 其后的 synthetic 继续生成消息）下的
+ * 读取同一原始用户任务链（原始消息 + 其后的续跑/自动压缩注入消息）下的
  * assistant 消息。仅恢复路径调用，分页上限与 taskMessages 一致。
  */
 export function logicalTaskMessages(input: { sessionID: SessionID; userMessageID: MessageID; pageSize?: number }) {
   const root = recoveryRootUserMessageID({ sessionID: input.sessionID, userMessageID: input.userMessageID })
   const chain = new Set<string>([root])
-  const candidates: WithParts[] = []
+  const collected: WithParts[] = []
   const limit = input.pageSize ?? 100
   let before: string | undefined
   let done = false
@@ -1484,35 +1546,32 @@ export function logicalTaskMessages(input: { sessionID: SessionID; userMessageID
     const next = page({ sessionID: input.sessionID, limit, before })
     for (let i = next.items.length - 1; i >= 0; i--) {
       const message = next.items[i]
-      if (message.info.role === "user") {
-        if (message.info.id === root) {
-          done = true
-          break
-        }
-        const continued = message.parts.some((part) => {
-          if (part.type !== "text") return false
-          const metadata = part.metadata as Record<string, unknown> | undefined
-          return (
-            metadata?.continue_recovery === true &&
-            metadata?.[RECOVERY_ROOT_USER_MESSAGE_ID] === root
-          )
-        })
-        if (continued) {
-          chain.add(message.info.id)
-          continue
-        }
-        // 更新后的真实用户任务不属于当前逻辑链，跳过继续向前查找 root；
-        // 收集到的 assistant 消息最终按 chain 过滤，不会跨任务复用。
-        continue
+      collected.push(message)
+      if (message.info.role === "user" && message.info.id === root) {
+        done = true
+        break
       }
-      candidates.push(message)
     }
     if (!next.more || !next.cursor) break
     before = next.cursor
   }
-  return candidates
-    .reverse()
-    .filter((message) => message.info.role === "assistant" && chain.has(message.info.parentID))
+  let currentRoot: string | undefined
+  for (const message of collected.reverse()) {
+    if (message.info.role !== "user") continue
+    const marker = userContinuation(message.parts)
+    if (!marker.continuation) {
+      currentRoot = message.info.id
+      continue
+    }
+    const effectiveRoot = marker.root ?? currentRoot ?? message.info.id
+    if (effectiveRoot === root) chain.add(message.info.id)
+  }
+  return collected.filter(
+    (message) =>
+      message.info.role === "assistant" &&
+      message.info.summary !== true &&
+      chain.has(message.info.parentID),
+  )
 }
 
 export function parts(message_id: MessageID) {

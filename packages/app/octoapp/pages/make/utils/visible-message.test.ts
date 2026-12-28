@@ -8,11 +8,15 @@
 import { describe, expect, test } from "bun:test"
 import type { Message, Part } from "@opencode-ai/sdk/v2/client"
 import {
+  collectAssistantTurnSegments,
+  collectRecoveryReplyText,
   isContinueRecoveryTurn,
   isHiddenCompactionTurn,
   isHiddenTaskPromptMessage,
   isTaskChildAgent,
+  isTrivialAcknowledgement,
   isVisibleUserMessage,
+  joinRecoveryReplyTexts,
   logicalRootUserMessageID,
   selectLogicalUserMessages,
   type PartLike,
@@ -270,5 +274,124 @@ describe("logicalRootUserMessageID", () => {
     expect(logicalRootUserMessageID(messages, (id) => parts[id], "msg_2")).toBe("msg_1")
     expect(logicalRootUserMessageID(messages, (id) => parts[id], "msg_3")).toBe("msg_1")
     expect(logicalRootUserMessageID(messages, (id) => parts[id], "msg_1")).toBe("msg_1")
+  })
+})
+
+
+describe("自动压缩逻辑轮次", () => {
+  test("自动压缩 user 消息属于续跑轮次，手动 /compact 仍为独立轮次", () => {
+    expect(isHiddenCompactionTurn([{ type: "compaction", auto: true }])).toBe(true)
+    expect(isHiddenCompactionTurn([{ type: "compaction", auto: false }])).toBe(false)
+    expect(isHiddenCompactionTurn([{ type: "compaction", auto: false }, { type: "text", text: "/compact" }])).toBe(false)
+  })
+
+  test("自动压缩与 compaction_continue 归属原始真实用户轮次", () => {
+    const messages = [
+      userMessage("msg_1"),
+      userMessage("msg_2"),
+      userMessage("msg_3"),
+      userMessage("msg_4"),
+    ]
+    const parts: Record<string, PartLike[]> = {
+      msg_1: [textPart("prt_1", "msg_1")],
+      msg_2: [{ type: "compaction", auto: true }],
+      msg_3: [{ ...textPart("prt_3", "msg_3"), synthetic: true, metadata: { compaction_continue: true } }],
+      msg_4: [textPart("prt_4", "msg_4")],
+    }
+    expect(
+      selectLogicalUserMessages(messages, (id) => parts[id]).map((message) => message.id),
+    ).toEqual(["msg_1", "msg_4"])
+    expect(logicalRootUserMessageID(messages, (id) => parts[id], "msg_2")).toBe("msg_1")
+    expect(logicalRootUserMessageID(messages, (id) => parts[id], "msg_3")).toBe("msg_1")
+  })
+})
+
+describe("恢复段正文收集", () => {
+  const assistantWith = (id: string, summary = false): Message =>
+    ({ ...assistantMessage(id), ...(summary ? { summary: true } : {}) }) as Message
+
+  test("手动继续生成保留前后正文，并排除工具调用前过程说明", () => {
+    const messages = [
+      userMessage("msg_root"),
+      assistantWith("msg_a1"),
+      assistantWith("msg_a2"),
+      userMessage("msg_continue"),
+      assistantWith("msg_a3"),
+    ]
+    const parts: Record<string, PartLike[]> = {
+      msg_root: [textPart("prt_root", "msg_root")],
+      msg_a1: [
+        { type: "text", text: "我将派发给子 Agent 进行分析。" },
+        { type: "tool", tool: "task" },
+      ],
+      msg_a2: [{ type: "text", text: "第1章\n第2章\n第3章\n第4章\n第5章" }],
+      msg_continue: [
+        {
+          ...textPart("prt_continue", "msg_continue"),
+          synthetic: true,
+          metadata: { continue_recovery: true, recovery_root_user_message_id: "msg_root" },
+        },
+      ],
+      msg_a3: [{ type: "text", text: "第6章\n第7章\n第8章\n第9章\n第10章" }],
+    }
+    const segments = collectAssistantTurnSegments(messages, (id) => parts[id], "msg_root")
+    expect(segments.map((segment) => segment.map((message) => message.id))).toEqual([
+      ["msg_a1", "msg_a2"],
+      ["msg_a3"],
+    ])
+    expect(collectRecoveryReplyText(segments, (id) => parts[id])).toBe(
+      "第1章\n第2章\n第3章\n第4章\n第5章\n\n第6章\n第7章\n第8章\n第9章\n第10章",
+    )
+  })
+
+  test("自动压缩摘要不进入最终正文，压缩后回复正常收集", () => {
+    const messages = [
+      userMessage("msg_root"),
+      assistantWith("msg_before"),
+      userMessage("msg_compact"),
+      assistantWith("msg_summary", true),
+      userMessage("msg_continue"),
+      assistantWith("msg_after"),
+    ]
+    const parts: Record<string, PartLike[]> = {
+      msg_root: [textPart("prt_root", "msg_root")],
+      msg_before: [{ type: "text", text: "压缩前正文" }],
+      msg_compact: [{ type: "compaction", auto: true }],
+      msg_summary: [{ type: "text", text: "内部压缩摘要" }],
+      msg_continue: [
+        {
+          ...textPart("prt_continue", "msg_continue"),
+          synthetic: true,
+          metadata: { compaction_continue: true },
+        },
+      ],
+      msg_after: [{ type: "text", text: "压缩后正文" }],
+    }
+    const segments = collectAssistantTurnSegments(messages, (id) => parts[id], "msg_root")
+    expect(collectRecoveryReplyText(segments, (id) => parts[id])).toBe("压缩前正文\n\n压缩后正文")
+  })
+
+  test("自动续写已追加到原 text part 时不重复拼接", () => {
+    const messages = [userMessage("msg_root"), assistantWith("msg_a1")]
+    const parts: Record<string, PartLike[]> = {
+      msg_root: [textPart("prt_root", "msg_root")],
+      msg_a1: [{ type: "text", text: "第1章\n第2章\n第3章" }],
+    }
+    const segments = collectAssistantTurnSegments(messages, (id) => parts[id], "msg_root")
+    expect(collectRecoveryReplyText(segments, (id) => parts[id])).toBe("第1章\n第2章\n第3章")
+  })
+
+  test("拼接时避免整段重复并保留换行", () => {
+    expect(joinRecoveryReplyTexts(["第一段", "第一段"])).toBe("第一段")
+    expect(joinRecoveryReplyTexts(["第一段\n", "第二段"])).toBe("第一段\n第二段")
+    expect(joinRecoveryReplyTexts(["第一段", "第二段"])).toBe("第一段\n\n第二段")
+  })
+
+  test("简单确认不视为有效最终总结", () => {
+    expect(isTrivialAcknowledgement("已完成")).toBe(true)
+    expect(isTrivialAcknowledgement("已完成。")).toBe(true)
+    expect(isTrivialAcknowledgement("已完成，报告已生成。")).toBe(true)
+    expect(isTrivialAcknowledgement("报告已生成，包含完整技术方案与风险分析。")).toBe(false)
+    expect(isTrivialAcknowledgement("")).toBe(true)
   })
 })

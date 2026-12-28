@@ -575,6 +575,138 @@ describe("continuation overlap streaming", () => {
   })
 })
 
+describe("long continuation overlap matrix", () => {
+  const lengths = [0, 1, 256, 1024, 8191, 8192, 8193, 12000, 30000, 100000]
+  const baseOverlaps = [0, 1, 10, 128, 256, 1024, 8192]
+
+  const makeOriginal = (length: number) => {
+    if (length === 0) return ""
+    const title = `UNIQUE-REPORT-TITLE-${length}-`
+    let seed = 1000 + length
+    const alphabet = "天地玄黄宇宙洪荒日月盈昃辰宿列张寒来暑往秋收冬藏闰余成岁律吕调阳云腾致雨露结为霜金生丽水玉出昆冈剑号巨阙珠称夜光"
+    let body = ""
+    while (title.length + body.length < length) {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff
+      body += alphabet[seed % alphabet.length]
+    }
+    return (title + body).slice(0, length)
+  }
+
+  const overlapsFor = (length: number) => {
+    const values = new Set<number>()
+    for (const overlap of baseOverlaps) {
+      if (overlap <= length) values.add(overlap)
+    }
+    if (length > 8192) values.add(Math.min(length, 9000))
+    values.add(length)
+    return [...values].sort((a, b) => a - b)
+  }
+
+  const chunkFixed = (text: string, size: number) => {
+    const chunks: string[] = []
+    for (let index = 0; index < text.length; index += size) chunks.push(text.slice(index, index + size))
+    return chunks
+  }
+
+  const chunkRandom = (text: string, seed: number) => {
+    const chunks: string[] = []
+    let state = seed
+    let index = 0
+    while (index < text.length) {
+      state = (state * 1103515245 + 12345) & 0x7fffffff
+      const size = 1 + (state % 7)
+      chunks.push(text.slice(index, index + size))
+      index += size
+    }
+    return chunks
+  }
+
+  const run = (original: string, next: string, chunks: () => Iterable<string>) => {
+    const matcher = SessionRecovery.createContinuationOverlapMatcher(original)
+    let added = ""
+    for (const chunk of chunks()) {
+      const result = matcher.push(chunk)
+      if (result.status === "reject") return { added, rejected: result.reason as string | undefined }
+      added += result.added
+    }
+    const end = matcher.end()
+    if (end.status === "reject") return { added, rejected: end.reason as string | undefined }
+    return { added: added + end.added, rejected: undefined }
+  }
+
+  test("deduplicates full rewrites and suffix overlaps beyond 8192 for every length", () => {
+    for (const length of lengths) {
+      const original = makeOriginal(length)
+      for (const overlap of overlapsFor(length)) {
+        const newText = `★新增结论-${length}-${overlap}-END`
+        const next = original.slice(length - overlap) + newText
+        const methods: Array<[string, () => Iterable<string>]> = [
+          ["once", () => [next]],
+          ["fixed60", () => chunkFixed(next, 60)],
+          ["random", () => chunkRandom(next, 9000 + length + overlap)],
+          ["boundary", () => [next.slice(0, overlap), next.slice(overlap)]],
+        ]
+        for (const [name, chunks] of methods) {
+          const result = run(original, next, chunks)
+          expect(result.rejected, `${length}/${overlap}/${name}`).toBeUndefined()
+          expect(result.added, `${length}/${overlap}/${name}`).toBe(newText)
+        }
+      }
+    }
+  })
+
+  test("produces the same result when streamed one character at a time", () => {
+    for (const length of lengths) {
+      const original = makeOriginal(length)
+      const overlaps = overlapsFor(length)
+      const selected = [
+        overlaps[0]!,
+        overlaps[Math.floor(overlaps.length / 2)]!,
+        overlaps[overlaps.length - 1]!,
+      ]
+      for (const overlap of new Set(selected)) {
+        const newText = `★逐字结论-${length}-${overlap}-END`
+        const next = original.slice(length - overlap) + newText
+        const result = run(original, next, function* () {
+          for (const ch of next) yield ch
+        })
+        expect(result.rejected, `${length}/${overlap}`).toBeUndefined()
+        expect(result.added, `${length}/${overlap}`).toBe(newText)
+      }
+    }
+  })
+
+  test("keeps the original body when duplicate-prefix detection is interrupted mid-stream", () => {
+    const original = makeOriginal(20000)
+    const partialPrefix = original.slice(0, 12000)
+    const interrupted = run(original, partialPrefix, function* () {
+      for (const ch of partialPrefix) yield ch
+    })
+    expect(interrupted.rejected).toBeUndefined()
+    expect(interrupted.added).toBe("")
+
+    const fullPlusPartial = original + "新增"
+    const cut = run(original, fullPlusPartial, function* () {
+      for (const ch of fullPlusPartial) yield ch
+    })
+    expect(cut.rejected).toBeUndefined()
+    expect(cut.added).toBe("新增")
+  })
+
+  test("rejects a long partial rewrite from the beginning but keeps short shared titles", () => {
+    const original = makeOriginal(20000)
+    const rewrite = original.slice(0, 12000) + "改写后的新内容"
+    const rejected = run(original, rewrite, () => [rewrite])
+    expect(rejected.rejected).toBe("rewrite")
+    expect(rejected.added).toBe("")
+
+    const shortShared = original.slice(0, 24) + "正常新增内容"
+    const accepted = run(original, shortShared, () => [shortShared])
+    expect(accepted.rejected).toBeUndefined()
+    expect(accepted.added).toBe(shortShared)
+  })
+})
+
 describe("recovery marker streaming", () => {
   const runFilter = (chunks: string[]) => {
     const filter = SessionRecovery.createRecoveryMarkerFilter()
