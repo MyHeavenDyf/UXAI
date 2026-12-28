@@ -25,6 +25,8 @@ import { getBridgeConfigForSubtype } from "./bridge-config"
 import { getCustomBridge } from "./custom-bridge-registry"
 import type { TitlebarTheme } from "../preload/types"
 import { isApiPath, mockEnabled, handleMockApi } from "./mock"
+// jk-j60099994-replace-with-c60096688-desktop-windows-1-start
+// jk-j60099994-replace-with-c60096688-desktop-windows-1-end
 import { CHANNEL } from "./constants"
 import { dockIcons } from "./dock-icons"
 import { insightDebugLog } from "./logging"
@@ -660,6 +662,8 @@ function responseAuth(headers: Record<string, string | string[]>) {
 
 async function writeLocalStorageAuth(win: BrowserWindow, auth: { uiplusToken: string | null; uiplusCookie: string | null }) {
   if (!auth.uiplusToken && !auth.uiplusCookie) return
+  // jk-j60099994-replace-with-c60096688-desktop-windows-2-start
+  // jk-j60099994-replace-with-c60096688-desktop-windows-2-end
   await win.webContents.executeJavaScript(
     `{
       ${auth.uiplusToken ? `localStorage.setItem("uiplusToken", ${JSON.stringify(auth.uiplusToken)});` : ""}

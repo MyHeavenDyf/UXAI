@@ -62,6 +62,8 @@ import {
 // jk-j60099994-replace-with-index-1-end
 // jk-j60099994-replace-with-60062650-desktop-main-index-3-start
 // jk-j60099994-replace-with-60062650-desktop-main-index-3-end
+// jk-j60099994-replace-with-c60096688-desktop-index-1-start
+// jk-j60099994-replace-with-c60096688-desktop-index-1-end
 import { registerIpcHandlers, sendDeepLinks, sendMenuCommand, sendSqliteMigrationProgress } from "./ipc"
 import { parseSharedSessionLink } from "./shared-session"
 import * as FastuiDevServer from "./fastui-devserver"
@@ -230,6 +232,8 @@ function setupApp() {
     stopTokenExpirationCheck()
     stopTokenRefresh()
   // jk-j60099994-replace-with-index-3-end
+  // jk-j60099994-replace-with-c60096688-desktop-index-1-start
+  // jk-j60099994-replace-with-c60096688-desktop-index-1-end
     void killSidecar()
   })
 
