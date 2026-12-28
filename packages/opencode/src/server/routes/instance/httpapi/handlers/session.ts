@@ -59,6 +59,7 @@ import {
   commandRuntimeSession,
   commandRuntimeNative,
   setRuntimeCommandContext,
+  clearRuntimeCommandTurnContext,
   nativeCommandMessage,
   forkRuntimeSession,
   getRuntimeMessage,
@@ -721,6 +722,21 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
           if (!execution || execution.execution === null) {
             return yield* new HttpApiError.BadRequest({})
           }
+          const nativeResult = (
+            execution.execution as { result?: { kind?: string; text?: string } } | undefined
+          )?.result
+          if (nativeResult?.kind === "error") {
+            return HttpServerResponse.jsonUnsafe(
+              {
+                error: {
+                  name: "CommandRejected",
+                  code: "runtime/command-rejected",
+                  message: nativeResult.text ?? "the DSH command was rejected",
+                },
+              },
+              { status: 400, headers: { [RUNTIME_HEADER]: "dsh" } },
+            )
+          }
           const message = nativeCommandMessage(ctx.params.sessionID, execution.execution)
           return HttpServerResponse.jsonUnsafe(message, { headers: { [RUNTIME_HEADER]: "dsh" } })
         }
@@ -737,7 +753,11 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
           )
           const message = yield* Effect.promise(async () => {
             await setRuntimeCommandContext(ctx.params.sessionID, parts)
-            return promptRuntimeSession(ctx.params.sessionID, [{ type: "text", text }, ...promptParts] as never)
+            try {
+              return await promptRuntimeSession(ctx.params.sessionID, [{ type: "text", text }, ...promptParts] as never)
+            } finally {
+              await clearRuntimeCommandTurnContext(ctx.params.sessionID)
+            }
           })
           if (message) return HttpServerResponse.jsonUnsafe(message, { headers: { [RUNTIME_HEADER]: "dsh" } })
         }

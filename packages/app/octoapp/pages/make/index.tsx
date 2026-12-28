@@ -104,7 +104,9 @@ import { DialogSessionInsights } from "@/pages/insight/components/session-insigh
 import { isRuntimeSession, reasoningEffortRefusalOf } from "@/utils/runtime-capability"
 import { commandContextPart, isPureControlCommand, modelSupportsCommandImages, stripHostCommand } from "@/utils/command-dispatch"
 import { PluginToolChip, PluginToolMenu } from "@/components/plugin-tool-menu"
+import { WorkflowIntentChip } from "@/components/workflow-intent-chip"
 import { pluginToolIntentPart, type PluginToolSelection } from "@/utils/plugin-tool-intent"
+import { workflowIntentPart, type WorkflowIntent } from "@/utils/workflow-intent"
 import { requestPluginInstall } from "@/utils/plugin-install-intent"
 import { interpretSessionCommandResult, verifyCommandState, type SessionCommandOutcome } from "@/utils/command-receipt"
 import { projectionUnit, useRuntimeComposition } from "@/utils/runtime-composition"
@@ -253,6 +255,15 @@ function MakeContent() {
   const command = useCommand()
   const sync = useSync()
   const nativeEngine = useSessionEngine(() => params.id ?? "")
+  const hasWorkflowToolCall = createMemo(() => {
+    const sid = params.id
+    if (!sid) return false
+    const messages = (sync.data.message?.[sid] ?? []) as Message[]
+    return messages.some((message) => {
+      const parts = (sync.data.part?.[message.id] ?? []) as Array<{ type?: string; tool?: string }>
+      return parts.some((part) => part.type === "tool" && part.tool === "workflow")
+    })
+  })
   const layout = useLayout()
   const ml = useMakeLayout()
   const language = useLanguage()
@@ -1788,19 +1799,19 @@ const sessionMessagesLoaded = createMemo(() => {
     options: { verify?: boolean } = {},
   ): Promise<SessionCommandOutcome> {
     const compact = input.command === "compact" || input.command === "summarize"
-    try {
-      const request = sdk.client.session.command(input)
-      const result = options.verify
-        ? await Promise.race([
-            request,
-            new Promise<"timeout">((resolve) => setTimeout(() => resolve("timeout"), 12_000)),
-          ])
-        : await request
-      if (result === "timeout") {
-        await new Promise((resolve) => setTimeout(resolve, 500))
-        const state = await verifyCommandState(
-          { sessionID: input.sessionID, command: input.command ?? "", arguments: input.arguments },
-          {
+    const settleAmbiguous = async (): Promise<SessionCommandOutcome> => {
+      if (!options.verify) {
+        showOctoToast({
+          title: `命令 /${input.command} 结果待确认`,
+          description: "请刷新会话状态后再决定是否重试。",
+          variant: "warn",
+        })
+        return "unknown"
+      }
+      await new Promise((resolve) => setTimeout(resolve, 500))
+      const state = await verifyCommandState(
+        { sessionID: input.sessionID, command: input.command ?? "", arguments: input.arguments },
+        {
           plan: async (sessionID) =>
             projectionUnit<{ active?: boolean }>(
               await composition.projection(sessionID, "plan"),
@@ -1812,19 +1823,29 @@ const sessionMessagesLoaded = createMemo(() => {
               await composition.projection(sessionID, "permissions"),
               "permissions",
             ),
-          },
-        )
-        if (state === "accepted") {
-          showOctoToast({ title: `命令 /${input.command} 已生效` })
-          return "accepted"
-        }
-        showOctoToast({
-          title: `命令 /${input.command} 结果待确认`,
-          description: "请刷新会话状态后再决定是否重试。",
-          variant: "warn",
-        })
-        return "unknown"
+        },
+      )
+      if (state === "accepted") {
+        showOctoToast({ title: `命令 /${input.command} 已生效` })
+        return "accepted"
       }
+      showOctoToast({
+        title: `命令 /${input.command} 结果待确认`,
+        description: "请刷新会话状态后再决定是否重试。",
+        variant: "warn",
+      })
+      return "unknown"
+    }
+
+    try {
+      const request = sdk.client.session.command(input)
+      const result = options.verify
+        ? await Promise.race([
+            request,
+            new Promise<"timeout">((resolve) => setTimeout(() => resolve("timeout"), 12_000)),
+          ])
+        : await request
+      if (result === "timeout") return await settleAmbiguous()
 
       const interpretation = interpretSessionCommandResult(result)
       if (interpretation.outcome === "rejected") {
@@ -1835,6 +1856,7 @@ const sessionMessagesLoaded = createMemo(() => {
         })
         return "rejected"
       }
+      if (interpretation.outcome === "unknown") return await settleAmbiguous()
       if (!compact) return "accepted"
 
       const info = interpretation.info
@@ -1858,12 +1880,7 @@ const sessionMessagesLoaded = createMemo(() => {
       return "rejected"
     } catch (error) {
       console.error(`[MakePage] command /${input.command} failed`, error)
-      showOctoToast({
-        title: compact ? "上下文压缩失败" : `命令 /${input.command} 执行失败`,
-        description: sessionErrorMessage(error, "请稍后重试"),
-        variant: "error",
-      })
-      return "rejected"
+      return await settleAmbiguous()
     }
   }
 
@@ -2062,6 +2079,7 @@ const sessionMessagesLoaded = createMemo(() => {
   const gridHasContent = () => hasSessionView() || !!(params.id && !sessionMessagesLoaded())
   const [attachments, setAttachments] = createSignal<Attachment[]>([])
   const [pluginToolSelection, setPluginToolSelection] = createSignal<PluginToolSelection | null>(null)
+  const [workflowIntent, setWorkflowIntent] = createSignal<WorkflowIntent | null>(null)
   /** M11-0-12 / D-9: receipts started by this page must stop when the page unmounts. */
   const activeReceiptReconcilers = new Set<ReturnType<typeof createReceiptReconciler>>()
   const filesById = new Map<string, File>()
@@ -2366,7 +2384,6 @@ const sessionMessagesLoaded = createMemo(() => {
         description: language.t("prompt.workflow.description"),
         id: "builtin.workflow",
         source: "builtin",
-        insert: language.t("prompt.workflow.template"),
       },
     )
 
@@ -5010,6 +5027,8 @@ const sessionMessagesLoaded = createMemo(() => {
             if (contextPart) cmdParts.push(contextPart)
             const pluginIntent = pluginToolIntentPart(pluginTool)
             if (pluginIntent) cmdParts.push(pluginIntent)
+            const workflowPart = workflowIntentPart(workflowIntent())
+            if (workflowPart) cmdParts.push(workflowPart)
           }
           
           // If this command is a skill from @mention, add metadata for chip display
@@ -5052,6 +5071,7 @@ const sessionMessagesLoaded = createMemo(() => {
           if (outcome === "unknown") unknownCmds.push(seg.cmd)
         }
         setPluginToolSelection(null)
+        setWorkflowIntent(null)
 
         if (unknownCmds.length > 0) {
           if (failedCmds.length > 0) {
@@ -5142,7 +5162,11 @@ const sessionMessagesLoaded = createMemo(() => {
       parts.push(...fileParts)
       const pluginIntent = pluginToolIntentPart(pluginTool)
       if (pluginIntent) parts.push(pluginIntent)
+      const workflowPart = workflowIntentPart(workflowIntent())
+      if (workflowPart) parts.push(workflowPart)
+      const workflowIntentSnapshot = workflowIntent()
       setPluginToolSelection(null)
+      setWorkflowIntent(null)
       // Normal messages keep the prompt-facing prefix. Clear only the
       // attachments submitted with this message so anything added while the
       // request is in flight survives the response.
@@ -5224,6 +5248,7 @@ const sessionMessagesLoaded = createMemo(() => {
       const request = runtimeSession ? submitQueued() : sdk.client.session.prompt(payload)
       void request.catch(err => {
         console.error("[MakePage] prompt failed", err)
+        if (workflowIntentSnapshot && workflowIntent() === null) setWorkflowIntent(workflowIntentSnapshot)
         const refusal = reasoningEffortRefusalOf(err)
         showOctoToast({
           title: refusal ? language.t("toast.reasoningEffort.title") : language.t("toast.sendFailed"),
@@ -5787,6 +5812,12 @@ const sessionMessagesLoaded = createMemo(() => {
     if (!slashState()) return
 
     const ref = hasSessionView() ? proseMirrorRef2 : proseMirrorRef1
+    if (cmd.id === "builtin.workflow") {
+      ref?.replaceSlashCommand?.("")
+      setSlashState(null)
+      toggleWorkflowIntent()
+      return
+    }
     if (cmd.insert !== undefined) {
       ref?.replaceSlashCommand?.(cmd.insert)
       setSlashState(null)
@@ -5823,11 +5854,14 @@ const sessionMessagesLoaded = createMemo(() => {
     return undefined
   }
 
-  function insertWorkflowTemplate() {
-    const editor = getAliveEditor()
-    if (!editor) return
-    editor.focus()
-    editor.insertText(language.t("prompt.workflow.template"))
+  function toggleWorkflowIntent() {
+    setWorkflowIntent((current) => (current ? null : { mode: "foreground" }))
+  }
+
+  function toggleWorkflowMode() {
+    setWorkflowIntent((current) =>
+      current ? { mode: current.mode === "foreground" ? "background" : "foreground" } : current,
+    )
   }
 
   const workflowAddonSlot = {
@@ -5838,7 +5872,7 @@ const sessionMessagesLoaded = createMemo(() => {
         class="addon-menu-item"
         onClick={() => {
           closeMenu()
-          insertWorkflowTemplate()
+          toggleWorkflowIntent()
         }}
       >
         <span class="addon-menu-item-icon">
@@ -7565,6 +7599,7 @@ const sessionMessagesLoaded = createMemo(() => {
                     <Show when={nativeEngine() === "native"}>
                       <NativeWorkflowPanel
                         sessionID={params.id ?? ""}
+                        hasWorkflow={hasWorkflowToolCall()}
                         onOpenSession={(id) => navigate(`/make/${id}`)}
                       />
                       <NativeCollabPanel
@@ -7664,6 +7699,11 @@ const sessionMessagesLoaded = createMemo(() => {
                     <PluginToolChip
                       selection={pluginToolSelection()}
                       onClear={() => setPluginToolSelection(null)}
+                    />
+                    <WorkflowIntentChip
+                      intent={workflowIntent()}
+                      onToggleMode={toggleWorkflowMode}
+                      onClear={() => setWorkflowIntent(null)}
                     />
 
                     <div class="flex-1 min-h-0 overflow-hidden rounded-[inherit]">
@@ -8146,7 +8186,11 @@ onPreview={(url) => {
                 <NativeGoalBar sessionID={params.id ?? ""} />
                 <NativePlanStatus sessionID={params.id ?? ""} />
                 <Show when={nativeEngine() === "native"}>
-                  <NativeWorkflowPanel sessionID={params.id ?? ""} onOpenSession={(id) => navigate(`/make/${id}`)} />
+                  <NativeWorkflowPanel
+                    sessionID={params.id ?? ""}
+                    hasWorkflow={hasWorkflowToolCall()}
+                    onOpenSession={(id) => navigate(`/make/${id}`)}
+                  />
                   <NativeCollabPanel
                     sessionID={params.id ?? ""}
                     onOpenSession={(id) => navigate(`/make/${id}`)}
@@ -8235,6 +8279,11 @@ onPreview={(url) => {
                   <PluginToolChip
                     selection={pluginToolSelection()}
                     onClear={() => setPluginToolSelection(null)}
+                  />
+                  <WorkflowIntentChip
+                    intent={workflowIntent()}
+                    onToggleMode={toggleWorkflowMode}
+                    onClear={() => setWorkflowIntent(null)}
                   />
 
 <ProseMirrorEditor

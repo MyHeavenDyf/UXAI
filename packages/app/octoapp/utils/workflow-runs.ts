@@ -11,6 +11,8 @@ export type WorkflowAgentView = {
   outcome?: WorkflowAgentOutcome
 }
 
+export type WorkflowRunMode = "foreground" | "background" | "unknown"
+
 export type WorkflowRunView = {
   runId: string
   name: string
@@ -19,8 +21,11 @@ export type WorkflowRunView = {
   jobId?: string
   startedAt?: number
   endedAt?: number
-  /** Internal ordering anchor used only to match a tool result to its run. */
+  /** Internal ordering anchors used only to verify a tool call started this run. */
   startSeq?: number
+  endSeq?: number
+  /** Set only when a unique workflow tool call proves the execution mode. */
+  mode?: WorkflowRunMode
 }
 
 type WorkflowEventData = {
@@ -133,7 +138,7 @@ export function applyWorkflowEvent(
   if (event === "tool-workflow/run-end") {
     const result = stopReason(value.stopReason)
     if (result === undefined) return runs
-    return replaceRun(runs, runId, (run) => ({ ...run, stopReason: result, endedAt: time }))
+    return replaceRun(runs, runId, (run) => ({ ...run, stopReason: result, endedAt: time, endSeq: seq }))
   }
 
   return runs
@@ -154,9 +159,46 @@ export function workflowJobIdFromToolCall(call: RuntimeTraceToolCall): { name?: 
   return { ...(name === undefined ? {} : { name }), ...(jobId === undefined ? {} : { jobId }) }
 }
 
+function toolCallMode(call: RuntimeTraceToolCall, jobId: string | undefined): WorkflowRunMode | undefined {
+  if (jobId !== undefined) return "background"
+  if (call.output?.startsWith('workflow "')) return "foreground"
+  return undefined
+}
+
+/**
+ * Associate one tool call with the single run whose durable start falls inside
+ * the call's own [callSeq, resultSeq] interval. The name is a consistency
+ * check, not the matching key; an ambiguous interval is left unassociated.
+ */
+function associateWorkflowToolCall(runs: WorkflowRunView[], call: RuntimeTraceToolCall): WorkflowRunView[] {
+  if (call.name !== "workflow") return runs
+  if (call.callSeq === undefined || call.resultSeq === undefined) return runs
+  const { name, jobId } = workflowJobIdFromToolCall(call)
+  if (name === undefined) return runs
+  const mode = toolCallMode(call, jobId)
+  if (mode === undefined) return runs
+  const candidates = runs.filter(
+    (run) =>
+      run.mode === undefined &&
+      run.jobId === undefined &&
+      run.startSeq !== undefined &&
+      run.startSeq >= call.callSeq! &&
+      run.startSeq <= call.resultSeq!,
+  )
+  if (candidates.length !== 1) return runs
+  const match = candidates[0]!
+  if (match.name !== name) return runs
+  return replaceRun(runs, match.runId, (run) => ({
+    ...run,
+    ...(jobId === undefined ? {} : { jobId }),
+    mode,
+  }))
+}
+
 /**
  * Build read-only run history from a trace page. Durable events are the
- * source of truth; the tool result only supplies the background job id.
+ * source of truth; a background job id is accepted only when a unique
+ * workflow tool call contains the run's start event in its own interval.
  */
 export function workflowRunsFromTrace(trace: RuntimeTrace): WorkflowRunView[] {
   const events = trace.events
@@ -169,17 +211,52 @@ export function workflowRunsFromTrace(trace: RuntimeTrace): WorkflowRunView[] {
     runs = applyWorkflowEvent(runs, event.type, event.data, event.time, event.seq)
   }
   for (const call of trace.trace.toolCalls) {
-    const { name, jobId } = workflowJobIdFromToolCall(call)
-    if (!name || !jobId) continue
-    const candidates = runs.filter((run) => run.name === name && run.jobId === undefined)
-    if (candidates.length === 0) continue
-    const beforeResult = call.resultSeq === undefined ? candidates : candidates.filter((run) => (run.startSeq ?? 0) <= call.resultSeq!)
-    const match = (beforeResult.length > 0 ? beforeResult : candidates).reduce((best, run) =>
-      (run.startSeq ?? 0) >= (best.startSeq ?? 0) ? run : best,
-    )
-    runs = replaceRun(runs, match.runId, (run) => ({ ...run, jobId }))
+    runs = associateWorkflowToolCall(runs, call)
   }
   return runs
+}
+
+/** Merge by runId, keeping terminal state and the richest known identity. */
+export function mergeWorkflowRuns(current: WorkflowRunView[], incoming: WorkflowRunView[]): WorkflowRunView[] {
+  const merged = new Map(current.map((run) => [run.runId, run]))
+  for (const run of incoming) {
+    const existing = merged.get(run.runId)
+    if (!existing) {
+      merged.set(run.runId, run)
+      continue
+    }
+    merged.set(run.runId, {
+      ...run,
+      ...existing,
+      name: existing.name || run.name,
+      agents: mergeWorkflowAgents(existing.agents, run.agents),
+      startedAt: existing.startedAt ?? run.startedAt,
+      endedAt: existing.endedAt ?? run.endedAt,
+      startSeq: existing.startSeq ?? run.startSeq,
+      endSeq: existing.endSeq ?? run.endSeq,
+      stopReason: existing.stopReason ?? run.stopReason,
+      jobId: existing.jobId ?? run.jobId,
+      mode: existing.mode ?? run.mode,
+    })
+  }
+  return [...merged.values()]
+}
+
+function mergeWorkflowAgents(current: WorkflowAgentView[], incoming: WorkflowAgentView[]): WorkflowAgentView[] {
+  const merged = new Map<number, WorkflowAgentView>()
+  for (const agent of [...current, ...incoming]) {
+    const existing = merged.get(agent.seq)
+    if (!existing) {
+      merged.set(agent.seq, agent)
+      continue
+    }
+    merged.set(agent.seq, {
+      ...agent,
+      ...existing,
+      outcome: existing.outcome ?? agent.outcome,
+    })
+  }
+  return [...merged.values()].sort((a, b) => a.seq - b.seq)
 }
 
 /** Group agents by their declared phase, preserving sequence order. */

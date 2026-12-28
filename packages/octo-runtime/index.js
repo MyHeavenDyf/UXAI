@@ -816,6 +816,15 @@ export function apply(ctx, config = {}) {
    */
   const sessionContexts = new Map()
 
+  /**
+   * Per-request context (plugin/workflow selection) for a slash command. The
+   * DSH command entry accepts one text block, so this travels as a separate
+   * prompt-context entry that the host sets before the query and clears after
+   * it. Keeping it apart from `sessionContexts` prevents a single-turn intent
+   * from leaking into the next message.
+   */
+  const sessionTurnContexts = new Map()
+
   /** Per-agent path masks; a mask is lifted and replaced when the engine is corrected. */
   const engineMasks = new WeakMap()
   /** Retry timers for an engine lookup that failed or has not been bound yet. */
@@ -952,7 +961,10 @@ export function apply(ctx, config = {}) {
       required: true,
       text: (context) => {
         const sessionId = context?.agent?.session?.id ?? context?.session?.id
-        return typeof sessionId === 'string' ? (sessionContexts.get(sessionId) ?? '') : ''
+        if (typeof sessionId !== 'string') return ''
+        const stable = sessionContexts.get(sessionId) ?? ''
+        const turn = sessionTurnContexts.get(sessionId) ?? ''
+        return [stable, turn].filter((text) => text.length > 0).join('\n\n')
       },
     })
   })
@@ -1715,6 +1727,16 @@ export function apply(ctx, config = {}) {
       const text = typeof body?.text === 'string' ? body.text : ''
       if (text.length === 0) sessionContexts.delete(sessionId)
       else sessionContexts.set(sessionId, text)
+      return { accepted: true }
+    },
+    // Per-request context for a slash command that can start a model turn.
+    // The host sets it before the query and clears it afterwards; a concurrent
+    // turn on the same session is serialized by the adapter.
+    'POST /session/turn-context': async (_url, body) => {
+      const sessionId = sessionIdOf(body?.sessionId)
+      const text = typeof body?.text === 'string' ? body.text : ''
+      if (text.length === 0) sessionTurnContexts.delete(sessionId)
+      else sessionTurnContexts.set(sessionId, text)
       return { accepted: true }
     },
     // M13: commands executed through the SDK's `session/query` entry append the

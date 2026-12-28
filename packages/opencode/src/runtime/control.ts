@@ -578,6 +578,11 @@ export class ControlPlane {
     return this.request<{ accepted: true }>("POST", "/session/context", { sessionId, text })
   }
 
+  /** Per-request context for one slash command; clear it with an empty string. */
+  setTurnContext(sessionId: string, text: string) {
+    return this.request<{ accepted: true }>("POST", "/session/turn-context", { sessionId, text })
+  }
+
   /** Flush a live session's log after a command the SDK ran outside this route. */
   flush(sessionId: string) {
     return this.request<{ live: boolean }>("POST", "/session/flush", { sessionId })

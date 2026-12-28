@@ -48,6 +48,7 @@ const liveTrace = workflowTrace(
       callId: "call-1",
       name: "workflow",
       arguments: JSON.stringify({ meta: { name: "audit", description: "audit the tree" } }),
+      callSeq: 0,
       resultSeq: 5,
       output:
         'workflow "audit" started in the background as job job_123. Its return value arrives with the completion notice; check on it with job_output, stop it with job_kill.',
@@ -56,14 +57,18 @@ const liveTrace = workflowTrace(
 )
 
 let traceResult: RuntimeTrace = liveTrace
-const traceCalls: Array<{ sessionID: string; fromSeq: number; limit: number }> = []
+const traceCalls: Array<{ sessionID: string; limit: number }> = []
 const eventsCalls: Array<{ sessionID: string; signal?: AbortSignal }> = []
 
 const fakeComposition = {
-  trace: async (sessionID: string, fromSeq: number, limit: number) => {
-    traceCalls.push({ sessionID, fromSeq, limit })
+  workflowTrace: async (sessionID: string, limit: number) => {
+    traceCalls.push({ sessionID, limit })
     return traceResult
   },
+  agentInstances: async () => ({
+    requestedID: "dsh_1",
+    instances: [{ id: "dsh:child-1", productSessionID: "child-1" }],
+  }),
   events: (sessionID: string, _onEvent: (event?: string, data?: unknown) => void, signal?: AbortSignal) => {
     eventsCalls.push({ sessionID, signal })
     return new Promise<void>((resolve) => {
@@ -103,7 +108,7 @@ describe("M15 native workflow panel", () => {
     const root = document.createElement("div")
     document.body.appendChild(root)
     const dispose = render(
-      () => createComponent(NativeWorkflowPanel, { sessionID: "ses_1", onOpenSession: (id) => opened.push(id) }),
+      () => createComponent(NativeWorkflowPanel, { sessionID: "ses_1", hasWorkflow: true, onOpenSession: (id) => opened.push(id) }),
       root,
     )
     try {
@@ -134,8 +139,11 @@ describe("M15 native workflow panel", () => {
       const open = root.querySelector("[data-workflow-open-session]") as HTMLButtonElement | null
       expect(open).not.toBeNull()
       open?.click()
+      for (let attempt = 0; attempt < 80 && opened.length === 0; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
       expect(opened).toEqual(["child-1"])
-      expect(traceCalls).toEqual([{ sessionID: "ses_1", fromSeq: 0, limit: 1000 }])
+      expect(traceCalls).toEqual([{ sessionID: "ses_1", limit: 5000 }])
       expect(eventsCalls[0]?.signal?.aborted).toBe(false)
     } finally {
       dispose()
@@ -156,6 +164,7 @@ describe("M15 native workflow panel", () => {
       await new Promise((resolve) => setTimeout(resolve, 50))
       expect(root.querySelector("[data-native-workflow-panel]")).toBeNull()
       expect(root.textContent).not.toContain("audit")
+      expect(traceCalls).toEqual([])
     } finally {
       dispose()
       root.remove()

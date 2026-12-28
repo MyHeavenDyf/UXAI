@@ -30,6 +30,7 @@ import {
   getRuntimeSessionEngine,
   getRuntimeSessionProjection,
   getRuntimeSessionTrace,
+  getRuntimeWorkflowTrace,
   getRuntimeSubagentTree,
   getRuntimeTeamTasks,
   interruptRuntimeSubagent,
@@ -923,6 +924,25 @@ export const RuntimeRoutes = () =>
         const fromSeq = Math.max(0, Number(c.req.query("fromSeq") ?? 0) || 0)
         const limit = Math.min(5_000, Math.max(1, Number(c.req.query("limit") ?? 500) || 500))
         const payload = await bridged(() => getRuntimeSessionTrace(sessionID, fromSeq, limit))
+        if (payload === "not-mounted") return c.json(notMounted("this composition mounts no session event log"), 501)
+        if (!payload) return c.json(notMapped(sessionID), 404)
+        return c.json(payload)
+      },
+    )
+    .get(
+      "/session/:sessionID/workflow-trace",
+      describeRoute({
+        summary: "Tail-window DSH workflow trace",
+        operationId: "runtime.workflowTrace",
+        responses: { 200: { description: "Workflow trace", content: { "application/json": { schema: resolver(z.record(z.string(), z.unknown())) } } } },
+      }),
+      validator("param", z.object({ sessionID: SessionID.zod })),
+      validator("query", z.object({ limit: z.coerce.number().optional() })),
+      async (c) => {
+        if (!runtimeEnabled()) return c.json(disabled(), 503)
+        const { sessionID } = c.req.valid("param")
+        const limit = Math.min(5_000, Math.max(1, Number(c.req.query("limit") ?? 5_000) || 5_000))
+        const payload = await bridged(() => getRuntimeWorkflowTrace(sessionID, limit))
         if (payload === "not-mounted") return c.json(notMounted("this composition mounts no session event log"), 501)
         if (!payload) return c.json(notMapped(sessionID), 404)
         return c.json(payload)

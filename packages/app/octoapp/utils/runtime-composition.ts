@@ -658,6 +658,12 @@ export function useRuntimeComposition() {
         `/experimental/runtime/session/${encodeURIComponent(sessionID)}/trace?fromSeq=${fromSeq}&limit=${limit}`,
       )
     },
+    /** Bounded tail read of the durable workflow records; older history is reported as incomplete. */
+    workflowTrace(sessionID: string, limit = 5_000) {
+      return request<RuntimeTrace>(
+        `/experimental/runtime/session/${encodeURIComponent(sessionID)}/workflow-trace?limit=${limit}`,
+      )
+    },
     events(
       sessionID: string,
       onEvent: (event?: string, data?: unknown) => void,

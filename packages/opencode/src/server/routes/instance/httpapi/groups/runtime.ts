@@ -17,6 +17,7 @@ export const RuntimePaths = {
   cancel: "/experimental/runtime/session/:sessionID/cancel",
   events: "/experimental/runtime/session/:sessionID/events",
   trace: "/experimental/runtime/session/:sessionID/trace",
+  workflowTrace: "/experimental/runtime/session/:sessionID/workflow-trace",
   projection: "/experimental/runtime/session/:sessionID/projection",
   logExport: "/experimental/runtime/session/:sessionID/log-export",
   teamTasks: "/experimental/runtime/session/:sessionID/team-tasks",
@@ -215,6 +216,12 @@ export const RuntimeApi = HttpApi.make("runtime").add(
         params: { sessionID: Schema.String },
         query: { fromSeq: Schema.optional(Schema.String), limit: Schema.optional(Schema.String) },
         success: described(UnknownRecord, "Cursor-paged DSH session event trace"),
+        error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeNotMountedError],
+      }),
+      HttpApiEndpoint.get("workflowTrace", RuntimePaths.workflowTrace, {
+        params: { sessionID: Schema.String },
+        query: { limit: Schema.optional(Schema.String) },
+        success: described(UnknownRecord, "Tail-window DSH workflow trace"),
         error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeNotMountedError],
       }),
       HttpApiEndpoint.get("usage", RuntimePaths.usage, {

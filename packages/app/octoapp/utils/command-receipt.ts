@@ -10,6 +10,8 @@ export type SessionCommandResultLike = {
   data?: {
     info?: SessionCommandInfo
     result?: { kind?: string; text?: string }
+    /** DSH `session/query` returns `{ kind: "command", execution: { result } }`. */
+    execution?: { result?: { kind?: string; text?: string } }
     kind?: string
     text?: string
   }
@@ -38,13 +40,20 @@ function errorText(error: unknown): string | undefined {
  */
 export function interpretSessionCommandResult(result: SessionCommandResultLike): SessionCommandInterpretation {
   const data = result.data
-  const outcome = data?.result ?? data
+  const outcome = data?.result ?? data?.execution?.result ?? data
   const rejected = outcome?.kind === "error" ? outcome.text : undefined
   if (rejected) return { outcome: "rejected", error: rejected }
   const infoError = errorText(data?.info?.error)
   if (infoError) return { outcome: "rejected", error: infoError, info: data?.info }
   const transportError = errorText(result.error)
   if (transportError) return { outcome: "rejected", error: transportError }
+  const hasReceipt =
+    data?.result !== undefined ||
+    data?.execution?.result !== undefined ||
+    data?.info !== undefined ||
+    data?.kind === "success" ||
+    data?.kind === "error"
+  if (!hasReceipt) return { outcome: "unknown" }
   return { outcome: "accepted", info: data?.info }
 }
 
@@ -76,7 +85,7 @@ export async function verifyCommandState(
       const state = await read.goal(input.sessionID)
       const goal = state?.goal
       const control = args.toLowerCase()
-      if (control === "clear") return goal == null ? "accepted" : "unknown"
+      if (control === "clear") return state?.goal === null ? "accepted" : "unknown"
       if (control === "pause") return goal?.phase === "paused" ? "accepted" : "unknown"
       if (control === "resume") return goal?.phase === "active" ? "accepted" : "unknown"
       if (control === "edit") return "unknown"

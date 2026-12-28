@@ -7,6 +7,7 @@ import {
   createResource,
   createSignal,
   For,
+  on,
   onCleanup,
   Show,
   type Component,
@@ -33,6 +34,13 @@ import {
 } from "@/utils/runtime-composition"
 import { SettingsList } from "./settings-list"
 import { clearPluginInstallIntent, pluginInstallIntent } from "@/utils/plugin-install-intent"
+import {
+  getPluginInstallState,
+  setPluginInstallState,
+  updatePluginInstallState,
+  type PluginInstallPhase,
+  type PluginInstallState,
+} from "@/utils/plugin-install-state"
 
 /**
  * Octo's own runtime rows are required for the product to work. The native
@@ -113,9 +121,7 @@ export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" 
   }>()
 
   const [installRequestId, setInstallRequestId] = createSignal<string | undefined>()
-  const [installPhase, setInstallPhase] = createSignal<
-    "idle" | "installing" | "cancelling" | "applying" | "done" | "error"
-  >("idle")
+  const [installPhase, setInstallPhase] = createSignal<PluginInstallPhase>("idle")
   const [installLogs, setInstallLogs] = createSignal("")
   const [installResult, setInstallResult] = createSignal<RuntimePluginChangeResult | undefined>()
   const [installError, setInstallError] = createSignal<string | undefined>()
@@ -132,6 +138,7 @@ export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" 
     setManualSpec(intent.spec)
     setManualRegistry(intent.registry ?? "")
     clearPluginInstallIntent()
+    void inspectSpec(intent.spec, intent.registry ?? null)
   })
   const [inspection, setInspection] = createSignal<{
     spec: string
@@ -222,7 +229,7 @@ export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" 
       variant: "error",
       icon: "circle-x",
       title: language.t("settings.plugins.toast.failed.title"),
-      description: error instanceof Error ? error.message : String(error),
+      description: redactLog(error instanceof Error ? error.message : String(error)),
     })
   }
 
@@ -343,10 +350,24 @@ export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" 
     spec: string,
     options: { registry?: string | null; expected?: { name: string; version: string } } = {},
   ) => {
+    if (installPending()) return
+    const directory = projectDir()
+    if (!directory) return
     const requestId =
       typeof crypto.randomUUID === "function"
         ? crypto.randomUUID()
         : `install-${Date.now()}-${Math.random().toString(36).slice(2)}`
+    const initialState: PluginInstallState = {
+      directory,
+      requestId,
+      spec,
+      ...(options.registry === undefined ? {} : { registry: options.registry }),
+      ...(options.expected === undefined ? {} : { expected: options.expected }),
+      phase: "installing",
+      pending: true,
+      logs: "",
+    }
+    setPluginInstallState(directory, initialState)
     setInstallRequestId(requestId)
     setInstallPhase("installing")
     setInstallLogs("")
@@ -358,14 +379,22 @@ export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" 
       const result = (await runtime.plugins(
         "install",
         { spec, requestId, enabled: true, ...options },
-        projectDir(),
+        directory,
       )) as RuntimePluginChangeResult
+      const error = result.error
+        ? `${result.error.code}${result.error.diagnostic ? `: ${redactLog(result.error.diagnostic)}` : ""}`
+        : undefined
+      const phase = result.application === "failed" ? "error" : "done"
       setInstallResult(result)
-      setInstallPhase(result.application === "failed" ? "error" : "done")
+      setInstallPhase(phase)
+      updatePluginInstallState(directory, {
+        phase,
+        pending: false,
+        result,
+        ...(error === undefined ? {} : { error }),
+      })
       if (result.application === "restart-required") setRestartRequired(true)
-      if (result.error) {
-        setInstallError(`${result.error.code}${result.error.diagnostic ? `: ${result.error.diagnostic}` : ""}`)
-      }
+      if (error) setInstallError(error)
       if (result.application !== "failed" && result.application !== "cancelled") {
         showToast({
           variant: "success",
@@ -375,8 +404,11 @@ export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" 
       }
       await refreshAll()
     } catch (error) {
-      setInstallPhase("error")
-      setInstallError(error instanceof Error ? error.message : String(error))
+      const message = redactLog(error instanceof Error ? error.message : String(error))
+      setInstallError(message)
+      // The install call may have lost its response. Ask the native manager
+      // whether the request is still active before declaring a failure.
+      await recoverInstall({ ...initialState, error: message }, true)
       showFailure(error)
     } finally {
       setInstallPending(false)
@@ -385,13 +417,17 @@ export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" 
 
   const cancelInstall = async () => {
     const requestId = installRequestId()
-    if (!requestId || !installPending()) return
+    const directory = projectDir()
+    if (!requestId || !installPending() || !directory) return
     setInstallPhase("cancelling")
+    updatePluginInstallState(directory, { phase: "cancelling" })
     try {
-      const result = (await runtime.plugins("cancel-install", { requestId }, projectDir())) as {
+      const result = (await runtime.plugins("cancel-install", { requestId }, directory)) as {
         status: "cancelled" | "too-late" | "not-running"
       }
       if (result.status === "too-late") {
+        setInstallPhase("applying")
+        updatePluginInstallState(directory, { phase: "applying" })
         showToast({ title: language.t("settings.plugins.toast.cancelTooLate.title") })
       }
     } catch (error) {
@@ -399,9 +435,81 @@ export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" 
     }
   }
 
+  const applyInstallState = (state: PluginInstallState) => {
+    setInstallRequestId(state.requestId)
+    setInstallPhase(state.phase)
+    setInstallLogs(state.logs)
+    setInstallResult(state.result)
+    setInstallError(state.error)
+    setInstallPending(state.pending)
+    if (state.result?.application === "restart-required") setRestartRequired(true)
+  }
+
+  const installTarget = () => {
+    const directory = projectDir()
+    return directory ? getPluginInstallState(directory) : undefined
+  }
+
+  const recoverInstall = async (state: PluginInstallState, force = false) => {
+    applyInstallState(state)
+    if (!state.pending && !force) return
+    const directory = state.directory
+    try {
+      const result = (await runtime.plugins(
+        "wait-install",
+        { requestId: state.requestId },
+        directory,
+      )) as RuntimePluginChangeResult | null
+      if (result) {
+        const error = result.error
+          ? `${result.error.code}${result.error.diagnostic ? `: ${redactLog(result.error.diagnostic)}` : ""}`
+          : undefined
+        const phase = result.application === "failed" ? "error" : "done"
+        setInstallResult(result)
+        setInstallPhase(phase)
+        setInstallPending(false)
+        updatePluginInstallState(directory, {
+          phase,
+          pending: false,
+          result,
+          ...(error === undefined ? {} : { error }),
+        })
+        if (result.application === "restart-required") setRestartRequired(true)
+        if (error) setInstallError(error)
+        await refreshAll()
+        return
+      }
+      // Completed results are not retained. Re-read the profile instead of
+      // inferring success or cancellation.
+      setInstallPhase("unknown")
+      setInstallPending(false)
+      updatePluginInstallState(directory, { phase: "unknown", pending: false })
+      await refreshAll()
+    } catch (error) {
+      setInstallPhase("unknown")
+      setInstallPending(false)
+      updatePluginInstallState(directory, { phase: "unknown", pending: false })
+      showFailure(error)
+    }
+  }
+
+  createEffect(
+    on(
+      () => projectDir(),
+      (directory) => {
+        if (!directory) return
+        const state = getPluginInstallState(directory)
+        if (!state) return
+        void recoverInstall(state)
+      },
+    ),
+  )
+
+  let inspectGeneration = 0
   const inspectSpec = async (spec: string, registry?: string | null) => {
     const trimmed = spec.trim()
     if (!trimmed) return
+    const current = ++inspectGeneration
     setInspectPending(true)
     setInspection(undefined)
     try {
@@ -410,15 +518,18 @@ export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" 
         { spec: trimmed, ...(registry === undefined ? {} : { registry }) },
         projectDir(),
       )) as RuntimePluginInspection
+      if (current !== inspectGeneration) return
       setInspection({ spec: trimmed, registry, result })
     } catch (error) {
+      if (current !== inspectGeneration) return
       showFailure(error)
     } finally {
-      setInspectPending(false)
+      if (current === inspectGeneration) setInspectPending(false)
     }
   }
 
   const confirmInspection = () => {
+    if (installPending() || inspectPending()) return
     const current = inspection()
     if (!current || current.result.status !== "accepted") return
     if (current.result.bundle === false) return
@@ -434,11 +545,16 @@ export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" 
       title: language.t("settings.plugins.manual.choose"),
       multiple: false,
     })
-    if (typeof result === "string" && result) setManualSpec(result)
+    if (typeof result === "string" && result) {
+      setManualSpec(result)
+      setInspection(undefined)
+    }
   }
 
+  let searchGeneration = 0
   const runSearch = async (index = selectedIndex(), refresh = false) => {
     if (!index) return
+    const current = ++searchGeneration
     setSearching(true)
     try {
       const result = (await runtime.plugins(
@@ -455,17 +571,22 @@ export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" 
         },
         projectDir(),
       )) as RuntimeMarketSearchResult
+      if (current !== searchGeneration) return
       setSearchResult(result)
     } catch (error) {
+      if (current !== searchGeneration) return
       showFailure(error)
     } finally {
-      setSearching(false)
+      if (current === searchGeneration) setSearching(false)
     }
   }
 
+  let detailGeneration = 0
   const selectEntry = async (entry: RuntimeMarketEntry) => {
+    const current = ++detailGeneration
     setSelectedEntry(entry)
     setDetail(undefined)
+    setInspection(undefined)
     const index = selectedIndex()
     const version = defaultMarketVersion(entry)
     if (!index || !version) return
@@ -476,11 +597,13 @@ export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" 
         { url: index.url, name: entry.name, version: version.version, language: language.locale() },
         projectDir(),
       )) as RuntimeMarketDetail
+      if (current !== detailGeneration) return
       setDetail(result)
     } catch (error) {
+      if (current !== detailGeneration) return
       showFailure(error)
     } finally {
-      setDetailPending(false)
+      if (current === detailGeneration) setDetailPending(false)
     }
   }
 
@@ -543,12 +666,20 @@ export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" 
           if (event === "plugin-manager/install-log") {
             const log = data as RuntimePluginInstallLog
             if (log && log.requestId === installRequestId()) {
-              setInstallLogs((lines) => (lines + redactLog(log.text)).slice(-50_000))
+              const currentState = getPluginInstallState(directory)
+              const nextLogs = ((currentState?.logs ?? "") + redactLog(log.text)).slice(-50_000)
+              setInstallLogs(nextLogs)
+              if (currentState?.requestId === log.requestId) {
+                updatePluginInstallState(directory, { logs: nextLogs })
+              }
             }
           }
           if (event === "plugin-manager/install-state") {
             const state = data as RuntimePluginInstallState
-            if (state && state.requestId === installRequestId()) setInstallPhase(state.phase)
+            if (state && state.requestId === installRequestId()) {
+              setInstallPhase(state.phase)
+              updatePluginInstallState(directory, { phase: state.phase })
+            }
           }
         },
         current.signal,
@@ -566,6 +697,20 @@ export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" 
       return
     }
     if (!current || !list.some((index) => index.url === current.url)) setSelectedIndex(list[0])
+  })
+
+  let previousProjectDir: string | undefined
+  createEffect(() => {
+    const directory = projectDir()
+    if (previousProjectDir !== undefined && previousProjectDir !== directory) setInspection(undefined)
+    previousProjectDir = directory
+  })
+
+  let previousIndexUrl: string | undefined
+  createEffect(() => {
+    const url = selectedIndex()?.url
+    if (previousIndexUrl !== undefined && previousIndexUrl !== url) setInspection(undefined)
+    previousIndexUrl = url
   })
 
   createEffect(() => {
@@ -602,6 +747,8 @@ export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" 
         return language.t("settings.plugins.install.done")
       case "error":
         return language.t("settings.plugins.install.failed")
+      case "unknown":
+        return language.t("settings.plugins.install.unknown")
       default:
         return language.t("settings.plugins.install.idle")
     }
@@ -661,9 +808,22 @@ export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" 
         <div class="mb-3 flex flex-col gap-2 rounded-lg border border-[rgba(0,0,0,0.08)] px-4 py-3">
           <div class="flex items-center justify-between gap-2">
             <span class="text-13-medium text-text-strong">{installPhaseText()}</span>
-            <Show when={installPending()}>
+            <Show when={installPhase() === "installing"}>
               <Button size="small" variant="secondary" class={smallButton} onClick={() => void cancelInstall()}>
                 {language.t("settings.plugins.install.cancel")}
+              </Button>
+            </Show>
+            <Show when={installPhase() === "unknown"}>
+              <Button
+                size="small"
+                variant="secondary"
+                class={smallButton}
+                onClick={() => {
+                  const state = installTarget()
+                  if (state) void recoverInstall(state, true)
+                }}
+              >
+                {language.t("settings.plugins.install.recheck")}
               </Button>
             </Show>
           </div>
@@ -683,6 +843,17 @@ export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" 
               </div>
             )}
           </Show>
+          <Show when={installPhase() === "unknown" && installTarget()}>
+            {(state) => (
+              <div class="text-12-regular text-text-weak">
+                {state().spec}
+                {state().expected ? ` → ${state().expected!.name}@${state().expected!.version}` : ""}
+              </div>
+            )}
+          </Show>
+          <div class="text-11-regular text-text-weaker">
+            {language.t("settings.plugins.install.restartNote")}
+          </div>
         </div>
       </Show>
 
@@ -699,7 +870,10 @@ export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" 
               class="min-w-0 flex-1 rounded-[4px] border border-[rgba(0,0,0,0.12)] px-2 py-1 text-13-regular"
               placeholder={language.t("settings.plugins.manual.placeholder")}
               value={manualSpec()}
-              onInput={(event) => setManualSpec(event.currentTarget.value)}
+              onInput={(event) => {
+                setManualSpec(event.currentTarget.value)
+                setInspection(undefined)
+              }}
             />
             <Button
               size="small"
@@ -715,7 +889,10 @@ export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" 
             class="rounded-[4px] border border-[rgba(0,0,0,0.12)] px-2 py-1 text-13-regular"
             placeholder={language.t("settings.plugins.manual.registry")}
             value={manualRegistry()}
-            onInput={(event) => setManualRegistry(event.currentTarget.value)}
+            onInput={(event) => {
+              setManualRegistry(event.currentTarget.value)
+              setInspection(undefined)
+            }}
           />
           <div class="flex items-center gap-2">
             <Button
@@ -760,7 +937,7 @@ export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" 
                       <Button
                         size="small"
                         variant="primary"
-                        disabled={accepted().bundle === false || installPending()}
+                        disabled={accepted().bundle === false || installPending() || inspectPending()}
                         onClick={confirmInspection}
                       >
                         {language.t("settings.plugins.inspect.confirm")}
@@ -1111,9 +1288,32 @@ export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" 
               <Show
                 when={indexList().length > 0}
                 fallback={
-                  <div class="text-12-regular text-text-weak">
-                    {language.t("settings.plugins.discover.empty")}
-                  </div>
+                  <Show
+                    when={indexes.loading}
+                    fallback={
+                      <div class="flex items-center gap-2 text-12-regular text-text-weak">
+                        <span>
+                          {indexes.error
+                            ? language.t("settings.plugins.error")
+                            : language.t("settings.plugins.discover.empty")}
+                        </span>
+                        <Show when={indexes.error}>
+                          <Button
+                            size="small"
+                            variant="secondary"
+                            class={smallButton}
+                            onClick={() => void refetchIndexes()}
+                          >
+                            {language.t("settings.plugins.retry")}
+                          </Button>
+                        </Show>
+                      </div>
+                    }
+                  >
+                    <div class="text-12-regular text-text-weak">
+                      {language.t("settings.plugins.discover.loading")}
+                    </div>
+                  </Show>
                 }
               >
                 <For each={indexList()}>
@@ -1124,6 +1324,7 @@ export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" 
                       }`}
                       onClick={() => {
                         setSelectedIndex(index)
+                        setInspection(undefined)
                         setSearchResult(undefined)
                         setSelectedEntry(undefined)
                         setDetail(undefined)
@@ -1177,7 +1378,12 @@ export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" 
                 class="min-w-0 flex-1 rounded-[4px] border border-[rgba(0,0,0,0.12)] px-2 py-1 text-13-regular"
                 placeholder={language.t("settings.plugins.discover.searchPlaceholder")}
                 value={searchText()}
-                onInput={(event) => setSearchText(event.currentTarget.value)}
+                onInput={(event) => {
+                  setSearchText(event.currentTarget.value)
+                  setSelectedEntry(undefined)
+                  setDetail(undefined)
+                  setInspection(undefined)
+                }}
                 onKeyDown={(event) => {
                   if (event.key === "Enter") void runSearch()
                 }}

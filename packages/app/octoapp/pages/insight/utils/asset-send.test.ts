@@ -121,6 +121,8 @@ describe("产品资产按地址发送", () => {
       projectDir: () => source.directory,
       local: { model: { request: () => ({ model: undefined, variant: undefined }) } },
       globalSync: { data: { path: { home: undefined } } },
+      workflowIntent: () => null,
+      workflowIntentText: () => undefined,
       assembleInsightParts: (value: Parameters<typeof assembleInsightParts>[0]) => { parts.push(assembleInsightParts(value).parts); throw stop },
     }
     const code = ts.transpileModule(declaration!.getText(input), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
