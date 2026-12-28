@@ -1,8 +1,8 @@
-import { spawn, type ChildProcess } from "node:child_process"
-import { existsSync, mkdirSync } from "node:fs"
+import { execFile, spawn, type ChildProcess } from "node:child_process"
+import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs"
 import { createServer } from "node:net"
 import { homedir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { app, BrowserWindow, dialog, ipcMain, shell } from "electron"
 import log from "electron-log/main.js"
 import { getStore } from "./store"
@@ -29,6 +29,26 @@ function resolveHubDir(): string | null {
   return candidates.find((dir): dir is string => Boolean(dir) && existsSync(join(dir!, "server.js"))) ?? null
 }
 
+// 团队默认数据仓库：未显式配置数据目录且本机还没有该仓库时，首次启动自动 clone，
+// 之后由 Hub 内的 sync.js 负责 pull / commit / push。可用 OCTO_DESIGN_HUB_REPO 覆盖
+// （设为空 / off / none 可关闭自动 clone，使用纯本机目录）。
+const DEFAULT_DATA_REPO = "https://gitee.com/anyexiake/ccae-data-store.git"
+const GIT_CLONE_TIMEOUT = 120_000
+
+function hasExplicitDataDir(): boolean {
+  const stored = getStore().get("designHub.dataDir")
+  return Boolean(process.env.OCTO_DESIGN_HUB_DATA || (typeof stored === "string" && stored))
+}
+
+function resolveDataRepo(): string | null {
+  const stored = getStore().get("designHub.repoUrl")
+  const value =
+    process.env.OCTO_DESIGN_HUB_REPO ?? (typeof stored === "string" && stored ? stored : undefined) ?? DEFAULT_DATA_REPO
+  const trimmed = value.trim()
+  if (!trimmed || /^(off|none|0|false)$/i.test(trimmed)) return null
+  return trimmed
+}
+
 function resolveDataDir(): string {
   const store = getStore()
   const stored = store.get("designHub.dataDir")
@@ -37,6 +57,80 @@ function resolveDataDir(): string {
     (typeof stored === "string" && stored ? stored : undefined) ||
     join(app.getPath("userData"), "design-hub-data")
   )
+}
+
+function runGit(args: string[], timeout: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      "git",
+      args,
+      {
+        timeout,
+        windowsHide: true,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+        maxBuffer: 10 * 1024 * 1024,
+      },
+      (error, _stdout, stderr) => {
+        if (!error) return resolve()
+        const detail = String(stderr || error.message || error)
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean)
+          .slice(-3)
+          .join(" ")
+        reject(new Error(detail || "git 命令失败"))
+      },
+    )
+  })
+}
+
+async function ensureDataDirReady(): Promise<string> {
+  const dir = resolveDataDir()
+  const gitDir = join(dir, ".git")
+  if (existsSync(gitDir) || hasExplicitDataDir()) {
+    mkdirSync(dir, { recursive: true })
+    return dir
+  }
+  const repo = resolveDataRepo()
+  if (!repo) {
+    mkdirSync(dir, { recursive: true })
+    return dir
+  }
+  // 先 clone 到临时目录，成功后再替换目标目录；已有非 Git 的本地数据（例如样例数据）
+  // 会重命名保留为备份，避免误删。clone 失败则退回纯本机模式，不阻塞 Hub 启动。
+  const staging = `${dir}.clone-${Date.now()}`
+  let backup: string | null = null
+  try {
+    mkdirSync(dirname(dir), { recursive: true })
+    rmSync(staging, { recursive: true, force: true })
+    log.log("[design-hub] cloning data repository for first launch", { repo, dir })
+    await runGit(["clone", "--quiet", repo, staging], GIT_CLONE_TIMEOUT)
+    if (existsSync(dir)) {
+      backup = `${dir}.local-${Date.now()}`
+      renameSync(dir, backup)
+    }
+    try {
+      renameSync(staging, dir)
+    } catch (error) {
+      if (backup) {
+        try {
+          renameSync(backup, dir)
+          backup = null
+        } catch {}
+      }
+      throw error
+    }
+    log.log("[design-hub] data repository ready", { dir, backup })
+  } catch (error) {
+    rmSync(staging, { recursive: true, force: true })
+    log.warn("[design-hub] auto clone data repository failed, falling back to local dir", {
+      repo,
+      dir,
+      error: error instanceof Error ? error.message : String(error),
+    })
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+  }
+  return dir
 }
 
 function getFreePort(): Promise<number> {
@@ -90,8 +184,7 @@ export async function startDesignHub(): Promise<DesignHubStatus> {
     }
     try {
       const port = await getFreePort()
-      const dataDir = resolveDataDir()
-      mkdirSync(dataDir, { recursive: true })
+      const dataDir = await ensureDataDirReady()
       const env: NodeJS.ProcessEnv = {
         ...process.env,
         ELECTRON_RUN_AS_NODE: "1",

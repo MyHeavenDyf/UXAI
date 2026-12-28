@@ -1,6 +1,6 @@
-# ICT Design Hub · GitHub 私有仓库同步指南
+# ICT Design Hub · Git 私有仓库同步指南（GitHub / Gitee）
 
-本机 Hub 可选地把**数据目录本身**变成 Git 仓库来同步团队资源。代码仓库与数据仓库分离：每台机器运行自己的本机 Hub，只有数据仓库通过 GitHub 私有仓库同步。
+本机 Hub 可选地把**数据目录本身**变成 Git 仓库来同步团队资源。代码仓库与数据仓库分离：每台机器运行自己的本机 Hub，只有数据仓库通过 Git 托管平台（GitHub / Gitee）的私有仓库同步。
 
 ## 1. 数据仓库布局
 
@@ -38,21 +38,32 @@ git init -b main
 printf '*.lock\n*.new\n.DS_Store\n' > .gitignore
 git add -A
 git commit -m "初始化团队设计资源库"
-git remote add origin git@github.com:<org>/<repo>.git
+git remote add origin <仓库地址，例如 https://gitee.com/<org>/<repo>.git 或 git@github.com:<org>/<repo>.git>
 git push -u origin main
 ```
 
-方式二：GitHub 上已有数据仓库时，直接克隆：
+方式二：GitHub / Gitee 上已有数据仓库时，直接克隆：
 
 ```sh
 git clone git@github.com:<org>/<repo>.git ~/ICT-Design-Hub-Data
 ```
 
-## 3. 在 Electron 中启用
+## 3. 在 Octo AI Desktop 中启用
 
-1. 启动 Octo AI Desktop，菜单栏 **Octo AI → 选择 Design Hub 数据目录...**，选择 `~/ICT-Design-Hub-Data`（含 `.git` 的克隆目录）。
-2. 之后 Hub 自动重启，左下角出现「同步」按钮；也可以使用环境变量 `OCTO_DESIGN_HUB_DATA=/path/to/repo` 覆盖（等价地可设置 Electron store 的 `designHub.dataDir`）。
-3. 独立运行 Hub 时：`HUB_DATA=~/ICT-Design-Hub-Data npm start`。
+**默认自动配置**：如果未显式选择/配置过数据目录，桌面端首次启动 Hub 时会自动 clone 团队数据仓库
+`https://gitee.com/anyexiake/ccae-data-store.git` 到 Electron `userData/design-hub-data`，
+完成后左下角自动出现「同步」按钮。若该目录里已有旧的本地数据，会重命名备份为
+`design-hub-data.local-<时间戳>` 后再放入仓库内容；clone 失败则退回纯本机模式，不阻塞应用启动。
+
+- 自定义仓库：环境变量 `OCTO_DESIGN_HUB_REPO=https://gitee.com/<org>/<repo>.git`
+  （或 Electron store 的 `designHub.repoUrl`）；设为 `off` / `none` 可关闭自动 clone。
+- 手动指定目录：菜单栏 **Octo AI → 选择 Design Hub 数据目录...** 选择含 `.git` 的克隆目录，
+  或设置环境变量 `OCTO_DESIGN_HUB_DATA=/path/to/repo`（等价于 store 的 `designHub.dataDir`）。
+  一旦显式指定过数据目录，后续不再自动 clone。
+- Windows / Linux 目前没有该菜单项，直接依赖自动 clone，或设置上述环境变量。
+- Windows 需要安装 Git for Windows 并确保 `git` 在 PATH 中；写入推送前需配置好 Gitee
+  凭证（Git Credential Manager 会在首次推送时提示登录并缓存）。
+- 独立运行 Hub 时：`HUB_DATA=~/ICT-Design-Hub-Data npm start`。
 
 同步行为：
 
