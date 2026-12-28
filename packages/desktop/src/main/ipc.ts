@@ -30,6 +30,7 @@ process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0"
 
 import type {
   AuthStartupState,
+  UpdateIssue,
   InitStep,
   StartLoginResult,
   ServerReadyData,
@@ -211,9 +212,9 @@ type Deps = {
   resolveAppPath: (appName: string) => Promise<string | null>
   loadingWindowComplete: () => void
   runUpdater: (alertOnFail: boolean) => Promise<void> | void
-  checkUpdate: () => Promise<{ updateAvailable: boolean; version?: string; releaseNotes?: string; forceUpdate?: boolean }>
+  checkUpdate: () => Promise<{ updateAvailable: boolean; version?: string; releaseNotes?: string; forceUpdate?: boolean; failed?: boolean }>
   checkUpdateReadiness: () => Promise<{ ready: boolean; reason?: string }>
-  installUpdate: () => Promise<void> | void
+  installUpdate: () => Promise<UpdateIssue | undefined>
   setBackgroundColor: (color: string) => void
   // jk-j60099994-replace-with-ipc-2-start
   startLogin: () => Promise<StartLoginResult>

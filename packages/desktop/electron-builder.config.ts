@@ -122,6 +122,7 @@ const getBase = (): Configuration => ({
   },
   nsis: {
     oneClick: true,
+    installerLanguages: ["zh_CN"],
     perMachine: false,
     installerIcon: `icons/${iconChannel}/icon.ico`,
     installerHeaderIcon: `icons/${iconChannel}/icon.ico`,

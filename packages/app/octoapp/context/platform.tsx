@@ -9,6 +9,8 @@ type OpenFilePickerOptions = { title?: string; multiple?: boolean; accept?: stri
 type SaveFilePickerOptions = { title?: string; defaultPath?: string }
 type UpdateInfo = { updateAvailable: boolean; version?: string; releaseNotes?: string; forceUpdate?: boolean; failed?: boolean }
 
+export type UpdateIssue = "busy" | "unavailable" | "download" | "install" | "unknown"
+
 export type Platform = {
   prepareSharedSession?(uniqueId: string, operationID?: string): Promise<{ token: string; agent?: string; module: "design" | "insight" | "pattern" | "studio" }>
   inspectPortableSession?(archive: string): Promise<{ agent?: string; module: "design" | "insight" | "pattern" | "studio" }>
@@ -72,7 +74,7 @@ export type Platform = {
   checkUpdateReadiness?(): Promise<{ ready: boolean; reason?: string }>
 
   /** Install the downloaded update using the platform restart flow */
-  updateAndRestart?(onProgress?: (percent: number) => void): Promise<void>
+  updateAndRestart?(onProgress?: (percent: number) => void): Promise<void | UpdateIssue>
 
   /** Subscribe to desktop resume events */
   onResume?(callback: () => void): () => void

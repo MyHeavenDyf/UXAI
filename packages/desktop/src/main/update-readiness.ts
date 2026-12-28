@@ -1,5 +1,5 @@
 export async function checkUpdateReadiness(connection?: { url: string; username: string; password: string }) {
-  if (!connection) return { ready: false, reason: "后台服务尚未就绪，请稍后重试更新。" }
+  if (!connection) return { ready: false, unavailable: true }
   return fetch(new URL("/global/update-readiness", connection.url), {
     headers: { Authorization: `Basic ${Buffer.from(`${connection.username}:${connection.password}`).toString("base64")}` },
     signal: AbortSignal.timeout(5000),
@@ -13,5 +13,8 @@ export async function checkUpdateReadiness(connection?: { url: string; username:
       ready: result.ready,
       reason: "reason" in result && typeof result.reason === "string" ? result.reason : undefined,
     }
-  }).catch(() => ({ ready: false, reason: "无法确认后台任务状态，请稍后重试更新。" }))
+  }).catch((error: unknown) => {
+    console.warn("Update readiness check failed", error)
+    return { ready: false, unavailable: true }
+  })
 }
