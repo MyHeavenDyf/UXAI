@@ -59,7 +59,15 @@ export function interpretSessionCommandResult(result: SessionCommandResultLike):
 
 export type CommandStateReader = {
   plan(sessionID: string): Promise<{ active?: boolean } | undefined>
-  goal(sessionID: string): Promise<{ goal?: { phase?: string; objective?: string } | null } | undefined>
+  goal(
+    sessionID: string,
+  ): Promise<
+    | {
+        live?: boolean
+        goal?: { phase?: string; objective?: string; activation?: "armed" | "disarmed" } | null
+      }
+    | undefined
+  >
   permissions(sessionID: string): Promise<{ currentValue?: string } | undefined>
 }
 
@@ -87,7 +95,14 @@ export async function verifyCommandState(
       const control = args.toLowerCase()
       if (control === "clear") return state?.goal === null ? "accepted" : "unknown"
       if (control === "pause") return goal?.phase === "paused" ? "accepted" : "unknown"
-      if (control === "resume") return goal?.phase === "active" ? "accepted" : "unknown"
+      // DSH's `/goal resume` is only complete when the goal is live and its
+      // activation is armed. A cold projection or an active-but-disarmed
+      // goal means the target is preserved, not that the resume succeeded.
+      if (control === "resume") {
+        return state?.live === true && goal?.phase === "active" && goal?.activation === "armed"
+          ? "accepted"
+          : "unknown"
+      }
       if (control === "edit") return "unknown"
       const objective = /^edit\s/iu.test(args) ? args.slice(4).trim() : args
       return goal?.objective === objective ? "accepted" : "unknown"

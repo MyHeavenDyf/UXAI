@@ -88,7 +88,12 @@ export function applyWorkflowEvent(
     if (!name) return runs
     const existing = runs.find((run) => run.runId === runId)
     if (existing) {
-      return replaceRun(runs, runId, (run) => ({ ...run, name, startedAt: run.startedAt ?? time, startSeq: run.startSeq ?? seq }))
+      return replaceRun(runs, runId, (run) => ({
+        ...run,
+        name: run.name || name,
+        startedAt: run.startedAt ?? time,
+        startSeq: run.startSeq ?? seq,
+      }))
     }
     return [
       ...runs,
@@ -138,7 +143,28 @@ export function applyWorkflowEvent(
   if (event === "tool-workflow/run-end") {
     const result = stopReason(value.stopReason)
     if (result === undefined) return runs
-    return replaceRun(runs, runId, (run) => ({ ...run, stopReason: result, endedAt: time, endSeq: seq }))
+    const existing = runs.find((run) => run.runId === runId)
+    if (existing === undefined) {
+      // A tail window may contain only the terminal event. Keep the run
+      // identifiable until its start event arrives or an older page is loaded.
+      return [
+        ...runs,
+        {
+          runId,
+          name: "",
+          agents: [],
+          stopReason: result,
+          endedAt: time,
+          endSeq: seq,
+        },
+      ]
+    }
+    return replaceRun(runs, runId, (run) => ({
+      ...run,
+      stopReason: run.stopReason ?? result,
+      endedAt: run.endedAt ?? time,
+      endSeq: run.endSeq ?? seq,
+    }))
   }
 
   return runs
@@ -239,7 +265,11 @@ export function mergeWorkflowRuns(current: WorkflowRunView[], incoming: Workflow
       mode: existing.mode ?? run.mode,
     })
   }
-  return [...merged.values()]
+  return [...merged.values()].sort((a, b) => runOrder(a) - runOrder(b))
+}
+
+function runOrder(run: WorkflowRunView) {
+  return run.startSeq ?? run.endSeq ?? Number.MAX_SAFE_INTEGER
 }
 
 function mergeWorkflowAgents(current: WorkflowAgentView[], incoming: WorkflowAgentView[]): WorkflowAgentView[] {

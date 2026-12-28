@@ -102,7 +102,13 @@ import { getMappingStore } from "@/hooks/use-session-groups"
 import { DialogPreviewUnavailable } from "./components/dialog-preview-unavailable"
 import { DialogSessionInsights } from "@/pages/insight/components/session-insights"
 import { isRuntimeSession, reasoningEffortRefusalOf } from "@/utils/runtime-capability"
-import { commandContextPart, isPureControlCommand, modelSupportsCommandImages, stripHostCommand } from "@/utils/command-dispatch"
+import {
+  commandContextPart,
+  isPureControlCommand,
+  modelSupportsCommandImages,
+  stripHostCommand,
+  uploadManifestContextPart,
+} from "@/utils/command-dispatch"
 import { PluginToolChip, PluginToolMenu } from "@/components/plugin-tool-menu"
 import { WorkflowIntentChip } from "@/components/workflow-intent-chip"
 import { pluginToolIntentPart, type PluginToolSelection } from "@/utils/plugin-tool-intent"
@@ -4985,7 +4991,8 @@ const sessionMessagesLoaded = createMemo(() => {
         const fullDisplayText = displayText
         let isFirstSkillCommand = true
         const manifestText = localManifest.length > 0 ? formatUploadsForPrompt(localManifest) : ""
-        const commandContext = [artifactFolderPrefix, manifestText].filter((part) => part.trim().length > 0).join("\n")
+        const commandContext = artifactFolderPrefix
+        const manifestPart = uploadManifestContextPart(manifestText)
         const commandAttachments = attachmentSnapshot ?? attachments()
         const hasModelSegment = cmdSegments.some(
           (seg) => !(seg.source === "command" && isPureControlCommand(seg.cmd, seg.args)),
@@ -5030,6 +5037,7 @@ const sessionMessagesLoaded = createMemo(() => {
           if (!control) {
             const contextPart = commandContextPart(commandContext)
             if (contextPart) cmdParts.push(contextPart)
+            if (manifestPart) cmdParts.push(manifestPart)
             const pluginIntent = pluginToolIntentPart(pluginTool)
             if (pluginIntent) cmdParts.push(pluginIntent)
             const workflowPart = workflowIntentPart(workflowIntent())

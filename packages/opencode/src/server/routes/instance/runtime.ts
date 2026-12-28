@@ -937,12 +937,18 @@ export const RuntimeRoutes = () =>
         responses: { 200: { description: "Workflow trace", content: { "application/json": { schema: resolver(z.record(z.string(), z.unknown())) } } } },
       }),
       validator("param", z.object({ sessionID: SessionID.zod })),
-      validator("query", z.object({ limit: z.coerce.number().optional() })),
+      validator("query", z.object({ limit: z.coerce.number().optional(), beforeSeq: z.coerce.number().optional() })),
       async (c) => {
         if (!runtimeEnabled()) return c.json(disabled(), 503)
         const { sessionID } = c.req.valid("param")
         const limit = Math.min(5_000, Math.max(1, Number(c.req.query("limit") ?? 5_000) || 5_000))
-        const payload = await bridged(() => getRuntimeWorkflowTrace(sessionID, limit))
+        const rawBeforeSeq = c.req.query("beforeSeq")
+        const parsedBeforeSeq = rawBeforeSeq === undefined ? undefined : Number(rawBeforeSeq)
+        const beforeSeq =
+          parsedBeforeSeq !== undefined && Number.isFinite(parsedBeforeSeq)
+            ? Math.max(0, Math.floor(parsedBeforeSeq))
+            : undefined
+        const payload = await bridged(() => getRuntimeWorkflowTrace(sessionID, limit, beforeSeq))
         if (payload === "not-mounted") return c.json(notMounted("this composition mounts no session event log"), 501)
         if (!payload) return c.json(notMapped(sessionID), 404)
         return c.json(payload)

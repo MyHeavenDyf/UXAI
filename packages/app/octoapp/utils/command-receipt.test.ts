@@ -57,7 +57,7 @@ describe("M15 T5 command receipts", () => {
 
 const reader = (overrides: Partial<CommandStateReader> = {}): CommandStateReader => ({
   plan: async () => ({ active: true }),
-  goal: async () => ({ goal: { phase: "active", objective: "ship it" } }),
+  goal: async () => ({ live: true, goal: { phase: "active", objective: "ship it", activation: "armed" } }),
   permissions: async () => ({ currentValue: "workspace-write" }),
   ...overrides,
 })
@@ -113,6 +113,36 @@ describe("M15 T5 command state verification", () => {
       await verifyCommandState(
         { sessionID: "s", command: "goal", arguments: "clear" },
         reader({ goal: async () => ({}) }),
+      ),
+    ).toBe("unknown")
+  })
+
+  test("goal resume requires a live, armed goal", async () => {
+    expect(await verifyCommandState({ sessionID: "s", command: "goal", arguments: "resume" }, reader())).toBe(
+      "accepted",
+    )
+    expect(
+      await verifyCommandState(
+        { sessionID: "s", command: "goal", arguments: "resume" },
+        reader({ goal: async () => ({ live: true, goal: { phase: "active", objective: "ship it", activation: "disarmed" } }) }),
+      ),
+    ).toBe("unknown")
+    expect(
+      await verifyCommandState(
+        { sessionID: "s", command: "goal", arguments: "resume" },
+        reader({ goal: async () => ({ live: false, goal: { phase: "active", objective: "ship it", activation: "armed" } }) }),
+      ),
+    ).toBe("unknown")
+    expect(
+      await verifyCommandState(
+        { sessionID: "s", command: "goal", arguments: "resume" },
+        reader({ goal: async () => ({ live: true, goal: { phase: "active", objective: "ship it" } }) }),
+      ),
+    ).toBe("unknown")
+    expect(
+      await verifyCommandState(
+        { sessionID: "s", command: "goal", arguments: "resume" },
+        reader({ goal: async () => ({ live: true, goal: null }) }),
       ),
     ).toBe("unknown")
   })

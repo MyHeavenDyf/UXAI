@@ -58,8 +58,7 @@ import { engineForSession } from "@/runtime/engine"
 import {
   commandRuntimeSession,
   commandRuntimeNative,
-  setRuntimeCommandContext,
-  clearRuntimeCommandTurnContext,
+  runWithRuntimeCommandContext,
   nativeCommandMessage,
   forkRuntimeSession,
   getRuntimeMessage,
@@ -751,14 +750,11 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
           const promptParts = parts.filter(
             (part) => !("metadata" in part && part.metadata?.context === true),
           )
-          const message = yield* Effect.promise(async () => {
-            await setRuntimeCommandContext(ctx.params.sessionID, parts)
-            try {
-              return await promptRuntimeSession(ctx.params.sessionID, [{ type: "text", text }, ...promptParts] as never)
-            } finally {
-              await clearRuntimeCommandTurnContext(ctx.params.sessionID)
-            }
-          })
+          const message = yield* Effect.promise(() =>
+            runWithRuntimeCommandContext(ctx.params.sessionID, parts, () =>
+              promptRuntimeSession(ctx.params.sessionID, [{ type: "text", text }, ...promptParts] as never),
+            ),
+          )
           if (message) return HttpServerResponse.jsonUnsafe(message, { headers: { [RUNTIME_HEADER]: "dsh" } })
         }
         const result = yield* Effect.promise(() =>

@@ -5,6 +5,7 @@ import { Config, Effect, Layer } from "effect"
 import { HttpClient, HttpClientRequest, HttpRouter, HttpServer } from "effect/unstable/http"
 import * as Socket from "effect/unstable/socket/Socket"
 import { Server } from "../../src/server/server"
+import { InstanceRoutes } from "../../src/server/routes/instance"
 import { GlobalPaths } from "../../src/server/routes/instance/httpapi/groups/global"
 import { InstancePaths } from "../../src/server/routes/instance/httpapi/groups/instance"
 import { ExperimentalHttpApiServer } from "../../src/server/routes/instance/httpapi/server"
@@ -25,6 +26,11 @@ const STATIC_ALLOWED_HEADERS = [
   "x-opencode-workspace",
   "x-opencode-idempotency-key",
   "x-opencode-ticket",
+  "uiplustoken",
+  "X-Auth-Token",
+  "x-opencode-w3-account",
+  "x-opencode-models-api-source",
+  "x-opencode-models-api-url",
 ]
 
 // R-131 / R-142：SDK 实际会发送、跨源浏览器预检必须放行的请求头。
@@ -37,6 +43,11 @@ const SDK_REQUEST_HEADERS = [
   "x-opencode-idempotency-key",
   "x-octo-trace-id",
   "x-opencode-ticket",
+  "uiplustoken",
+  "x-auth-token",
+  "x-opencode-w3-account",
+  "x-opencode-models-api-source",
+  "x-opencode-models-api-url",
 ]
 
 // 未列入白名单的头：预检响应里绝不能出现（deny-by-default 不能被回显破坏）。
@@ -187,5 +198,20 @@ describe("HttpApi CORS", () => {
     const allowed = parseAllowHeaders(response.headers.get("access-control-allow-headers"))
     for (const header of SDK_REQUEST_HEADERS) expect(allowed).toContain(header)
     expect(allowed).not.toContain("*")
+  })
+
+  test("legacy instance CORS list allows the app's models-api headers", async () => {
+    const response = await InstanceRoutes((() => {}) as never).request(InstancePaths.path, {
+      method: "OPTIONS",
+      headers: {
+        origin: "oc://renderer",
+        "access-control-request-method": "GET",
+        "access-control-request-headers": REQUEST_HEADERS,
+      },
+    })
+
+    expect(response.status).toBe(204)
+    expect(response.headers.get("access-control-allow-origin")).toBe("oc://renderer")
+    assertStaticAllowList(response.headers.get("access-control-allow-headers"))
   })
 })

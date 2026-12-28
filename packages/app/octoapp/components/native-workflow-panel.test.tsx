@@ -57,13 +57,14 @@ const liveTrace = workflowTrace(
 )
 
 let traceResult: RuntimeTrace = liveTrace
-const traceCalls: Array<{ sessionID: string; limit: number }> = []
+let tracePages = new Map<number, RuntimeTrace>()
+const traceCalls: Array<{ sessionID: string; limit: number; beforeSeq?: number }> = []
 const eventsCalls: Array<{ sessionID: string; signal?: AbortSignal }> = []
 
 const fakeComposition = {
-  workflowTrace: async (sessionID: string, limit: number) => {
-    traceCalls.push({ sessionID, limit })
-    return traceResult
+  workflowTrace: async (sessionID: string, limit: number, beforeSeq?: number) => {
+    traceCalls.push({ sessionID, limit, ...(beforeSeq === undefined ? {} : { beforeSeq }) })
+    return beforeSeq === undefined ? traceResult : (tracePages.get(beforeSeq) ?? workflowTrace([]))
   },
   agentInstances: async () => ({
     requestedID: "dsh_1",
@@ -96,6 +97,7 @@ const { NativeWorkflowPanel } = await import("./native-workflow-panel")
 
 afterEach(() => {
   traceResult = liveTrace
+  tracePages = new Map()
   traceCalls.length = 0
   eventsCalls.length = 0
 })
@@ -165,6 +167,63 @@ describe("M15 native workflow panel", () => {
       expect(root.querySelector("[data-native-workflow-panel]")).toBeNull()
       expect(root.textContent).not.toContain("audit")
       expect(traceCalls).toEqual([])
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  skip("loads older workflow history and fills a tail-only terminal event", async () => {
+    traceResult = {
+      ...workflowTrace([
+        { type: "tool-workflow/run-end", seq: 10, time: 2000, data: { runId: "run-tail", stopReason: "completed" } },
+      ]),
+      fromSeq: 10,
+      hasMore: true,
+    }
+    tracePages.set(10, {
+      ...workflowTrace([
+        { type: "tool-workflow/run-start", seq: 9, time: 1000, data: { runId: "run-tail", name: "tail" } },
+      ]),
+      fromSeq: 0,
+      hasMore: false,
+    })
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(
+      () => createComponent(NativeWorkflowPanel, { sessionID: "ses_1", hasWorkflow: true }),
+      root,
+    )
+    try {
+      for (let attempt = 0; attempt < 80 && !root.querySelector("[data-native-workflow-count]"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      const toggle = root.querySelector("[data-native-workflow-toggle]") as HTMLButtonElement | null
+      toggle?.click()
+      for (let attempt = 0; attempt < 80 && !root.querySelector('[data-workflow-run="run-tail"]'); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      const run = root.querySelector('[data-workflow-run="run-tail"]')
+      expect(run?.querySelector("[data-workflow-run-name]")?.textContent).toBe("run-tail")
+      expect(run?.querySelector("[data-workflow-run-incomplete]")).not.toBeNull()
+      const loadOlder = root.querySelector("[data-workflow-load-older]") as HTMLButtonElement | null
+      expect(loadOlder).not.toBeNull()
+
+      loadOlder!.click()
+      for (let attempt = 0; attempt < 80 && traceCalls.length < 2; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      for (let attempt = 0; attempt < 80 && root.querySelector("[data-workflow-run-incomplete]"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      const merged = root.querySelector('[data-workflow-run="run-tail"]')
+      expect(merged?.querySelector("[data-workflow-run-name]")?.textContent).toBe("tail")
+      expect(merged?.querySelector("[data-workflow-run-incomplete]")).toBeNull()
+      expect(root.querySelector("[data-workflow-incomplete]")).toBeNull()
+      expect(traceCalls).toEqual([
+        { sessionID: "ses_1", limit: 5000 },
+        { sessionID: "ses_1", limit: 5000, beforeSeq: 10 },
+      ])
     } finally {
       dispose()
       root.remove()

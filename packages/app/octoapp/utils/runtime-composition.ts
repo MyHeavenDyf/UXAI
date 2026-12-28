@@ -658,10 +658,11 @@ export function useRuntimeComposition() {
         `/experimental/runtime/session/${encodeURIComponent(sessionID)}/trace?fromSeq=${fromSeq}&limit=${limit}`,
       )
     },
-    /** Bounded tail read of the durable workflow records; older history is reported as incomplete. */
-    workflowTrace(sessionID: string, limit = 5_000) {
+    /** Bounded tail read of the durable workflow records; `beforeSeq` loads the next older page. */
+    workflowTrace(sessionID: string, limit = 5_000, beforeSeq?: number) {
+      const query = beforeSeq === undefined ? `limit=${limit}` : `limit=${limit}&beforeSeq=${beforeSeq}`
       return request<RuntimeTrace>(
-        `/experimental/runtime/session/${encodeURIComponent(sessionID)}/workflow-trace?limit=${limit}`,
+        `/experimental/runtime/session/${encodeURIComponent(sessionID)}/workflow-trace?${query}`,
       )
     },
     events(

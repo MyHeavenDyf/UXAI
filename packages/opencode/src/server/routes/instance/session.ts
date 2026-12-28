@@ -54,8 +54,7 @@ import {
   promptRuntimeSession,
   commandRuntimeSession,
   commandRuntimeNative,
-  setRuntimeCommandContext,
-  clearRuntimeCommandTurnContext,
+  runWithRuntimeCommandContext,
   nativeCommandMessage,
   RUNTIME_SUPPORTED_OPERATIONS,
   readRuntimeMessages,
@@ -1645,14 +1644,11 @@ export const SessionRoutes = lazy(() =>
               const promptParts = parts.filter(
                 (part) => !("metadata" in part && part.metadata?.context === true),
               )
-              const message = yield* Effect.promise(async () => {
-                await setRuntimeCommandContext(sessionID, parts)
-                try {
-                  return await promptRuntimeSession(sessionID, [{ type: "text", text }, ...promptParts] as never)
-                } finally {
-                  await clearRuntimeCommandTurnContext(sessionID)
-                }
-              })
+              const message = yield* Effect.promise(() =>
+                runWithRuntimeCommandContext(sessionID, parts, () =>
+                  promptRuntimeSession(sessionID, [{ type: "text", text }, ...promptParts] as never),
+                ),
+              )
               if (message) {
                 c.header(RUNTIME_HEADER, "dsh")
                 return c.json(message)

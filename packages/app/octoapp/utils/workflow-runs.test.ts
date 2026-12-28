@@ -70,7 +70,7 @@ describe("M15 workflow run projection", () => {
     ])
   })
 
-  test("malformed or orphan events never invent a run", () => {
+  test("malformed events never invent a run", () => {
     expect(applyWorkflowEvent([], "tool-workflow/run-start", { runId: "run-1" }, 1000, 1)).toEqual([])
     expect(
       applyWorkflowEvent([], "tool-workflow/agent-start", { runId: "missing", seq: 1, label: "x", childId: "c" }),
@@ -78,8 +78,33 @@ describe("M15 workflow run projection", () => {
     expect(applyWorkflowEvent([], "tool-workflow/agent-end", { runId: "missing", seq: 1, outcome: "completed" })).toEqual(
       [],
     )
-    expect(applyWorkflowEvent([], "tool-workflow/run-end", { runId: "missing", stopReason: "completed" })).toEqual([])
+    expect(applyWorkflowEvent([], "tool-workflow/run-end", { runId: "missing" })).toEqual([])
     expect(applyWorkflowEvent([], "workflow/run-start", { runId: "run-1", name: "ignored" })).toEqual([])
+  })
+
+  test("a tail window with only a terminal event keeps the run and fills it when the start arrives", () => {
+    let runs = applyWorkflowEvent([], "tool-workflow/run-end", { runId: "run-tail", stopReason: "completed" }, 1400, 100)
+    expect(runs).toHaveLength(1)
+    expect(runs[0]).toMatchObject({ runId: "run-tail", name: "", stopReason: "completed", endedAt: 1400, endSeq: 100 })
+
+    runs = applyWorkflowEvent(runs, "tool-workflow/run-start", { runId: "run-tail", name: "tail" }, 900, 50)
+    expect(runs).toHaveLength(1)
+    expect(runs[0]).toMatchObject({
+      runId: "run-tail",
+      name: "tail",
+      startedAt: 900,
+      startSeq: 50,
+      stopReason: "completed",
+      endedAt: 1400,
+      endSeq: 100,
+    })
+  })
+
+  test("a duplicate terminal event never regresses the terminal state", () => {
+    let runs = applyWorkflowEvent([], "tool-workflow/run-start", { runId: "run-1", name: "audit" }, 1000, 1)
+    runs = applyWorkflowEvent(runs, "tool-workflow/run-end", { runId: "run-1", stopReason: "completed" }, 1200, 2)
+    runs = applyWorkflowEvent(runs, "tool-workflow/run-end", { runId: "run-1", stopReason: "error" }, 1300, 3)
+    expect(runs[0]).toMatchObject({ stopReason: "completed", endedAt: 1200, endSeq: 2 })
   })
 
   test("a background tool result supplies the job id for the matching run", () => {

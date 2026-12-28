@@ -32,6 +32,22 @@ export function commandContextPart(text: string | undefined) {
 }
 
 /**
+ * M15 T2: an upload manifest belongs to exactly one model turn. It must not
+ * join the session-stable workspace context, or the files would be injected
+ * again on every later message and Goal continuation.
+ */
+export function uploadManifestContextPart(text: string | undefined) {
+  const value = text?.trim()
+  if (!value) return undefined
+  return {
+    type: "text" as const,
+    text: value,
+    synthetic: true as const,
+    metadata: { context: true as const, turnContext: true as const, uploadManifest: true as const },
+  }
+}
+
+/**
  * Remove the leading `/name` and one separator. The rest is the command body;
  * no trimming or whitespace collapsing is applied so indentation and repeated
  * spaces reach DSH intact.

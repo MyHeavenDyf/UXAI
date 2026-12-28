@@ -15,6 +15,7 @@ import { currentAccount, currentUserId } from "./account"
 import { formatPromptLocalDocuments, resolvePromptLocalDocuments } from "./prompt-local-files"
 import { containsProductAssetPath, prepareAssetReferences } from "./asset-references"
 import { pluginToolIntentText } from "@/utils/plugin-tool-intent"
+import { workflowIntentText } from "@/utils/workflow-intent"
 import type { sendQueuedItem } from "./queue-drain"
 
 const roots: string[] = []
@@ -30,7 +31,7 @@ function sender(api: { readFileBuffer: (path: string) => Promise<ArrayBuffer> })
     formatUploadsForPrompt, formatMentionedFilesForPrompt, formatDispatchNote,
     assembleInsightParts, decideInlineStrategy, INLINE_BUDGET, SINGLE_DOC_LIMIT,
     artifactTrackingExtra, currentAccount, currentUserId, formatPromptLocalDocuments, resolvePromptLocalDocuments,
-    containsProductAssetPath, prepareAssetReferences, pluginToolIntentText, getDesktopApi: () => api,
+    containsProductAssetPath, prepareAssetReferences, pluginToolIntentText, workflowIntentText, getDesktopApi: () => api,
     showToast: (toast: unknown) => toasts.push(toast),
   }
   const source = ts.createSourceFile("queue-drain.ts", readFileSync(new URL("./queue-drain.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true)
@@ -75,6 +76,22 @@ describe("产品资产按地址发送", () => {
     )
     expect(part).toBeDefined()
     expect(part?.type === "text" ? part.text : "").toContain("[Plugin tool intent]")
+  })
+
+  test("排队发送把工作流选择作为本轮隐藏上下文", async () => {
+    const source = await asset()
+    const result = sender(source.api)
+    await result.send({
+      directory: source.directory,
+      text: "orchestrate the report",
+      workflow: { mode: "background" },
+    })
+    const part = result.sent[0]?.parts.find(
+      (candidate) =>
+        candidate.type === "text" && candidate.synthetic && candidate.text.includes("[Workflow intent]"),
+    )
+    expect(part).toBeDefined()
+    expect(part?.type === "text" ? part.text : "").toContain("(background)")
   })
 
   test("排队发送透传每条消息保存的推理等级，包括关闭推理", async () => {

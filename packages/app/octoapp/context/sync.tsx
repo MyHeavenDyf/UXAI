@@ -17,6 +17,7 @@ import { SESSION_CACHE_LIMIT, dropSessionCaches, pickSessionCacheEvictions } fro
 import { diffs as list, message as clean } from "@/utils/diffs"
 import { createSessionMetaLoader } from "./global-sync/session-meta"
 import { createPerfLogger, newPerfTraceId, PERF_PREFIX, PERF_TRACE_HEADER } from "@/utils/perf-log"
+import { formatServerError } from "@/utils/server-errors"
 
 const SKIP_PARTS = new Set(["patch", "step-start", "step-finish"])
 
@@ -517,7 +518,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
         .catch((error: unknown) => {
           // 读取失败进入错误态：绝不把失败页写成空会话。
           if (!tracked(input.directory, input.sessionID)) return
-          const message = error instanceof Error ? error.message : String(error)
+          const message = formatServerError(error)
           console.error("[sync] failed to load session messages", { sessionID: input.sessionID, error: message })
           setMeta("error", key, message)
         })
@@ -591,8 +592,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
                 .catch((error: unknown) => {
                   // 会话元数据读取失败同样必须可见（M10-0-6）：否则 error(sessionID) 只覆盖
                   // 消息页失败，session.get 失败时页面停在 spinner / 空会话且无错误态。
-                  if (tracked(directory, sessionID))
-                    setMeta("metaError", key, error instanceof Error ? error.message : String(error))
+                  if (tracked(directory, sessionID)) setMeta("metaError", key, formatServerError(error))
                   throw error
                 })
 

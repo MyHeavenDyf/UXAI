@@ -90,6 +90,17 @@ describe("formatServerError", () => {
     expect(formatServerError("Failed to connect to server", language.t)).toBe("Failed to connect to server")
   })
 
+  test("extracts messages from SDK JSON error bodies", () => {
+    expect(
+      formatServerError(
+        { name: "UnknownError", data: { message: "dsh exited before handshake (code=1)" } },
+        language.t,
+      ),
+    ).toBe("dsh exited before handshake (code=1)")
+    expect(formatServerError({ error: { message: "runtime unavailable" } }, language.t)).toBe("runtime unavailable")
+    expect(formatServerError({ message: "plain object message" }, language.t)).toBe("plain object message")
+  })
+
   test("uses translated unknown fallback", () => {
     expect(formatServerError(0, language.t)).toBe("Erro desconhecido")
   })

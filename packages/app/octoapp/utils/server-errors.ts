@@ -25,11 +25,39 @@ function tr(translator: Translator | undefined, key: string, text: string, vars?
   return out
 }
 
+/**
+ * Extract a human-readable message from an unknown error.
+ *
+ * The generated SDK is used with `throwOnError: true`; a non-2xx response
+ * throws the parsed JSON body instead of an `Error` instance. Those payloads
+ * carry the server's message at `data.message` (NamedError) or `message`
+ * (hand-written API errors), so `String(error)` would only show
+ * `[object Object]`. Keep this extraction in one place for every error surface.
+ */
+function readableMessage(error: unknown, depth = 0): string | undefined {
+  if (depth > 3 || error === undefined || error === null) return undefined
+  if (typeof error === "string") return error.trim() || undefined
+  if (error instanceof Error) return error.message.trim() || undefined
+  if (typeof error !== "object") return undefined
+
+  const record = error as Record<string, unknown>
+  if (record.data !== undefined) {
+    const nested = readableMessage(record.data, depth + 1)
+    if (nested) return nested
+  }
+  if (typeof record.message === "string" && record.message.trim()) return record.message.trim()
+  if (record.error !== undefined) {
+    const nested = readableMessage(record.error, depth + 1)
+    if (nested) return nested
+  }
+  return undefined
+}
+
 export function formatServerError(error: unknown, translate?: Translator, fallback?: string) {
   if (isConfigInvalidErrorLike(error)) return parseReadableConfigInvalidError(error, translate)
   if (isProviderModelNotFoundErrorLike(error)) return parseReadableProviderModelNotFoundError(error, translate)
-  if (error instanceof Error && error.message) return error.message
-  if (typeof error === "string" && error) return error
+  const readable = readableMessage(error)
+  if (readable) return readable
   if (fallback) return fallback
   return tr(translate, "error.chain.unknown", "Unknown error")
 }

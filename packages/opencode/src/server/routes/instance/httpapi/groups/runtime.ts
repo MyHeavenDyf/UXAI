@@ -220,7 +220,7 @@ export const RuntimeApi = HttpApi.make("runtime").add(
       }),
       HttpApiEndpoint.get("workflowTrace", RuntimePaths.workflowTrace, {
         params: { sessionID: Schema.String },
-        query: { limit: Schema.optional(Schema.String) },
+        query: { limit: Schema.optional(Schema.String), beforeSeq: Schema.optional(Schema.String) },
         success: described(UnknownRecord, "Tail-window DSH workflow trace"),
         error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeNotMountedError],
       }),

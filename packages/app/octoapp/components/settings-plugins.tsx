@@ -41,6 +41,11 @@ import {
   type PluginInstallPhase,
   type PluginInstallState,
 } from "@/utils/plugin-install-state"
+import {
+  isPluginInspectionCurrent,
+  pluginInspectionIdentity,
+  type PluginInspectionSource,
+} from "@/utils/plugin-inspection"
 
 /**
  * Octo's own runtime rows are required for the product to work. The native
@@ -130,6 +135,7 @@ export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" 
   const [manualOpen, setManualOpen] = createSignal(false)
   const [manualSpec, setManualSpec] = createSignal("")
   const [manualRegistry, setManualRegistry] = createSignal("")
+  const [manualSource, setManualSource] = createSignal<PluginInspectionSource>("manual")
 
   createEffect(() => {
     const intent = pluginInstallIntent()
@@ -137,15 +143,26 @@ export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" 
     setManualOpen(true)
     setManualSpec(intent.spec)
     setManualRegistry(intent.registry ?? "")
+    setManualSource("conversation")
     clearPluginInstallIntent()
-    void inspectSpec(intent.spec, intent.registry ?? null)
+    void inspectSpec(intent.spec, intent.registry ?? null, "conversation")
   })
   const [inspection, setInspection] = createSignal<{
     spec: string
     registry?: string | null
+    source: PluginInspectionSource
+    directory: string
+    identity: string
     result: RuntimePluginInspection
   }>()
   const [inspectPending, setInspectPending] = createSignal(false)
+
+  let inspectGeneration = 0
+  const invalidateInspection = () => {
+    inspectGeneration += 1
+    setInspection(undefined)
+    setInspectPending(false)
+  }
 
   const [selectedIndex, setSelectedIndex] = createSignal<RuntimeMarketIndex | undefined>()
   const [newIndex, setNewIndex] = createSignal("")
@@ -374,7 +391,7 @@ export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" 
     setInstallResult(undefined)
     setInstallError(undefined)
     setInstallPending(true)
-    setInspection(undefined)
+    invalidateInspection()
     try {
       const result = (await runtime.plugins(
         "install",
@@ -505,21 +522,30 @@ export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" 
     ),
   )
 
-  let inspectGeneration = 0
-  const inspectSpec = async (spec: string, registry?: string | null) => {
+  const inspectSpec = async (
+    spec: string,
+    registry?: string | null,
+    source: PluginInspectionSource = "manual",
+    sourceRef?: string,
+  ) => {
     const trimmed = spec.trim()
-    if (!trimmed) return
+    const directory = projectDir()
+    if (!trimmed || !directory) {
+      invalidateInspection()
+      return
+    }
     const current = ++inspectGeneration
+    const identity = pluginInspectionIdentity({ directory, source, spec: trimmed, registry, sourceRef })
     setInspectPending(true)
     setInspection(undefined)
     try {
       const result = (await runtime.plugins(
         "inspect",
         { spec: trimmed, ...(registry === undefined ? {} : { registry }) },
-        projectDir(),
+        directory,
       )) as RuntimePluginInspection
       if (current !== inspectGeneration) return
-      setInspection({ spec: trimmed, registry, result })
+      setInspection({ spec: trimmed, registry, source, directory, identity, result })
     } catch (error) {
       if (current !== inspectGeneration) return
       showFailure(error)
@@ -528,11 +554,40 @@ export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" 
     }
   }
 
+  const currentInspectionIdentity = (source: PluginInspectionSource) => {
+    const directory = projectDir()
+    if (!directory) return undefined
+    if (source === "market") {
+      const index = selectedIndex()
+      const entry = selectedEntry()
+      const version = entry ? compatibleMarketVersion(entry) : undefined
+      if (!index || !entry || !version) return undefined
+      return pluginInspectionIdentity({
+        directory,
+        source,
+        spec: version.install.spec,
+        registry: version.install.registry ?? null,
+        sourceRef: `${index.url}\n${entry.name}\n${version.version}`,
+      })
+    }
+    return pluginInspectionIdentity({
+      directory,
+      source: manualSource(),
+      spec: manualSpec(),
+      registry: manualRegistry().trim() || undefined,
+    })
+  }
+
   const confirmInspection = () => {
     if (installPending() || inspectPending()) return
     const current = inspection()
     if (!current || current.result.status !== "accepted") return
     if (current.result.bundle === false) return
+    const now = currentInspectionIdentity(current.source)
+    if (!isPluginInspectionCurrent(current.identity, now)) {
+      invalidateInspection()
+      return
+    }
     const expected =
       current.result.name && current.result.version
         ? { name: current.result.name, version: current.result.version }
@@ -547,13 +602,15 @@ export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" 
     })
     if (typeof result === "string" && result) {
       setManualSpec(result)
-      setInspection(undefined)
+      setManualSource("local")
+      invalidateInspection()
     }
   }
 
   let searchGeneration = 0
   const runSearch = async (index = selectedIndex(), refresh = false) => {
     if (!index) return
+    invalidateInspection()
     const current = ++searchGeneration
     setSearching(true)
     try {
@@ -586,7 +643,7 @@ export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" 
     const current = ++detailGeneration
     setSelectedEntry(entry)
     setDetail(undefined)
-    setInspection(undefined)
+    invalidateInspection()
     const index = selectedIndex()
     const version = defaultMarketVersion(entry)
     if (!index || !version) return
@@ -610,7 +667,9 @@ export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" 
   const installMarketEntry = (entry: RuntimeMarketEntry) => {
     const version = compatibleMarketVersion(entry)
     if (!version) return
-    void inspectSpec(version.install.spec, version.install.registry ?? null)
+    const index = selectedIndex()
+    const sourceRef = index ? `${index.url}\n${entry.name}\n${version.version}` : undefined
+    void inspectSpec(version.install.spec, version.install.registry ?? null, "market", sourceRef)
   }
 
   const addIndex = async () => {
@@ -702,14 +761,14 @@ export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" 
   let previousProjectDir: string | undefined
   createEffect(() => {
     const directory = projectDir()
-    if (previousProjectDir !== undefined && previousProjectDir !== directory) setInspection(undefined)
+    if (previousProjectDir !== undefined && previousProjectDir !== directory) invalidateInspection()
     previousProjectDir = directory
   })
 
   let previousIndexUrl: string | undefined
   createEffect(() => {
     const url = selectedIndex()?.url
-    if (previousIndexUrl !== undefined && previousIndexUrl !== url) setInspection(undefined)
+    if (previousIndexUrl !== undefined && previousIndexUrl !== url) invalidateInspection()
     previousIndexUrl = url
   })
 
@@ -872,7 +931,8 @@ export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" 
               value={manualSpec()}
               onInput={(event) => {
                 setManualSpec(event.currentTarget.value)
-                setInspection(undefined)
+                setManualSource("manual")
+                invalidateInspection()
               }}
             />
             <Button
@@ -891,7 +951,8 @@ export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" 
             value={manualRegistry()}
             onInput={(event) => {
               setManualRegistry(event.currentTarget.value)
-              setInspection(undefined)
+              setManualSource("manual")
+              invalidateInspection()
             }}
           />
           <div class="flex items-center gap-2">
@@ -900,7 +961,7 @@ export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" 
               variant="secondary"
               class={smallButton}
               disabled={!manualSpec().trim() || inspectPending()}
-              onClick={() => void inspectSpec(manualSpec(), manualRegistry().trim() || undefined)}
+              onClick={() => void inspectSpec(manualSpec(), manualRegistry().trim() || undefined, manualSource())}
             >
               {language.t("settings.plugins.manual.inspect")}
             </Button>
@@ -942,7 +1003,7 @@ export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" 
                       >
                         {language.t("settings.plugins.inspect.confirm")}
                       </Button>
-                      <Button size="small" variant="ghost" onClick={() => setInspection(undefined)}>
+                      <Button size="small" variant="ghost" onClick={invalidateInspection}>
                         {language.t("common.cancel")}
                       </Button>
                     </div>
@@ -1324,7 +1385,7 @@ export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" 
                       }`}
                       onClick={() => {
                         setSelectedIndex(index)
-                        setInspection(undefined)
+                        invalidateInspection()
                         setSearchResult(undefined)
                         setSelectedEntry(undefined)
                         setDetail(undefined)
@@ -1382,7 +1443,7 @@ export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" 
                   setSearchText(event.currentTarget.value)
                   setSelectedEntry(undefined)
                   setDetail(undefined)
-                  setInspection(undefined)
+                  invalidateInspection()
                 }}
                 onKeyDown={(event) => {
                   if (event.key === "Enter") void runSearch()

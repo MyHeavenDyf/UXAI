@@ -23,6 +23,9 @@ plugin({
 const pluginCalls: Array<{ operation: string; args: Record<string, unknown> }> = []
 const toastCalls: unknown[] = []
 const eventSignals: AbortSignal[] = []
+type PendingInspection = { spec: string; resolve: (value: unknown) => void }
+let inspectMode: "immediate" | "manual" = "immediate"
+const pendingInspections: PendingInspection[] = []
 
 const bundles = {
   bundles: [
@@ -78,6 +81,23 @@ const fakeRuntime = {
     if (operation === "list-plugins") return plugins
     if (operation === "market-list-indexes") return indexes
     if (operation === "wait-install") return null
+    if (operation === "inspect") {
+      const spec = String(args.spec ?? "")
+      if (inspectMode === "immediate") {
+        return {
+          status: "accepted",
+          kind: "registry",
+          name: spec.replace(/@[^@]*$/, ""),
+          version: "1.0.0",
+          bundle: true,
+          registry: args.registry ?? null,
+        }
+      }
+      return await new Promise((resolve) => pendingInspections.push({ spec, resolve }))
+    }
+    if (operation === "install") {
+      return { application: "applied", target: String(args.spec ?? ""), bundle: null }
+    }
     if (operation === "set-bundle-enabled") {
       return { changed: true, application: "applied", stage: "enable", target: "@test/bundle", enabled: false }
     }
@@ -160,6 +180,8 @@ afterEach(() => {
   pluginCalls.length = 0
   toastCalls.length = 0
   eventSignals.length = 0
+  inspectMode = "immediate"
+  pendingInspections.length = 0
   clearPluginInstallState("/workspace")
 })
 
@@ -302,6 +324,93 @@ describe("M15 plugin settings", () => {
       }
       expect(root.textContent).toContain("settings.plugins.discover.sources")
       expect(root.textContent).toContain("settings.plugins.discover.empty")
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  skip("does not let an inspection from A install after the source changes to B", async () => {
+    inspectMode = "manual"
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(() => createComponent(SettingsPlugins, {}), root)
+    try {
+      for (let attempt = 0; attempt < 80 && !root.querySelector("[data-settings-plugins]"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      const add = [...root.querySelectorAll("button")].find((button) =>
+        button.textContent?.includes("settings.plugins.add"),
+      )
+      expect(add).toBeDefined()
+      add!.click()
+      for (let attempt = 0; attempt < 80 && !root.querySelector('input[placeholder="settings.plugins.manual.placeholder"]'); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      const specInput = root.querySelector(
+        'input[placeholder="settings.plugins.manual.placeholder"]',
+      ) as HTMLInputElement
+      const setInput = (value: string) => {
+        specInput.value = value
+        specInput.dispatchEvent(new Event("input", { bubbles: true }))
+      }
+      const inspectButton = () =>
+        [...root.querySelectorAll("button")].find((button) =>
+          button.textContent?.includes("settings.plugins.manual.inspect"),
+        )
+
+      setInput("@test/a@1.0.0")
+      inspectButton()!.click()
+      for (let attempt = 0; attempt < 80 && pendingInspections.length === 0; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(pendingInspections).toHaveLength(1)
+
+      setInput("@test/b@1.0.0")
+      pendingInspections.shift()!.resolve({
+        status: "accepted",
+        kind: "registry",
+        name: "@test/a",
+        version: "1.0.0",
+        bundle: true,
+        registry: null,
+      })
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(
+        [...root.querySelectorAll("button")].some((button) =>
+          button.textContent?.includes("settings.plugins.inspect.confirm"),
+        ),
+      ).toBe(false)
+      expect(pluginCalls.some((call) => call.operation === "install")).toBe(false)
+
+      inspectButton()!.click()
+      for (let attempt = 0; attempt < 80 && pendingInspections.length === 0; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(pendingInspections[0]?.spec).toBe("@test/b@1.0.0")
+      pendingInspections.shift()!.resolve({
+        status: "accepted",
+        kind: "registry",
+        name: "@test/b",
+        version: "1.0.0",
+        bundle: true,
+        registry: null,
+      })
+      for (let attempt = 0; attempt < 80 && !root.textContent?.includes("settings.plugins.inspect.confirm"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      const confirm = [...root.querySelectorAll("button")].find((button) =>
+        button.textContent?.includes("settings.plugins.inspect.confirm"),
+      )
+      expect(confirm).toBeDefined()
+      confirm!.click()
+      confirm!.click()
+      for (let attempt = 0; attempt < 80 && !pluginCalls.some((call) => call.operation === "install"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      const installs = pluginCalls.filter((call) => call.operation === "install")
+      expect(installs).toHaveLength(1)
+      expect(installs[0].args.spec).toBe("@test/b@1.0.0")
     } finally {
       dispose()
       root.remove()

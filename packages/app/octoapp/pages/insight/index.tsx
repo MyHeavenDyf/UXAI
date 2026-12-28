@@ -2604,6 +2604,7 @@ function InsightContent() {
           ...request,
           chip: chipPayload,
           pluginTool: pluginToolSelection(),
+          workflow: workflowIntent(),
           uploads: snap.uploads.length ? snap.uploads : undefined,
           images: snap.images.length ? snap.images : undefined,
         },
@@ -2617,6 +2618,7 @@ function InsightContent() {
         images: snap.images.length,
       })
       setPluginToolSelection(null)
+      setWorkflowIntent(null)
       return
     }
 
@@ -2669,6 +2671,8 @@ function InsightContent() {
       const doc = queuedDoc(item)
       pmRefWelcome?.replaceDoc(doc, "end")
       pmRefConv?.replaceDoc(doc, "end")
+      if (pluginToolSelection() === null && item.pluginTool) setPluginToolSelection(item.pluginTool)
+      if (workflowIntent() === null && item.workflow) setWorkflowIntent(item.workflow)
     }
     // SPEC-INS-027 §3.7:取消排队 = 回到编辑态,把随这条消息快照走的附件也还原到附件栏(栏为空才还原,
     // 不覆盖用户正在选的附件),使编辑后可原样重发;文件本就在会话目录、不会丢,这里补回可见的 chip。
