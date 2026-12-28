@@ -17,6 +17,8 @@ import * as Log from "@opencode-ai/core/util/log"
 import { ScheduleRunID } from "./schema"
 import { ScheduleTaskTable, ScheduleRunTable } from "./schedule.sql"
 import { computeNextRun, Event, type Schedule, type TaskRow } from "./schedule"
+import { deliverInsightCards } from "./insight-delivery"
+import { scheduledResources } from "./insight-resources"
 
 const log = Log.create({ service: "schedule.worker" })
 
@@ -311,7 +313,7 @@ const runTask = Effect.fn("ScheduleWorker.runTask")(function* (
     )
     yield* services.bus.publish(Event.RunSession, { taskID: row.id, runID, sessionID: session.id })
     const parts = yield* services.prompts.resolvePromptParts(row.prompt, { agent: row.agent })
-    yield* services.prompts
+    const execute = services.prompts
       .prompt({
         sessionID: session.id,
         parts,
@@ -320,6 +322,22 @@ const runTask = Effect.fn("ScheduleWorker.runTask")(function* (
         ...(row.agent ? { agent: row.agent } : {}),
       })
       .pipe(Effect.timeout(row.timeout_ms))
+    if (row.agent !== "octo_insight") {
+      yield* execute
+      return
+    }
+    // 限定在本次 prompt 生命周期内，后续手动追问不参与定时交付。
+    const resources = new Map<string, string>()
+    const result = yield* Effect.acquireUseRelease(
+      Effect.sync(() => scheduledResources.set(session.id, { files: resources, tasks: new Set() })),
+      () => Effect.exit(execute),
+      () => Effect.sync(() => scheduledResources.delete(session.id)),
+    )
+    // 即使最后一步报错，之前已完成的文件卡仍可交付；保留原任务的终态。
+    yield* deliverInsightCards(services.sessions, session, resources).pipe(
+      Effect.catchDefect((error) => Effect.logWarning("Insight schedule delivery failed", session.id, error)),
+    )
+    if (Exit.isFailure(result)) return yield* Effect.failCause(result.cause)
   }).pipe(Effect.onExit((exit) => finishRun(services, row, runID, () => sessionID, exit)))
 })
 

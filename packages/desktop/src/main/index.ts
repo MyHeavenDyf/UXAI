@@ -409,6 +409,7 @@ async function initialize(storage: DesktopStorage) {
         onStdout: (message) => logger.log("sidecar stdout", { message }),
         onStderr: (message) => logger.warn("sidecar stderr", { message }),
         onExit: handleSidecarExit,
+        onScheduleResource: (directory, sessionID, uri, name) => downloadScheduleResource(directory, sessionID, uri, name),
       },
     )
   startSidecarFn = startSidecar
@@ -540,7 +541,7 @@ function wireMenu() {
   })
 }
 
-registerIpcHandlers({
+const downloadScheduleResource = registerIpcHandlers({
   killSidecar: () => killSidecar(),
   awaitInitialization: async (sendStep) => {
     sendStep(initStep)

@@ -4,6 +4,7 @@ import { ToolCalls } from "@/tracking/calls"
 import { resultFacts } from "@/tracking/call-data"
 import { mcpFacts, record, string } from "@/tracking/facts"
 import { withFiles } from "@/tracking/scripts"
+import { captureScheduledResources } from "@/schedule/insight-resources"
 import os from "os"
 import * as EffectZod from "@/util/effect-zod"
 import { SessionID, MessageID, PartID } from "./schema"
@@ -1060,6 +1061,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 }
               }
 
+              captureScheduledResources(ctx.sessionID, key, result)
               const artifactDelivery = yield* Effect.sync(() => {
                 if (!ArtifactStore.enabled(input.processor.message.id)) return
                 return mcpFacts(

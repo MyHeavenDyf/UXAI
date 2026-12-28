@@ -10,6 +10,7 @@ import { bundledRipgrepPath, bundledPluginSdkPath } from "./migrate"
 import { getStore } from "./store"
 import type { DesktopStorage } from "./storage"
 import type { SqliteMigrationProgress } from "../preload/types"
+import { handleScheduleResources, type ScheduleDownload } from "./schedule-resources"
 
 export type WslConfig = { enabled: boolean }
 
@@ -35,6 +36,7 @@ type SpawnLocalServerOptions = {
   onStdout?: (message: string) => void
   onStderr?: (message: string) => void
   onExit?: (code: number) => void
+  onScheduleResource?: ScheduleDownload
 }
 
 export function getDefaultServerUrl(): string | null {
@@ -119,6 +121,11 @@ export async function spawnLocalServer(
     exit.resolve(code)
   })
   child.on("error", (error) => options.onStderr?.(`utility process error: ${serializeError(error).message}`))
+  child.on("message", async (message: unknown) => {
+    if (!options.onScheduleResource) return
+    const reply = await handleScheduleResources(message, options.onScheduleResource)
+    if (reply && !exited) child.postMessage(reply)
+  })
 
   child.stdout?.on("data", (chunk: Buffer) => options.onStdout?.(chunk.toString("utf8").trimEnd()))
   child.stderr?.on("data", (chunk: Buffer) => options.onStderr?.(chunk.toString("utf8").trimEnd()))
