@@ -1686,7 +1686,7 @@ export async function getRuntimeWorkflowTrace(sessionID: string, limit = 5_000) 
     dshSessionID: mapping.dshSessionID,
     fromSeq,
     limit,
-    events: page.events.filter((event) => {
+    events: page.events.filter((event): event is { type: string } => {
       const type = (event as { type?: string }).type
       return typeof type === "string" && type.startsWith("tool-workflow/")
     }),
