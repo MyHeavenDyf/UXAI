@@ -232,8 +232,8 @@ function setupApp() {
     stopTokenExpirationCheck()
     stopTokenRefresh()
   // jk-j60099994-replace-with-index-3-end
-  // jk-j60099994-replace-with-c60096688-desktop-index-1-start
-  // jk-j60099994-replace-with-c60096688-desktop-index-1-end
+  // jk-j60099994-replace-with-c60096688-desktop-index-2-start
+  // jk-j60099994-replace-with-c60096688-desktop-index-2-end
     void killSidecar()
   })
 
