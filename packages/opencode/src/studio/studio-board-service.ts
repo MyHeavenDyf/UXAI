@@ -11,7 +11,8 @@ import {
   BoardSettings,
   BoardSnapshot,
   BoardSubmission,
-  boardEdgeError,
+  boardSavedEdgeError,
+  boardEdgeIdentity,
   boardDraftReferences,
   boardGenerationError,
   boardImageOperationName,
@@ -19,6 +20,7 @@ import {
   boardCardMediaRef,
   BOARD_IMAGE_MAX_BYTES,
   BOARD_CARD_LIMIT,
+  BOARD_EDGE_ARCHIVE_LIMIT,
   newBoardCard,
   boardReferenceLimit,
 } from "@opencode-ai/core/studio-board"
@@ -427,10 +429,7 @@ export function saveBoard(sessionID: string, revision: number, value: unknown) {
                 JSON.stringify(original) ===
                 JSON.stringify({
                   ...reference,
-                  role:
-                    card.kind === "video" && original.role !== "reference" && reference.role !== "reference"
-                      ? original.role
-                      : reference.role,
+                  role: card.kind === "video" ? original.role : reference.role,
                 }),
             ),
         )
@@ -499,15 +498,25 @@ export function saveBoard(sessionID: string, revision: number, value: unknown) {
             throw new BoardError("媒体类型与卡片不匹配")
         })
     })
-    document.draftEdges.forEach((edge, index) => {
-      const error = boardEdgeError(
-        { ...document, draftEdges: document.draftEdges.slice(0, index) },
-        edge.sourceID,
-        edge.targetID,
-        edge.role,
-        edge.purpose,
-        edge.reference,
-      )
+    const edgeRequests = document.restoreEdgeRequests ?? []
+    if (new Set(edgeRequests.map((item) => item.edgeID)).size !== edgeRequests.length)
+      throw new BoardError("连线恢复凭据无效，请重新加载画布")
+    const restoredEdges = edgeRequests.map((request) => {
+      const archived = previous.document.archivedEdges?.find((item) => item.token === request.token && item.edge.id === request.edgeID)
+      if (!archived || !document.draftEdges.some((edge) => JSON.stringify(edge) === JSON.stringify(archived.edge)))
+        throw new BoardError("连线恢复凭据无效，请重新加载画布")
+      if (document.draftEdges.filter((edge) => edge.sourceID === archived.edge.sourceID && edge.targetID === archived.edge.targetID)
+        .some((edge) => !archived.peers.includes(boardEdgeIdentity(edge))))
+        throw new BoardError("连线恢复凭据与原有关系不一致")
+      return archived.edge
+    })
+    const previousEdges = previous.document.draftEdges.filter((edge) =>
+      !restoredEdges.some((restored) => restored.id === edge.id) &&
+      (cards.get(edge.targetID)?.draft.settings.videoInputMode ?? "first-last-frame") ===
+        (previousCards.get(edge.targetID)?.draft.settings.videoInputMode ?? "first-last-frame"),
+    ).concat(restoredEdges)
+    document.draftEdges.forEach((edge) => {
+      const error = boardSavedEdgeError(document, edge, previousEdges)
       if (error) throw new BoardError(error)
       if (edge.reference) {
         const source = cards.get(edge.sourceID)
@@ -565,6 +574,17 @@ export function saveBoard(sessionID: string, revision: number, value: unknown) {
         .map((card) => ({ token: crypto.randomUUID(), card })),
     ].slice(-15000)
     document.restoreRequests = []
+    const archivedEdges = [
+      ...(previous.document.archivedEdges ?? []).filter((item) => !edgeRequests.some((request) => request.token === item.token)),
+      ...previous.document.draftEdges.filter((edge) =>
+        previous.document.draftEdges.some((other) => other.id !== edge.id && other.sourceID === edge.sourceID && other.targetID === edge.targetID) &&
+        !document.draftEdges.some((current) => JSON.stringify(current) === JSON.stringify(edge)),
+      ).map((edge) => ({ token: crypto.randomUUID(), edge, peers: previous.document.draftEdges
+        .filter((item) => item.sourceID === edge.sourceID && item.targetID === edge.targetID).map(boardEdgeIdentity) })),
+    ].slice(-BOARD_EDGE_ARCHIVE_LIMIT)
+    if (archivedEdges.length) document.archivedEdges = archivedEdges
+    if (!archivedEdges.length) delete document.archivedEdges
+    delete document.restoreEdgeRequests
     const result = { sessionID, revision: revision + 1, document }
     db.insert(StudioBoardTable)
       .values({

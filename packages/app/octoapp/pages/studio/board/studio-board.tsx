@@ -37,6 +37,7 @@ import {
   boardImageOperationName,
   boardFrameSourceCount,
   boardReferenceSlots,
+  changeBoardVideoInputMode,
   boardGenerationError,
   boardReferenceActive,
   boardEdgeRole,
@@ -2096,7 +2097,7 @@ export default function StudioBoard(props: {
     if (awaitingRecovery() || state.importing || state.pendingImport) return
     updateCard(id, change)
   }
-  function applyTemplateChange(document: BoardDocument, cardID: string) {
+  function applyDraftChange(document: BoardDocument, cardID: string) {
     const before = boardDocumentSnapshot(state.document)
     stopFlow()
     before.draftEdges.filter((edge) => !document.draftEdges.some((next) => next.id === edge.id)).forEach((edge) => graph?.removeCell(edge.id))
@@ -2113,6 +2114,10 @@ export default function StudioBoard(props: {
   function draftSetting<K extends keyof BoardSettings>(id: string, key: K, value: BoardSettings[K]) {
     const card = state.document.cards.find((card) => card.id === id)
     if (!card || editingBlocked(card)) return
+    if (card.kind === "video" && key === "videoInputMode" && (value === "first-last-frame" || value === "multi-reference")) {
+      applyDraftChange(changeBoardVideoInputMode(state.document, id, value, boardReferences(state.document, id, state.results)), id)
+      return
+    }
     setState("document", "cards", (card) => card.id === id, "draft", "settings", key, value)
     updateAnchor()
   }
@@ -2399,18 +2404,23 @@ export default function StudioBoard(props: {
     if (!props.demo && !state.saveError) void save(false).catch(() => {})
   }
   function removeEdge(id: string) {
+    removeEdges([id])
+  }
+  function removeEdges(ids: string[]) {
     if (awaitingRecovery()) return
-    const edge = state.document.draftEdges.find((item) => item.id === id)
-    if (!edge) return
-    const target = state.document.cards.find((card) => card.id === edge.targetID)
-    if (target && locked(target)) {
+    const edges = state.document.draftEdges.filter((edge) => ids.includes(edge.id))
+    if (!edges.length) return
+    if (edges.some((edge) => {
+      const target = state.document.cards.find((card) => card.id === edge.targetID)
+      return target && locked(target)
+    })) {
       notify("请等待任务结束后修改引用")
       return
     }
     stopFlow()
     const before = boardDocumentSnapshot(state.document)
-    graph?.removeCell(id)
-    setState("document", "draftEdges", (edges) => edges.filter((item) => item.id !== id))
+    edges.forEach((edge) => graph?.removeCell(edge.id))
+    setState("document", "draftEdges", (edges) => edges.filter((item) => !ids.includes(item.id)))
     remember(before)
   }
   function removeCard(id: string, record = true) {
@@ -2956,6 +2966,8 @@ export default function StudioBoard(props: {
         setState("document", "archivedCards", reconcileStore(response.document.archivedCards))
         setState("document", "removedCardIDs", response.document.removedCardIDs)
         setState("document", "restoreRequests", [])
+        setState("document", "archivedEdges", response.document.archivedEdges)
+        setState("document", "restoreEdgeRequests", undefined)
         setState("revision", response.revision)
         setState("saveError", "")
         writeBackup()
@@ -5117,11 +5129,11 @@ export default function StudioBoard(props: {
               if (editingBlocked(card)) return
               const model = styleTemplateTargetModel(!!props.demo || studioPermissionState.seedream, card.draft.settings.styleModel)
               if (!model) { notify("当前模型已下架不可用，请选择其他模型。"); return }
-              applyTemplateChange(changeBoardTemplate(state.document, card.id, references(), StudioTemplateDefinition.parse(template), model), card.id)
+              applyDraftChange(changeBoardTemplate(state.document, card.id, references(), StudioTemplateDefinition.parse(template), model), card.id)
             }}
             onClearStyleTemplate={() => {
               if (editingBlocked(card)) return
-              applyTemplateChange(changeBoardTemplate(state.document, card.id, references()), card.id)
+              applyDraftChange(changeBoardTemplate(state.document, card.id, references()), card.id)
             }}
             onTemplateInput={(field, value, mentions) => {
               if (editingBlocked(card) || !card.draft.styleTemplate) return
@@ -5180,16 +5192,22 @@ export default function StudioBoard(props: {
             }}
             onPickUpload={pickUpload}
             onSwapFrames={() => swapVideoFrames(card)}
-            onRemovePendingReference={removeEdge}
+            onRemovePendingReference={(id) => {
+              const edge = state.document.draftEdges.find((edge) => edge.id === id)
+              if (!edge) return
+              removeEdges(state.document.draftEdges.filter((item) => item.targetID === card.id && item.sourceID === edge.sourceID &&
+                item.purpose !== "derivation" && !item.reference &&
+                boardEdgeRole(card.kind, card.draft.settings, item) === boardEdgeRole(card.kind, card.draft.settings, edge)).map((item) => item.id))
+            }}
             onRemoveReference={(reference) => {
               if (editingBlocked(card)) return
-              const edge = state.document.draftEdges.find(
-                (item) =>
-                  item.targetID === card.id &&
-                  item.sourceID === reference.sourceID &&
-                  boardEdgeRole(card.kind, card.draft.settings, item) === reference.role,
-              )
-              if (edge) removeEdge(edge.id)
+              removeEdges(state.document.draftEdges.filter((item) => {
+                if (item.targetID !== card.id || item.sourceID !== reference.sourceID || item.purpose === "derivation" ||
+                  boardEdgeRole(card.kind, card.draft.settings, item) !== reference.role) return false
+                const source = state.document.cards.find((card) => card.id === item.sourceID)
+                const media = item.reference ?? (source && boardCardMediaRef(source))
+                return media?.generationID === reference.generationID && media.mediaID === reference.mediaID
+              }).map((item) => item.id))
               setState(
                 "document",
                 "cards",
@@ -5223,7 +5241,7 @@ export default function StudioBoard(props: {
             onMenuTab={(tab) => setState("menuTab", tab)}
             onStyleModel={(value) => {
               if (editingBlocked(card)) return
-              applyTemplateChange(changeBoardTemplate(state.document, card.id, references(), undefined, value), card.id)
+              applyDraftChange(changeBoardTemplate(state.document, card.id, references(), undefined, value), card.id)
             }}
             onSetting={(key, value) => draftSetting(card.id, key, value)}
             onGenerate={() => void generate()}

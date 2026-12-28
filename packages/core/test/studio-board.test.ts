@@ -9,6 +9,7 @@ import {
   boardEdgeError,
   boardDraftReferences,
   boardReferenceSlots,
+  changeBoardVideoInputMode,
   boardFrameSourceCount,
   boardGenerationError,
   uniqueBoardReferences,
@@ -53,6 +54,65 @@ test.each(["firstFrame", "lastFrame"] as const)("a %s connection prevents a seco
   document.cards[2].draft.settings.videoInputMode = "multi-reference"
   expect(boardEdgeError(document, source.id, target.id, "reference")).toBe("参考连接已存在")
   expect(boardEdgeError(document, other.id, target.id, "reference")).toBeUndefined()
+})
+
+test.each([false, true])("video mode changes convert slots in order and drop excess edges (pending: %s)", (pending) => {
+  const sources = Array.from({ length: 4 }, (_, index) => {
+    const card = newBoardCard(`source-${index}`, "image")
+    if (!pending) card.uploadedImage = { id: `image-${index}`, name: `${index}.png`, url: `/${index}.png`, mime: "image/png", width: 300, height: 300 }
+    return card
+  })
+  const target = newBoardCard("target", "video")
+  target.draft.settings.videoInputMode = "multi-reference"
+  const document = BoardDocument.parse({ ...emptyBoard(), cards: [...sources, target], draftEdges:
+    sources.map((source, index) => ({ id: `edge-${index}`, sourceID: source.id, targetID: target.id, role: "reference" })) })
+  const frames = changeBoardVideoInputMode(document, target.id, "first-last-frame", boardDraftReferences(document, target.id, (source) => source?.uploadedImage?.url))
+  expect(frames.draftEdges.map((edge) => [edge.id, edge.role])).toEqual([["edge-0", "firstFrame"], ["edge-1", "lastFrame"]])
+  expect(boardReferenceSlots(frames, target.id, boardDraftReferences(frames, target.id, (source) => source?.uploadedImage?.url))).toHaveLength(2)
+  const multi = changeBoardVideoInputMode(frames, target.id, "multi-reference", boardDraftReferences(frames, target.id, (source) => source?.uploadedImage?.url))
+  expect(multi.draftEdges.map((edge) => [edge.id, edge.role])).toEqual([["edge-0", "reference"], ["edge-1", "reference"]])
+  expect(multi.cards).toHaveLength(5)
+  expect(undoBoardEdit(frames, boardEdit(document, frames))).toEqual(document)
+  expect(document.draftEdges).toHaveLength(4)
+})
+
+test("video mode conversion treats uploads, pinned references and pending edges as one capacity", () => {
+  const source = newBoardCard("source", "image")
+  const target = newBoardCard("target", "video")
+  target.draft.settings.videoInputMode = "multi-reference"
+  target.draft.references = [{ sourceID: "historical", generationID: "old", mediaID: "image", title: "历史图片", image: "/old.png", role: "reference" }]
+  target.draft.assets = [{ id: "upload", name: "upload.png", url: "/upload.png", role: "reference" }]
+  const document = BoardDocument.parse({ ...emptyBoard(), cards: [source, target],
+    draftEdges: [{ id: "pending", sourceID: source.id, targetID: target.id, role: "reference" }] })
+  const frames = changeBoardVideoInputMode(document, target.id, "first-last-frame", boardDraftReferences(document, target.id, () => undefined))
+  expect(frames.cards[1].draft.references?.map((ref) => ref.role)).toEqual(["firstFrame"])
+  expect(frames.cards[1].draft.assets.map((asset) => asset.role)).toEqual(["lastFrame"])
+  expect(frames.draftEdges).toHaveLength(0)
+})
+
+test("a pinned frame converts its stored edge and reference roles without changing media provenance", () => {
+  const source = newBoardCard("source", "image")
+  const target = newBoardCard("target", "video")
+  target.draft.settings.videoInputMode = "first-last-frame"
+  const reference = { sourceID: source.id, generationID: "old", mediaID: "image", title: "固定首帧", image: "/old.png", role: "firstFrame" as const }
+  const document = BoardDocument.parse({ ...emptyBoard(), cards: [source, target],
+    draftEdges: [{ id: "pinned", sourceID: source.id, targetID: target.id, role: "firstFrame", reference }] })
+  const multi = changeBoardVideoInputMode(document, target.id, "multi-reference", boardDraftReferences(document, target.id, () => undefined))
+  expect(multi.draftEdges[0]).toMatchObject({ id: "pinned", role: "reference", reference: { ...reference, role: "reference" } })
+  expect(changeBoardVideoInputMode(multi, target.id, "first-last-frame", boardDraftReferences(multi, target.id, () => undefined)).draftEdges).toEqual(document.draftEdges)
+})
+
+test("video conversion discards legacy inactive uploads and never resurrects hidden material", () => {
+  const target = newBoardCard("target", "video")
+  target.draft.settings.videoInputMode = "first-last-frame"
+  target.draft.assets = [
+    { id: "first", name: "first.png", url: "/first.png", role: "firstFrame" },
+    ...Array.from({ length: 4 }, (_, index) => ({ id: String(index), name: `${index}.png`, url: `/${index}.png`, role: "reference" as const })),
+  ]
+  const document = BoardDocument.parse({ ...emptyBoard(), cards: [target] })
+  const multi = changeBoardVideoInputMode(document, target.id, "multi-reference", boardDraftReferences(document, target.id, () => undefined))
+  expect(multi.cards[0].draft.assets.map((asset) => [asset.id, asset.role])).toEqual([["first", "reference"]])
+  expect(changeBoardVideoInputMode(multi, target.id, "first-last-frame", boardDraftReferences(multi, target.id, () => undefined)).cards[0].draft.assets).toEqual([target.draft.assets[0]])
 })
 
 test("legacy material continuation survives parsing, recovery, copying, archives and undo", () => {

@@ -1,6 +1,52 @@
 import { expect, test } from "bun:test"
-import { BoardDocument, boardEdgeError, emptyBoard, newBoardCard, recoverBoardDraft } from "../src/studio-board"
+import { BoardDocument, boardEdgeError, boardEdgeIdentity, boardSavedEdgeError, changeBoardVideoInputMode, boardDraftReferences, emptyBoard, newBoardCard, recoverBoardDraft } from "../src/studio-board"
 import { boardEdit, copyBoardCards, undoBoardEdit } from "../src/studio-board-edit"
+
+test.each([false, true])("legacy dual-frame edges survive edits and recovery without allowing new duplicates (reversed: %s)", (reversed) => {
+  const source = newBoardCard("source", "image")
+  const target = newBoardCard("target", "video")
+  target.draft.settings.videoInputMode = "first-last-frame"
+  const roles = reversed ? ["lastFrame", "firstFrame"] : ["firstFrame", "lastFrame"]
+  const original = BoardDocument.parse({ ...emptyBoard(), cards: [source, target],
+    draftEdges: roles.map((role, index) => ({ id: `legacy-${index}`, sourceID: source.id, targetID: target.id, role })) })
+  const edited = BoardDocument.parse(original)
+  edited.cards[1].draft.prompt = "编辑旧画布"
+  expect(edited.draftEdges.map((edge) => boardSavedEdgeError(edited, edge, original.draftEdges))).toEqual([undefined, undefined])
+  expect(boardEdgeError(edited, source.id, target.id, "reference")).toBe("参考连接已存在")
+  const local = BoardDocument.parse(edited)
+  local.draftEdges.unshift({ id: "new-duplicate", sourceID: source.id, targetID: target.id, role: "reference" })
+  expect(boardSavedEdgeError(local, local.draftEdges[0], original.draftEdges)).toBe("参考连接已存在")
+  expect(recoverBoardDraft(original, local).draftEdges).toEqual(original.draftEdges)
+  local.draftEdges = [original.draftEdges[0]]
+  expect(recoverBoardDraft(original, local).draftEdges).toEqual(local.draftEdges)
+  const switched = BoardDocument.parse(original)
+  switched.cards[1].draft.settings.videoInputMode = "multi-reference"
+  const recoveredSwitch = recoverBoardDraft(original, switched)
+  expect(recoveredSwitch.draftEdges).toHaveLength(1)
+  expect(recoveredSwitch.draftEdges[0].role).toBe("reference")
+  const multi = changeBoardVideoInputMode(original, target.id, "multi-reference", boardDraftReferences(original, target.id, () => undefined))
+  expect(multi.draftEdges).toHaveLength(1)
+  expect(multi.draftEdges[0].role).toBe("reference")
+  expect(multi.draftEdges[0].id).toBe(original.draftEdges.find((edge) => edge.role === "firstFrame")!.id)
+  const copied = copyBoardCards(original, [source.id, target.id], { x: 0, y: 0 })
+  expect(copied.edges).toHaveLength(1)
+  expect(copied.edges[0].role).toBe("firstFrame")
+})
+
+test("undo requests a server-issued edge restore credential for a removed legacy connection", () => {
+  const source = newBoardCard("source", "image")
+  const target = newBoardCard("target", "video")
+  const before = BoardDocument.parse({ ...emptyBoard(), cards: [source, target], draftEdges: [
+    { id: "first", sourceID: source.id, targetID: target.id, role: "firstFrame" },
+    { id: "last", sourceID: source.id, targetID: target.id, role: "lastFrame" },
+  ] })
+  const after = { ...before, draftEdges: before.draftEdges.slice(0, 1) }
+  const token = crypto.randomUUID()
+  const restored = undoBoardEdit({ ...after, archivedEdges: [{ token, edge: before.draftEdges[1], peers: before.draftEdges.map(boardEdgeIdentity) }] }, boardEdit(before, after))
+  expect(restored.draftEdges).toEqual(before.draftEdges)
+  expect(restored.restoreEdgeRequests).toEqual([{ edgeID: "last", token }])
+  expect(undoBoardEdit(after, boardEdit(before, after)).restoreEdgeRequests).toBeUndefined()
+})
 
 test("legacy documents migrate with editor metadata defaults", () => {
   const document = BoardDocument.parse({

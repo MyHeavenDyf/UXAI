@@ -38,6 +38,11 @@ export function undoBoardEdit(document: BoardDocument, edit: BoardEdit) {
     if (!archived) throw new Error("删除记录已失效，请重新加载画布")
     return [{ cardID: change.id, token: archived.token }]
   })
+  const edgeRequests = (edit.edges?.before ?? []).flatMap((edge) => {
+    if (document.draftEdges.some((item) => JSON.stringify(item) === JSON.stringify(edge))) return []
+    const archived = document.archivedEdges?.findLast((item) => JSON.stringify(item.edge) === JSON.stringify(edge))
+    return archived ? [{ edgeID: edge.id, token: archived.token }] : []
+  })
   return BoardDocument.parse({
     ...document,
     cards: document.cards
@@ -67,6 +72,7 @@ export function undoBoardEdit(document: BoardDocument, edit: BoardEdit) {
     groups: edit.groups?.before ?? document.groups,
     canvasCover: edit.cover ? edit.cover.before : document.canvasCover,
     restoreRequests: [...document.restoreRequests, ...requests],
+    ...(edgeRequests.length ? { restoreEdgeRequests: [...(document.restoreEdgeRequests ?? []), ...edgeRequests] } : {}),
   })
 }
 
@@ -128,6 +134,11 @@ export function copyBoardCards(
           !cards.find((card) => card.id === mapped.get(edge.targetID))?.mediaSource &&
           !cards.find((card) => card.id === mapped.get(edge.targetID))?.uploadedImage,
       )
+      .filter((edge, _index, edges) => {
+        const preferred = edges.find((item) => item.sourceID === edge.sourceID && item.targetID === edge.targetID && item.role === "firstFrame") ??
+          edges.find((item) => item.sourceID === edge.sourceID && item.targetID === edge.targetID)!
+        return edge.id === preferred.id
+      })
       .map((edge) => ({
         ...edge,
         id: id(),

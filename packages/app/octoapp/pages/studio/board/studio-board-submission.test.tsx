@@ -6,7 +6,7 @@ import solid from "vite-plugin-solid"
 import { createComponent } from "solid-js"
 import { render } from "solid-js/web"
 import { createStore } from "solid-js/store"
-import { BoardDocument, BoardImport, BoardSnapshot, BOARD_CUTOUT_PROMPT, BOARD_UPSCALE_PROMPT, emptyBoard, newBoardCard, type BoardSubmission } from "@opencode-ai/core/studio-board"
+import { BoardDocument, BoardImport, BoardSnapshot, BOARD_CUTOUT_PROMPT, BOARD_UPSCALE_PROMPT, boardEdgeIdentity, emptyBoard, newBoardCard, type BoardSubmission } from "@opencode-ai/core/studio-board"
 import { STUDIO_STYLE_MODEL_CONFIG, defaultStudioStyleModel } from "@opencode-ai/core/studio/model-availability"
 import { studioReferenceNames } from "@opencode-ai/core/studio-mentions"
 import { styleModelLabel } from "../data"
@@ -129,6 +129,7 @@ async function setup(
     backupValue?: string
     backupReadFailures?: number
     uploadResponses?: Promise<Response>[]
+    savedEdgeArchives?: BoardDocument["archivedEdges"]
     historyPages?: { items: { id: string; url: string; generationID?: string; kind?: "image" | "video"; sessionID?: string; mediaIndex?: number; createdAt?: number }[]; nextCursor?: string }[]
     historyFailures?: number
     importFailure?: "reject" | "lost" | "network" | "empty"
@@ -224,6 +225,8 @@ async function setup(
             saves.push(body)
             if (body.revision !== stored.revision) return Response.json({ error: "画板版本冲突" }, { status: 409 })
             stored.document = BoardDocument.parse(body.document)
+            if (options.savedEdgeArchives) stored.document.archivedEdges = options.savedEdgeArchives
+            delete stored.document.restoreEdgeRequests
             stored.revision++
           }
           return Response.json({
@@ -3228,13 +3231,13 @@ test("video-only permission exposes separate frame uploads and submits them with
   }
 })
 
-test("video input modes share ordinary upload controls, preserve separate material and submit only the selected mode", async () => {
+test("video input modes convert current material in order and discard overflow instead of hiding it", async () => {
   const card = newBoardCard("video-modes", "video")
   card.draft.settings.styleModel = "portrait"
   card.draft.settings.videoInputMode = "first-last-frame"
   const value = await setup({
     document: { ...emptyBoard(), cards: [card] },
-    uploadResponses: Array.from({ length: 7 }, (_, index) =>
+    uploadResponses: Array.from({ length: 5 }, (_, index) =>
       Promise.resolve(Response.json({ path: `/test/.octo/test-board/uploads/video-${index}.png` })),
     ),
   })
@@ -3277,7 +3280,7 @@ test("video input modes share ordinary upload controls, preserve separate materi
     button(value.container, "首尾帧").click()
     button(value.container, "多图参考").click()
     expect(value.container.querySelector(".studio-composer-video-frames")).toBeNull()
-    await upload("上传参考图", ["a.png", "b.png", "c.png", "d.png"])
+    await upload("继续上传参考图", ["a.png", "b.png"])
     expect(value.container.querySelectorAll(".studio-composer-ref-image")).toHaveLength(4)
     expect(value.container.querySelector(".studio-composer-ref-upload-float")).toBeNull()
     button(value.container, "多图参考").click()
@@ -3302,8 +3305,8 @@ test("video input modes share ordinary upload controls, preserve separate materi
       videoInputMode: "multi-reference",
       videoMode: "first_last_frame",
     })
-    expect(value.requests[0].board.snapshot.references.map((ref) => ref.role)).toEqual(Array(4).fill("reference"))
-    expect(value.stored.document.cards[0].draft.assets).toHaveLength(6)
+    expect(value.requests[0].board.snapshot.references.map((ref) => ref.role)).toEqual(Array(2).fill("reference"))
+    expect(value.stored.document.cards[0].draft.assets).toHaveLength(2)
     expect(value.stored.document.cards[0].draft.settings.videoInputMode).toBe("multi-reference")
   } finally {
     value.dispose()
@@ -4851,7 +4854,7 @@ test.each(["uploaded", "success", "cancel", "swap", "replace", "multi-reference"
       const refs = value.requests.at(-1)!.board.snapshot.references
       if (scenario === "replace" || scenario === "remove") expect(value.stored.document.draftEdges).toHaveLength(0)
       if (scenario !== "replace" && scenario !== "remove") expect(value.stored.document.draftEdges[0]).toMatchObject({
-        sourceID: source.id, targetID: child.id, role: scenario === "swap" ? "lastFrame" : "firstFrame",
+        sourceID: source.id, targetID: child.id, role: scenario === "swap" ? "lastFrame" : scenario === "multi-reference" || scenario === "multi-source-only" ? "reference" : "firstFrame",
         reference: { mediaID: source.uploadedImage?.id ?? "shown", image: originalSource },
       })
       if (scenario === "multi-reference" || scenario === "multi-source-only") {
@@ -5786,6 +5789,107 @@ test.each(["click", "drag", "reverse", "x6", "blank-edge"] as const)("empty outp
   button(value.container, "删除参考图 图片").click()
   expect(value.graph!.getEdges()).toHaveLength(0)
   expect(value.container.querySelector(".studio-composer-ref-placeholder")).toBeNull()
+})
+
+test.each([false, true])("switching video reference modes converts roles and disconnects overflow in order (pending: %s)", async (pending) => {
+  const sources = Array.from({ length: 5 }, (_, index) => {
+    const card = newBoardCard(`mode-source-${index}`, "image", { x: 100, y: index * 400 })
+    if (!pending) card.uploadedImage = { id: `image-${index}`, name: `${index}.png`, url: `https://example.test/${index}.png`, mime: "image/png", width: 300, height: 300 }
+    return card
+  })
+  const thumbnail = pending ? ".studio-composer-ref-placeholder" : ".studio-composer-ref-image"
+  const frame = pending ? ".studio-composer-video-label" : ".studio-composer-video-image"
+  const target = newBoardCard("mode-target", "video", { x: 600, y: 100 })
+  target.draft.settings.videoInputMode = "multi-reference"
+  using value = await canvasReview({ document: { ...emptyBoard(), cards: [...sources, target],
+    draftEdges: sources.slice(0, 4).map((source, index) => ({ id: `mode-edge-${index}`, sourceID: source.id, targetID: target.id, role: "reference" })) } })
+  const deadline = Date.now() + 2000
+  while (!value.container.querySelector('[data-cell-id="mode-target"]') && Date.now() < deadline) await Bun.sleep(10)
+  value.select(target.id)
+  expect(value.container.querySelectorAll(thumbnail)).toHaveLength(4)
+  button(value.container, "多图参考").click()
+  button(value.container, "首尾帧").click()
+  expect(value.container.querySelectorAll(frame)).toHaveLength(2)
+  expect(value.graph!.getEdges()).toHaveLength(2)
+  expect(value.graph!.getEdges().every((edge) => edge.isVisible())).toBe(true)
+  expect(value.graph!.getCellById("mode-edge-2")).toBeNull()
+  expect(value.graph!.getCellById("mode-edge-3")).toBeNull()
+  expect(value.graph!.getEdges().map((edge) => edge.getTargetPortId())).toEqual(["firstFrame", "lastFrame"])
+  const connect = (sourceID: string) => {
+    const point = value.graph!.localToClient(target.position.x + 10, target.position.y + 150)
+    value.node(sourceID).querySelector('[port="output"] circle')!.dispatchEvent(new PointerEvent("pointerdown", {
+      bubbles: true, cancelable: true, button: 0, clientX: 20, clientY: 20,
+    }))
+    document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: point.x, clientY: point.y }))
+    document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0, clientX: point.x, clientY: point.y }))
+  }
+  connect(sources[0].id)
+  expect(document.querySelector(".floating-notice-message")?.textContent).toBe("参考连接已存在")
+  expect(value.graph!.getEdges()).toHaveLength(2)
+  button(value.container, "删除尾帧").click()
+  connect(sources[2].id)
+  expect(value.graph!.getEdges()).toHaveLength(2)
+  expect(value.container.querySelectorAll(frame)).toHaveLength(2)
+  button(value.container, "首尾帧").click()
+  button(value.container, "多图参考").click()
+  expect(value.container.querySelectorAll(thumbnail)).toHaveLength(2)
+  expect(value.graph!.getEdges().every((edge) => edge.isVisible() && edge.getTargetPortId() === "reference")).toBe(true)
+  await value.save()
+  expect(value.stored.document.draftEdges.map((edge) => edge.sourceID)).toEqual([sources[0].id, sources[2].id])
+  value.key("z", true)
+  await Bun.sleep(30)
+  expect(value.graph!.getEdges().map((edge) => edge.getTargetPortId())).toEqual(["firstFrame", "lastFrame"])
+  value.select(target.id)
+  expect(value.container.querySelectorAll(frame)).toHaveLength(2)
+})
+
+test.each([false, true].flatMap((recover) => (["first-last-frame", "multi-reference"] as const).map((mode) => ({ recover, mode }))))(
+  "legacy dual-frame canvas stays editable, survives recovery and requests credentials on undo ($recover, $mode)", async ({ recover, mode }) => {
+  const source = newBoardCard("legacy-ui-source", "image", { x: 100, y: 100 })
+  source.cover = { generationID: "source-success", mediaID: "source-image" }
+  source.taskLinks = [{ generationID: "source-success", submissionID: crypto.randomUUID(), visible: true,
+    snapshot: { prompt: "旧版上游", settings: source.draft.settings, references: [] } }]
+  const target = newBoardCard("legacy-ui-target", "video", { x: 600, y: 100 })
+  target.draft.prompt = "旧版视频草稿"
+  target.draft.settings.videoInputMode = mode
+  const thumbnail = mode === "first-last-frame" ? ".studio-composer-video-image" : ".studio-composer-ref-image"
+  const count = mode === "first-last-frame" ? 2 : 1
+  const edges = (["lastFrame", "firstFrame"] as const).map((role) => ({ id: `legacy-ui-${role}`, sourceID: source.id, targetID: target.id, role }))
+  const options: NonNullable<Parameters<typeof setup>[0]> = { document: { ...emptyBoard(), cards: [source, target], draftEdges: edges }, backup: recover, savedEdgeArchives: [] }
+  using value = await canvasReview(options)
+  if (recover) {
+    const deadline = Date.now() + 2000
+    while (!value.container.textContent?.includes("恢复草稿") && Date.now() < deadline) await Bun.sleep(10)
+    button(value.container, "恢复草稿").click()
+    await Bun.sleep(50)
+  }
+  const deadline = Date.now() + 2000
+  while (!value.container.querySelector('[data-cell-id="legacy-ui-target"]') && Date.now() < deadline) await Bun.sleep(10)
+  value.select(target.id)
+  expect(value.graph!.getEdges()).toHaveLength(2)
+  expect(value.container.querySelectorAll(thumbnail)).toHaveLength(count)
+  const input = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
+  setPrompt(input, "编辑历史输入")
+  input.dispatchEvent(new Event("input", { bubbles: true }))
+  await value.save()
+  expect(value.stored.document.draftEdges).toEqual(edges)
+  const credentials = (mode === "first-last-frame" ? [edges[0]] : edges).map((edge) => ({ token: crypto.randomUUID(), edge, peers: edges.map(boardEdgeIdentity) }))
+  options.savedEdgeArchives!.push(...credentials)
+  button(value.container, mode === "first-last-frame" ? "删除尾帧" : "删除参考图 图片").click()
+  await value.save()
+  expect(value.stored.document.draftEdges).toHaveLength(mode === "first-last-frame" ? 1 : 0)
+  value.key("z", true)
+  const undoDeadline = Date.now() + 2000
+  while (!value.saves.some((save) => credentials.every((item) => save.document.restoreEdgeRequests?.some((request) => request.token === item.token))) && Date.now() < undoDeadline)
+    await Bun.sleep(10)
+  expect(value.saves.some((save) => credentials.every((item) => save.document.restoreEdgeRequests?.some((request) => request.edgeID === item.edge.id && request.token === item.token)))).toBe(true)
+  expect(value.graph!.getEdges()).toHaveLength(2)
+  value.select(target.id)
+  expect(value.container.querySelectorAll(thumbnail)).toHaveLength(count)
+  button(value.container, mode === "first-last-frame" ? "首尾帧" : "多图参考").click()
+  button(value.container, mode === "first-last-frame" ? "多图参考" : "首尾帧").click()
+  expect(value.graph!.getEdges()).toHaveLength(1)
+  expect(value.container.querySelectorAll(mode === "first-last-frame" ? ".studio-composer-ref-image" : ".studio-composer-video-image")).toHaveLength(1)
 })
 
 test.each(["firstFrame", "lastFrame"] as const)("canvas rejects duplicate card connections across %s and the other frame port", async (role) => {
