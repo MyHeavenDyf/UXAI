@@ -13,6 +13,13 @@ if (process.platform === "darwin") {
   if (existsSync(plist)) {
     await $`plutil -replace CFBundleDisplayName -string "Octo Agent" ${plist}`
     await $`plutil -replace CFBundleName -string "Octo Agent" ${plist}`
+    // macOS TCC only prompts for Desktop/Documents/Downloads access when the
+    // app declares why it needs it. Without these keys the access is denied
+    // silently, and every child process (including the DSH Node runtime) fails
+    // with `process.cwd failed ... uv_cwd EPERM` for workspaces in those folders.
+    await $`plutil -replace NSDesktopFolderUsageDescription -string "需要访问桌面上的工作区文件" ${plist}`
+    await $`plutil -replace NSDocumentsFolderUsageDescription -string "需要访问文稿中的工作区文件" ${plist}`
+    await $`plutil -replace NSDownloadsFolderUsageDescription -string "需要访问下载文件夹中的工作区文件" ${plist}`
   }
 }
 

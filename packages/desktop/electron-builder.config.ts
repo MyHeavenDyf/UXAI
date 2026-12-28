@@ -167,6 +167,9 @@ const getBase = (): Configuration => ({
     notarize: true,
     extendInfo: {
       NSMicrophoneUsageDescription: "听写功能需要访问您的麦克风",
+      NSDesktopFolderUsageDescription: "需要访问桌面上的工作区文件",
+      NSDocumentsFolderUsageDescription: "需要访问文稿中的工作区文件",
+      NSDownloadsFolderUsageDescription: "需要访问下载文件夹中的工作区文件",
     },
     target: ["dmg", "zip"],
   },

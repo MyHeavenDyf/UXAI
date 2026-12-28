@@ -572,6 +572,7 @@ const applyInspectOverrides = async (tabId: string, overrides: Array<{ elementId
             fileDropDivider={props.viewMode === "files" ? props.fileDropDivider : undefined}
             sessionId={props.sessionId ?? ""}
             refreshKey={props.filesRefreshKey ?? 0}
+            visible={props.viewMode === "files"}
             onOpenFile={handleOpenArtifactFile}
             onAddToSession={props.onAddArtifactToSession}
             onCloseTabsByPath={handleCloseTabsByPath}

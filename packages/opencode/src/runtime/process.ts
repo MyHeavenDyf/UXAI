@@ -193,7 +193,15 @@ export async function startDsh(options: DshProcessOptions): Promise<DshProcess> 
     child.stderr.on("data", (chunk: string) => stderr.append(chunk))
     child.on("exit", (code) => {
       clearTimeout(timer)
-      reject(new Error(`dsh exited before handshake (code=${code})\n${diagnostics().slice(-2000)}`))
+      const tail = diagnostics().slice(-2000)
+      // macOS TCC denies a process's cwd inside Desktop/Documents/Downloads
+      // unless the app (or the terminal that launched it) was granted access.
+      // Surface that as an actionable message instead of only the Node stack.
+      const permission =
+        tail.includes("uv_cwd") && tail.includes("EPERM")
+          ? `\n\nDSH cannot access its working directory (${options.cwd}). On macOS, grant the app or the terminal that launched it access to Desktop/Documents/Downloads in System Settings → Privacy & Security → Files and Folders, or move the workspace out of those folders.`
+          : ""
+      reject(new Error(`dsh exited before handshake (code=${code})\n${tail}${permission}`))
     })
     // A spawn failure (missing binary, deleted cwd) is reported asynchronously.
     child.on("error", (error) => {

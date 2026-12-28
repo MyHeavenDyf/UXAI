@@ -94,10 +94,12 @@ export async function fetchArtifactList(
   if (existing) return existing
 
   const request = (async () => {
-    const params = new URLSearchParams({
-      sessionId,
-      category,
-    })
+    const params = new URLSearchParams({ category })
+    // Project scope 由目录决定资源,后端忽略 sessionId;不带 sessionId 可避免每次刷新都触发
+    // 运行时会话资产物化(materializeRuntimeSessionAssets)等无谓工作,也让 URL 稳定可复用。
+    if (scope !== "project") {
+      params.set("sessionId", sessionId)
+    }
     if (subPath && subPath.trim() !== "") {
       params.set("path", subPath)
     }

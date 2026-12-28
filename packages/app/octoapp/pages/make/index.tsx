@@ -2107,7 +2107,8 @@ const sessionMessagesLoaded = createMemo(() => {
   const [filesRefreshKey, setFilesRefreshKey] = createSignal(0)
 
   // 防抖镜像:文件编辑/工具成功等事件在模型流式输出期间高频 bump filesRefreshKey,
-  // 直接驱动 artifactFiles resource 会造成 recursive=true 全树扫描请求风暴。
+  // 直接驱动 artifactFiles resource 会造成 recursive=true 全树扫描请求风暴,
+  // 直接传给 ResultViewer 又会高频重载文件列表与所有已挂载的预览(HTML/SVG/文本)。
   // leading(立即) + trailing(收尾) 双沿:首次 bump 立即刷新,窗口内后续 bump 合并为一次收尾。
   const [artifactRefreshKey, setArtifactRefreshKey] = createSignal(0)
   let artifactRefreshTimer: ReturnType<typeof setTimeout> | undefined
@@ -8573,7 +8574,9 @@ onPreview={(url) => {
                 onConfirmPlan={handleConfirmPlan}
                 onAdjustPlan={handleAdjustPlan}
                 isPlanConfirmed={planButtonDisabled}
-                filesRefreshKey={filesRefreshKey()}
+                // 用防抖后的 key:文件事件风暴期间只有一次尾沿刷新,避免大量并发的
+                // artifact/list、artifact/content 与 iframe 重载压垮浏览器网络资源。
+                filesRefreshKey={artifactRefreshKey()}
                 onFilesRefresh={() => {
                   setFilesRefreshKey(k => k + 1)
                   void historyController.onFileRefresh(tabStore.tabs())
