@@ -10,6 +10,7 @@ import { showOctoToast } from "./components/octo-toast"
 import { createVoiceInput, VoiceInputButton, VoiceWave } from "./components/voice-input"
 import { type PanelSkill, type SkillConfig, lookupDisplayName } from "./components/skill-config-types"
 import { loadSkillsFromPanel } from "@/utils/skill-config"
+import { MANUAL_CONTINUE_HEADERS, MANUAL_INTERACTION } from "@/utils/manual-interaction"
 import { lastSessionUserMessage, syncSessionModel } from "@/pages/session/session-model-helpers"
 import {
   fetchArtifactList,
@@ -206,7 +207,14 @@ import { type IntentConfirmResult } from "../pattern/agents/proto-intent-confirm
 import { type BlockModuleItem, getPagePatternResource, readPagePatternMd, getBlockPatternResource, getBlockContent } from "../pattern/utils/pattern-resource"
 import { scanPatternMatchFromMessages, scanModuleListFromMessages, isPatternSubConfirmed, type ModuleListResult } from "./utils/pattern-sub-scanner"
 import { fastuiPreviewUrl, fastuiTargetOf, hasFastuiProject, isLocalPreviewUrl, parseFastuiPreview, absoluteLinkPath } from "./utils/fastui-export"
-import { isVisibleUserMessage, isHiddenCompactionTurn, isHiddenTaskPromptMessage } from "./utils/visible-message"
+import {
+  isVisibleUserMessage,
+  isHiddenCompactionTurn,
+  isHiddenTaskPromptMessage,
+  isTaskChildAgent,
+  logicalRootUserMessageID,
+  selectLogicalUserMessages,
+} from "./utils/visible-message"
 import { createReportedSet } from "./utils/track-dedup"
 import { uploadZipPackage, sendFastuiDeliveryNotification, codeArchiveDedupKey, pageArchiveDedupKey, startArchivePoll, pauseArchivePolls, resumeArchivePolls, enqueueArchiveTask, type AutoArchiveResult, type PendingArchivePoll } from "./utils/auto-archive"
 import { assistantSend, isAssistantServiceRunning, mapCtxAgent, readAssistantPhase } from "@/utils/personal-assistant"
@@ -1732,12 +1740,23 @@ const sessionMessagesLoaded = createMemo(() => {
   const userMessages = createMemo((): Message[] => {
     const sid = params.id
     if (!sid) return []
-    const visible = (message: Message) => isVisibleUserMessage(message, sync.data.part[message.id])
-    const mainMsgs = ((sync.data.message?.[sid] ?? []) as Message[]).filter(visible)
-    const allMsgs: Message[] = [...mainMsgs]
+    const allMsgs: Message[] = []
+    const addSession = (messages: Message[], taskChild: boolean) => {
+      if (taskChild) return
+      allMsgs.push(
+        ...selectLogicalUserMessages(messages, (messageID) => sync.data.part[messageID] ?? []),
+      )
+    }
+    addSession((sync.data.message?.[sid] ?? []) as Message[], false)
     for (const childId of childSessionIDs()) {
-      const childMsgs = ((sync.data.message?.[childId] ?? []) as Message[]).filter(visible)
-      allMsgs.push(...childMsgs)
+      const childMsgs = (sync.data.message?.[childId] ?? []) as Message[]
+      const childAgent = sync.session.get(childId)?.agent
+      // task 子会话的正文由任务卡片内联展示，不再作为顶层轮次；octo_make_plan/ict_pattern
+      // 这类界面主动创建的子会话仍保留顶层展示。
+      const taskChild =
+        isTaskChildAgent(childAgent) ||
+        (!childAgent && childMsgs.some((message) => message.role === "user" && isTaskChildAgent(message.agent)))
+      addSession(childMsgs, taskChild)
     }
     const sorted = sortMessages(allMsgs)
     // 回退指针：id >= revert.messageID 的消息（含被回退轮次）不再渲染；发新消息时 server cleanup 会物理删除
@@ -4414,6 +4433,7 @@ const sessionMessagesLoaded = createMemo(() => {
           sessionID: mainSid,
           agent: "octo_make",
           ...getModelRequest(modelKey),
+          extra: MANUAL_INTERACTION,
           parts: [{ type: "text", text: promptText, metadata: { displayText: cmd } }],
         })
       }
@@ -4533,7 +4553,7 @@ const sessionMessagesLoaded = createMemo(() => {
 
       // 有输入直接发，无输入等用户提交
       if (userInput) {
-        sdk.client.session.prompt({ sessionID: childSession.id, agent: "ict_pattern", ...getModelRequest(modelKey), parts: [{ type: "text", text: userInput }] })
+        sdk.client.session.prompt({ sessionID: childSession.id, agent: "ict_pattern", ...getModelRequest(modelKey), extra: MANUAL_INTERACTION, parts: [{ type: "text", text: userInput }] })
           .catch((err: any) => { console.error("[MakePage] prompt ict_pattern failed", err); setOptimisticPatternIntent(false); showOctoToast({ title: "发送失败", description: sessionErrorMessage(err, "请稍后重试"), variant: "error" }) })
       } else {
         requestAnimationFrame(() => textareaRef?.focus())
@@ -4727,6 +4747,7 @@ const sessionMessagesLoaded = createMemo(() => {
         sessionID: childSession.id,
         agent: "octo_make_plan",
         ...getModelRequest(modelKey),
+        extra: MANUAL_INTERACTION,
         parts: [{ type: "text", text: initialPrompt }],
       }).catch((err: any) => {
         console.error("[MakePage] prompt child agent failed", err)
@@ -5953,6 +5974,7 @@ const sessionMessagesLoaded = createMemo(() => {
         sessionID: sessionId,
         agent: sessionId === activePlanSessionId() ? "octo_make_plan" : sessionId === activePatternSessionId() ? "ict_pattern" : "octo_make",
         ...getModelRequest(modelKey),
+        extra: MANUAL_INTERACTION,
         parts,
       }).catch(err => {
         console.error("[MakePage] prompt failed", err)
@@ -6160,6 +6182,7 @@ const sessionMessagesLoaded = createMemo(() => {
             sessionID: childSession.id,
             agent: "octo_make_plan",
             ...getModelRequest(capturedModelKey),
+            extra: MANUAL_INTERACTION,
             parts: [{ type: "text", text: initialPrompt }],
           })
           return
@@ -6192,6 +6215,7 @@ const sessionMessagesLoaded = createMemo(() => {
           if (userInput2) {
             await sdk.client.session.prompt({
               sessionID: patternChildSession.id, agent: "ict_pattern", ...getModelRequest(capturedModelKey),
+              extra: MANUAL_INTERACTION,
               parts: [{ type: "text", text: userInput2 }],
             })
           }
@@ -6300,12 +6324,18 @@ const sessionMessagesLoaded = createMemo(() => {
       const messages = (sync.data.message?.[sessionID] ?? []) as Message[]
       const last = messages.at(-1)
       const lastUser = [...messages].reverse().find((item) => item.role === "user")
-      if (lastUser?.id !== messageID) return
-      if (!last || last.role !== "assistant" || last.parentID !== messageID) return
+      if (!lastUser) return
+      const root = logicalRootUserMessageID(
+        messages,
+        (id) => sync.data.part[id] ?? [],
+        lastUser.id,
+      )
+      if (root !== messageID) return
+      if (!last || last.role !== "assistant") return
     }
     continuing.add(sessionID)
     try {
-      await sdk.client.session.continue({ sessionID })
+      await sdk.client.session.continue({ sessionID }, { headers: MANUAL_CONTINUE_HEADERS })
     } catch (error) {
       showOctoToast({
         title: "继续生成失败",
@@ -8541,6 +8571,7 @@ onPreview={(url) => {
                                 onFormSubmit={(text) => setPrompt(text)}
                                 compactDisabled={contextCompactionDisabled()}
                                 onCompact={() => confirmCompactContext(messageSessionID)}
+                                onCompactSession={(sessionID) => confirmCompactContext(sessionID)}
                                 hasQuestionRequest={!!questionRequest()}
                                 hasRunningTool={hasRunningTool() && !toolStale()}
                                 onFilesRefresh={() => {

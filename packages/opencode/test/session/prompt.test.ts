@@ -6301,6 +6301,55 @@ it.live(
 )
 
 it.live(
+  "manual subtask dispatch propagates recovery eligibility to the child",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* llm.push(reply().text("child partial").streamError("connection reset"))
+        yield* llm.text("child continued\n<!-- octo-recovery-status: complete -->")
+        yield* llm.text("parent result")
+
+        const result = yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          model: ref,
+          extra: { octoInteraction: "manual" },
+          parts: [
+            {
+              type: "subtask",
+              agent: "general",
+              description: "delegate inspection",
+              prompt: "inspect the code",
+              model: ref,
+            },
+          ],
+        })
+
+        expect(result.info.role).toBe("assistant")
+        expect(yield* llm.calls).toBe(3)
+        const children = yield* sessions.children(chat.id)
+        expect(children).toHaveLength(1)
+        const childText = (yield* sessions.messages({ sessionID: children[0]!.id }))
+          .filter((message) => message.info.role === "assistant")
+          .flatMap((message) => message.parts)
+          .filter((part): part is MessageV2.TextPart => part.type === "text")
+          .map((part) => part.text)
+          .join("")
+        expect(childText).toContain("child partial")
+        expect(childText).toContain("child continued")
+        expect(childText).not.toContain("octo-recovery-status")
+      }),
+      { git: true, config: (url) => providerCfg(url) },
+    ),
+  30_000,
+)
+
+it.live(
   "Auto snapshots survive a manual subtask model and reach a nested Auto grandchild",
   () =>
     provideTmpdirServer(
