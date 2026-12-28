@@ -1,3 +1,4 @@
+import path from "node:path"
 import { Bus } from "@/bus"
 import type { Bus as BusType } from "@/bus"
 import { InstanceRef, WorkspaceRef } from "@/effect/instance-ref"
@@ -262,6 +263,18 @@ const finishRun = Effect.fnUntraced(function* (
   }).pipe(Effect.uninterruptible)
 })
 
+function insightRunSystem(directory: string, sessionID: SessionID) {
+  return [
+    "【Insight 定时任务执行】",
+    "系统已调度本次运行。任务描述中的时间和频率是已有配置，请直接完成本次工作，无需询问触发方式或等待确认。",
+    "不要再次调用 schedule_create，也不要因当前会话禁止创建任务而判断原任务失效或要求用户手动触发。",
+    `本次会话的交付目录：${path.join(directory, ".octo", sessionID, "outputs")}`,
+    "所有供用户查看、打开或下载的本次生成文件都必须在交付目录中保存完整可用的版本。即使另有归档位置，也要在此保留交付副本。",
+    "历史知识库、索引、缓存和监控记录等跨周期数据可以在持久化目录中单独维护。",
+    "交付前检查文件已在交付目录中生成且可用。最终回复中的本地交付文件链接必须指向该目录中的文件。",
+  ].join("\n")
+}
+
 const runTask = Effect.fn("ScheduleWorker.runTask")(function* (
   services: Services,
   state: WorkerState,
@@ -302,6 +315,7 @@ const runTask = Effect.fn("ScheduleWorker.runTask")(function* (
       .prompt({
         sessionID: session.id,
         parts,
+        ...(row.agent === "octo_insight" ? { system: insightRunSystem(session.directory, session.id) } : {}),
         model: { providerID: model.providerID, modelID: model.modelID },
         ...(row.agent ? { agent: row.agent } : {}),
       })

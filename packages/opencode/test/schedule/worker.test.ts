@@ -1,4 +1,5 @@
 import { afterEach, describe, expect } from "bun:test"
+import path from "node:path"
 import { Effect, Exit, Layer, Scope } from "effect"
 import { eq } from "drizzle-orm"
 import { Bus } from "@/bus"
@@ -19,19 +20,18 @@ import { testEffect } from "../lib/effect"
 const it = testEffect(Layer.mergeAll(Schedule.defaultLayer, Session.defaultLayer, Bus.layer))
 
 afterEach(async () => {
+  prompts.length = 0
   await disposeAllInstances()
 })
 
 // Stub prompt service: the worker logic under test is claim/skip/advance/
 // expiry, not the LLM loop (covered by session prompt tests)。
-// promptedModels 捕获每次 prompt 收到的 model —— 验证默认模型任务的
-// 兜底解析结果被显式下发(「解放默认模型」的接线证明)。
-const promptedModels: Array<{ providerID: string; modelID: string } | undefined> = []
+const prompts: SessionPrompt.PromptInput[] = []
 const stubPrompts: SessionPrompt.Interface = {
   cancel: () => Effect.succeed(true),
   prompt: (input) =>
     Effect.sync(() => {
-      promptedModels.push(input.model)
+      prompts.push(input)
       return {} as MessageV2.WithParts
     }),
   loop: () => Effect.succeed({} as MessageV2.WithParts),
@@ -115,7 +115,60 @@ describe("schedule.worker", () => {
       expect(taskRuns[0]?.status).toBe("success")
       expect(taskRuns[0]?.session_id).toBeTruthy()
       // 任务未配置模型 → worker 用 provider.defaultModel() 兜底解析并显式下发
-      expect(promptedModels.at(-1)).toEqual({ providerID: "stub", modelID: "stub-model" })
+      expect(prompts.at(-1)?.model).toEqual({
+        providerID: ProviderID.make("stub"),
+        modelID: ModelID.make("stub-model"),
+      })
+      expect(prompts.at(-1)?.system).toBeUndefined()
+    }),
+  )
+
+  it.instance("gives each Insight run its own delivery directory without changing the task text", () =>
+    Effect.gen(function* () {
+      const schedule = yield* Schedule.Service
+      const directory = yield* InstanceState.directory
+      const prompt = "每天 08:30 生成 HTML 日报并维护历史索引"
+      const info = yield* schedule.create({
+        agent: "octo_insight",
+        prompt,
+        schedule_kind: "daily",
+        time: "08:30",
+        source: "user",
+      })
+      forceDue(info.id)
+      yield* runTick(schedule)
+      forceDue(info.id)
+      yield* runTick(schedule)
+
+      expect(task(info.id)?.prompt).toBe(prompt)
+      const history = runs(info.id)
+      expect(history).toHaveLength(2)
+      expect(history[0].session_id).not.toBe(history[1].session_id)
+      expect(prompts).toHaveLength(2)
+      for (const input of prompts) {
+        expect(history.map((run) => run.session_id)).toContain(input.sessionID)
+        expect(input.parts).toEqual([{ type: "text", text: prompt }])
+        expect(input.system).toContain(path.join(directory, ".octo", input.sessionID, "outputs"))
+        expect(input.system).toContain("不要再次调用 schedule_create")
+        expect(input.system).toContain("交付副本")
+      }
+    }),
+  )
+
+  it.instance("leaves Design runs free of Insight delivery instructions", () =>
+    Effect.gen(function* () {
+      const schedule = yield* Schedule.Service
+      const info = yield* schedule.create({
+        agent: "octo_make",
+        prompt: "design",
+        schedule_kind: "daily",
+        time: "08:30",
+        source: "user",
+      })
+      forceDue(info.id)
+      yield* runTick(schedule)
+      expect(prompts.at(-1)?.agent).toBe("octo_make")
+      expect(prompts.at(-1)?.system).toBeUndefined()
     }),
   )
 
