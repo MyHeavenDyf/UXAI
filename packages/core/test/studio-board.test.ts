@@ -7,6 +7,8 @@ import {
   BOARD_UPSCALE_PROMPT,
   BOARD_CUTOUT_PROMPT,
   boardEdgeError,
+  boardSavedEdgeError,
+  boardReferenceCapacityError,
   boardDraftReferences,
   boardReferenceSlots,
   changeBoardVideoInputMode,
@@ -19,6 +21,45 @@ import {
   boardImageUploadError,
 } from "../src/studio-board"
 import { copyBoardCards, boardEdit, undoBoardEdit } from "../src/studio-board-edit"
+
+test.each(["image", "video"] as const)("legacy over-capacity %s edges survive edits and recovery while new edges remain limited", (kind) => {
+  const sources = Array.from({ length: 6 }, (_, index) => newBoardCard(`source-${index}`, "image"))
+  const target = newBoardCard("target", kind)
+  target.draft.settings.styleModel = "seedream-5-pro"
+  target.draft.settings.videoInputMode = "multi-reference"
+  const original = BoardDocument.parse({ ...emptyBoard(), cards: [...sources, target], draftEdges:
+    sources.slice(0, 5).map((source, index) => ({ id: `edge-${index}`, sourceID: source.id, targetID: target.id, role: "reference" })) })
+  const edited = BoardDocument.parse(original)
+  edited.cards.at(-1)!.position.x = 400
+  expect(edited.draftEdges.map((edge) => boardSavedEdgeError(edited, edge, original.draftEdges)))
+    .toEqual(Array(5).fill(undefined))
+  expect(recoverBoardDraft(original, edited).draftEdges).toEqual(original.draftEdges)
+  expect(boardReferenceCapacityError(edited, target.id, original)).toBeUndefined()
+  expect(boardReferenceCapacityError(edited, target.id)).toBe("参考图数量超过当前模型上限")
+  const uploaded = BoardDocument.parse(edited)
+  uploaded.cards.at(-1)!.draft.assets.push({ id: "added-upload", name: "added.png", url: "/added.png", role: "reference" })
+  expect(boardReferenceCapacityError(uploaded, target.id, original)).toBe("参考图数量超过当前模型上限")
+  expect(boardReferenceCapacityError(uploaded, target.id, uploaded)).toBeUndefined()
+  const fixed = BoardDocument.parse(edited)
+  fixed.cards.at(-1)!.draft.references = [{ sourceID: "fixed", generationID: "g", mediaID: "m", title: "固定参考",
+    image: "/fixed.png", role: "reference" }]
+  expect(boardReferenceCapacityError(fixed, target.id, original)).toBe("参考图数量超过当前模型上限")
+  expect(boardReferenceCapacityError(fixed, target.id, fixed)).toBeUndefined()
+  expect(undoBoardEdit(edited, boardEdit(original, edited)).draftEdges).toEqual(original.draftEdges)
+  expect(boardEdgeError(edited, sources[5].id, target.id)).toBe("参考图数量超过当前模型上限")
+  const added = { ...edited, draftEdges: [...edited.draftEdges,
+    { id: "added", sourceID: sources[5].id, targetID: target.id, role: "reference" as const }] }
+  expect(boardSavedEdgeError(added, added.draftEdges.at(-1)!, original.draftEdges)).toBe("参考图数量超过当前模型上限")
+  expect(recoverBoardDraft(original, added).draftEdges).toEqual(original.draftEdges)
+  const removed = { ...edited, draftEdges: edited.draftEdges.slice(1) }
+  expect(removed.draftEdges.every((edge) => !boardSavedEdgeError(removed, edge, original.draftEdges))).toBe(true)
+  expect(boardSavedEdgeError(edited, edited.draftEdges[0], removed.draftEdges)).toBe("参考图数量超过当前模型上限")
+  const rebound = { ...edited, draftEdges: edited.draftEdges.map((edge, index) => index ? edge : { ...edge, sourceID: sources[5].id }) }
+  expect(boardSavedEdgeError(rebound, rebound.draftEdges[0], original.draftEdges)).toBe("参考图数量超过当前模型上限")
+  const cyclic = { ...edited, draftEdges: [...edited.draftEdges,
+    { id: "cycle", sourceID: target.id, targetID: sources[0].id, role: "reference" as const }] }
+  expect(boardSavedEdgeError(cyclic, cyclic.draftEdges[0], original.draftEdges)).toBe("不能创建循环连接")
+})
 
 test.each(["image", "video"] as const)("empty %s reference connections count towards capacity and resolve without duplicate slots", (kind) => {
   const sources = Array.from({ length: 5 }, (_, index) => newBoardCard(`source-${index}`, "image"))

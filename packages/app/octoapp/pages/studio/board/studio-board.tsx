@@ -37,6 +37,7 @@ import {
   boardImageOperationName,
   boardFrameSourceCount,
   boardReferenceSlots,
+  boardClearsLegacyReferences,
   changeBoardVideoInputMode,
   boardGenerationError,
   boardReferenceActive,
@@ -319,16 +320,19 @@ export default function StudioBoard(props: {
   const references = createMemo(() =>
     selected() ? boardReferences(state.document, selected()!.id, state.results) : [],
   )
+  function referenceCapacityWarning(card: BoardCard) {
+    const limit = card.kind === "video" ? BOARD_VIDEO_REFERENCE_LIMIT : boardTemplateReferenceLimit(card.draft)
+    if (boardReferenceSlots(state.document, card.id, boardReferences(state.document, card.id, state.results)).length > limit)
+      return `当前模型最多支持 ${limit} 张参考图，请移除多余引用`
+  }
   function referenceWarning(card: BoardCard) {
+    const capacity = referenceCapacityWarning(card)
+    if (capacity) return capacity
     if (boardReferencesPending(state.document, card, state.results)) return
     if (card.draft.styleTemplate) {
       const error = boardGenerationError(card.kind, { prompt: "", settings: card.draft.settings, references: boardReferences(state.document, card.id, state.results), styleTemplate: card.draft.styleTemplate })
       if (error) return error
     }
-    const limit =
-      card.kind === "video" ? BOARD_VIDEO_REFERENCE_LIMIT : boardTemplateReferenceLimit(card.draft)
-    if (boardReferences(state.document, card.id, state.results).length > limit)
-      return `当前模型最多支持 ${limit} 张参考图，请移除多余引用`
   }
   const showMentionEntry = () =>
     selected()?.kind === "image" && isSeedreamStyleModel(selected()!.draft.settings.styleModel) && selected()?.draft.styleTemplate?.definition.prompt_setting !== "not_supported" && selected()?.draft.styleTemplate?.definition.reference_image_setting !== "not_supported"
@@ -1006,9 +1010,17 @@ export default function StudioBoard(props: {
         }
       })
   }
+  function clearLegacyHistory(before: BoardDocument, after: BoardDocument) {
+    if (!boardClearsLegacyReferences(before, after)) return false
+    history.length = 0
+    setState("historyCount", 0)
+    showFloatingNotice("info", "已清理旧版异常引用，之前的操作记录已清空，无法撤销")
+    return true
+  }
   function remember(before: ReturnType<typeof emptyBoard>) {
     const edit = boardEdit(before, boardDocumentSnapshot(state.document))
     if (!edit.cards.length && !edit.edges && !edit.groups && !edit.cover) return
+    if (clearLegacyHistory(before, state.document)) return
     history.push(edit)
     if (history.length > 30) history.shift()
     setState("historyCount", history.length)
@@ -2406,7 +2418,7 @@ export default function StudioBoard(props: {
   function removeEdge(id: string) {
     removeEdges([id])
   }
-  function removeEdges(ids: string[]) {
+  function removeEdges(ids: string[], record = true) {
     if (awaitingRecovery()) return
     const edges = state.document.draftEdges.filter((edge) => ids.includes(edge.id))
     if (!edges.length) return
@@ -2421,7 +2433,7 @@ export default function StudioBoard(props: {
     const before = boardDocumentSnapshot(state.document)
     edges.forEach((edge) => graph?.removeCell(edge.id))
     setState("document", "draftEdges", (edges) => edges.filter((item) => !ids.includes(item.id)))
-    remember(before)
+    if (record) remember(before)
   }
   function removeCard(id: string, record = true) {
     if (awaitingRecovery() || state.derivedPreparing) return
@@ -2683,6 +2695,8 @@ export default function StudioBoard(props: {
   function mergeBoard(value: unknown, replace = false, submission?: BoardSubmission, verified = false) {
     const response = boardResponse.parse(value)
     if (replace) {
+      const document = normalizeBoardDraft(response.document)
+      clearLegacyHistory(state.document, document)
       const cards = new Set(response.document.cards.map((card) => card.id))
       const generations = new Set(
         response.document.cards.flatMap((card) => [
@@ -2721,7 +2735,7 @@ export default function StudioBoard(props: {
       )
       setState("savedDocumentJSON", boardDocumentJSON(response.document))
       setState("revision", response.revision)
-      setState("document", normalizeBoardDraft(response.document))
+      setState("document", document)
       rebuild()
       response.pendingReboots.forEach((operation) => {
         reboots.set(operation.cardID, operation.operationID)
@@ -2966,8 +2980,6 @@ export default function StudioBoard(props: {
         setState("document", "archivedCards", reconcileStore(response.document.archivedCards))
         setState("document", "removedCardIDs", response.document.removedCardIDs)
         setState("document", "restoreRequests", [])
-        setState("document", "archivedEdges", response.document.archivedEdges)
-        setState("document", "restoreEdgeRequests", undefined)
         setState("revision", response.revision)
         setState("saveError", "")
         writeBackup()
@@ -3419,6 +3431,11 @@ export default function StudioBoard(props: {
     }
     if (!props.demo && !boardCanGenerate(card, studioPermissionState)) {
       showFloatingNotice("info", "请先加载模型权限或选择有权限的模型")
+      return
+    }
+    const capacity = referenceCapacityWarning(card)
+    if (capacity) {
+      showFloatingNotice("info", capacity)
       return
     }
     if (boardReferencesPending(state.document, card, state.results)) {
@@ -4891,7 +4908,9 @@ export default function StudioBoard(props: {
             type="button"
             onClick={() => {
               const document = boardDocumentSnapshot(JSON.parse(state.recovery))
-              setState("document", normalizeBoardDraft(recoverBoardDraft(state.document, document)))
+              const recovered = normalizeBoardDraft(recoverBoardDraft(state.document, document))
+              clearLegacyHistory(document, recovered)
+              setState("document", recovered)
               setState("recovery", "")
               rebuild()
             }}
@@ -5155,6 +5174,7 @@ export default function StudioBoard(props: {
             document={state.document}
             references={references()}
             referencesPending={boardReferencesPending(state.document, card, state.results)}
+            referenceCapacityWarning={referenceCapacityWarning(card)}
             anchor={state.anchor}
             hidden={state.draggingCard || state.resultsCardID === card.id}
             blocked={editingBlocked(card)}
@@ -5201,38 +5221,40 @@ export default function StudioBoard(props: {
             }}
             onRemoveReference={(reference) => {
               if (editingBlocked(card)) return
-              removeEdges(state.document.draftEdges.filter((item) => {
-                if (item.targetID !== card.id || item.sourceID !== reference.sourceID || item.purpose === "derivation" ||
-                  boardEdgeRole(card.kind, card.draft.settings, item) !== reference.role) return false
-                const source = state.document.cards.find((card) => card.id === item.sourceID)
-                const media = item.reference ?? (source && boardCardMediaRef(source))
-                return media?.generationID === reference.generationID && media.mediaID === reference.mediaID
-              }).map((item) => item.id))
-              setState(
-                "document",
-                "cards",
-                (item) => item.id === card.id,
-                "draft",
-                "references",
-                (items) =>
-                  items?.filter(
-                    (item) =>
-                      item.sourceID !== reference.sourceID ||
-                      item.generationID !== reference.generationID ||
-                      item.mediaID !== reference.mediaID ||
-                      boardEdgeRole(card.kind, card.draft.settings, { role: item.role, reference: item }) !==
-                        reference.role,
-                  ),
-              )
-              if (reference.sourceID.startsWith("upload:"))
+              change(() => {
+                removeEdges(state.document.draftEdges.filter((item) => {
+                  if (item.targetID !== card.id || item.sourceID !== reference.sourceID || item.purpose === "derivation" ||
+                    boardEdgeRole(card.kind, card.draft.settings, item) !== reference.role) return false
+                  const source = state.document.cards.find((card) => card.id === item.sourceID)
+                  const media = item.reference ?? (source && boardCardMediaRef(source))
+                  return media?.generationID === reference.generationID && media.mediaID === reference.mediaID
+                }).map((item) => item.id), false)
                 setState(
                   "document",
                   "cards",
                   (item) => item.id === card.id,
                   "draft",
-                  "assets",
-                  (assets) => assets.filter((asset) => asset.id !== reference.mediaID),
+                  "references",
+                  (items) =>
+                    items?.filter(
+                      (item) =>
+                        item.sourceID !== reference.sourceID ||
+                        item.generationID !== reference.generationID ||
+                        item.mediaID !== reference.mediaID ||
+                        boardEdgeRole(card.kind, card.draft.settings, { role: item.role, reference: item }) !==
+                          reference.role,
+                    ),
                 )
+                if (reference.sourceID.startsWith("upload:"))
+                  setState(
+                    "document",
+                    "cards",
+                    (item) => item.id === card.id,
+                    "draft",
+                    "assets",
+                    (assets) => assets.filter((asset) => asset.id !== reference.mediaID),
+                  )
+              })
             }}
             onPrompt={(value, mentions) => {
               if (!editingBlocked(card))

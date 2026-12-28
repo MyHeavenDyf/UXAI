@@ -6,7 +6,7 @@ import solid from "vite-plugin-solid"
 import { createComponent } from "solid-js"
 import { render } from "solid-js/web"
 import { createStore } from "solid-js/store"
-import { BoardDocument, BoardImport, BoardSnapshot, BOARD_CUTOUT_PROMPT, BOARD_UPSCALE_PROMPT, boardEdgeIdentity, emptyBoard, newBoardCard, type BoardSubmission } from "@opencode-ai/core/studio-board"
+import { BoardDocument, BoardImport, BoardSnapshot, BOARD_CUTOUT_PROMPT, BOARD_UPSCALE_PROMPT, emptyBoard, newBoardCard, type BoardSubmission } from "@opencode-ai/core/studio-board"
 import { STUDIO_STYLE_MODEL_CONFIG, defaultStudioStyleModel } from "@opencode-ai/core/studio/model-availability"
 import { studioReferenceNames } from "@opencode-ai/core/studio-mentions"
 import { styleModelLabel } from "../data"
@@ -129,7 +129,6 @@ async function setup(
     backupValue?: string
     backupReadFailures?: number
     uploadResponses?: Promise<Response>[]
-    savedEdgeArchives?: BoardDocument["archivedEdges"]
     historyPages?: { items: { id: string; url: string; generationID?: string; kind?: "image" | "video"; sessionID?: string; mediaIndex?: number; createdAt?: number }[]; nextCursor?: string }[]
     historyFailures?: number
     importFailure?: "reject" | "lost" | "network" | "empty"
@@ -225,8 +224,6 @@ async function setup(
             saves.push(body)
             if (body.revision !== stored.revision) return Response.json({ error: "画板版本冲突" }, { status: 409 })
             stored.document = BoardDocument.parse(body.document)
-            if (options.savedEdgeArchives) stored.document.archivedEdges = options.savedEdgeArchives
-            delete stored.document.restoreEdgeRequests
             stored.revision++
           }
           return Response.json({
@@ -5844,7 +5841,7 @@ test.each([false, true])("switching video reference modes converts roles and dis
 })
 
 test.each([false, true].flatMap((recover) => (["first-last-frame", "multi-reference"] as const).map((mode) => ({ recover, mode }))))(
-  "legacy dual-frame canvas stays editable, survives recovery and requests credentials on undo ($recover, $mode)", async ({ recover, mode }) => {
+  "legacy dual-frame cleanup is permanent after loading or recovery ($recover, $mode)", async ({ recover, mode }) => {
   const source = newBoardCard("legacy-ui-source", "image", { x: 100, y: 100 })
   source.cover = { generationID: "source-success", mediaID: "source-image" }
   source.taskLinks = [{ generationID: "source-success", submissionID: crypto.randomUUID(), visible: true,
@@ -5855,7 +5852,7 @@ test.each([false, true].flatMap((recover) => (["first-last-frame", "multi-refere
   const thumbnail = mode === "first-last-frame" ? ".studio-composer-video-image" : ".studio-composer-ref-image"
   const count = mode === "first-last-frame" ? 2 : 1
   const edges = (["lastFrame", "firstFrame"] as const).map((role) => ({ id: `legacy-ui-${role}`, sourceID: source.id, targetID: target.id, role }))
-  const options: NonNullable<Parameters<typeof setup>[0]> = { document: { ...emptyBoard(), cards: [source, target], draftEdges: edges }, backup: recover, savedEdgeArchives: [] }
+  const options = { document: { ...emptyBoard(), cards: [source, target], draftEdges: edges }, backup: recover }
   using value = await canvasReview(options)
   if (recover) {
     const deadline = Date.now() + 2000
@@ -5873,23 +5870,15 @@ test.each([false, true].flatMap((recover) => (["first-last-frame", "multi-refere
   input.dispatchEvent(new Event("input", { bubbles: true }))
   await value.save()
   expect(value.stored.document.draftEdges).toEqual(edges)
-  const credentials = (mode === "first-last-frame" ? [edges[0]] : edges).map((edge) => ({ token: crypto.randomUUID(), edge, peers: edges.map(boardEdgeIdentity) }))
-  options.savedEdgeArchives!.push(...credentials)
-  button(value.container, mode === "first-last-frame" ? "删除尾帧" : "删除参考图 图片").click()
+button(value.container, mode === "first-last-frame" ? "删除尾帧" : "删除参考图 图片").click()
+  expect(document.querySelector(".floating-notice-message")?.textContent).toBe("已清理旧版异常引用，之前的操作记录已清空，无法撤销")
   await value.save()
-  expect(value.stored.document.draftEdges).toHaveLength(mode === "first-last-frame" ? 1 : 0)
+  const remaining = mode === "first-last-frame" ? 1 : 0
+  expect(value.stored.document.draftEdges).toHaveLength(remaining)
   value.key("z", true)
-  const undoDeadline = Date.now() + 2000
-  while (!value.saves.some((save) => credentials.every((item) => save.document.restoreEdgeRequests?.some((request) => request.token === item.token))) && Date.now() < undoDeadline)
-    await Bun.sleep(10)
-  expect(value.saves.some((save) => credentials.every((item) => save.document.restoreEdgeRequests?.some((request) => request.edgeID === item.edge.id && request.token === item.token)))).toBe(true)
-  expect(value.graph!.getEdges()).toHaveLength(2)
-  value.select(target.id)
-  expect(value.container.querySelectorAll(thumbnail)).toHaveLength(count)
-  button(value.container, mode === "first-last-frame" ? "首尾帧" : "多图参考").click()
-  button(value.container, mode === "first-last-frame" ? "多图参考" : "首尾帧").click()
-  expect(value.graph!.getEdges()).toHaveLength(1)
-  expect(value.container.querySelectorAll(mode === "first-last-frame" ? ".studio-composer-ref-image" : ".studio-composer-video-image")).toHaveLength(1)
+  await Bun.sleep(40)
+  expect(value.graph!.getEdges()).toHaveLength(remaining)
+  expect(value.stored.document.draftEdges).toHaveLength(remaining)
 })
 
 test.each(["firstFrame", "lastFrame"] as const)("canvas rejects duplicate card connections across %s and the other frame port", async (role) => {
@@ -5946,6 +5935,8 @@ test.each(["image", "video"] as const)("pending %s references occupy upload and 
   target.draft.settings.videoInputMode = "multi-reference"
   using value = await canvasReview({ document: { ...emptyBoard(), cards: [...sources, target],
     draftEdges: sources.slice(0, 4).map((source, index) => ({ id: `pending-edge-${index}`, sourceID: source.id, targetID: target.id, role: "reference" })) } })
+  const renderDeadline = Date.now() + 2000
+  while (!value.container.querySelector('[data-cell-id="pending-capacity"]') && Date.now() < renderDeadline) await Bun.sleep(10)
   value.select(target.id)
   expect(value.container.querySelectorAll(".studio-composer-ref-placeholder")).toHaveLength(4)
   expect(value.container.querySelector('[aria-label="继续上传参考图"]')).toBeNull()
@@ -5982,6 +5973,147 @@ test.each(["image", "video"] as const)("pending %s references occupy upload and 
     expect(value.container.querySelectorAll(".studio-composer-ref-placeholder")).toHaveLength(2)
     expect(value.container.querySelectorAll(".studio-composer-ref-image")).toHaveLength(1)
   }
+})
+
+test.each((["image", "video"] as const).flatMap((kind) => [false, true].map((pending) => ({ kind, pending }))))(
+  "over-capacity $kind references disable sending and explain the limit (pending: $pending)", async ({ kind, pending }) => {
+    const sources = Array.from({ length: 5 }, (_, index) => {
+      const card = newBoardCard(`over-capacity-${index}`, "image", { x: 100, y: index * 400 })
+      card.title = `上游 ${index}`
+      if (!pending) card.uploadedImage = { id: `image-${index}`, name: `${index}.png`, url: `/source-${index}.png`,
+        mime: "image/png", width: 300, height: 300 }
+      return card
+    })
+    const target = newBoardCard("over-capacity-target", kind, { x: 600, y: 100 })
+    target.draft.prompt = "生成新图片"
+    target.draft.settings.styleModel = "seedream-5-pro"
+    target.draft.settings.videoInputMode = "multi-reference"
+    using value = await canvasReview({ document: { ...emptyBoard(), cards: [...sources, target],
+      draftEdges: sources.map((source, index) => ({ id: `over-capacity-edge-${index}`, sourceID: source.id, targetID: target.id, role: "reference" })) } })
+    const deadline = Date.now() + 2000
+    while (!value.container.querySelector('[data-cell-id="over-capacity-target"]') && Date.now() < deadline) await Bun.sleep(10)
+    value.select(target.id)
+    const send = button(value.container, "发送新任务")
+    expect(send.disabled).toBe(true)
+    expect(send.style.pointerEvents).toBe("none")
+    // Pointer events hit the wrapper while the native send button stays disabled.
+    send.parentElement!.click()
+    expect(document.querySelector(".floating-notice-message")?.textContent).toBe("当前模型最多支持 4 张参考图，请移除多余引用")
+    const prompt = value.container.querySelector<HTMLElement>(".studio-board-prompt, textarea")!
+    prompt.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }))
+    await Bun.sleep(30)
+    expect(value.requests).toHaveLength(0)
+    expect(document.querySelector(".floating-notice-message")?.textContent).toBe("当前模型最多支持 4 张参考图，请移除多余引用")
+    button(value.container, "删除参考图 上游 0").click()
+    expect(button(value.container, "发送新任务").disabled).toBe(false)
+    button(value.container, "发送新任务").click()
+    const sendDeadline = Date.now() + 2000
+    while (!pending && !value.requests.length && Date.now() < sendDeadline) await Bun.sleep(10)
+    await Bun.sleep(30)
+    expect(value.requests).toHaveLength(pending ? 0 : 1)
+    if (pending) expect(document.querySelector(".floating-notice-message")?.textContent).toBe("请完成上游生成")
+  },
+)
+
+test.each((["image", "video"] as const).flatMap((kind) => (["edges", "assets"] as const).flatMap((material) =>
+  (["delete", "switch"] as const).map((action) => ({ kind, material, action })),
+)))("cleaning excess $kind $material by $action clears prior undo history and starts a fresh boundary", async ({ kind, material, action }) => {
+  const sources = Array.from({ length: 5 }, (_, index) => {
+    const card = newBoardCard(`cleanup-${index}`, "image", { x: 100, y: index * 400 })
+    card.title = `上游 ${index}`
+    return card
+  })
+  const target = newBoardCard("cleanup-target", kind, { x: 600, y: 100 })
+  target.draft.prompt = "生成新图片"
+  target.draft.settings.styleModel = "seedream-5-pro"
+  target.draft.settings.videoInputMode = "multi-reference"
+  if (material === "assets") target.draft.assets = sources.map((source) => ({ id: source.id, name: source.title,
+    url: `/${source.id}.png`, role: "reference" }))
+  using value = await canvasReview({ document: { ...emptyBoard(), cards: [...sources, target], draftEdges: material === "edges"
+    ? sources.map((source) => ({ id: `edge-${source.id}`, sourceID: source.id, targetID: target.id, role: "reference" })) : [] } })
+  const deadline = Date.now() + 2000
+  while (!value.container.querySelector('[data-cell-id="cleanup-target"]') && Date.now() < deadline) await Bun.sleep(10)
+  value.select(sources[0].id)
+  value.key("c", true)
+  value.key("v", true)
+  await value.save()
+  expect(value.stored.document.cards).toHaveLength(7)
+  value.select(target.id)
+  expect(button(value.container, "发送新任务").disabled).toBe(true)
+  if (action === "delete") button(value.container, "删除参考图 上游 0").click()
+  if (action === "switch") {
+    button(value.container, kind === "image" ? "Seedream 5.0 Pro" : "多图参考").click()
+    button(value.container, kind === "image" ? "千问" : "首尾帧").click()
+  }
+  expect(document.querySelector(".floating-notice-message")?.textContent).toBe("已清理旧版异常引用，之前的操作记录已清空，无法撤销")
+  await value.save()
+  const cleaned = structuredClone(value.stored.document)
+  value.key("z", true)
+  await Bun.sleep(40)
+  expect(value.stored.document).toEqual(cleaned)
+  expect(value.graph!.getEdges()).toHaveLength(cleaned.draftEdges.length)
+  value.select(sources[0].id)
+  value.key("c", true)
+  value.key("v", true)
+  await value.save()
+  expect(value.stored.document.cards).toHaveLength(8)
+  value.key("z", true)
+  const undoDeadline = Date.now() + 2000
+  while (value.stored.document.cards.length !== 7 && Date.now() < undoDeadline) await Bun.sleep(10)
+  expect(value.stored.document.cards).toHaveLength(7)
+  expect(value.stored.document.draftEdges).toEqual(cleaned.draftEdges)
+})
+
+test.each((["image", "video"] as const).flatMap((kind) => (["edges", "assets"] as const).map((material) => ({ kind, material }))))(
+  "ordinary $kind $material deletion remains undoable", async ({ kind, material }) => {
+    const sources = Array.from({ length: 4 }, (_, index) => {
+      const card = newBoardCard(`normal-${index}`, "image", { x: 100, y: index * 400 })
+      card.title = `上游 ${index}`
+      return card
+    })
+    const target = newBoardCard("normal-target", kind, { x: 600, y: 100 })
+    target.draft.settings.styleModel = "seedream-5-pro"
+    target.draft.settings.videoInputMode = "multi-reference"
+    if (material === "assets") target.draft.assets = sources.map((source) => ({ id: source.id, name: source.title,
+      url: `/${source.id}.png`, role: "reference" }))
+    using value = await canvasReview({ document: { ...emptyBoard(), cards: [...sources, target], draftEdges: material === "edges"
+      ? sources.map((source) => ({ id: `edge-${source.id}`, sourceID: source.id, targetID: target.id, role: "reference" })) : [] } })
+    const deadline = Date.now() + 2000
+    while (!value.container.querySelector('[data-cell-id="normal-target"]') && Date.now() < deadline) await Bun.sleep(10)
+    value.select(target.id)
+    const count = () => material === "edges" ? value.stored.document.draftEdges.length
+      : value.stored.document.cards.find((card) => card.id === target.id)!.draft.assets.length
+    button(value.container, "删除参考图 上游 0").click()
+    await value.save()
+    expect(count()).toBe(3)
+    value.key("z", true)
+    const undoDeadline = Date.now() + 2000
+    while (count() !== 4 && Date.now() < undoDeadline) await Bun.sleep(10)
+    expect(count()).toBe(4)
+    expect(document.querySelector(".floating-notice-message")?.textContent).not.toBe("已清理旧版异常引用，之前的操作记录已清空，无法撤销")
+  },
+)
+
+test.each(["image", "video"] as const)("recovering an obsolete excess %s upload draft discards cleaned references and shows a floating notice", async (kind) => {
+  const card = newBoardCard("recovery-target", kind)
+  card.draft.prompt = "历史草稿"
+  card.draft.settings.styleModel = "seedream-5-pro"
+  card.draft.settings.videoInputMode = "multi-reference"
+  card.draft.assets = Array.from({ length: 5 }, (_, index) => ({ id: `upload-${index}`, name: `${index}.png`,
+    url: `/test/.octo/test-board/uploads/${index}.png`, role: "reference" }))
+  const remote = BoardDocument.parse({ ...emptyBoard(), cards: [card] })
+  remote.cards[0].draft.assets.pop()
+  const token = crypto.randomUUID()
+  using value = await canvasReview({ document: remote, backupValue: JSON.stringify({ creationID: crypto.randomUUID(), revision: 0,
+    document: { ...emptyBoard(), cards: [card], restoreReferenceRequests: [{ token, cardID: card.id }] }, pending: [] }) })
+  const deadline = Date.now() + 2000
+  while (!value.container.textContent?.includes("恢复草稿") && Date.now() < deadline) await Bun.sleep(10)
+  button(value.container, "恢复草稿").click()
+  expect(document.querySelector(".floating-notice-message")?.textContent).toBe("已清理旧版异常引用，之前的操作记录已清空，无法撤销")
+  button(value.container, "保存").click()
+  await Bun.sleep(40)
+  expect(value.stored.document.cards[0].draft.assets).toHaveLength(4)
+  expect(Object.keys(value.stored.document)).not.toContain("restoreReferenceRequests")
 })
 
 test("pending reference thumbnails become real images when the upstream generation succeeds", async () => {
@@ -7294,6 +7426,34 @@ test("canvas video shortcut rejects overflowing multi-reference batches before u
   expect(document.querySelector(".floating-notice-message")?.textContent).toBe("上传失败：最多上传 4 张参考图。")
   expect(value.uploads).toHaveLength(0)
   expect(value.container.querySelectorAll(".studio-composer-ref-image")).toHaveLength(1)
+})
+
+test("cleaning an unsupported template's legacy upload clears undo history even with a positive stored count", async () => {
+  const source = newBoardCard("template-normal-source", "image", { x: 100, y: 100 })
+  const card = newBoardCard("template-legacy-upload", "image", { x: 600, y: 100 })
+  card.draft.settings.styleModel = "seedream-5-pro"
+  card.draft.styleTemplate = { definition: { ...boardStyleTemplate, reference_image_setting: "not_supported", reference_image_count: 3 },
+    input: { custom: "", mainPrompt: "", extraPrompt: "" } }
+  card.draft.assets = [{ id: "old", name: "旧图.png", url: "/test/.octo/test-board/uploads/old.png", role: "reference" }]
+  using value = await canvasReview({ document: { ...emptyBoard(), cards: [source, card] } })
+  const deadline = Date.now() + 2000
+  while (!value.container.querySelector('[data-cell-id="template-legacy-upload"]') && Date.now() < deadline) await Bun.sleep(10)
+  value.select(source.id)
+  value.key("c", true)
+  value.key("v", true)
+  await value.save()
+  expect(value.stored.document.cards).toHaveLength(3)
+  value.select(card.id)
+  expect(button(value.container, "发送新任务").disabled).toBe(true)
+  button(value.container, "发送新任务").parentElement!.click()
+  expect(document.querySelector(".floating-notice-message")?.textContent).toBe("当前模型最多支持 0 张参考图，请移除多余引用")
+  button(value.container, "删除参考图 旧图.png").click()
+  expect(document.querySelector(".floating-notice-message")?.textContent).toBe("已清理旧版异常引用，之前的操作记录已清空，无法撤销")
+  await value.save()
+  value.key("z", true)
+  await Bun.sleep(40)
+  expect(value.stored.document.cards).toHaveLength(3)
+  expect(value.stored.document.cards.find((item) => item.id === card.id)!.draft.assets).toHaveLength(0)
 })
 
 test("canvas unsupported template uploads use the conversation notice before opening the picker", async () => {

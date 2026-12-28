@@ -36,6 +36,7 @@ import { styleModelLabel } from "../data"
 import { StudioReferenceImages, StudioImageSettingsLabel, StudioMentionMenu } from "../studio-composer-parts"
 import { getDefaultDimensions, STUDIO_VIDEO_INPUT_MODES } from "../studio-shared"
 import { StudioBoardPrompt, type BoardPromptApi } from "./studio-board-prompt"
+import { showFloatingNotice } from "@/components/floating-notice"
 
 export function StudioBoardComposer(props: {
   card: BoardCard
@@ -48,6 +49,7 @@ export function StudioBoardComposer(props: {
   document: BoardDocument
   references: BoardReference[]
   referencesPending?: boolean
+  referenceCapacityWarning?: string
   anchor: { left: number; top: number; width: number }
   hidden?: boolean
   blocked: boolean
@@ -404,14 +406,19 @@ export function StudioBoardComposer(props: {
         </div>
         <div class="flex items-center gap-1 flex-shrink-0">
           <VoiceInputButton input={voice} disabled={voiceDisabled()} />
-          <button
-            type="button"
-            class="studio-board-generate studio-composer-send"
-            title="发送新任务（Enter 发送，Shift + Enter 换行）"
-            aria-label="发送新任务"
-            disabled={!props.canGenerate}
-            onClick={generate}
-          />
+          <span title={props.referenceCapacityWarning} onClick={() => {
+            if (props.referenceCapacityWarning && !props.blocked) showFloatingNotice("info", props.referenceCapacityWarning)
+          }}>
+            <button
+              type="button"
+              class="studio-board-generate studio-composer-send"
+              title="发送新任务（Enter 发送，Shift + Enter 换行）"
+              aria-label="发送新任务"
+              disabled={!props.canGenerate || !!props.referenceCapacityWarning}
+              style={{ "pointer-events": props.referenceCapacityWarning ? "none" : undefined }}
+              onClick={generate}
+            />
+          </span>
         </div>
       </div>
       <Show when={props.menuTab && !props.menusBlocked}>

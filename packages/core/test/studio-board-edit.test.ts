@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { BoardDocument, boardEdgeError, boardEdgeIdentity, boardSavedEdgeError, changeBoardVideoInputMode, boardDraftReferences, emptyBoard, newBoardCard, recoverBoardDraft } from "../src/studio-board"
+import { BoardDocument, boardClearsLegacyReferences, boardReferenceCapacityError, boardEdgeError, boardSavedEdgeError, changeBoardVideoInputMode, boardDraftReferences, emptyBoard, newBoardCard, recoverBoardDraft } from "../src/studio-board"
 import { boardEdit, copyBoardCards, undoBoardEdit } from "../src/studio-board-edit"
 
 test.each([false, true])("legacy dual-frame edges survive edits and recovery without allowing new duplicates (reversed: %s)", (reversed) => {
@@ -33,19 +33,35 @@ test.each([false, true])("legacy dual-frame edges survive edits and recovery wit
   expect(copied.edges[0].role).toBe("firstFrame")
 })
 
-test("undo requests a server-issued edge restore credential for a removed legacy connection", () => {
-  const source = newBoardCard("source", "image")
-  const target = newBoardCard("target", "video")
-  const before = BoardDocument.parse({ ...emptyBoard(), cards: [source, target], draftEdges: [
-    { id: "first", sourceID: source.id, targetID: target.id, role: "firstFrame" },
-    { id: "last", sourceID: source.id, targetID: target.id, role: "lastFrame" },
-  ] })
-  const after = { ...before, draftEdges: before.draftEdges.slice(0, 1) }
-  const token = crypto.randomUUID()
-  const restored = undoBoardEdit({ ...after, archivedEdges: [{ token, edge: before.draftEdges[1], peers: before.draftEdges.map(boardEdgeIdentity) }] }, boardEdit(before, after))
-  expect(restored.draftEdges).toEqual(before.draftEdges)
-  expect(restored.restoreEdgeRequests).toEqual([{ edgeID: "last", token }])
-  expect(undoBoardEdit(after, boardEdit(before, after)).restoreEdgeRequests).toBeUndefined()
+test.each(["edges", "assets", "references"] as const)("cleaning legacy excess %s establishes an undo boundary while ordinary edits remain undoable", (kind) => {
+  const sources = Array.from({ length: 5 }, (_, index) => newBoardCard(`source-${index}`, "image"))
+  const card = newBoardCard("target", "image")
+  card.draft.settings.styleModel = "seedream-5-pro"
+  if (kind === "assets") card.draft.assets = sources.map((source) => ({ id: source.id, name: source.id, url: `/${source.id}.png`, role: "reference" }))
+  if (kind === "references") card.draft.references = sources.map((source) => ({ sourceID: source.id, generationID: "g", mediaID: source.id,
+    title: source.id, image: `/${source.id}.png`, role: "reference" }))
+  const before = BoardDocument.parse({ ...emptyBoard(), cards: [...sources, card], draftEdges: kind === "edges"
+    ? sources.map((source) => ({ id: source.id, sourceID: source.id, targetID: card.id, role: "reference" })) : [] })
+  const after = BoardDocument.parse(before)
+  if (kind === "edges") after.draftEdges.pop()
+  if (kind === "assets") after.cards.at(-1)!.draft.assets.pop()
+  if (kind === "references") after.cards.at(-1)!.draft.references!.pop()
+  expect(boardClearsLegacyReferences(before, after)).toBe(true)
+  const recovered = recoverBoardDraft(after, before)
+  expect(boardReferenceCapacityError(recovered, card.id, after)).toBeUndefined()
+  expect(boardClearsLegacyReferences(before, recovered)).toBe(true)
+  const moved = BoardDocument.parse(before)
+  moved.cards.at(-1)!.position.x = 400
+  expect(boardClearsLegacyReferences(before, moved)).toBe(false)
+  const normal = BoardDocument.parse(after)
+  normal.cards.at(-1)!.position.x = 400
+  expect(boardClearsLegacyReferences(after, normal)).toBe(false)
+  expect(undoBoardEdit(normal, boardEdit(after, normal))).toEqual(after)
+  const parsed = BoardDocument.parse({ ...after, archivedEdges: [], restoreEdgeRequests: [], archivedReferenceInputs: [], restoreReferenceRequests: [] })
+  expect(Object.keys(parsed)).not.toContain("archivedEdges")
+  expect(Object.keys(parsed)).not.toContain("restoreEdgeRequests")
+  expect(Object.keys(parsed)).not.toContain("archivedReferenceInputs")
+  expect(Object.keys(parsed)).not.toContain("restoreReferenceRequests")
 })
 
 test("legacy documents migrate with editor metadata defaults", () => {

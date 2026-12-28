@@ -12,7 +12,7 @@ import {
   BoardSnapshot,
   BoardSubmission,
   boardSavedEdgeError,
-  boardEdgeIdentity,
+  boardReferenceCapacityError,
   boardDraftReferences,
   boardGenerationError,
   boardImageOperationName,
@@ -20,7 +20,6 @@ import {
   boardCardMediaRef,
   BOARD_IMAGE_MAX_BYTES,
   BOARD_CARD_LIMIT,
-  BOARD_EDGE_ARCHIVE_LIMIT,
   newBoardCard,
   boardReferenceLimit,
 } from "@opencode-ai/core/studio-board"
@@ -498,23 +497,15 @@ export function saveBoard(sessionID: string, revision: number, value: unknown) {
             throw new BoardError("媒体类型与卡片不匹配")
         })
     })
-    const edgeRequests = document.restoreEdgeRequests ?? []
-    if (new Set(edgeRequests.map((item) => item.edgeID)).size !== edgeRequests.length)
-      throw new BoardError("连线恢复凭据无效，请重新加载画布")
-    const restoredEdges = edgeRequests.map((request) => {
-      const archived = previous.document.archivedEdges?.find((item) => item.token === request.token && item.edge.id === request.edgeID)
-      if (!archived || !document.draftEdges.some((edge) => JSON.stringify(edge) === JSON.stringify(archived.edge)))
-        throw new BoardError("连线恢复凭据无效，请重新加载画布")
-      if (document.draftEdges.filter((edge) => edge.sourceID === archived.edge.sourceID && edge.targetID === archived.edge.targetID)
-        .some((edge) => !archived.peers.includes(boardEdgeIdentity(edge))))
-        throw new BoardError("连线恢复凭据与原有关系不一致")
-      return archived.edge
-    })
     const previousEdges = previous.document.draftEdges.filter((edge) =>
-      !restoredEdges.some((restored) => restored.id === edge.id) &&
       (cards.get(edge.targetID)?.draft.settings.videoInputMode ?? "first-last-frame") ===
         (previousCards.get(edge.targetID)?.draft.settings.videoInputMode ?? "first-last-frame"),
-    ).concat(restoredEdges)
+    )
+    const referenceBaseline = { ...previous.document, draftEdges: previousEdges }
+    document.cards.forEach((card) => {
+      const error = boardReferenceCapacityError(document, card.id, referenceBaseline)
+      if (error) throw new BoardError(error)
+    })
     document.draftEdges.forEach((edge) => {
       const error = boardSavedEdgeError(document, edge, previousEdges)
       if (error) throw new BoardError(error)
@@ -574,17 +565,6 @@ export function saveBoard(sessionID: string, revision: number, value: unknown) {
         .map((card) => ({ token: crypto.randomUUID(), card })),
     ].slice(-15000)
     document.restoreRequests = []
-    const archivedEdges = [
-      ...(previous.document.archivedEdges ?? []).filter((item) => !edgeRequests.some((request) => request.token === item.token)),
-      ...previous.document.draftEdges.filter((edge) =>
-        previous.document.draftEdges.some((other) => other.id !== edge.id && other.sourceID === edge.sourceID && other.targetID === edge.targetID) &&
-        !document.draftEdges.some((current) => JSON.stringify(current) === JSON.stringify(edge)),
-      ).map((edge) => ({ token: crypto.randomUUID(), edge, peers: previous.document.draftEdges
-        .filter((item) => item.sourceID === edge.sourceID && item.targetID === edge.targetID).map(boardEdgeIdentity) })),
-    ].slice(-BOARD_EDGE_ARCHIVE_LIMIT)
-    if (archivedEdges.length) document.archivedEdges = archivedEdges
-    if (!archivedEdges.length) delete document.archivedEdges
-    delete document.restoreEdgeRequests
     const result = { sessionID, revision: revision + 1, document }
     db.insert(StudioBoardTable)
       .values({

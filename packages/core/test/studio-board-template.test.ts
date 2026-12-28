@@ -5,10 +5,13 @@ import {
   BoardSnapshot,
   boardEdgeError,
   boardGenerationError,
+  boardReferenceCapacityError,
+  boardClearsLegacyReferences,
   boardReferenceSlots,
   boardDraftReferences,
   emptyBoard,
   newBoardCard,
+  recoverBoardDraft,
 } from "../src/studio-board"
 import { boardTemplateContent, boardTemplateReferenceLimit, changeBoardTemplate } from "../src/studio-board-template"
 import {
@@ -112,6 +115,25 @@ test("unsupported references are cleared with input edges without deleting upstr
   expect(updated.draftEdges).toEqual([])
   expect(boardTemplateReferenceLimit(updated.cards[1].draft)).toBe(0)
   expect(boardEdgeError(updated, "source", "target")).toContain("不支持参考图")
+})
+
+test.each([0, 1, 3])("unsupported templates have zero capacity even when reference_image_count is %s", (count) => {
+  const target = newBoardCard("target", "image")
+  target.draft.settings.styleModel = "seedream-5-pro"
+  target.draft.styleTemplate = { definition: { ...style, reference_image_setting: "not_supported", reference_image_count: count },
+    input: { custom: "", mainPrompt: "", extraPrompt: "" } }
+  target.draft.assets = [{ id: "ref", name: "参考.png", url: "ref.png", role: "reference" }]
+  const before = BoardDocument.parse({ ...emptyBoard(), cards: [target] })
+  expect(boardTemplateReferenceLimit(target.draft)).toBe(0)
+  expect(boardReferenceCapacityError(before, target.id)).toBe("参考图数量超过当前模板上限")
+  expect(boardReferenceCapacityError(before, target.id, before)).toBeUndefined()
+  const cleaned = changeBoardTemplate(before, target.id, [reference], target.draft.styleTemplate.definition)
+  expect(cleaned.cards[0].draft.assets).toHaveLength(0)
+  expect(boardClearsLegacyReferences(before, cleaned)).toBe(true)
+  expect(boardReferenceCapacityError(before, target.id, cleaned)).toBe("参考图数量超过当前模板上限")
+  const recovered = recoverBoardDraft(cleaned, before)
+  expect(recovered.cards[0].draft.assets).toHaveLength(0)
+  expect(boardReferenceCapacityError(recovered, target.id, cleaned)).toBeUndefined()
 })
 
 test("style input whitespace is preserved, effective presets apply only to the usage and empty optional input can submit", () => {
