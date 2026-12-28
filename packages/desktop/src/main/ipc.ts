@@ -55,7 +55,7 @@ import { previewDistDir, getUploadsDir, setUploadsDir } from "./preview-server"
 import { pipelineRequest } from "../network/pipelineRequest"
 import { codeToHtml } from "./page-capture"
 import { landingName } from "./landing-name"
-import { checkScheduledFolder, saveScheduledResource, shareScheduledDownloads } from "./schedule-resources"
+import { checkScheduledFolder, saveSessionResource, shareScheduledDownloads } from "./schedule-resources"
 import { ensureSaveDialogExtension, saveDialogFiltersFor } from "./save-dialog-path"
 import { toExactArrayBuffer } from "./buffer-slice"
 import { importSharedSession, inspectSharedSession, prepareSharedSession } from "./shared-session"
@@ -953,8 +953,8 @@ export function registerIpcHandlers(deps: Deps) {
         }
       }
 
-      // 前台维持原有选名时机；后台由独占写入处理同名并发。
-      const destination = scheduled ? undefined : collisionFreePath(dir, safeName)
+      // 会话目录可能在下载期间由 Worker 补存同名文件。只有临时目录沿用原选名时机。
+      const destination = persistent ? undefined : collisionFreePath(dir, safeName)
       // net.fetch 走 Chromium 网络栈,理由同 download-resource;失败落 main.log(electron-log),
       // 裸 console.log 进不了 main.log,内网远程排障只有这份文件可看。
       const res = await net.fetch(url, scheduled ? {
@@ -976,7 +976,7 @@ export function registerIpcHandlers(deps: Deps) {
       }
       const buf = Buffer.from(await res.arrayBuffer())
       if (scheduled) await checkScheduledFolder(dir, MATERIALIZED_MANIFEST)
-      const destPath = destination ?? await saveScheduledResource(dir, safeName, buf)
+      const destPath = destination ?? await saveSessionResource(dir, safeName, buf)
       if (destination) await writeFile(destination, buf)
       materializedByNamespace.set(cacheKey, destPath)
       if (persistent) recordMaterialized(dir, namespace, basename(destPath))

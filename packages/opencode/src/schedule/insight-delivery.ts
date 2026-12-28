@@ -10,6 +10,7 @@ import type { MessageV2 } from "@/session/message-v2"
 import { unwrapMetaTool } from "@/tool/tool-search"
 import { resolveOutputType } from "@/tracking/output-type"
 import { record } from "@/tracking/facts"
+import { copyReportBundle } from "./insight-assets"
 import { deliverResources } from "./insight-resources"
 
 const log = Log.create({ service: "schedule.insight-delivery" })
@@ -65,6 +66,8 @@ async function copyCard(session: Session.Info, paths: { root: string; outputs: s
     return file
   const parsed = path.parse(source)
   const stem = parsed.name.replace(/^\.+/, "") || "output"
+  const bundle = await copyReportBundle(source, paths.outputs, stem)
+  if (bundle) return path.join(session.directory, path.relative(paths.root, bundle))
   for (let index = 1; ; index++) {
     const name = stem + (index === 1 ? "" : ` (${index})`) + parsed.ext
     const target = path.join(paths.outputs, name)

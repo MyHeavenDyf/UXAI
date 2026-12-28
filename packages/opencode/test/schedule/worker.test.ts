@@ -190,6 +190,11 @@ describe("schedule.worker", () => {
               await writeFile(index, "index")
               await writeFile(path.join(directory, "INDEX.md"), "index")
               await writeFile(path.join(directory, "ignored.html"), "not a card")
+              await writeFile(path.join(directory, "broken.html"), '<img src="./missing.png">')
+              await writeFile(path.join(directory, "linked.html"), '<img src="alias/report.png">')
+              await writeFile(path.join(directory, "chart.html"), '<img src="chart.png">')
+              await writeFile(path.join(directory, "chart.png"), "local chart")
+              await writeFile(path.join(other, "report.png"), "private")
               await writeFile(path.join(directory, "script.py"), "script")
               await writeFile(path.join(outputs, "daily.html"), "existing")
             })
@@ -238,6 +243,9 @@ describe("schedule.worker", () => {
             yield* add("write", path.join(other, "other.md"))
             yield* add("write", path.join(directory, "alias", "other.md"))
             yield* add("bash", path.join(directory, "ignored.html"))
+            yield* add("write", path.join(directory, "chart.html"))
+            yield* add("write", path.join(directory, "broken.html"))
+            yield* add("write", path.join(directory, "linked.html"))
             return { info: message, parts: [] }
           }),
       })
@@ -248,6 +256,7 @@ describe("schedule.worker", () => {
       const outputs = path.join(directory, ".octo", run.session_id, "outputs")
       expect((yield* Effect.promise(() => readdir(outputs))).sort()).toEqual([
         "INDEX.md",
+        expect.stringMatching(/^chart-/),
         "daily (2).html",
         "daily.html",
       ])
@@ -262,6 +271,12 @@ describe("schedule.worker", () => {
         ),
       )
       expect(paths.slice(0, 4)).toEqual([copy, copy, path.join(outputs, "INDEX.md"), path.join(outputs, "daily.html")])
+      expect(paths.slice(-2)).toEqual([path.join(directory, "broken.html"), path.join(directory, "linked.html")])
+      const chart = paths.at(-3)
+      if (typeof chart !== "string") throw new Error("missing chart path")
+      expect(path.dirname(path.dirname(chart))).toBe(outputs)
+      expect(path.basename(chart)).toBe("chart.html")
+      expect(yield* Effect.promise(() => readFile(path.join(path.dirname(chart), "chart.png"), "utf8"))).toBe("local chart")
     }),
   )
 
