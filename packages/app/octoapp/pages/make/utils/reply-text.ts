@@ -31,8 +31,20 @@ export type ReplyPartLike = {
 }
 
 /** 一轮 assistant 消息是否被用户中断（MessageAbortedError 与 insight-turn isAborted 同口径） */
+/**
+ * 本轮是否被用户中断（MessageAbortedError）——**轮次作用域**：只看最后一条 user
+ * 之后的消息（与 extractReplyText 同款边界）。历史轮的中断不影响后续轮推送
+ * （原实现扫全量消息，一次中断毒化该会话全部后续推送——实测：中断后续聊永不推送）。
+ */
 export function isTurnAborted(messages: readonly ReplyMessageLike[]): boolean {
-  for (const msg of messages) {
+  let lastUserIdx = -1
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === "user") {
+      lastUserIdx = i
+      break
+    }
+  }
+  for (const msg of messages.slice(lastUserIdx + 1)) {
     if (msg.error && typeof msg.error === "object" && (msg.error as Record<string, unknown>).name === "MessageAbortedError") {
       return true
     }

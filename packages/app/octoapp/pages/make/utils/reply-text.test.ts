@@ -15,11 +15,55 @@ const partsOf =
   (messageID: string): ReplyPartLike[] =>
     store[messageID] ?? []
 
-describe("isTurnAborted（中断轮判定）", () => {
+describe("isTurnAborted（中断轮判定——轮次作用域：仅最后一条 user 之后）", () => {
   test("MessageAbortedError → true；其他错误/无错误 → false", () => {
     expect(isTurnAborted([msg("m1", "assistant", { name: "MessageAbortedError" })])).toBe(true)
     expect(isTurnAborted([msg("m1", "assistant", { name: "OtherError" })])).toBe(false)
     expect(isTurnAborted([msg("m1", "assistant")])).toBe(false)
+  })
+
+  test("回归：历史轮中断不毒化后续轮——abort 在更早轮，新 user 之后正常回复 → false", () => {
+    expect(
+      isTurnAborted([
+        msg("u1", "user"),
+        msg("a1", "assistant", { name: "MessageAbortedError" }), // 被中断的历史轮
+        msg("u2", "user"),
+        msg("a2", "assistant"), // 本轮正常完成
+      ]),
+    ).toBe(false)
+  })
+
+  test("本轮中断（abort 在最后一条 user 之后）→ true", () => {
+    expect(
+      isTurnAborted([
+        msg("u1", "user"),
+        msg("a1", "assistant", { name: "MessageAbortedError" }), // 本轮被中断
+      ]),
+    ).toBe(true)
+  })
+
+  test("多轮历史：最后一条 user 之前的任何 abort 都不影响本轮", () => {
+    expect(
+      isTurnAborted([
+        msg("u1", "user"),
+        msg("a1", "assistant", { name: "MessageAbortedError" }),
+        msg("u2", "user"),
+        msg("a2", "assistant", { name: "MessageAbortedError" }), // 又一轮中断
+        msg("u3", "user"),
+        msg("a3", "assistant"),
+      ]),
+    ).toBe(false)
+  })
+
+  test("中断后未续聊（abort 是最新一轮）→ true", () => {
+    expect(
+      isTurnAborted([
+        msg("u1", "user"),
+        msg("a1", "assistant"),
+        msg("u2", "user"),
+        msg("a2", "assistant", { name: "MessageAbortedError" }),
+      ]),
+    ).toBe(true)
   })
 })
 
