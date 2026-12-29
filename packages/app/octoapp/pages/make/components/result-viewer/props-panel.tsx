@@ -23,6 +23,8 @@ export function PropsPanel(props: {
   onToggle: () => void
   /** 值变化：preview（od:edit-preview-style）+ 防抖 commit（label = 「元素名 · 属性」） */
   onItemChange: (key: string, value: string, prev: string) => void
+  /** 动态页面（脚本渲染）：显示提示卡，不渲染编辑项（demo L471） */
+  dynamic?: () => boolean
   layerTree?: () => JSX.Element
 }): JSX.Element {
   const [values, setValues] = createSignal<Record<string, string>>({})
@@ -125,20 +127,35 @@ export function PropsPanel(props: {
         </div>
         <div class="pbody">
           {props.layerTree?.()}
-          <For each={props.config()}>
-            {(group) => (
-              <div style={{ padding: group.title ? "8px 14px 4px" : "0 14px" }}>
-                <Show when={group.title}>
-                  <div style={{ "font-size": "12px", "font-weight": 600, color: "#1A1D26", "padding-bottom": "4px" }}>{group.title}</div>
-                </Show>
-                <For each={group.items}>
-                  {(item) => (
-                    <div>{renderConfigItem(item, () => getValue(item.key), (v) => setValue(item.key, v), props.colors?.() ?? [])}</div>
-                  )}
-                </For>
+          <Show
+            when={!props.dynamic?.()}
+            fallback={
+              <div style={{ padding: "16px 14px", display: "flex", "flex-direction": "column", gap: "10px" }}>
+                <div style={{ display: "flex", "align-items": "center", "font-size": "13px", "font-weight": 600, color: "#1A1D26" }}>
+                  <span class="octo-dyn-chip" style={{ height: "22px" }}>动态内容</span>
+                </div>
+                <div style={{ "font-size": "12px", color: "#5B6170", "line-height": "1.7" }}>
+                  这一块的数据是页面打开时从接口拉取、由脚本渲染的。在这里手改只会改到当前显示的结果，刷新后会还原，所以不提供属性编辑。
+                </div>
+                <div style={{ "font-size": "12px", color: "#5B6170", "line-height": "1.7" }}>要改这一块：用工具条上的评论，或问 Octo，Octo 会去改生成它的代码。</div>
               </div>
-            )}
-          </For>
+            }
+          >
+            <For each={props.config()}>
+              {(group) => (
+                <div style={{ padding: group.title ? "8px 14px 4px" : "0 14px" }}>
+                  <Show when={group.title}>
+                    <div style={{ "font-size": "12px", "font-weight": 600, color: "#1A1D26", "padding-bottom": "4px" }}>{group.title}</div>
+                  </Show>
+                  <For each={group.items}>
+                    {(item) => (
+                      <div>{renderConfigItem(item, () => getValue(item.key), (v) => setValue(item.key, v), props.colors?.() ?? [])}</div>
+                    )}
+                  </For>
+                </div>
+              )}
+            </For>
+          </Show>
         </div>
       </div>
     </Show>

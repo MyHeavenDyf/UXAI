@@ -2,8 +2,9 @@ import { For, Show, type JSX } from "solid-js"
 
 export type CanvasBottomTool = "select" | "hand" | "comment"
 
-/** 底部工具栏（M11.1）：选择 V · 抓手 H · 评论 C · | · 问 Octo（图标对齐 demo；
- *  阶段二加便签 N、节点编辑 A；帮助 ? 已去掉——Q3）。
+/** 底部工具栏（M11.1）：选择 V · 抓手 H · | · 问 Octo（图标对齐 demo）。
+ *  12/29 用户决策：移除「评论」按钮（与 ActionBar 评论图标功能重叠）——评论拾取入口
+ *  收口为：选中元素后工具条上的评论按钮、ActionBar ▾「显示评论图钉」（智能切换）、快捷键 C。
  *  SVG path 取自 demo 的 ic() 图标集（viewBox 24 / stroke 1.8 / round）。 */
 const ICONS: Record<CanvasBottomTool, string> = {
   select: "M6 3l13 7.5-5.5 1.5-2.5 6z",
@@ -14,7 +15,6 @@ const ICONS: Record<CanvasBottomTool, string> = {
 const TOOLS: { id: CanvasBottomTool; title: string; icon: string }[] = [
   { id: "select", title: "选择 V", icon: ICONS.select },
   { id: "hand", title: "抓手 H", icon: ICONS.hand },
-  { id: "comment", title: "评论 C", icon: ICONS.comment },
 ]
 
 export function CanvasToolbar(props: {
@@ -22,6 +22,8 @@ export function CanvasToolbar(props: {
   onSetTool: (t: CanvasBottomTool) => void
   onAsk: () => void
   hidden?: () => boolean
+  /** ActionBar 评论图标（全部评论）激活——视作工具组一员：激活时底栏按钮全部显示未激活 */
+  commentActive?: () => boolean
 }): JSX.Element {
   return (
     <Show when={!props.hidden?.()}>
@@ -32,7 +34,7 @@ export function CanvasToolbar(props: {
               type="button"
               title={t.title}
               aria-label={t.title}
-              classList={{ on: props.tool() === t.id }}
+              classList={{ on: props.tool() === t.id && !props.commentActive?.() }}
               onClick={() => props.onSetTool(t.id)}
             >
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

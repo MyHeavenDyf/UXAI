@@ -27,9 +27,11 @@ import { DialogArchiveSuccess } from "@/components/dialog-archive-success"
 import { createArchiveZip, capturePageScreenshot, transformCommentsForArchive, buildArchivePath, createDeliverable, uploadCover, uploadVersion, getArchiveBaseUrl, getNextAvailableFileName } from "../../utils/archive-utils"
 import { createPrototypeArchiveZip } from "../../utils/archive-prototype"
 import { dirname, basename, joinPath } from "../../utils/references"
-import { hasExecutableScript, renderedDiffersFromSource } from "../../utils/is-static-html"
+import { hasExecutableScript, hasDocumentWrite, renderedDiffersFromSource } from "../../utils/is-static-html"
 import { attachCanvasKeymap } from "../../utils/canvas-keymap"
 import { sendTextToAgent } from "../../utils/agent-events"
+import type { VersionEntry } from "../../utils/history-store"
+import type { VersionPreviewPayload } from "./canvas-version-panel"
 import { SelectionOverlay, type HoverTargetLite, type CanvasBox } from "./selection-overlay"
 import { ContextToolbar } from "./context-toolbar"
 import { PropsPanel } from "./props-panel"
@@ -198,7 +200,9 @@ export function HtmlRenderer(props: {
   /** 该 tab 是否激活（画布直接编辑的 window 事件与统计上抛仅激活 tab 响应） */
   tabActive?: boolean
   /** 画布直接编辑：评论统计上抛（ActionBar 评论 ▾ 的数据源） */
-  onCanvasCommentStats?: (stats: { total: number; unresolved: number; unread: number; allOpen: boolean; pinsHidden: boolean }) => void
+  onCanvasCommentStats?: (stats: { total: number; unresolved: number; unread: number; allOpen: boolean; pinsHidden: boolean; pinsVisible: boolean; modeActive: boolean }) => void
+  /** 画布直接编辑：版本面板「回到此版本」确认后的切换（透传 make/index 的 handleHistorySwitch） */
+  onHistorySwitch?: (entry: VersionEntry) => void
   viewport?: ViewportPreset
   palette?: PaletteId | null
   inspecting?: boolean
@@ -348,6 +352,11 @@ export function HtmlRenderer(props: {
   const [unreadComments, setUnreadComments] = createSignal<Set<string>>(new Set())
   let propsCommitTimer: ReturnType<typeof setTimeout> | null = null
 
+  // ── 版本预览（M10.5，12/29 重构）：srcdoc（注入 <base> 指向原产物目录）+ 同容器同尺寸覆盖 ──
+  const [versionPreview, setVersionPreview] = createSignal<{ entry: VersionEntry; n: number; doc: string } | null>(null)
+  const [versionConfirm, setVersionConfirm] = createSignal<{ entry: VersionEntry; n: number } | null>(null)
+  const [versionRestoring, setVersionRestoring] = createSignal(false)
+
   // ── 坐标换算与缩放（M11.2）──────────────────────────────────────────────────
   const canvasZoom = () => (props.canvasEditing ? zoomLevel() : 1)
   const isZoomed = () => Math.abs(canvasZoom() - 1) > 0.001
@@ -400,7 +409,8 @@ export function HtmlRenderer(props: {
     onCleanup(() => window.removeEventListener("message", onMsg))
   })
 
-  // 评论工具（底部 C）：直接驱动 comment bridge（不走 featureMutex 旧互斥态）。
+  // 评论工具（底部 C / ActionBar 评论图标）：直接驱动 comment bridge（不走 featureMutex 旧互斥态）。
+  // independentPins=true：图钉显示不跟随评论模式，完全由 od:comment-pins-visible 驱动（评论模式内可独立隐藏）。
   // 注意：savedComments 必须 untrack——否则评论加载（信号变化）会重跑本 effect，
   // 把旧「标注」按钮刚开启的评论模式用 enabled:false 覆盖掉（修复标注失效 bug）。
   createEffect(() => {
@@ -408,7 +418,7 @@ export function HtmlRenderer(props: {
     const iframe = iframeRef
     if (!iframe) return
     const on = canvasTool() === "comment"
-    iframe.contentWindow?.postMessage({ type: "od:comment-mode", enabled: on }, "*")
+    iframe.contentWindow?.postMessage({ type: "od:comment-mode", enabled: on, independentPins: true }, "*")
     if (on) {
       untrack(() => {
         iframe.contentWindow?.postMessage({ type: "od:comment-saved-pins", comments: pinsPayload() }, "*")
@@ -454,18 +464,40 @@ export function HtmlRenderer(props: {
     }
     const onTogglePins = () => {
       if (!props.tabActive) return
-      setPinsHidden((v) => !v)
+      // 智能切换：可见 → 隐藏（保留拾取）；不可见 → 显示并进入评论模式（任何状态下点击都有可见效果）
+      const visible = canvasTool() === "comment" && !pinsHidden() && props.interactionMode !== "play"
+      if (visible) {
+        setPinsHidden(true)
+      } else {
+        setPinsHidden(false)
+        setCanvasTool("comment")
+      }
+    }
+    const onToggleMode = () => {
+      if (!props.tabActive) return
+      // ActionBar 评论图标 = 评论拾取模式的工具开关（底栏工具组同款语义）
+      setCanvasTool((v) => (v === "comment" ? "select" : "comment"))
     }
     window.addEventListener("octo:toggle-all-comments", onToggleAll)
     window.addEventListener("octo:toggle-comment-pins", onTogglePins)
+    window.addEventListener("octo:toggle-comment-mode", onToggleMode)
     onCleanup(() => {
       window.removeEventListener("octo:toggle-all-comments", onToggleAll)
       window.removeEventListener("octo:toggle-comment-pins", onTogglePins)
+      window.removeEventListener("octo:toggle-comment-mode", onToggleMode)
     })
   })
   // 全部评论与属性浮窗互斥（M7.6：开全部评论收属性浮窗）
   createEffect(() => {
     if (allCommentsOpen()) setPropsPanelOpen(false)
+  })
+  // ActionBar 评论图标 ↔ 底部工具互斥（12/29 用户决策）：
+  // 全部评论面板打开 → 底部工具回到「选择」（无激活态）；底部工具激活（抓手/评论拾取）→ 关闭面板
+  createEffect(() => {
+    if (allCommentsOpen()) setCanvasTool("select")
+  })
+  createEffect(() => {
+    if (canvasTool() !== "select") setAllCommentsOpen(false)
   })
   // 全部评论打开时批量检测评论目标元素是否已被删除（od:element-exists；free-pin（elementId 空）不检测）
   const [goneCommentElementIds, setGoneCommentElementIds] = createSignal<Set<string>>(new Set())
@@ -487,8 +519,10 @@ export function HtmlRenderer(props: {
     for (const id of ids) iframe.contentWindow?.postMessage({ type: "od:element-exists", elementId: id }, "*")
   })
 
-  // Octo 回复写回（M7.7）：make/index 在 session.idle 后派发 octo:comment-reply
-  createEffect(() => {
+   // Octo 回复写回（M7.7）：make/index 在 session.idle 后派发 octo:comment-reply。
+   // 走 updateCommentThread（POST 持久化 + savedComments + 线程同步 + 重推图钉一站式）——
+   // 此前只更新内存信号，弹窗重开后从服务器读不到回复（已修）。
+   createEffect(() => {
     if (!props.canvasEditing) return
     const onReply = (e: Event) => {
       const d = (e as CustomEvent<{ commentId: string; commentFilePath: string; text: string }>).detail
@@ -496,16 +530,13 @@ export function HtmlRenderer(props: {
       const target = savedComments().find((c) => c.id === d.commentId)
       if (!target) return
       const now = Date.now()
-      const updated: FileComment = {
-        ...target,
-        msgs: [...(target.msgs || []), { id: `m-${now}`, who: "Octo", text: d.text, t: now }],
+      // 线程当前未打开 → 标记未读（图钉蓝点 + 全部评论「新回复」）
+      if (editingComment()?.id !== target.id) setUnreadComments((prev) => new Set(prev).add(target.id))
+      void updateCommentThread(target, (cur) => ({
+        ...cur,
+        msgs: [...(cur.msgs || []), { id: `m-${now}`, who: "Octo", text: d.text, t: now }],
         updatedAt: now,
-      }
-      setSavedComments((prev) => prev.map((c) => (c.id === updated.id ? updated : c)))
-      if (editingComment()?.id === updated.id) setEditingComment(updated)
-      // 未读：线程当前未打开时标记
-      if (editingComment()?.id !== updated.id) setUnreadComments((prev) => new Set(prev).add(updated.id))
-      pushPins()
+      }))
     }
     window.addEventListener("octo:comment-reply", onReply)
     onCleanup(() => window.removeEventListener("octo:comment-reply", onReply))
@@ -521,7 +552,64 @@ export function HtmlRenderer(props: {
       unread: unreadComments().size,
       allOpen: allCommentsOpen(),
       pinsHidden: pinsHidden(),
+      pinsVisible: canvasTool() === "comment" && !pinsHidden() && props.interactionMode !== "play",
+      modeActive: canvasTool() === "comment",
     })
+  })
+
+  // ── 版本预览事件（M10.5）：面板（canvas-version-panel）派发；仅激活 tab 响应 ──
+  createEffect(() => {
+    if (!props.canvasEditing) return
+    const onStart = (e: Event) => {
+      if (!props.tabActive) return
+      const d = (e as CustomEvent<VersionPreviewPayload>).detail
+      if (!d?.entry || !props.filePath) return
+      // 读版本文件原始内容 + 注入 <base>（相对资源解析回原产物目录——版本文件夹只有主文件快照），
+      // 不经 local: 协议（避免 bridge 注入预览页）
+      void (async () => {
+        try {
+          const api = getDesktopApi()
+          const buf = await api?.readFileBuffer?.(`${d.entry.folderPath}/self.html`)
+          if (!buf) {
+            showOctoToast({ title: "预览失败", description: "读取版本文件失败", variant: "error" })
+            return
+          }
+          let doc = new TextDecoder().decode(buf)
+          const baseHref = `${pathToLocalUrl(dirname(props.filePath!))}/`
+          doc = /<head[^>]*>/i.test(doc)
+            ? doc.replace(/<head[^>]*>/i, (m) => `${m}<base href="${baseHref}">`)
+            : `<base href="${baseHref}">${doc}`
+          setVersionPreview({ entry: d.entry, n: d.n, doc })
+        } catch (err) {
+          console.warn("[canvas] version preview failed", err)
+          showOctoToast({ title: "预览失败", description: String(err), variant: "error" })
+        }
+      })()
+    }
+    const onConfirm = (e: Event) => {
+      if (!props.tabActive) return
+      const d = (e as CustomEvent<{ entry: VersionEntry; n: number }>).detail
+      if (d?.entry) setVersionConfirm(d)
+    }
+    window.addEventListener("octo:version-preview-start", onStart)
+    window.addEventListener("octo:version-confirm-request", onConfirm)
+    onCleanup(() => {
+      window.removeEventListener("octo:version-preview-start", onStart)
+      window.removeEventListener("octo:version-confirm-request", onConfirm)
+    })
+  })
+  // Esc 退出版本预览（预览态优先于画布其它 Esc 语义）
+  createEffect(() => {
+    if (!versionPreview()) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault()
+        e.stopPropagation()
+        setVersionPreview(null)
+      }
+    }
+    window.addEventListener("keydown", onKey, true)
+    onCleanup(() => window.removeEventListener("keydown", onKey, true))
   })
 
   // mod+wheel 缩放
@@ -643,7 +731,8 @@ export function HtmlRenderer(props: {
   const handleIframeLoad = () => {
     if (!iframeRef) return
     // 每次加载现测静态性：源码无可执行脚本 → 必然静态；有脚本 → 待 bridge 运行时判定
-    setPageDynamic(hasExecutableScript(props.content) ? null : false)
+    // 静态性现测：无脚本 → 静态；document.write（解析期注入，observer 盲区）→ 必然动态；其余 → 待运行时判定
+    setPageDynamic(hasExecutableScript(props.content) ? (hasDocumentWrite(props.content) ? true : null) : false)
     // fastui 预览:地址挂上之后的 load 才算真正出了页面(SPEC-DES-004 §3.6)
     if (fastuiName() !== null) fastuiPreview.frameLoaded(!!iframeRef.getAttribute("src"))
     if (!shouldUseExternalUrl()) resourceTracker.observe(iframeRef)
@@ -664,6 +753,7 @@ export function HtmlRenderer(props: {
         type: "od:model-edit-mode",
         enabled: true,
         canvasMode: props.canvasEditing === true,
+        dynamic: pageDynamic() === true,
         componentFlag: config?.componentFlag || null,
         htmlFlag: config?.htmlFlag || null,
       }, "*")
@@ -671,10 +761,13 @@ export function HtmlRenderer(props: {
       // 交互预览 / 抓手 / 评论工具：禁用选择（hover 轮廓 CSS 与点击选中一并失效）
       iframeRef.contentWindow?.postMessage({ type: "od:model-edit-mode", enabled: false }, "*")
     }
-    // 画布直接编辑：重发图钉常显 + 图钉数据（iframe 重载后 bridge 是全新实例）
+    // 画布直接编辑：重发图钉常显 + 图钉数据 + 评论拾取模式（iframe 重载后 bridge 是全新实例）
     if (props.canvasEditing) {
       iframeRef.contentWindow?.postMessage({ type: "od:comment-pins-visible", visible: canvasTool() === "comment" && !pinsHidden() && props.interactionMode !== "play" }, "*")
       iframeRef.contentWindow?.postMessage({ type: "od:comment-saved-pins", comments: pinsPayload() }, "*")
+      if (canvasTool() === "comment") {
+        iframeRef.contentWindow?.postMessage({ type: "od:comment-mode", enabled: true, independentPins: true }, "*")
+      }
     }
     if (props.palette) {
       iframeRef.contentWindow?.postMessage({ type: "od:palette", palette: props.palette }, "*")
@@ -1278,7 +1371,8 @@ createEffect(() => {
   }
   /** @Octo 发送后登记待写回（make/index 在 session.idle 后回填 Octo 回复，M7.7） */
   const dispatchCommentSent = (commentId: string, filePath: string) => {
-    window.dispatchEvent(new CustomEvent("octo:comment-sent", { detail: { commentId, commentFilePath: commentKeyFor(filePath), sessionId: props.sessionId } }))
+    // sessionId 空串归一为 undefined（避免下游 "" ?? 不回退的坑）
+    window.dispatchEvent(new CustomEvent("octo:comment-sent", { detail: { commentId, commentFilePath: commentKeyFor(filePath), sessionId: props.sessionId || undefined } }))
   }
   const handleCommentReply = (text: string, sendToOcto: boolean) => {
     const now = Date.now()
@@ -1479,8 +1573,18 @@ createEffect(() => {
   // DOM 变更落定后取全量快照 → 剥 bridge → 包回 markdown code block → 连同 EditOp 上抛。
   // 父级（make/index）负责：写文件 + editSession.recordOp（撤销/自动保存）。
   let pendingDuplicate: string | null = null
+  /** 动态页面统一拦截：toast 提示走评论/问 Octo（返回 true = 已拦截） */
+  const blockDynamicEdit = (): boolean => {
+    if (props.canvasEditing && pageDynamic() === true) {
+      showOctoToast({ title: "动态内容", description: "手改刷新后会丢，请用评论或问 Octo 修改" })
+      return true
+    }
+    return false
+  }
+
   async function commitContent(label: string) {
     if (!props.canvasEditing) return
+    if (blockDynamicEdit()) return
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
     const after = await getIframeSnapshot()
     if (!after) return
@@ -1494,8 +1598,9 @@ createEffect(() => {
     return s.length > n ? s.slice(0, n) + "…" : s
   }
 
-  /** 删除选中元素（bridge 已处理 DOM remove） */
+  /** 删除选中元素（bridge 已处理 DOM remove）——动态页面拦截 */
   function commitDeleteSelection() {
+    if (blockDynamicEdit()) return
     const target = modelEditTarget()
     if (!target) return
     iframeRef?.contentWindow?.postMessage({ type: "od:delete-element", elementId: target.dataOdId }, "*")
@@ -1506,8 +1611,9 @@ createEffect(() => {
     })
   }
 
-  /** 复制选中元素（bridge 回报 od:element-created 后选中副本并提交） */
+  /** 复制选中元素（bridge 回报 od:element-created 后选中副本并提交）——动态页面拦截 */
   function commitDuplicateSelection() {
+    if (blockDynamicEdit()) return
     const target = modelEditTarget()
     if (!target) return
     const name = target.label || target.tagName
@@ -1515,8 +1621,9 @@ createEffect(() => {
     iframeRef?.contentWindow?.postMessage({ type: "od:duplicate-element", elementId: target.dataOdId }, "*")
   }
 
-  /** 上移/下移选中元素 */
+  /** 上移/下移选中元素——动态页面拦截 */
   function commitMoveSelection(dir: "up" | "down") {
+    if (blockDynamicEdit()) return
     const target = modelEditTarget()
     if (!target) return
     iframeRef?.contentWindow?.postMessage({ type: "od:move-element", elementId: target.dataOdId, dir }, "*")
@@ -1645,7 +1752,7 @@ createEffect(() => {
         onToggleInteractionMode: () => props.onInteractionModeChange?.(),
         onUndo: () => props.onCanvasUndo?.(),
         onRedo: () => props.onCanvasRedo?.(),
-        onManualSave: () => props.onCanvasManualSave?.(),
+        onManualSave: () => window.dispatchEvent(new CustomEvent("octo:version-open-save")),
         onEscape: () => props.onSelectionChange?.(null),
       },
       () => props.interactionMode !== "play" && !props.disabled,
@@ -2158,18 +2265,22 @@ createEffect(() => {
       return
     }
 
-    // 画布直接编辑：iframe 内滚轮转发（mod+wheel 缩放 / 抓手平移——跨 origin 事件不冒泡，由 bridge 转发）
+    // 画布直接编辑：iframe 内滚轮转发（mod+wheel 缩放——跨 origin 事件不冒泡，由 bridge 转发）
     if (d.type === "od:me-wheel" && props.canvasEditing) {
       if (d.ctrl) {
         const cur = zoomLevel()
         const next = Math.max(0.25, Math.min(2, Math.round(cur * (1 - Math.sign(d.deltaY) * 0.08) * 100) / 100))
         if (next !== cur) setZoomLevel(next)
-      } else {
-        const el = containerRef
-        if (el) {
-          el.scrollLeft += (d.deltaX || 0) as number
-          el.scrollTop += (d.deltaY || 0) as number
-        }
+      }
+      return
+    }
+
+    // 画布直接编辑：抓手拖拽平移（bridge 在 iframe 内已滚动文档；此处同步父容器——zoom>1 溢出时生效）
+    if (d.type === "od:pan-delta" && props.canvasEditing) {
+      const el = containerRef
+      if (el) {
+        el.scrollLeft += (d.dx || 0) as number
+        el.scrollTop += (d.dy || 0) as number
       }
       return
     }
@@ -2238,9 +2349,11 @@ onMount(() => {
       return
     }
     if (d.type === "od:page-dynamic") {
-      // 动态：直接采信（粘性）。静态：二次验证（DOM vs 源码比对）后才采信
+      // 动态：直接采信（粘性）。静态：二次验证（DOM vs 源码比对）后才采信；
+      // 已确定为动态（如 document.write 源码级判定）时不再降级——比对可能因源码被
+      // 历史写回污染（烤入渲染 DOM）而误判静态
       if (d.dynamic === true) setPageDynamic(true)
-      else void verifyStaticByDiff()
+      else if (pageDynamic() !== true) void verifyStaticByDiff()
     }
   }
   window.addEventListener("message", handleMessage)
@@ -2431,6 +2544,7 @@ createEffect(() => {
           type: "od:model-edit-mode",
           enabled,
           canvasMode: props.canvasEditing === true,
+          dynamic: pageDynamic() === true,
           componentFlag: config?.componentFlag || null,
           htmlFlag: config?.htmlFlag || null,
         },
@@ -2895,6 +3009,7 @@ return (
         </div>
       </Show>
       {props.mode === "preview" ? (
+        <>
         <DrawOverlay
           active={props.drawing ?? false}
           onActiveChange={props.onDrawActiveChange}
@@ -2902,7 +3017,7 @@ return (
           tabContext={props.tabTitle ? { title: props.tabTitle, filePath: props.filePath } : undefined}
         >
           {/* ── 画布直接编辑：hover 淡框 + 选中框（浮层，坐标系同 iframe 视口） ── */}
-          <Show when={props.canvasEditing && props.interactionMode !== "play"}>
+          <Show when={props.canvasEditing && props.interactionMode !== "play" && !versionPreview()}>
             <SelectionOverlay
               hover={hoverTarget}
               selection={() => modelEditTarget()}
@@ -2923,6 +3038,7 @@ return (
               onTogglePropsPanel={() => setPropsPanelOpen(!propsPanelOpen())}
               onDuplicate={commitDuplicateSelection}
               onDelete={commitDeleteSelection}
+              dynamic={() => pageDynamic() === true}
             />
             <PropsPanel
               element={() => modelEditTarget()}
@@ -2933,6 +3049,7 @@ return (
               open={propsPanelOpen()}
               onToggle={() => setPropsPanelOpen(false)}
               onItemChange={onPropsItemChange}
+              dynamic={() => pageDynamic() === true}
             />
             <AskBar
               open={askBarOpen()}
@@ -2945,8 +3062,13 @@ return (
             />
             <CanvasToolbar
               tool={canvasTool}
-              onSetTool={(t) => setCanvasTool(t)}
+              onSetTool={(t) => {
+                // 点底栏任意工具（含再点 select）退出全部评论面板——评论图标与底栏同组互斥
+                setAllCommentsOpen(false)
+                setCanvasTool(t)
+              }}
               onAsk={() => setAskBarOpen(true)}
+              commentActive={() => allCommentsOpen()}
             />
             <ZoomControl zoom={zoomLevel} onZoom={(z) => setZoomLevel(z)} />
             <OnboardingTip />
@@ -2973,6 +3095,15 @@ return (
                   })
                   setEditingComment(c)
                   setCommentReadOnly(true)
+                  // 点 pin 的完整效果：bridge 侧元素高亮（[data-od-comment-active] 蓝色轮廓）
+                  iframeRef?.contentWindow?.postMessage({
+                    type: "od:comment-set-active",
+                    commentId: c.id,
+                    elementId: c.elementId,
+                    selector: c.selector,
+                    contentSignature: c.contentSignature,
+                    nativeId: c.nativeId,
+                  }, "*")
                 }}
                 onResolve={(c, resolved) => resolveComment(c, resolved)}
               />
@@ -3008,9 +3139,17 @@ return (
                 }}
                 onLoad={handleIframeLoad}
               />
+              {/* 版本预览（M10.5，12/29 重构）：与主 iframe 同容器同尺寸覆盖；srcdoc + <base> 解析相对资源 */}
+              <Show when={versionPreview()}>
+                <iframe
+                  srcdoc={versionPreview()!.doc}
+                  sandbox={iframeSandbox()}
+                  style={{ position: "absolute", inset: "0", width: "100%", height: "100%", border: 0, background: "#fff", "z-index": 3 } as JSX.CSSProperties}
+                />
+              </Show>
             </div>
           ) : (
-            <div style={{ height: "100%", overflow: "auto" }}>
+            <div style={{ height: "100%", overflow: "auto", position: "relative" }}>
               {/*
                 Electron 桌面环境使用 allow-same-origin allow-scripts：
                 - allow-same-origin: 保留 local: origin，支持加载外部 CDN 资源
@@ -3028,6 +3167,14 @@ return (
                 }}
                 onLoad={handleIframeLoad}
               />
+              {/* 版本预览（desktop 分支）：同容器同尺寸覆盖（iframe 是替换元素，必须显式 width/height） */}
+              <Show when={versionPreview()}>
+                <iframe
+                  srcdoc={versionPreview()!.doc}
+                  sandbox={iframeSandbox()}
+                  style={{ position: "absolute", inset: "0", width: "100%", height: "100%", border: 0, background: "#fff", "z-index": 3 } as JSX.CSSProperties}
+                />
+              </Show>
             </div>
           )}
           <Show when={props.inspecting}>
@@ -3459,6 +3606,11 @@ comment={editingComment()}
   onNextPin={switchToNextPin}
   onReply={handleCommentReply}
   onResolve={handleCommentResolve}
+   onLocateElement={() => {
+     // ⋯ 菜单「定位元素」：滚动到元素并闪烁（复用 locate 协议）
+     const c = editingComment()
+     if (c) iframeRef?.contentWindow?.postMessage({ type: "od:locate-element", elementId: c.elementId || undefined, selector: c.selector }, "*")
+   }}
 onSave={(note, attachments, pendingFiles, opts) => {
                       const existing = editingComment()
                       const target = commentTarget()
@@ -3705,6 +3857,8 @@ onClose={() => {
                       setEditingComment(null)
                       setExternalClickSignal(0)
                       setCommentHoverTarget(null)
+                      // 清 bridge 侧元素高亮/pin 激活态（全部评论点击经 set-active 设置的轮廓随之清除）
+                      iframeRef?.contentWindow?.postMessage({ type: "od:comment-clear" }, "*")
                       iframeRef?.contentWindow?.postMessage({ type: 'od:comment-clear' }, '*')
                     }}
 onUploadAttachment={(file) => {
@@ -3940,6 +4094,72 @@ fetch(`${props.sdkUrl}/comment/file?${commentQueryString({ commentFilePath: comm
                 )}
               </Show>
           </DrawOverlay>
+
+          {/* ── 版本预览条 + 回到此版本确认（M10.5，12/29 重构：画布区域内渲染，非全屏）── */}
+          <Show when={versionPreview()}>
+            <div class="octo-version-preview-bar">
+              <span>
+                正在预览 <b>v{versionPreview()!.n}</b>{versionPreview()!.entry.name ? `「${versionPreview()!.entry.name}」` : ""} · 只读
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  const p = versionPreview()
+                  setVersionPreview(null)
+                  if (p) setVersionConfirm({ entry: p.entry, n: p.n })
+                }}
+              >
+                回到此版本
+              </button>
+              <button type="button" class="ghost" onClick={() => setVersionPreview(null)}>
+                关闭预览
+              </button>
+            </div>
+          </Show>
+          <Show when={versionConfirm()}>
+            <div
+              style={{ position: "fixed", inset: 0, "z-index": 41, background: "rgba(20,25,40,.4)", display: "flex", "align-items": "center", "justify-content": "center" } as JSX.CSSProperties}
+              onClick={(e) => {
+                if (e.target === e.currentTarget && !versionRestoring()) setVersionConfirm(null)
+              }}
+            >
+              <div style={{ background: "#fff", "border-radius": "16px", padding: "22px 24px 18px", width: "min(380px, 92vw)", display: "flex", "flex-direction": "column", gap: "10px", "font-size": "13px" } as JSX.CSSProperties}>
+                <b style={{ "font-size": "16px" }}>
+                  回到 v{versionConfirm()!.n}「{versionConfirm()!.entry.name ?? "此版本"}」？
+                </b>
+                <div style={{ color: "#5b6170" }}>当前内容会保留在版本历史里，随时可以再回来。</div>
+                <div style={{ display: "flex", gap: "8px", "justify-content": "flex-end" }}>
+                  <button
+                    type="button"
+                    disabled={versionRestoring()}
+                    style={{ border: "1px solid #2f6bff", background: "#fff", color: "#2f6bff", "border-radius": "8px", padding: "6px 12px", cursor: "pointer" } as JSX.CSSProperties}
+                    onClick={() => setVersionConfirm(null)}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    disabled={versionRestoring()}
+                    style={{ border: 0, background: "#2f6bff", color: "#fff", "border-radius": "8px", padding: "6px 14px", "font-weight": 600, cursor: "pointer" } as JSX.CSSProperties}
+                    onClick={async () => {
+                      const c = versionConfirm()
+                      if (!c) return
+                      setVersionRestoring(true)
+                      try {
+                        await props.onHistorySwitch?.(c.entry)
+                      } finally {
+                        setVersionRestoring(false)
+                        setVersionConfirm(null)
+                      }
+                    }}
+                  >
+                    {versionRestoring() ? "恢复中…" : "确认"}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </Show>
+        </>
        ) : (
         <textarea
           readonly={true}

@@ -99,7 +99,7 @@ export function ResultViewer(props: {
   /** 关键节点前先保存（分享/下载/归档前 preSave，docs/07 二.4） */
   onPreCanvasSave?: () => Promise<unknown>
   /** 画布直接编辑：评论统计（ActionBar 评论 ▾ 数据源；HtmlRenderer 上抛） */
-  onCanvasCommentStats?: (stats: { total: number; unresolved: number; unread: number; allOpen: boolean; pinsHidden: boolean } | null) => void
+  onCanvasCommentStats?: (stats: { total: number; unresolved: number; unread: number; allOpen: boolean; pinsHidden: boolean; pinsVisible: boolean; modeActive: boolean } | null) => void
   sessionId?: string
   onOpenArtifact?: (card: OutputCard) => void
   viewMode: "tabs" | "files" | "plan"
@@ -213,7 +213,7 @@ export function ResultViewer(props: {
     zoom: 1,
     selection: null,
   })
-  const [canvasCommentStats, setCanvasCommentStats] = createSignal<{ total: number; unresolved: number; unread: number; allOpen: boolean; pinsHidden: boolean } | null>(null)
+  const [canvasCommentStats, setCanvasCommentStats] = createSignal<{ total: number; unresolved: number; unread: number; allOpen: boolean; pinsHidden: boolean; pinsVisible: boolean; modeActive: boolean } | null>(null)
   /** 当前激活 tab 是否启用画布直接编辑（阶段一仅 _default） */
   const canvasEditing = createMemo(() => isCanvasEditingEnabled(activeTab()?.subtype))
   const toggleInteractionMode = () => setCanvasState("interactionMode", canvasState.interactionMode === "edit" ? "play" : "edit")
@@ -840,8 +840,8 @@ const applyInspectOverrides = async (tabId: string, overrides: Array<{ elementId
 <ActionBar
                     tab={tab}
                     mode={canToggle ? htmlMode() : undefined}
-                    interactionMode={isCanvasEditingEnabled(tab.subtype) && htmlMode() === "preview" ? canvasState.interactionMode : undefined}
-                    onInteractionModeChange={isCanvasEditingEnabled(tab.subtype) && htmlMode() === "preview" ? toggleInteractionMode : undefined}
+                    interactionMode={isCanvasEditingEnabled(tab.subtype) ? canvasState.interactionMode : undefined}
+                    onInteractionModeChange={isCanvasEditingEnabled(tab.subtype) ? toggleInteractionMode : undefined}
                     canUndo={isCanvasEditingEnabled(tab.subtype) ? props.canUndo : undefined}
                     canRedo={isCanvasEditingEnabled(tab.subtype) ? props.canRedo : undefined}
                     onUndo={isCanvasEditingEnabled(tab.subtype) ? props.onCanvasUndo : undefined}
@@ -952,6 +952,7 @@ archiving={featureMutex.state.archiving}
                             canvasDirtyCount={props.canvasDirtyCount}
                             tabActive={isActive()}
                             onCanvasCommentStats={(s) => { setCanvasCommentStats(s); props.onCanvasCommentStats?.(s) }}
+                            onHistorySwitch={props.onHistorySwitch}
                             refreshKey={refreshKeyOf(tab)}
                             filePath={tab.filePath}
                             commentFilePath={tab.commentFilePath}

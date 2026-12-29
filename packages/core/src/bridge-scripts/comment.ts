@@ -3,12 +3,16 @@ import { insertAfterOpenTag, insertBeforeCloseTag } from "./insertion"
 export const COMMENT_OUTLINE_CSS = `
 html[data-od-comment-mode] body * { cursor: pointer !important; }
 
-html[data-od-comment-mode] [data-od-id]:hover {
+/* hover 只显示最深层元素（与 EDIT_BRIDGE_STYLE 同款修法：:hover 沿祖先链全部命中，
+   :not(:has(:hover)) 排除"包含 hover 后代"的祖先） */
+html[data-od-comment-mode] [data-od-id]:hover:not(:has(:hover)) {
   outline: 2px solid #1677ff;
   outline-offset: 2px;
 }
 
-html[data-od-comment-mode] [data-od-comment-active] {
+/* 激活元素高亮不再门控评论模式（12/29：全部评论面板从选择模式打开线程也要亮轮廓；
+   弹窗 onClose 发 od:comment-clear 负责清除） */
+[data-od-comment-active] {
   outline: 2px solid #1677ff;
   outline-offset: 2px;
 }
@@ -17,11 +21,11 @@ html[data-od-comment-mode] [data-od-comment-active] {
   display: none !important;
 }
 
-html[data-od-comment-mode] [data-od-comment-pin] {
-  display: flex !important;
-}
-
-/* 画布直接编辑改版（M7.3）：图钉常显——与评论拾取模式解耦的独立开关 */
+/* 图钉显示只由 data-od-comment-pins 一个属性控制（父窗口驱动：
+   canvasEditing 下 = pinsVisible 计算（评论模式 && 未隐藏）；
+   旧链路（independentPins 未置）= 评论模式开启即显示——由 bridge 在
+   od:comment-mode / od:comment-pins-visible 两个 handler 里归一 toggle）。
+   注意：不允许再写 html[data-od-comment-mode] 的图钉显示规则——会绕过隐藏开关（已修复的 bug）。 */
 html[data-od-comment-pins] [data-od-comment-pin] {
   display: flex !important;
 }
@@ -34,12 +38,21 @@ html[data-od-comment-pins] [data-od-comment-pin] {
 export const COMMENT_BRIDGE_SCRIPT = `<script data-od-comment-bridge>(function(){
   let commentEnabled = false
   let pinsVisible = false
+  // 旧链路（无 independentPins 标志）：图钉跟随评论模式显示（缺省 true）
+  let pinsFollowMode = true
   let hoveredElementId = null
   let savedPins = []
   let lastUpdateTime = 0
   let animationFrameId = null
   let annotationCounter = 0
   var SKIP_ANNOTATE_TAGS = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, LINK: 1, META: 1, TITLE: 1 }
+
+  // 图钉显示归一：pinsVisible 开关 || (评论模式 && 图钉跟随模式)
+  // canvasEditing（independentPins=true）完全由父窗口的 od:comment-pins-visible 驱动，
+  // 评论模式内「隐藏评论图钉」开关由此生效
+  function applyPinsVisibility() {
+    document.documentElement.toggleAttribute('data-od-comment-pins', pinsVisible || (commentEnabled && pinsFollowMode))
+  }
 
   // Annotate live DOM with data-od-id="el-<n>" (continuing from existing max).
   // Needed for SPA shells (e.g. prototype) whose real content is rendered at runtime,
@@ -75,7 +88,10 @@ export const COMMENT_BRIDGE_SCRIPT = `<script data-od-comment-bridge>(function()
 
     if (data.type === 'od:comment-mode') {
       commentEnabled = !!data.enabled
+      // canvasEditing（independentPins=true）：图钉显示完全由 od:comment-pins-visible 驱动，不跟随本模式
+      pinsFollowMode = data.independentPins !== true
       document.documentElement.toggleAttribute('data-od-comment-mode', commentEnabled)
+      applyPinsVisibility()
       if (commentEnabled) {
         document.body.style.cursor = 'pointer'
         annotateLiveDom()
@@ -108,10 +124,10 @@ export const COMMENT_BRIDGE_SCRIPT = `<script data-od-comment-bridge>(function()
       return
     }
 
-    // 画布直接编辑（M7.3）：图钉常显与评论拾取模式解耦——只开图钉不拦截点击
+    // 画布直接编辑（M7.3）：图钉可见性开关——canvasEditing 下评论模式内的「隐藏评论图钉」由此生效
     if (data.type === 'od:comment-pins-visible') {
       pinsVisible = !!data.visible
-      document.documentElement.toggleAttribute('data-od-comment-pins', pinsVisible)
+      applyPinsVisibility()
       if (pinsVisible) {
         annotateLiveDom()
         window.parent.postMessage({ type: 'od:comment-request-pins' }, '*')

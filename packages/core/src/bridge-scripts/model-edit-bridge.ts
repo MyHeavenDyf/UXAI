@@ -3,6 +3,7 @@ export const MODEL_EDIT_BRIDGE_SCRIPT = `<script data-od-model-edit-bridge>(func
 function me_runBridge() {
   var me_enabled = false;
   var me_canvasMode = false;
+  var me_dynamic = false;
   var me_componentFlag = null;
   var me_htmlFlag = null;
   var me_includeDocumentSelector = false;
@@ -250,6 +251,8 @@ function me_runBridge() {
   function me_handleDblClick(ev) {
     if (!me_enabled || me_editingText) return;
     if (me_isBridgeOverlay(ev.target)) return;
+    // 动态页面（脚本渲染）：原位改字写回会丢（刷新还原），由父窗口引导走评论/问 Octo
+    if (me_dynamic) return;
     ev.preventDefault(); ev.stopPropagation();
     var el = ev.target;
     var elTag = el && el.tagName ? el.tagName.toLowerCase() : '';
@@ -350,8 +353,37 @@ function me_runBridge() {
   }
 
   // ── 滚轮转发（M11.2：跨 origin 的 iframe 内滚轮事件无法冒泡到父窗口——
-  //    mod+wheel 缩放、抓手工具平移由 bridge 转发；普通滚动不转发不拦截）──
+  //    mod+wheel 缩放由 bridge 转发；抓手模式的拖拽平移见 me_handlePan*（拖拽在 iframe 内滚动文档）──
   var me_panMode = false;
+  var me_panActive = false;
+  var me_panLast = null;
+  function me_handlePanDown(ev) {
+    if (!me_panMode || ev.button !== 0) return;
+    if (me_isBridgeOverlay(ev.target)) return;
+    if (ev.target && ev.target.closest && ev.target.closest('button, input, textarea, [contenteditable="true"]')) return;
+    me_panActive = true;
+    me_panLast = { x: ev.clientX, y: ev.clientY };
+    document.body.style.userSelect = 'none';
+    document.documentElement.style.cursor = 'grabbing';
+    ev.preventDefault();
+  }
+  function me_handlePanMove(ev) {
+    if (!me_panActive || !me_panLast) return;
+    var dx = ev.clientX - me_panLast.x;
+    var dy = ev.clientY - me_panLast.y;
+    me_panLast = { x: ev.clientX, y: ev.clientY };
+    // 拖拽方向反向滚动：iframe 内文档跟手滚动（任何 zoom 下都有可见效果）
+    window.scrollBy(-dx, -dy);
+    // 父侧同步：zoom>1 时容器溢出，父容器平移
+    window.parent.postMessage({ type: 'od:pan-delta', dx: -dx, dy: -dy }, '*');
+  }
+  function me_handlePanUp() {
+    if (!me_panActive) return;
+    me_panActive = false;
+    me_panLast = null;
+    document.body.style.userSelect = '';
+    document.documentElement.style.cursor = me_panMode ? 'grab' : '';
+  }
   function me_handleWheel(ev) {
     if (!me_enabled || me_editingText) return;
     var mod = ev.metaKey || ev.ctrlKey;
@@ -516,6 +548,7 @@ function me_runBridge() {
       me_componentFlag = d.componentFlag || null;
       me_htmlFlag = d.htmlFlag || null;
       me_canvasMode = d.canvasMode === true;
+      me_dynamic = d.dynamic === true;
       me_includeDocumentSelector = d.includeDocumentSelector === true;
       me_applyMode(d.enabled);
       me_forwardToNestedIframes(d);
@@ -523,6 +556,19 @@ function me_runBridge() {
     }
     if (d.type === 'od:pan-mode') {
       me_panMode = d.enabled === true;
+      me_panActive = false;
+      me_panLast = null;
+      document.documentElement.style.cursor = me_panMode ? 'grab' : '';
+      if (me_panMode) {
+        document.addEventListener('pointerdown', me_handlePanDown, true);
+        document.addEventListener('pointermove', me_handlePanMove, true);
+        document.addEventListener('pointerup', me_handlePanUp, true);
+      } else {
+        document.body.style.userSelect = '';
+        document.removeEventListener('pointerdown', me_handlePanDown, true);
+        document.removeEventListener('pointermove', me_handlePanMove, true);
+        document.removeEventListener('pointerup', me_handlePanUp, true);
+      }
       me_forwardToNestedIframes(d);
       return;
     }

@@ -18,6 +18,8 @@ export type ContextToolbarProps = {
   onTogglePropsPanel: () => void
   onDuplicate: () => void
   onDelete: () => void
+  /** 动态页面（脚本渲染）：工具条降级为「动态内容」chip + 评论 + 问 Octo（demo .dyb 规范） */
+  dynamic?: () => boolean
 }
 
 const FONT_SIZES = ["12", "13", "14", "16", "18", "20", "24", "28", "32"]
@@ -89,32 +91,44 @@ export function ContextToolbar(props: ContextToolbarProps): JSX.Element {
   return (
     <Show when={sel()}>
       <div class="octo-ctx-toolbar" style={barStyle()}>
-        <Show when={kind() === "text" || kind() === "mixed" || kind() === "link"}>
-          {B({ title: "文字样式", on: pop() === "type", onClick: () => setPop(pop() === "type" ? null : "type"), children: <>字阶 ▾</> })}
-          {DV()}
-          {B({ title: "加粗", on: isOn((t) => parseInt(t.styles.fontWeight || "400", 10) >= 600), onClick: toggleBold, children: <b>B</b> })}
-          {B({ title: "斜体", on: isOn((t) => (t.styles.fontStyle || "normal") === "italic"), onClick: toggleItalic, children: <i style={{ "font-family": "Georgia,serif" }}>I</i> })}
-          {B({ title: "下划线", on: isOn((t) => (t.styles.textDecoration || "").includes("underline")), onClick: toggleUnderline, children: <u>U</u> })}
-          {B({ title: "文字颜色", on: pop() === "color", onClick: () => setPop(pop() === "color" ? null : "color"), children: <span style={{ width: "16px", height: "16px", "border-radius": "4px", border: "1px solid rgba(0,0,0,.12)", background: sel()?.styles.color || "#1A1D26", display: "inline-block" }} /> })}
-          {B({ title: "对齐", on: pop() === "align", onClick: () => setPop(pop() === "align" ? null : "align"), children: <>对齐 ▾</> })}
-          {DV()}
+        {/* 动态页面（脚本渲染）：降级为「动态内容」chip + 评论 + 问 Octo（demo .dyb） */}
+        <Show
+          when={props.dynamic?.()}
+          fallback={
+            <>
+              <Show when={kind() === "text" || kind() === "mixed" || kind() === "link"}>
+                {B({ title: "文字样式", on: pop() === "type", onClick: () => setPop(pop() === "type" ? null : "type"), children: <>字阶 ▾</> })}
+                {DV()}
+                {B({ title: "加粗", on: isOn((t) => parseInt(t.styles.fontWeight || "400", 10) >= 600), onClick: toggleBold, children: <b>B</b> })}
+                {B({ title: "斜体", on: isOn((t) => (t.styles.fontStyle || "normal") === "italic"), onClick: toggleItalic, children: <i style={{ "font-family": "Georgia,serif" }}>I</i> })}
+                {B({ title: "下划线", on: isOn((t) => (t.styles.textDecoration || "").includes("underline")), onClick: toggleUnderline, children: <u>U</u> })}
+                {B({ title: "文字颜色", on: pop() === "color", onClick: () => setPop(pop() === "color" ? null : "color"), children: <span style={{ width: "16px", height: "16px", "border-radius": "4px", border: "1px solid rgba(0,0,0,.12)", background: sel()?.styles.color || "#1A1D26", display: "inline-block" }} /> })}
+                {B({ title: "对齐", on: pop() === "align", onClick: () => setPop(pop() === "align" ? null : "align"), children: <>对齐 ▾</> })}
+                {DV()}
+              </Show>
+              <Show when={kind() === "container" || kind() === "image"}>
+                <Show when={kind() === "container"}>
+                  {B({ title: "填充", on: pop() === "fill", onClick: () => setPop(pop() === "fill" ? null : "fill"), children: <span style={{ width: "16px", height: "16px", "border-radius": "4px", border: "1px solid rgba(0,0,0,.12)", background: sel()?.styles.backgroundColor || "#fff", display: "inline-block" }} /> })}
+                </Show>
+                {B({ title: "圆角", on: pop() === "rad", onClick: () => setPop(pop() === "rad" ? null : "rad"), children: <>圆角 ▾</> })}
+                <Show when={kind() === "container"}>
+                  {B({ title: "间距与内边距", on: pop() === "space", onClick: () => setPop(pop() === "space" ? null : "space"), children: <>间距 ▾</> })}
+                </Show>
+                {DV()}
+              </Show>
+              {B({ title: "复制 Cmd+D", onClick: props.onDuplicate, children: <>⧉</> })}
+              {B({ title: "删除 Delete", onClick: props.onDelete, children: <>🗑</> })}
+              {DV()}
+              {B({ title: "评论", onClick: props.onComment, children: <>💬</> })}
+              {B({ title: "问 Octo", onClick: props.onAsk, children: <span style={{ color: "#7b4dff" }}>✦</span> })}
+              {B({ title: "属性面板 I", on: props.propsPanelOpen(), onClick: props.onTogglePropsPanel, children: <span style={{ "font-size": "15px" }}>⌗</span> })}
+            </>
+          }
+        >
+          <span class="octo-dyn-chip">动态内容 · 手改刷新后会丢，只支持评论和问 Octo</span>
+          {B({ title: "评论", onClick: props.onComment, children: <>💬</> })}
+          {B({ title: "问 Octo", onClick: props.onAsk, children: <span style={{ color: "#7b4dff" }}>✦</span> })}
         </Show>
-        <Show when={kind() === "container" || kind() === "image"}>
-          <Show when={kind() === "container"}>
-            {B({ title: "填充", on: pop() === "fill", onClick: () => setPop(pop() === "fill" ? null : "fill"), children: <span style={{ width: "16px", height: "16px", "border-radius": "4px", border: "1px solid rgba(0,0,0,.12)", background: sel()?.styles.backgroundColor || "#fff", display: "inline-block" }} /> })}
-          </Show>
-          {B({ title: "圆角", on: pop() === "rad", onClick: () => setPop(pop() === "rad" ? null : "rad"), children: <>圆角 ▾</> })}
-          <Show when={kind() === "container"}>
-            {B({ title: "间距与内边距", on: pop() === "space", onClick: () => setPop(pop() === "space" ? null : "space"), children: <>间距 ▾</> })}
-          </Show>
-          {DV()}
-        </Show>
-        {B({ title: "复制 Cmd+D", onClick: props.onDuplicate, children: <>⧉</> })}
-        {B({ title: "删除 Delete", onClick: props.onDelete, children: <>🗑</> })}
-        {DV()}
-        {B({ title: "评论", onClick: props.onComment, children: <>💬</> })}
-        {B({ title: "问 Octo", onClick: props.onAsk, children: <span style={{ color: "#7b4dff" }}>✦</span> })}
-        {B({ title: "属性面板 I", on: props.propsPanelOpen(), onClick: props.onTogglePropsPanel, children: <span style={{ "font-size": "15px" }}>⌗</span> })}
 
         {/* 弹层 */}
         <Show when={pop() === "type"}>

@@ -1085,22 +1085,32 @@ const sessionMessagesLoaded = createMemo(() => {
   createEffect(() => {
     const onCommentSent = (e: Event) => {
       const d = (e as CustomEvent<{ commentId: string; commentFilePath: string; sessionId?: string }>).detail
-      if (!d?.commentId || !d.commentFilePath) return
+      if (!d?.commentId || !d.commentFilePath) {
+        return
+      }
       pendingCommentReplies.push({ commentId: d.commentId, commentFilePath: d.commentFilePath, sessionId: d.sessionId })
     }
     window.addEventListener("octo:comment-sent", onCommentSent)
     onCleanup(() => window.removeEventListener("octo:comment-sent", onCommentSent))
   })
   function lastAssistantReplyText(sessionId?: string): string | undefined {
-    const sid = sessionId ?? params.id
+    // 「||」而非「??」：sessionId 可能是空字符串（tab 未绑定会话时 props.sessionId 为 ""），
+    // ?? 不回退空串导致 sid="" 永远取不到文本（3b 重新入队死循环，已修）
+    const sid = sessionId || params.id
     if (!sid) return undefined
-    const messages = (sync.data.message?.[sid] ?? []) as Array<{ id: string; role?: string; createdAt?: number }>
-    const assistantMsgs = messages
-      .filter((m) => m.role === "assistant")
-      .sort((a, b) => ((b as { createdAt?: number }).createdAt ?? 0) - ((a as { createdAt?: number }).createdAt ?? 0))
-    for (const m of assistantMsgs.slice(0, 3)) {
+    // 排序必须用 sortMessages（time.created + id 决胜，与 userMessages 一致）——
+    // Message 无顶层 createdAt 字段，按 createdAt 排序是空操作 → 数组保持插入序（最旧在前），
+    // slice(0,3) 取到的是最旧 3 条 → 返回的是开场白而非主代理最终总结（已修）。
+    // 倒序遍历：最新 assistant 消息最先检查。
+    const messages = (sync.data.message?.[sid] ?? []) as Message[]
+    const assistantMsgs = sortMessages(messages.filter((m) => m.role === "assistant")).reverse()
+    for (const m of assistantMsgs) {
       const parts = (sync.data.part ?? {})[m.id] as Array<{ type?: string; text?: string }> | undefined
-      const text = (parts ?? []).filter((p) => p.type === "text" && p.text?.trim()).map((p) => (p.text ?? "").trim()).join("\n")
+      // 与 InsightTurn proseText 行为一致：取最后一个非空 text part（不拼接全部——
+      // 拼接后截 200 会被开场的长段落吃掉，卡片里只出现开场白），并剥 artifact 标签
+      const textParts = (parts ?? []).filter((p) => p.type === "text" && p.text?.trim())
+      const last = textParts.at(-1)
+      const text = last ? last.text!.replace(/<artifact[\s\S]*?<\/artifact>/g, "").trim() : ""
       if (text) return text.slice(0, 200)
     }
     return undefined

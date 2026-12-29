@@ -21,6 +21,16 @@ const CommentAttachmentSchema = Schema.Struct({
   uploadedAt: Schema.Number,
 })
 
+const CommentMsgSchema = Schema.Struct({
+  id: Schema.String,
+  who: Schema.String,
+  text: Schema.String,
+  at: Schema.optional(Schema.Boolean),
+  t: Schema.Number,
+  state: Schema.optional(Schema.String),
+  edited: Schema.optional(Schema.Boolean),
+})
+
 const FileCommentSchema = Schema.Struct({
   id: Schema.String,
   filePath: Schema.String,
@@ -39,6 +49,13 @@ const FileCommentSchema = Schema.Struct({
   commenterAccount: Schema.optional(Schema.String),
   commenterName: Schema.optional(Schema.String),
   commenterAvatar: Schema.optional(Schema.String),
+  // 画布直接编辑改版：线程字段（Service 层 schema 已有；此处漏写会被解码剥离，
+  // 回复/解决状态一保存就丢——路由层与 Service 层 schema 需同步）
+  msgs: Schema.optional(Schema.Array(CommentMsgSchema)),
+  resolved: Schema.optional(Schema.Boolean),
+  resolvedAt: Schema.optional(Schema.Number),
+  resolvedBy: Schema.optional(Schema.String),
+  section: Schema.optional(Schema.String),
 })
 
 // `filePath` is the pre-rename field name; keep accepting it as an optional

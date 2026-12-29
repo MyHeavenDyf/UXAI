@@ -787,6 +787,24 @@
   color: #aeb5c2;
   cursor: default;
 }
+/* 版本面板：过滤 tab（demo .sg button 同款：灰底胶囊 + 白色选中块） */
+.octo-version-panel .vf {
+  flex: 1;
+  border: 0;
+  background: none;
+  border-radius: 5px;
+  padding: 4px 8px;
+  font-size: 12px;
+  color: #5b6170;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.octo-version-panel .vf.on {
+  background: #fff;
+  color: #1a1d26;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
 .octo-version-panel > div > button.on,
 .octo-version-panel button.on {
   background: #fff;
@@ -811,6 +829,11 @@
   padding: 0 6px;
   line-height: 18px;
   white-space: nowrap;
+  /* 固定高度：flex 行内不被 align-items:stretch 拉满整行（demo .vt 同款） */
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
 }
 .vt-m { background: #eef3ff; color: #2f6bff; }
 .vt-o { background: #f1ecff; color: #5a35c8; }
@@ -838,6 +861,58 @@
   background: #e7f7f0;
   border-radius: 4px;
   padding: 0 6px;
+}
+
+/* 画布直接编辑：动态内容 chip（demo .dyb：橙字浅橙底）+ 工具条降级 */
+.octo-dyn-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #9a4d00;
+  background: #fff4e5;
+  border-radius: 6px;
+  padding: 0 8px;
+  height: 26px;
+  margin-right: 2px;
+  white-space: nowrap;
+}
+
+/* 版本预览条（M10.5，12/29 重构：画布区域内居中，非全屏） */
+.octo-version-preview-bar {
+  position: absolute;
+  left: 50%;
+  top: 12px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 6px 6px 14px;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 4px 18px rgba(20, 30, 60, 0.16), 0 0 0 1px rgba(20, 30, 60, 0.05);
+  font-size: 13px;
+  z-index: 10;
+  white-space: nowrap;
+}
+.octo-version-preview-bar b {
+  color: #2f6bff;
+}
+.octo-version-preview-bar button {
+  border: 0;
+  border-radius: 8px;
+  padding: 5px 12px;
+  background: #2f6bff;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.octo-version-preview-bar button.ghost {
+  background: #fff;
+  border: 1px solid #2f6bff;
+  color: #2f6bff;
+  font-weight: 400;
 }
 
 /* 画布直接编辑：全部评论浮窗（all-comments-panel.tsx，M7.6） */

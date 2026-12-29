@@ -27,6 +27,23 @@ export function hasExecutableScript(html: string): boolean {
 }
 
 /**
+ * 源码级动态判定：可执行脚本里出现 document.write( → 必然动态。
+ *
+ */
+export function hasDocumentWrite(html: string): boolean {
+  if (!html) return false
+  const blockRe = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi
+  let block: RegExpExecArray | null
+  while ((block = blockRe.exec(html))) {
+    const typeMatch = /type\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(block[1])
+    const type = (typeMatch ? (typeMatch[1] ?? typeMatch[2] ?? typeMatch[3] ?? '') : '').trim().toLowerCase()
+    if (!EXECUTABLE_SCRIPT_TYPES.has(type)) continue
+    if (/document\s*\.\s*write\s*\(/.test(block[2])) return true
+  }
+  return false
+}
+
+/**
  * 判定 iframe 渲染后的 body 是否偏离源码。
  *
  * 调用方需先 cleanBridgeContent(snapshot) 清掉 data-od-* 痕迹再传入。

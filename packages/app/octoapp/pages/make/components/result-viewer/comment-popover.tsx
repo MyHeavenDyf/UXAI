@@ -85,6 +85,8 @@ export function CommentPopover(props: {
   onSave: (note: string, attachments: CommentAttachment[], pendingFiles: File[], opts?: { sendToOcto?: boolean }) => void
   onReply?: (text: string, sendToOcto: boolean) => void
   onResolve?: (resolved: boolean) => void
+  /** ⋯ 菜单「定位元素」：滚动到元素并闪烁高亮 */
+  onLocateElement?: () => void
   onDelete?: () => void
   onClose: () => void
   onUploadAttachment?: (file: File) => void
@@ -93,14 +95,24 @@ export function CommentPopover(props: {
   onNextPin?: () => void
 }): JSX.Element {
   const [note, setNote] = createSignal(props.comment?.note || "")
-  const [externalClickCount, setExternalClickCount] = createSignal(0)
-  const [isShaking, setIsShaking] = createSignal(false)
   const [pendingFiles, setPendingFiles] = createSignal<File[]>([])
   const [isEditing, setIsEditing] = createSignal(false)
   const [originalNote, setOriginalNote] = createSignal("")
   const [sendToOcto, setSendToOcto] = createSignal(false)
   const [replyText, setReplyText] = createSignal("")
   const [replyToOcto, setReplyToOcto] = createSignal(false)
+  const [moreOpen, setMoreOpen] = createSignal(false)
+
+  // 点 popover 外部时收起 ⋯ 菜单
+  createEffect(() => {
+    const handler = (e: MouseEvent) => {
+      const target = e.target as HTMLElement
+      if (target.closest(".comment-popover-more-wrap")) return
+      setMoreOpen(false)
+    }
+    document.addEventListener("click", handler)
+    onCleanup(() => document.removeEventListener("click", handler))
+  })
   
   // 当 comment 变化时，重置所有状态
   createEffect(() => {
@@ -156,33 +168,21 @@ export function CommentPopover(props: {
   createEffect(on(
     () => props.externalClickSignal,
     () => {
-      const currentCount = externalClickCount()
-      const currentNote = note().trim()
-      
-      if (props.externalClickSignal && props.externalClickSignal > 0) {
-        if (currentNote) {
-          if (currentCount === 0) {
-            setIsShaking(true)
-            setExternalClickCount(1)
-            setTimeout(() => setIsShaking(false), 500)
-          } else {
-            props.onClose()
-          }
-        } else {
-          props.onClose()
-        }
-      }
+      // iframe 内外部点击（bridge 转发）：直接关闭（两击判定已删——readOnly 下 note() 恒非空，
+      // 旧逻辑第一击永远只抖动不关闭，且与工具栏 mode 切换互相干扰）
+      if (props.externalClickSignal && props.externalClickSignal > 0) props.onClose()
     }
   ))
 
   createEffect(() => {
     const handleClick = (e: MouseEvent) => {
       const target = e.target as HTMLElement
-      
+
       if (!target.parentElement) return
-      
+
       if (target.tagName === 'IFRAME') return
-      
+
+      // popover DOM 之外的弹出控件（删除确认等）不计入外部点击
       if (target.closest('.comment-popover-attachment-delete')) return
       if (target.closest('.comment-input-send-btn')) return
       if (target.closest('.comment-input-attach-btn')) return
@@ -191,24 +191,12 @@ export function CommentPopover(props: {
       if (target.closest('.comment-btn-cancel-delete')) return
       if (target.closest('.comment-input-icon-btn')) return
       if (target.closest('.comment-input-file-x')) return
-      
-      const popover = target.closest('.comment-popover')
-      
-      if (!popover) {
-        if (note().trim()) {
-          if (externalClickCount() === 0) {
-            setIsShaking(true)
-            setExternalClickCount(1)
-            setTimeout(() => setIsShaking(false), 500)
-          } else {
-            props.onClose()
-          }
-        } else {
-          props.onClose()
-        }
-      }
+
+      // popover 内部点击不关闭；外部点击直接关闭（两击判定已删）
+      if (target.closest('.comment-popover')) return
+      props.onClose()
     }
-    
+
     document.addEventListener('click', handleClick)
     onCleanup(() => document.removeEventListener('click', handleClick))
   })
@@ -319,7 +307,7 @@ export function CommentPopover(props: {
 
   return (
     <div
-      class={`comment-popover ${isShaking() ? 'comment-popover-shake' : ''} ${props.readOnly ? 'comment-detail-view' : ''}`}
+      class={`comment-popover ${props.readOnly ? 'comment-detail-view' : ''}`}
       style={{ left: `${left()}px`, top: `${top()}px`, width: hasFiles() ? '468px' : '320px' }}
     >
       <Show when={props.readOnly}>
@@ -352,9 +340,39 @@ export function CommentPopover(props: {
           </div>
           <div class="comment-popover-header-right">
             <Show when={!isEditing()}>
-              <button class="comment-popover-action-btn" onClick={handleDelete} title="删除">
-                <IconDeleteAnnotation size={16} />
+              {/* ✓ 解决（demo .thh .rsv：圆形，位于 ⋯ 菜单左边；已解决 = 蓝底白字） */}
+              <button
+                type="button"
+                class="comment-resolve-btn"
+                classList={{ done: !!props.comment?.resolved }}
+                title={props.comment?.resolved ? "已解决，点击重新打开" : "标记为已解决"}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  props.onResolve?.(!props.comment?.resolved)
+                }}
+              >
+                ✓
               </button>
+              {/* ⋯ 菜单（demo .tmenu）：编辑 / 定位元素 / 删除评论 */}
+              <div class="comment-popover-more-wrap">
+                <button
+                  type="button"
+                  class="comment-popover-action-btn"
+                  title="更多"
+                  onClick={(e) => { e.stopPropagation(); setMoreOpen(!moreOpen()) }}
+                >
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                    <circle cx="3" cy="8" r="1.4" /><circle cx="8" cy="8" r="1.4" /><circle cx="13" cy="8" r="1.4" />
+                  </svg>
+                </button>
+                <Show when={moreOpen()}>
+                  <div class="comment-popover-tmenu">
+                    <button type="button" onClick={(e) => { e.stopPropagation(); setMoreOpen(false); setIsEditing(true) }}>编辑</button>
+                    <button type="button" onClick={(e) => { e.stopPropagation(); setMoreOpen(false); props.onLocateElement?.() }}>定位元素</button>
+                    <button type="button" class="danger" onClick={(e) => { e.stopPropagation(); setMoreOpen(false); handleDelete(e as MouseEvent) }}>删除评论</button>
+                  </div>
+                </Show>
+              </div>
               <button class="comment-popover-action-btn" onClick={(e) => { e.stopPropagation(); props.onClose() }} title="关闭">
                 <IconCloseCancel size={16} />
               </button>
@@ -370,50 +388,55 @@ export function CommentPopover(props: {
 
       <Show when={props.readOnly}>
         <div class="comment-detail-content-wrapper">
-          <div class="comment-popover-author">
-            <div class="comment-popover-avatar">
-              <Show when={commenterAvatar()} fallback={
-                <span class="comment-popover-avatar-default">{commenterName().charAt(0)}</span>
-              }>
-                <img src={commenterAvatar()} alt={commenterName()} />
-              </Show>
-            </div>
-            <span class="comment-popover-author-name">{commenterName()}</span>
-            <span class="comment-popover-author-time">{commentTime()}</span>
-          </div>
-
           <Show when={!isEditing()}>
-            <Show when={note()}>
-              <div 
-                class="comment-popover-note-readonly" 
-                onDblClick={handleNoteDoubleClick}
-              >
-                {note()}
+            {/* 线程消息（画布直接编辑改版）：全部 msgs 统一渲染为 thread item——首条与后续样式一致，
+                每条用户消息带头像（Octo 用 ✦ 紫标识）；顶部冗余作者行已删（首条 item 承载同信息）；
+                无 msgs 的极端数据回退 note 块（dblclick 编辑保留在回退分支） */}
+            <Show
+              when={(props.comment?.msgs?.length ?? 0) > 0}
+              fallback={
+                <Show when={note()}>
+                  <div
+                    class="comment-popover-note-readonly"
+                    onDblClick={handleNoteDoubleClick}
+                  >
+                    {note()}
+                  </div>
+                </Show>
+              }
+            >
+              <div class="comment-thread-list">
+                <For each={props.comment!.msgs!}>
+                  {(m) => (
+                    <div class="comment-thread-item">
+                      <div class="comment-thread-item-head">
+                        <Show
+                          when={m.who !== "Octo"}
+                          fallback={<span class="comment-thread-item-who octo">✦ Octo</span>}
+                        >
+                          <span class="comment-thread-ava">
+                            <Show when={commenterAvatar()} fallback={
+                              <span class="comment-thread-ava-default">{(m.who || "用").charAt(0)}</span>
+                            }>
+                              <img src={commenterAvatar()} alt={m.who} />
+                            </Show>
+                          </span>
+                          <span class="comment-thread-item-who">{m.who}</span>
+                        </Show>
+                        <Show when={m.at}>
+                          <span class="comment-thread-at">@Octo</span>
+                        </Show>
+                        <Show when={m.state === "sent"}>
+                          <span class="comment-thread-state">已发送给 Octo</span>
+                        </Show>
+                        <span class="comment-thread-item-t">{formatCommentTime(m.t)}</span>
+                      </div>
+                      <div class="comment-thread-item-text">{m.text}</div>
+                    </div>
+                  )}
+                </For>
               </div>
             </Show>
-          </Show>
-
-          {/* 线程消息（画布直接编辑改版： msgs 列表 + 回复 + ✓ 解决） */}
-          <Show when={(props.comment?.msgs?.length ?? 0) > 1}>
-            <div class="comment-thread-list">
-              <For each={props.comment!.msgs!.slice(1)}>
-                {(m) => (
-                  <div class="comment-thread-item">
-                    <div class="comment-thread-item-head">
-                      <span class="comment-thread-item-who" classList={{ octo: m.who === "Octo" }}>{m.who === "Octo" ? "✦ Octo" : m.who}</span>
-                      <Show when={m.at}>
-                        <span class="comment-thread-at">@Octo</span>
-                      </Show>
-                      <Show when={m.state === "sent"}>
-                        <span class="comment-thread-state">已发送给 Octo</span>
-                      </Show>
-                      <span class="comment-thread-item-t">{formatCommentTime(m.t)}</span>
-                    </div>
-                    <div class="comment-thread-item-text">{m.text}</div>
-                  </div>
-                )}
-              </For>
-            </div>
           </Show>
           <Show when={props.comment?.resolved}>
             <div class="comment-thread-resolved">✓ 已解决{props.comment!.resolvedBy ? ` · ${props.comment!.resolvedBy}` : ""}{props.comment!.resolvedAt ? ` · ${formatCommentTime(props.comment!.resolvedAt)}` : ""}</div>
@@ -427,7 +450,6 @@ export function CommentPopover(props: {
                 value={note()}
                 onInput={(e) => {
                   setNote(e.currentTarget.value)
-                  setExternalClickCount(0)
                   autoResizeTextarea(e.currentTarget)
                 }}
                 placeholder="请在此处添加备注"
@@ -543,18 +565,6 @@ export function CommentPopover(props: {
             <button type="button" class="comment-reply-send" disabled={!replyText().trim()} onClick={handleReply}>
               {props.comment?.resolved ? "回复并重新打开" : "回复"}
             </button>
-            <button
-              type="button"
-              class="comment-resolve-btn"
-              classList={{ done: !!props.comment?.resolved }}
-              title={props.comment?.resolved ? "已解决，点击重新打开" : "标记为已解决"}
-              onClick={(e) => {
-                e.stopPropagation()
-                props.onResolve?.(!props.comment?.resolved)
-              }}
-            >
-              ✓
-            </button>
           </div>
         </div>
       </Show>
@@ -567,7 +577,6 @@ export function CommentPopover(props: {
             value={note()}
             onInput={(e) => {
               setNote(e.currentTarget.value)
-              setExternalClickCount(0)
               autoResizeTextarea(e.currentTarget, 88)
             }}
             placeholder="请在此处添加备注"

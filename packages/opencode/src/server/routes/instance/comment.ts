@@ -23,6 +23,16 @@ const CommentAttachmentSchema = z.object({
   uploadedAt: z.number(),
 })
 
+const CommentMsgSchema = z.object({
+  id: z.string(),
+  who: z.string(),
+  text: z.string(),
+  at: z.boolean().optional(),
+  t: z.number(),
+  state: z.string().optional(),
+  edited: z.boolean().optional(),
+})
+
 const FileCommentSchema = z.object({
   id: z.string(),
   filePath: z.string(),
@@ -41,6 +51,12 @@ const FileCommentSchema = z.object({
   commenterAccount: z.string().optional(),
   commenterName: z.string().optional(),
   commenterAvatar: z.string().optional(),
+  // 画布直接编辑改版：线程字段（与 httpapi/groups/comment.ts 对齐——漏写会被 zod 剥离）
+  msgs: z.array(CommentMsgSchema).optional(),
+  resolved: z.boolean().optional(),
+  resolvedAt: z.number().optional(),
+  resolvedBy: z.string().optional(),
+  section: z.string().optional(),
 })
 
 // scope=project(代码工作区)时 sessionId 可缺省(标注按项目级存储);否则必填。

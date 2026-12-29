@@ -759,7 +759,7 @@ export function ActionBar(props: {
     /** 关键节点前先保存（docs/07 二.4）：分享/下载入口调用 */
     onPreSave?: () => Promise<unknown>
     /** 画布直接编辑：评论统计（全部评论 ▾ 的徽标/菜单文案/图钉开关态数据源） */
-    commentStats?: () => { total: number; unresolved: number; unread: number; allOpen: boolean; pinsHidden: boolean } | null
+    commentStats?: () => { total: number; unresolved: number; unread: number; allOpen: boolean; pinsHidden: boolean; pinsVisible: boolean; modeActive: boolean } | null
     viewport?: ViewportPreset
     palette?: PaletteId | null
     editing?: boolean
@@ -892,6 +892,28 @@ export function ActionBar(props: {
    *  切 tab/会话不会残留节点，也无需页面级重置 */
   const [historyOpen, setHistoryOpen] = createSignal(false)
   const [historyAnchor, setHistoryAnchor] = createSignal<{ top: number; bottom: number; left: number; right: number } | null>(null)
+
+  /** 「保存」按钮 / Cmd+S 的引导流（M1.2.4，demo openSave 模式）：
+   *  不直接落版本——打开版本面板 + 聚焦命名输入，引导用户在面板里命名保存 */
+  const openSavePanel = () => {
+    // 锚点取历史按钮（与保存相邻，面板出现在按钮组下方）
+    const btn = historyBtnLeftRef
+    if (btn && !historyOpen()) {
+      const r = btn.getBoundingClientRect()
+      setHistoryAnchor({ top: r.top, bottom: r.bottom, left: r.left, right: r.right })
+      props.onHistoryToggle?.()
+      setHistoryOpen(true)
+    }
+    // 等面板挂载后聚焦命名输入（面板监听该事件；已开时仅聚焦）
+    setTimeout(() => window.dispatchEvent(new CustomEvent("octo:version-focus-name")), 0)
+  }
+  createEffect(() => {
+    const onOpenSave = () => {
+      if (isCanvasEditing()) openSavePanel()
+    }
+    window.addEventListener("octo:version-open-save", onOpenSave)
+    onCleanup(() => window.removeEventListener("octo:version-open-save", onOpenSave))
+  })
   // 画布直接编辑改版：响应式收纳（宽度不足时只显图标、保存状态缩圆点；永不换行/横滚）
   let actionBarRef: HTMLDivElement | undefined
   const [compact, setCompact] = createSignal(false)
@@ -979,9 +1001,11 @@ export function ActionBar(props: {
   const [commentMenuOpen, setCommentMenuOpen] = createSignal(false)
   const commentStats = () => props.commentStats?.() ?? null
   const allCommentsOpen = () => !!commentStats()?.allOpen
+  /** 评论拾取模式激活（ActionBar 评论图标 = 底栏工具组的一员：切换评论模式，非全部评论浮窗） */
+  const commentModeActive = () => !!commentStats()?.modeActive
   const commentCount = () => commentStats()?.total ?? 0
   const unresolvedCommentCount = () => commentStats()?.unresolved ?? 0
-  const pinsHidden = () => !!commentStats()?.pinsHidden
+  const pinsVisible = () => !!commentStats()?.pinsVisible
   createEffect(() => {
     if (props.interactionMode === "play") setCommentMenuOpen(false)
   })
@@ -1221,7 +1245,7 @@ export function ActionBar(props: {
             </span>
             {props.onManualSave && (
               <Tooltip placement="top" value="保存为新版本 Cmd+S">
-                <button type="button" class="octo-action-btn" onClick={() => props.onManualSave?.()}>
+                <button type="button" class="octo-action-btn" onClick={() => openSavePanel()}>
                   <span>保存</span>
                 </button>
               </Tooltip>
@@ -1444,13 +1468,13 @@ export function ActionBar(props: {
             }
           >
             <div class="octo-cmt-group" style={{ position: "relative", display: "inline-flex", "align-items": "center", gap: "1px" }}>
-              <Tooltip placement="top" value="全部评论">
+              <Tooltip placement="top" value="评论模式 C（点击元素添加评论）">
                 <button
                   type="button"
                   class="octo-action-btn"
-                  classList={{ "octo-viewport-btn-active": allCommentsOpen() }}
+                  classList={{ "octo-viewport-btn-active": commentModeActive() }}
                   style={{ width: "32px", padding: "0", "justify-content": "center" }}
-                  onClick={() => window.dispatchEvent(new CustomEvent("octo:toggle-all-comments"))}
+                  onClick={() => window.dispatchEvent(new CustomEvent("octo:toggle-comment-mode"))}
                 >
                   <svg viewBox="0 0 20 20" width="16" height="16" fill="none" xmlns="http://www.w3.org/2000/svg">
                     <path d="M2 18L2 10C2 5.58172 5.58172 2 10 2C14.4183 2 18 5.58172 18 10C18 14.4183 14.4183 18 10 18L2 18Z" fill-rule="evenodd" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.25" />
@@ -1479,7 +1503,7 @@ export function ActionBar(props: {
                     <span style={{ color: "#8a90a0" }}>{commentCount() || ""}</span>
                   </button>
                   <button type="button" style={{ border: 0, background: "none", "text-align": "left", padding: "9px 12px", "border-radius": "8px", "font-size": "13px", color: "#1A1D26", cursor: "pointer" }} onClick={() => { setCommentMenuOpen(false); window.dispatchEvent(new CustomEvent("octo:toggle-comment-pins")) }}>
-                    {pinsHidden() ? "显示评论图钉" : "隐藏评论图钉"}
+                    {commentStats()?.pinsVisible ? "隐藏评论图钉" : "显示评论图钉"}
                   </button>
                 </div>
               </Show>

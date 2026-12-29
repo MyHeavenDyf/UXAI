@@ -26,9 +26,20 @@ function formatTime(ts: number): string {
   return `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
+/** 版本条目的轻量载荷（跨组件事件传递用：panel → html-renderer） */
+export type VersionPreviewPayload = {
+  entry: VersionEntry
+  url: string
+  /** 版本号（面板按列表序号计算） */
+  n: number
+}
+
 /** 画布直接编辑的版本历史面板（M10.4，canvasEditing 分支替换 HistoryPanel）：
- *  保存行（dirty 提示 + 命名保存）、来源标签、修改摘要、预览（只读 iframe 覆盖层）、回到此版本（三段式）。
- *  注意：与 design-plan 草稿恢复用的 VersionPanel（version-panel.tsx）是两个组件，勿混淆。 */
+ *  保存行（dirty 提示 + 命名保存）、来源标签、修改摘要、预览与回到此版本。
+ *  注意：与 design-plan 草稿恢复用的 VersionPanel（version-panel.tsx）是两个组件，勿混淆。
+ *
+ *  12/29 调整：预览 iframe 与确认弹窗迁至 html-renderer（同容器、同尺寸覆盖主 iframe），
+ *  面板通过 window 事件派发：octo:version-preview-start / octo:version-confirm-request。 */
 export function CanvasVersionPanel(props: {
   anchorRect: { top: number; bottom: number; left: number; right: number }
   entries: VersionEntry[]
@@ -41,9 +52,19 @@ export function CanvasVersionPanel(props: {
 }): JSX.Element {
   const [filter, setFilter] = createSignal<"all" | "named">("all")
   const [nameInput, setNameInput] = createSignal("")
-  const [preview, setPreview] = createSignal<VersionEntry | null>(null)
-  const [confirming, setConfirming] = createSignal<VersionEntry | null>(null)
-  const [restoring, setRestoring] = createSignal(false)
+  let nameInputRef: HTMLInputElement | undefined
+
+  // 保存引导流（M1.2.4）：ActionBar 点「保存」/ Cmd+S → 面板打开后聚焦命名输入
+  createEffect(() => {
+    const onFocusName = () => {
+      if (nameInputRef) {
+        nameInputRef.focus()
+        nameInputRef.select()
+      }
+    }
+    window.addEventListener("octo:version-focus-name", onFocusName)
+    onCleanup(() => window.removeEventListener("octo:version-focus-name", onFocusName))
+  })
 
   let panelRef: HTMLDivElement | undefined
 
@@ -63,25 +84,35 @@ export function CanvasVersionPanel(props: {
   }
   const vNumber = (e: VersionEntry) => props.entries.length - props.entries.indexOf(e)
 
-  const versionFileUrl = (e: VersionEntry) => pathToLocalUrl(`${e.folderPath}/self.html`)
+  /** 派发预览：html-renderer 在主 iframe 同容器内渲染只读覆盖 */
+  const startPreview = (e: VersionEntry) => {
+    const payload: VersionPreviewPayload = {
+      entry: e,
+      url: pathToLocalUrl(`${e.folderPath}/self.html`),
+      n: vNumber(e),
+    }
+    window.dispatchEvent(new CustomEvent("octo:version-preview-start", { detail: payload }))
+  }
+  const requestConfirm = (e: VersionEntry) => {
+    window.dispatchEvent(new CustomEvent("octo:version-confirm-request", { detail: { entry: e, n: vNumber(e) } }))
+  }
 
   return (
-    <>
-      <Portal>
-        <div
-          ref={panelRef}
-          class="octo-version-panel"
-          style={{
-            position: "fixed",
-            top: `${(props.anchorRect.bottom + 8).toFixed(0)}px`,
-            left: `${Math.max(8, props.anchorRect.left - 160).toFixed(0)}px`,
-            width: "360px",
-            "max-height": "560px",
-            display: "flex",
-            "flex-direction": "column",
-            overflow: "hidden",
-          }}
-        >
+    <Portal>
+      <div
+        ref={panelRef}
+        class="octo-version-panel"
+        style={{
+          position: "fixed",
+          top: `${(props.anchorRect.bottom + 8).toFixed(0)}px`,
+          left: `${Math.max(8, props.anchorRect.left - 160).toFixed(0)}px`,
+          width: "360px",
+          "max-height": "560px",
+          display: "flex",
+          "flex-direction": "column",
+          overflow: "hidden",
+        }}
+      >
           <div style={{ display: "flex", "justify-content": "space-between", "align-items": "center", padding: "12px 14px 8px" }}>
             <b style={{ "font-size": "15px" }}>版本历史</b>
             <div style={{ display: "flex", background: "#f2f4f8", "border-radius": "7px", padding: "2px" }}>
@@ -95,6 +126,7 @@ export function CanvasVersionPanel(props: {
             </Show>
             <div style={{ display: "flex", gap: "6px" }}>
               <input
+                ref={nameInputRef}
                 style={{ flex: "1", border: "1px solid #dde2ec", "border-radius": "8px", padding: "6px 10px", "font-size": "13px", outline: "none" }}
                 placeholder={props.dirtyCount() > 0 ? "版本名称（可选），如：评审版" : "给当前版本命名，如：评审版"}
                 value={nameInput()}
@@ -133,9 +165,9 @@ export function CanvasVersionPanel(props: {
                       <div style={{ color: "#8a90a0", "font-size": "11px", display: "flex", gap: "8px", "align-items": "center" }}>
                         <span>{formatTime(e.timestamp)}</span>
                         <Show when={!isCurrent}>
-                          <button type="button" class="vlink" disabled={!isElectronDesktop()} onClick={() => setPreview(e)}>预览</button>
+                          <button type="button" class="vlink" disabled={!isElectronDesktop()} onClick={() => startPreview(e)}>预览</button>
                           <span>·</span>
-                          <button type="button" class="vlink" onClick={() => setConfirming(e)}>回到此版本</button>
+                          <button type="button" class="vlink" onClick={() => requestConfirm(e)}>回到此版本</button>
                         </Show>
                         <Show when={isCurrent}>
                           <span>当前版本</span>
@@ -148,54 +180,6 @@ export function CanvasVersionPanel(props: {
             </For>
           </div>
         </div>
-      </Portal>
-
-      {/* 版本预览（只读 iframe 覆盖层，Esc/关闭预览退出；web 环境不支持 local:// 时按钮禁用） */}
-      <Show when={preview()}>
-        <Portal>
-          <div style={{ position: "fixed", inset: 0, "z-index": 40, background: "rgba(236,238,243,0.92)" }}>
-            <div style={{ position: "absolute", left: "50%", top: "14px", transform: "translateX(-50%)", display: "flex", "align-items": "center", gap: "10px", background: "#fff", "border-radius": "10px", padding: "6px 6px 6px 14px", "font-size": "13px", "box-shadow": "0 4px 18px rgba(20,30,60,.16)" }}>
-              <span>正在预览 <b>v{vNumber(preview()!)}</b>{preview()!.name ? `「${preview()!.name}」` : ""} · 只读</span>
-              <button type="button" style={{ border: 0, background: "#2f6bff", color: "#fff", "border-radius": "8px", padding: "5px 12px", "font-size": "12px", "font-weight": 600, cursor: "pointer" }} onClick={() => { const e = preview(); setPreview(null); if (e) setConfirming(e) }}>回到此版本</button>
-              <button type="button" style={{ border: "1px solid #2f6bff", background: "#fff", color: "#2f6bff", "border-radius": "8px", padding: "4px 12px", "font-size": "12px", cursor: "pointer" }} onClick={() => setPreview(null)}>关闭预览</button>
-            </div>
-            <iframe src={versionFileUrl(preview()!)} style={{ position: "absolute", inset: "44px 24px 24px", width: "calc(100% - 48px)", height: "calc(100% - 68px)", border: 0, "border-radius": "12px", background: "#fff", "box-shadow": "0 12px 40px rgba(20,30,60,.18)" }} />
-          </div>
-        </Portal>
-      </Show>
-
-      {/* 回到此版本确认（三段式：确认 → 恢复中 → 成功 toast 由 onSwitch 宿主弹） */}
-      <Show when={confirming()}>
-        <Portal>
-          <div style={{ position: "fixed", inset: 0, "z-index": 41, background: "rgba(20,25,40,.4)", display: "flex", "align-items": "center", "justify-content": "center" }} onClick={(e) => { if (e.target === e.currentTarget && !restoring()) setConfirming(null) }}>
-            <div style={{ background: "#fff", "border-radius": "16px", padding: "22px 24px 18px", width: "min(380px, 92vw)", display: "flex", "flex-direction": "column", gap: "10px", "font-size": "13px" }}>
-              <b style={{ "font-size": "16px" }}>回到 v{vNumber(confirming()!)}「{confirming()!.name ?? srcLabel(confirming()!).text}」？</b>
-              <div style={{ color: "#5b6170" }}>当前内容会保留在版本历史里，随时可以再回来。</div>
-              <div style={{ display: "flex", gap: "8px", "justify-content": "flex-end" }}>
-                <button type="button" disabled={restoring()} style={{ border: "1px solid #2f6bff", background: "#fff", color: "#2f6bff", "border-radius": "8px", padding: "6px 12px", cursor: "pointer" }} onClick={() => setConfirming(null)}>取消</button>
-                <button
-                  type="button"
-                  disabled={restoring()}
-                  style={{ border: 0, background: "#2f6bff", color: "#fff", "border-radius": "8px", padding: "6px 14px", "font-weight": 600, cursor: "pointer" }}
-                  onClick={async () => {
-                    const entry = confirming()
-                    if (!entry) return
-                    setRestoring(true)
-                    try {
-                      await props.onSwitch(entry)
-                    } finally {
-                      setRestoring(false)
-                      setConfirming(null)
-                    }
-                  }}
-                >
-                  {restoring() ? "恢复中…" : "确认"}
-                </button>
-              </div>
-            </div>
-          </div>
-        </Portal>
-      </Show>
-    </>
+    </Portal>
   )
 }
