@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto"
+import path from "node:path"
 import { spawnDsh, DshTransport } from "./transport"
 
 export type ControlPlaneHandshake = { url: string; token: string }
@@ -10,6 +11,11 @@ export type DshProcessOptions = {
   nodeBin?: string
   profile: string
   dshHome: string
+  /**
+   * Workspace directory passed to the runtime at `initialize`. The child boots
+   * from here when possible, but falls back to `dshHome` when the OS denies
+   * this directory as a process cwd (macOS TCC / Desktop, Documents, Downloads).
+   */
   cwd: string
   /** Ordered patch files applied after the profile layer. */
   patches?: string[]
@@ -33,6 +39,20 @@ export type DshProcess = {
 const HANDSHAKE_PREFIX = "[octo-runtime] control-plane "
 /** DSH 0.3 `engines.node`; Node 25 is intentionally not supported. */
 const DSH_NODE_RANGE = "^24.22.3 || >=26.13.1"
+const CWD_PERMISSION_ERROR = "DSH_CWD_PERMISSION"
+
+function isCwdPermissionFailure(tail: string) {
+  // macOS TCC denies a process's cwd inside Desktop/Documents/Downloads
+  // unless the app (or the responsible terminal) was granted access.
+  return tail.includes("uv_cwd") && tail.includes("EPERM")
+}
+
+function isCwdPermissionError(error: unknown) {
+  return (
+    error instanceof Error &&
+    (error as Error & { code?: string }).code === CWD_PERMISSION_ERROR
+  )
+}
 
 /**
  * M9-40: the child's stderr used to be accumulated for the whole lifetime of
@@ -167,71 +187,94 @@ export async function startDsh(options: DshProcessOptions): Promise<DshProcess> 
   // P1-08: the control-plane bearer token must be cryptographically random.
   const token = options.token ?? `octo-${randomUUID()}`
   const args = [options.dshBin, "--profile", options.profile, ...(options.patches ?? []).flatMap((p) => ["--patch", p])]
-  const child = spawnDsh(nodeBin, args, { cwd: options.cwd, env: baseEnv(options, token) })
+  const startAt = async (cwd: string): Promise<DshProcess> => {
+    const child = spawnDsh(nodeBin, args, { cwd, env: baseEnv(options, token) })
 
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const stderr = createStderrTail((line) => {
-    clearTimeout(timer)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const stderr = createStderrTail((line) => {
+      clearTimeout(timer)
+      try {
+        resolveHandshake(JSON.parse(line.slice(HANDSHAKE_PREFIX.length)) as ControlPlaneHandshake)
+      } catch (error) {
+        rejectHandshake(error)
+      }
+    })
+    /** Diagnostics tail, with the token redacted: it is quoted in errors and handed to callers. */
+    const diagnostics = () => redactToken(stderr.read(), token)
+    let resolveHandshake!: (handshake: ControlPlaneHandshake) => void
+    let rejectHandshake!: (error: unknown) => void
+    child.stderr.setEncoding("utf8")
+    const handshake = new Promise<ControlPlaneHandshake>((resolve, reject) => {
+      resolveHandshake = resolve
+      rejectHandshake = reject
+      timer = setTimeout(
+        () => reject(new Error(`dsh control-plane handshake timed out\n${diagnostics().slice(-2000)}`)),
+        options.handshakeTimeoutMs ?? 60_000,
+      )
+      child.stderr.on("data", (chunk: string) => stderr.append(chunk))
+      child.on("exit", (code) => {
+        clearTimeout(timer)
+        const tail = diagnostics().slice(-2000)
+        // Surface the permission failure as an actionable message instead of
+        // only the Node stack. The caller retries boot from DSH_HOME when the
+        // workspace itself cannot be used as a process cwd (see startDsh).
+        const permission = isCwdPermissionFailure(tail)
+          ? `\n\nDSH cannot access its working directory (${cwd}). On macOS, grant the app or the terminal that launched it access to Desktop/Documents/Downloads in System Settings → Privacy & Security → Files and Folders, or move the workspace out of those folders.`
+          : ""
+        const error = new Error(`dsh exited before handshake (code=${code})\n${tail}${permission}`)
+        if (isCwdPermissionFailure(tail)) Object.assign(error, { code: CWD_PERMISSION_ERROR })
+        reject(error)
+      })
+      // A spawn failure (missing binary, deleted cwd) is reported asynchronously.
+      child.on("error", (error) => {
+        clearTimeout(timer)
+        reject(error)
+      })
+    })
+    // Keep a listener attached after the handshake too: an `error` event with no
+    // listener would crash the host process.
+    child.on("error", () => {})
+
+    const transport = new DshTransport(child)
+    let control: ControlPlaneHandshake
     try {
-      resolveHandshake(JSON.parse(line.slice(HANDSHAKE_PREFIX.length)) as ControlPlaneHandshake)
+      control = await handshake
     } catch (error) {
-      rejectHandshake(error)
+      // The caller never receives the child on a failed handshake; without this
+      // the process would outlive the start that failed (ninth review P0-07).
+      child.kill("SIGKILL")
+      throw error
     }
-  })
-  /** Diagnostics tail, with the token redacted: it is quoted in errors and handed to callers. */
-  const diagnostics = () => redactToken(stderr.read(), token)
-  let resolveHandshake!: (handshake: ControlPlaneHandshake) => void
-  let rejectHandshake!: (error: unknown) => void
-  child.stderr.setEncoding("utf8")
-  const handshake = new Promise<ControlPlaneHandshake>((resolve, reject) => {
-    resolveHandshake = resolve
-    rejectHandshake = reject
-    timer = setTimeout(
-      () => reject(new Error(`dsh control-plane handshake timed out\n${diagnostics().slice(-2000)}`)),
-      options.handshakeTimeoutMs ?? 60_000,
-    )
-    child.stderr.on("data", (chunk: string) => stderr.append(chunk))
-    child.on("exit", (code) => {
-      clearTimeout(timer)
-      reject(new Error(`dsh exited before handshake (code=${code})\n${diagnostics().slice(-2000)}`))
-    })
-    // A spawn failure (missing binary, deleted cwd) is reported asynchronously.
-    child.on("error", (error) => {
-      clearTimeout(timer)
-      reject(error)
-    })
-  })
-  // Keep a listener attached after the handshake too: an `error` event with no
-  // listener would crash the host process.
-  child.on("error", () => {})
 
-  const transport = new DshTransport(child)
-  let control: ControlPlaneHandshake
-  try {
-    control = await handshake
-  } catch (error) {
-    // The caller never receives the child on a failed handshake; without this
-    // the process would outlive the start that failed (ninth review P0-07).
-    child.kill("SIGKILL")
-    throw error
+    return {
+      transport,
+      control,
+      nodeVersion,
+      pid: child.pid,
+      stderr: diagnostics,
+      async dispose() {
+        if (transport.isClosed) return
+        try {
+          await transport.request("shutdown", {}, 5_000)
+        } catch {
+          // the runtime may already be gone; fall through to signals
+        }
+        child.kill("SIGTERM")
+        await new Promise((resolve) => setTimeout(resolve, 500))
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL")
+      },
+    }
   }
 
-  return {
-    transport,
-    control,
-    nodeVersion,
-    pid: child.pid,
-    stderr: diagnostics,
-    async dispose() {
-      if (transport.isClosed) return
-      try {
-        await transport.request("shutdown", {}, 5_000)
-      } catch {
-        // the runtime may already be gone; fall through to signals
-      }
-      child.kill("SIGTERM")
-      await new Promise((resolve) => setTimeout(resolve, 500))
-      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL")
-    },
+  try {
+    return await startAt(options.cwd)
+  } catch (error) {
+    if (!isCwdPermissionError(error)) throw error
+    if (path.resolve(options.cwd) === path.resolve(options.dshHome)) throw error
+    // DSH only reads process.cwd() to load layered env files at boot; the
+    // workspace is passed explicitly to `initialize` below, so a protected
+    // workspace must not prevent the runtime (and its session history) from
+    // starting at all. Retry from the runtime's own data directory.
+    return await startAt(options.dshHome)
   }
 }

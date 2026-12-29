@@ -15,6 +15,7 @@ import { type ContextItem, type ImageAttachmentPart, type Prompt, usePrompt } fr
 import { useSDK } from "@/context/sdk"
 import { useSync } from "@/context/sync"
 import { Identifier } from "@/utils/id"
+import { isActiveSessionStatus } from "@/utils/session-status-reconcile"
 import { Worktree as WorktreeState } from "@/utils/worktree"
 import { buildRequestParts } from "./build-request-parts"
 import { setCursorPosition } from "./editor-dom"
@@ -58,6 +59,17 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
   const images = draftImages(input.draft.prompt)
   const [, setStore] = input.globalSync.child(input.draft.sessionDirectory)
 
+  let verifyTimer: ReturnType<typeof setTimeout> | undefined
+  let verifyController: AbortController | undefined
+  const cancelVerify = () => {
+    if (verifyTimer !== undefined) {
+      clearTimeout(verifyTimer)
+      verifyTimer = undefined
+    }
+    verifyController?.abort()
+    verifyController = undefined
+  }
+
   const setBusy = () => {
     if (!input.optimisticBusy) return
     setStore("session_status", input.draft.sessionID, { type: "busy" })
@@ -65,7 +77,46 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
 
   const setIdle = () => {
     if (!input.optimisticBusy) return
+    cancelVerify()
     setStore("session_status", input.draft.sessionID, { type: "idle" })
+  }
+
+  // The optimistic busy is not a server fact. Verify it once after the
+  // request is accepted so a missing busy/idle event cannot leave the chat
+  // permanently "generating". Long-running turns are left alone because the
+  // authoritative map still contains the session.
+  const verifyBusy = async () => {
+    verifyTimer = undefined
+    if (!input.optimisticBusy) return
+    const [current] = input.globalSync.child(input.draft.sessionDirectory, { bootstrap: false })
+    if (current.session_status[input.draft.sessionID]?.type !== "busy") return
+    const controller = new AbortController()
+    verifyController = controller
+    const timeout = setTimeout(() => controller.abort(), 4_000)
+    try {
+      const result = await input.client.session.status(
+        { directory: input.draft.sessionDirectory },
+        { signal: controller.signal },
+      )
+      if (verifyController !== controller || result.data === undefined) return
+      if (isActiveSessionStatus(result.data[input.draft.sessionID])) return
+      const [latest] = input.globalSync.child(input.draft.sessionDirectory, { bootstrap: false })
+      if (latest.session_status[input.draft.sessionID]?.type === "busy") setIdle()
+    } catch {
+      // Keep the optimistic state when the server cannot be queried. The SSE
+      // idle event or the page-level status probe owns the eventual recovery.
+    } finally {
+      clearTimeout(timeout)
+      if (verifyController === controller) verifyController = undefined
+    }
+  }
+
+  const verifySoon = () => {
+    if (!input.optimisticBusy) return
+    cancelVerify()
+    verifyTimer = setTimeout(() => {
+      void verifyBusy()
+    }, 8_000)
   }
 
   const wait = async () => {
@@ -99,6 +150,7 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
           filename: attachment.filename,
         })),
       })
+      verifySoon()
       return true
     } catch (err) {
       setIdle()
@@ -163,6 +215,7 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
       parts: requestParts,
       variant: input.draft.variant,
     })
+    verifySoon()
     return true
   } catch (err) {
     batch(() => {

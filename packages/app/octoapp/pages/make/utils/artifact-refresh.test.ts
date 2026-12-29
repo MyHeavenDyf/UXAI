@@ -34,6 +34,14 @@ describe("artifactRefreshKey", () => {
     expect(new Set(keys).size).toBe(1)
   })
 
+  test("面板隐藏与重新可见会改变身份,重新可见时触发刷新", () => {
+    const project = { ...base, projectScope: true }
+    expect(artifactRefreshKey({ ...project, visible: false })).not.toBe(
+      artifactRefreshKey({ ...project, visible: true }),
+    )
+    expect(artifactRefreshKey({ ...project, visible: true })).toBe(artifactRefreshKey(project))
+  })
+
   test("Session scope 快速切换 5 个 Session 每个都是新身份", () => {
     const keys = ["ses_1", "ses_2", "ses_3", "ses_4", "ses_5"].map((sessionId) =>
       artifactRefreshKey({ ...base, sessionId }),

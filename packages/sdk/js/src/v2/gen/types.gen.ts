@@ -11230,6 +11230,48 @@ export type RuntimeTraceResponses = {
 
 export type RuntimeTraceResponse = RuntimeTraceResponses[keyof RuntimeTraceResponses]
 
+export type RuntimeWorkflowTraceData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+    limit?: number
+    beforeSeq?: string
+  }
+  url: "/experimental/runtime/session/{sessionID}/workflow-trace"
+}
+
+export type RuntimeWorkflowTraceErrors = {
+  /**
+   * RuntimeSessionNotMappedError
+   */
+  404: RuntimeSessionNotMappedError
+  /**
+   * RuntimeNotMountedError
+   */
+  501: RuntimeNotMountedError
+  /**
+   * RuntimeDisabledError
+   */
+  503: RuntimeDisabledError
+}
+
+export type RuntimeWorkflowTraceError = RuntimeWorkflowTraceErrors[keyof RuntimeWorkflowTraceErrors]
+
+export type RuntimeWorkflowTraceResponses = {
+  /**
+   * Tail-window DSH workflow trace
+   */
+  200: {
+    [key: string]: unknown
+  }
+}
+
+export type RuntimeWorkflowTraceResponse = RuntimeWorkflowTraceResponses[keyof RuntimeWorkflowTraceResponses]
+
 export type RuntimeUsageData = {
   body?: never
   path: {

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { mkdtemp } from "node:fs/promises"
+import { realpathSync } from "node:fs"
+import { mkdir, mkdtemp } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { startDsh, supportsDshNode } from "../../src/runtime/process"
@@ -126,5 +127,65 @@ setInterval(() => {}, 1000)
     const message = (error as Error).message
     expect(message).toContain("handshake timed out")
     expect(message).not.toContain(token)
+  }, 20_000)
+
+  test("explains a macOS cwd permission failure with the affected directory", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "octo-dsh-permission-"))
+    const dshBin = path.join(root, "fake-dsh.js")
+    await Bun.write(
+      dshBin,
+      `
+process.stderr.write("Error: EPERM: process.cwd failed with error operation not permitted, uv_cwd\\n")
+process.exit(1)
+`,
+    )
+
+    const started = startDsh({ dshBin, profile: "fake", dshHome: root, cwd: root, nodeBin, handshakeTimeoutMs: 5000 })
+    const error = await started.then(
+      () => undefined,
+      (reason: unknown) => reason,
+    )
+    expect(error).toBeInstanceOf(Error)
+    const message = (error as Error).message
+    expect(message).toContain("dsh exited before handshake (code=1)")
+    expect(message).toContain("uv_cwd")
+    expect(message).toContain(root)
+    expect(message).toContain("Files and Folders")
+  }, 20_000)
+
+  test("starts from DSH_HOME when the workspace directory cannot be used as cwd", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "octo-dsh-permission-"))
+    const workspace = path.join(root, "workspace")
+    const dshBin = path.join(root, "fake-dsh.js")
+    const marker = path.join(root, "launched-cwd")
+    await mkdir(workspace)
+    await Bun.write(
+      dshBin,
+      `
+const fs = require("node:fs")
+const cwd = fs.realpathSync(process.cwd())
+if (cwd === ${JSON.stringify(realpathSync(workspace))}) {
+  process.stderr.write("Error: EPERM: process.cwd failed with error operation not permitted, uv_cwd\\n")
+  process.exit(1)
+}
+fs.writeFileSync(${JSON.stringify(marker)}, cwd)
+process.stderr.write("[octo-runtime] control-plane " + JSON.stringify({ url: "http://127.0.0.1:1", token: process.env.OCTO_RUNTIME_TOKEN }) + "\\n")
+setInterval(() => {}, 1000)
+`,
+    )
+
+    const started = await startDsh({
+      dshBin,
+      profile: "fake",
+      dshHome: root,
+      cwd: workspace,
+      nodeBin,
+      handshakeTimeoutMs: 5000,
+    })
+    try {
+      expect(await Bun.file(marker).text()).toBe(realpathSync(root))
+    } finally {
+      await started.dispose().catch(() => {})
+    }
   }, 20_000)
 })

@@ -36,6 +36,7 @@ import {
   getRuntimeSessionCommands,
   getRuntimeSessionTools,
   getRuntimeSessionTrace,
+  getRuntimeWorkflowTrace,
   getRuntimeSubagentTree,
   getRuntimeTeamTasks,
   interruptRuntimeSubagent,
@@ -229,6 +230,24 @@ export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", 
           const fromSeq = Math.max(0, Number(ctx.query.fromSeq ?? 0) || 0)
           const limit = Math.min(5_000, Math.max(1, Number(ctx.query.limit ?? 500) || 500))
           const payload = yield* bridged(() => getRuntimeSessionTrace(ctx.params.sessionID, fromSeq, limit))
+          if (payload === "not-mounted") {
+            return yield* Effect.fail(notMounted("this composition mounts no session event log"))
+          }
+          if (!payload) return yield* Effect.fail(notMapped(ctx.params.sessionID))
+          return payload as unknown as Record<string, unknown>
+        }),
+      )
+      .handle("workflowTrace", (ctx) =>
+        Effect.gen(function* () {
+          if (!runtimeEnabled()) return yield* Effect.fail(disabled())
+          const limit = Math.min(5_000, Math.max(1, Number(ctx.query.limit ?? 5_000) || 5_000))
+          const rawBeforeSeq = ctx.query.beforeSeq
+          const parsedBeforeSeq = rawBeforeSeq === undefined ? undefined : Number(rawBeforeSeq)
+          const beforeSeq =
+            parsedBeforeSeq !== undefined && Number.isFinite(parsedBeforeSeq)
+              ? Math.max(0, Math.floor(parsedBeforeSeq))
+              : undefined
+          const payload = yield* bridged(() => getRuntimeWorkflowTrace(ctx.params.sessionID, limit, beforeSeq))
           if (payload === "not-mounted") {
             return yield* Effect.fail(notMounted("this composition mounts no session event log"))
           }

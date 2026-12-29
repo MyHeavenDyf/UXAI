@@ -17,6 +17,11 @@ describe("isTransientFetchError", () => {
     expect(isTransientFetchError(new Error("Unable to connect. Is the computer able to access the url?"))).toBe(true)
   })
 
+  test("资源耗尽与普通 TypeError 不判定为瞬时", () => {
+    expect(isTransientFetchError(new TypeError("net::ERR_INSUFFICIENT_RESOURCES"))).toBe(false)
+    expect(isTransientFetchError(new TypeError("Cannot read properties of undefined"))).toBe(false)
+  })
+
   test("Abort/业务错误不判定为瞬时", () => {
     expect(isTransientFetchError(new DOMException("Aborted", "AbortError"))).toBe(false)
     expect(isTransientFetchError(new Error("Failed to list artifacts: Unauthorized"))).toBe(false)
@@ -63,5 +68,47 @@ describe("fetchWithRetry", () => {
     await expect(
       fetchWithRetry(`http://127.0.0.1:${unusedPort(1)}`, undefined, { fetch: Bun.fetch, delaysMs: [1, 1] }),
     ).rejects.toThrow()
+  })
+
+  test("资源耗尽错误不重试", async () => {
+    let calls = 0
+    const failing = async () => {
+      calls++
+      throw new TypeError("net::ERR_INSUFFICIENT_RESOURCES")
+    }
+    await expect(fetchWithRetry("http://127.0.0.1/resource", undefined, { fetch: failing, delaysMs: [10, 10] })).rejects.toThrow()
+    expect(calls).toBe(1)
+  })
+
+  test("请求被取消后不再重试,也不等待退避", async () => {
+    let calls = 0
+    const controller = new AbortController()
+    const failing = async () => {
+      calls++
+      controller.abort()
+      throw new TypeError("Failed to fetch")
+    }
+    const started = Date.now()
+    await expect(
+      fetchWithRetry("http://127.0.0.1/aborted", { signal: controller.signal }, { fetch: failing, delaysMs: [5_000] }),
+    ).rejects.toThrow()
+    expect(calls).toBe(1)
+    expect(Date.now() - started).toBeLessThan(1_000)
+  })
+
+  test("退避期间取消会立即结束重试", async () => {
+    const controller = new AbortController()
+    const failing = async () => {
+      throw new TypeError("Failed to fetch")
+    }
+    const started = Date.now()
+    const pending = fetchWithRetry(
+      "http://127.0.0.1/wait-aborted",
+      { signal: controller.signal },
+      { fetch: failing, delaysMs: [5_000] },
+    )
+    setTimeout(() => controller.abort(), 10)
+    await expect(pending).rejects.toThrow()
+    expect(Date.now() - started).toBeLessThan(1_000)
   })
 })

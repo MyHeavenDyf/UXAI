@@ -11,6 +11,9 @@
 import { useServer } from "@/context/server"
 import { authTokenFromCredentials } from "@/utils/server"
 import type { AgentTaskList, AgentTaskPlan } from "@/context/agent-task"
+import { createSharedEventStream } from "@/utils/shared-event-stream"
+
+const sessionEventStream = createSharedEventStream()
 
 /** `sessionStats` projection unit (whole-log counts and wall times). */
 export type SessionStats = {
@@ -578,7 +581,7 @@ export function useRuntimeComposition() {
 
   const request = async <T,>(
     path: string,
-    init?: { method?: "GET" | "POST"; body?: unknown },
+    init?: { method?: "GET" | "POST"; body?: unknown; timeoutMs?: number },
   ): Promise<T> => {
     const current = server.current
     if (!current) throw new Error("no server available")
@@ -587,16 +590,29 @@ export function useRuntimeComposition() {
       headers.authorization = `Basic ${authTokenFromCredentials({ username: current.http.username, password: current.http.password })}`
     }
     if (init?.body !== undefined) headers["content-type"] = "application/json"
-    const response = await fetch(new URL(path, current.http.url), {
-      method: init?.method ?? "GET",
-      headers,
-      ...(init?.body === undefined ? {} : { body: JSON.stringify(init.body) }),
-    })
-    if (!response.ok) {
-      const body = (await response.json().catch(() => undefined)) as { error?: { message?: string } } | undefined
-      throw new Error(body?.error?.message ?? `request failed (${response.status})`)
+    const timeoutMs = init?.timeoutMs
+    const controller = timeoutMs === undefined ? undefined : new AbortController()
+    const timeout = controller === undefined ? undefined : setTimeout(() => controller.abort(), timeoutMs)
+    try {
+      const response = await fetch(new URL(path, current.http.url), {
+        method: init?.method ?? "GET",
+        headers,
+        ...(init?.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+        ...(controller === undefined ? {} : { signal: controller.signal }),
+      })
+      if (!response.ok) {
+        const body = (await response.json().catch(() => undefined)) as { error?: { message?: string } } | undefined
+        throw new Error(body?.error?.message ?? `request failed (${response.status})`)
+      }
+      return (await response.json()) as T
+    } catch (error) {
+      if (controller?.signal.aborted === true) {
+        throw new Error(`request timed out after ${timeoutMs}ms`)
+      }
+      throw error
+    } finally {
+      if (timeout !== undefined) clearTimeout(timeout)
     }
-    return (await response.json()) as T
   }
 
   const taskAction = (planId: string, action: "pause" | "cancel", directory?: string) => {
@@ -607,6 +623,85 @@ export function useRuntimeComposition() {
       `/agent-tasks/${encodeURIComponent(planId)}/${action}${suffix}`,
       { method: "POST" },
     )
+  }
+
+  const openSessionEvents = (
+    sessionID: string,
+    onEvent: (event?: string, data?: unknown) => void,
+    signal?: AbortSignal,
+  ) => {
+    const current = server.current
+    if (!current) return Promise.reject(new Error("no server available"))
+    const headers: Record<string, string> = {}
+    if (current.http.password) {
+      headers.authorization = `Basic ${authTokenFromCredentials({ username: current.http.username, password: current.http.password })}`
+    }
+    const aborted = () => signal?.aborted === true
+    const retry = (failures: number) =>
+      new Promise((resolve) => setTimeout(resolve, Math.min(1_000 * 2 ** Math.min(failures, 4), 15_000)))
+    const connect = async () => {
+      let lastEventId: string | undefined
+      let failures = 0
+      while (!aborted()) {
+        let response: Response
+        try {
+          response = await fetch(
+            new URL(`/experimental/runtime/session/${encodeURIComponent(sessionID)}/events`, current.http.url),
+            {
+              headers: {
+                ...headers,
+                ...(lastEventId === undefined ? {} : { "last-event-id": lastEventId }),
+              },
+              ...(signal === undefined ? {} : { signal }),
+            },
+          )
+        } catch (error) {
+          if (aborted()) return
+          failures += 1
+          await retry(failures)
+          continue
+        }
+        if (!response.ok) {
+          if (aborted()) return
+          failures += 1
+          await retry(failures)
+          continue
+        }
+        failures = 0
+        const reader = response.body?.getReader()
+        if (reader === undefined) return
+        const decoder = new TextDecoder()
+        let buffer = ""
+        while (!aborted()) {
+          const { done, value } = await reader.read()
+          if (done) break
+          buffer += decoder.decode(value, { stream: true })
+          let separator = buffer.indexOf("\n\n")
+          while (separator >= 0) {
+            const block = buffer.slice(0, separator)
+            buffer = buffer.slice(separator + 2)
+            const idLine = block.split("\n").find((line) => line.startsWith("id:"))
+            if (idLine !== undefined) lastEventId = idLine.slice(3).trim()
+            const eventLine = block.split("\n").find((line) => line.startsWith("event:"))
+            const eventName = eventLine?.slice(6).trim()
+            const dataLines = block.split("\n").filter((line) => line.startsWith("data:"))
+            if (eventName !== "ping" && dataLines.length > 0) {
+              let data: unknown
+              try {
+                data = JSON.parse(dataLines.map((line) => line.slice(5).trim()).join("\n"))
+              } catch {
+                data = undefined
+              }
+              onEvent(eventName, data)
+            }
+            separator = buffer.indexOf("\n\n")
+          }
+        }
+        if (aborted()) return
+        await new Promise((resolve) => setTimeout(resolve, 1000))
+      }
+    }
+    return connect()
   }
 
   return {
@@ -658,6 +753,14 @@ export function useRuntimeComposition() {
         `/experimental/runtime/session/${encodeURIComponent(sessionID)}/trace?fromSeq=${fromSeq}&limit=${limit}`,
       )
     },
+    /** Bounded tail read of the durable workflow records; `beforeSeq` loads the next older page. */
+    workflowTrace(sessionID: string, limit = 5_000, beforeSeq?: number) {
+      const query = beforeSeq === undefined ? `limit=${limit}` : `limit=${limit}&beforeSeq=${beforeSeq}`
+      return request<RuntimeTrace>(
+        `/experimental/runtime/session/${encodeURIComponent(sessionID)}/workflow-trace?${query}`,
+        { timeoutMs: 10_000 },
+      )
+    },
     events(
       sessionID: string,
       onEvent: (event?: string, data?: unknown) => void,
@@ -665,76 +768,13 @@ export function useRuntimeComposition() {
     ) {
       const current = server.current
       if (!current) return Promise.reject(new Error("no server available"))
-      const headers: Record<string, string> = {}
-      if (current.http.password) {
-        headers.authorization = `Basic ${authTokenFromCredentials({ username: current.http.username, password: current.http.password })}`
-      }
-      const aborted = () => signal?.aborted === true
-      const retry = (failures: number) =>
-        new Promise((resolve) => setTimeout(resolve, Math.min(1_000 * 2 ** Math.min(failures, 4), 15_000)))
-      const connect = async () => {
-        let lastEventId: string | undefined
-        let failures = 0
-        while (!aborted()) {
-          let response: Response
-          try {
-            response = await fetch(
-              new URL(`/experimental/runtime/session/${encodeURIComponent(sessionID)}/events`, current.http.url),
-              {
-                headers: {
-                  ...headers,
-                  ...(lastEventId === undefined ? {} : { "last-event-id": lastEventId }),
-                },
-                ...(signal === undefined ? {} : { signal }),
-              },
-            )
-          } catch (error) {
-            if (aborted()) return
-            failures += 1
-            await retry(failures)
-            continue
-          }
-          if (!response.ok) {
-            if (aborted()) return
-            failures += 1
-            await retry(failures)
-            continue
-          }
-          failures = 0
-          const reader = response.body?.getReader()
-          if (reader === undefined) return
-          const decoder = new TextDecoder()
-          let buffer = ""
-          while (!aborted()) {
-            const { done, value } = await reader.read()
-            if (done) break
-            buffer += decoder.decode(value, { stream: true })
-            let separator = buffer.indexOf("\n\n")
-            while (separator >= 0) {
-              const block = buffer.slice(0, separator)
-              buffer = buffer.slice(separator + 2)
-              const idLine = block.split("\n").find((line) => line.startsWith("id:"))
-              if (idLine !== undefined) lastEventId = idLine.slice(3).trim()
-              const eventLine = block.split("\n").find((line) => line.startsWith("event:"))
-              const eventName = eventLine?.slice(6).trim()
-              const dataLines = block.split("\n").filter((line) => line.startsWith("data:"))
-              if (eventName !== "ping" && dataLines.length > 0) {
-                let data: unknown
-                try {
-                  data = JSON.parse(dataLines.map((line) => line.slice(5).trim()).join("\n"))
-                } catch {
-                  data = undefined
-                }
-                onEvent(eventName, data)
-              }
-              separator = buffer.indexOf("\n\n")
-            }
-          }
-          if (aborted()) return
-          await new Promise((resolve) => setTimeout(resolve, 1000))
-        }
-      }
-      return connect()
+      sessionEventStream.subscribe({
+        key: `session:${current.http.url}\u0000${sessionID}`,
+        connect: (streamSignal, emit) => openSessionEvents(sessionID, emit, streamSignal),
+        listener: onEvent,
+        signal,
+      })
+      return Promise.resolve()
     },
     plugins(operation: RuntimePluginOperation, args: Record<string, unknown> = {}, directory?: string) {
       return request<unknown>("/experimental/runtime/plugins", {
@@ -817,7 +857,9 @@ export function useRuntimeComposition() {
     },
     /** M13 native Goal surface. */
     goal(sessionID: string) {
-      return request<RuntimeGoal>(`/experimental/runtime/session/${encodeURIComponent(sessionID)}/goal`)
+      return request<RuntimeGoal>(`/experimental/runtime/session/${encodeURIComponent(sessionID)}/goal`, {
+        timeoutMs: 10_000,
+      })
     },
     goalAction(
       sessionID: string,
@@ -831,7 +873,7 @@ export function useRuntimeComposition() {
     ) {
       return request<{ live: boolean; goal?: RuntimeGoal["goal"]; ref?: { id: string; revision: number } }>(
         `/experimental/runtime/session/${encodeURIComponent(sessionID)}/goal`,
-        { method: "POST", body: input },
+        { method: "POST", body: input, timeoutMs: 15_000 },
       )
     },
     /** M13 native shared task board and Team mode. */

@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test"
-import { commandContextPart, isPureControlCommand, modelSupportsCommandImages, stripHostCommand } from "./command-dispatch"
+import {
+  commandContextPart,
+  isPureControlCommand,
+  modelSupportsCommandImages,
+  stripHostCommand,
+  uploadManifestContextPart,
+} from "./command-dispatch"
 
 describe("M14 command dispatch", () => {
   test("treats goal queries and switches as pure control", () => {
@@ -47,5 +53,15 @@ describe("M14 command dispatch", () => {
       metadata: { context: true },
     })
     expect(commandContextPart("   ")).toBeUndefined()
+  })
+
+  test("upload manifests are explicit single-turn context", () => {
+    expect(uploadManifestContextPart("  [附件] a.txt\n  ")).toEqual({
+      type: "text",
+      text: "[附件] a.txt",
+      synthetic: true,
+      metadata: { context: true, turnContext: true, uploadManifest: true },
+    })
+    expect(uploadManifestContextPart("   ")).toBeUndefined()
   })
 })

@@ -14,6 +14,7 @@ import type { Session } from "@/session/session"
 import { MessageV2 } from "@/session/message-v2"
 import { Snapshot } from "@/snapshot"
 import { readSessionDiff } from "./workspace-diff"
+import { createSessionRunQueue } from "./session-run-queue"
 import { materializeStudioSessionParts } from "@/studio/studio-history-service"
 import { toWithParts } from "./memory"
 import { HISTORY_PAGE, collectRuntimeEvents, readSessionEvents } from "./event-log"
@@ -705,15 +706,39 @@ const commandImageFromData = (url: string | undefined) => {
  * DSH receives it through the runtime prompt context and the command line stays
  * exactly the user's instruction.
  */
-function commandContext(parts: readonly CommandContentPart[] = []) {
+function isContextPart(part: CommandContentPart) {
+  return (
+    part.type === "text" &&
+    typeof part.text === "string" &&
+    part.metadata !== undefined &&
+    part.metadata.context === true
+  )
+}
+
+/**
+ * A plugin/workflow selection is a single-turn intent. It must not join the
+ * session-stable workspace context, or it would leak into the next message.
+ */
+function isTurnContextPart(part: CommandContentPart) {
+  return (
+    isContextPart(part) &&
+    (part.metadata?.turnContext === true ||
+      part.metadata?.pluginTool !== undefined ||
+      part.metadata?.workflow !== undefined)
+  )
+}
+
+export function commandContext(parts: readonly CommandContentPart[] = []) {
   return parts
-    .filter(
-      (part) =>
-        part.type === "text" &&
-        typeof part.text === "string" &&
-        part.metadata !== undefined &&
-        part.metadata.context === true,
-    )
+    .filter((part) => isContextPart(part) && !isTurnContextPart(part))
+    .map((part) => part.text!.trim())
+    .filter((text) => text.length > 0)
+    .join("\n\n")
+}
+
+export function commandTurnContext(parts: readonly CommandContentPart[] = []) {
+  return parts
+    .filter(isTurnContextPart)
     .map((part) => part.text!.trim())
     .filter((text) => text.length > 0)
     .join("\n\n")
@@ -766,18 +791,33 @@ async function toCommandContentBlocks(line: string, parts: readonly CommandConte
   return [{ type: "text", text: [line, ...extraText].join("\n\n") }, ...images]
 }
 
+const runtimeCommandQueue = createSessionRunQueue()
+
 /**
- * M14 T1: apply the composer's workspace-context parts to the runtime session.
- * Both the native command path and the legacy goal-template path use this so
- * the context reaches the model without being appended to the goal text.
+ * M14 T1 / M15 T2: apply the composer's workspace and single-turn context
+ * around one command or prompt. DSH's bridge is session-keyed, so the whole
+ * set/query/clear sequence is serialized per session; a finishing command can
+ * never clear the next command's material.
  */
-export async function setRuntimeCommandContext(octoSessionID: string, parts: readonly CommandContentPart[] = []) {
+export async function runWithRuntimeCommandContext<T>(
+  octoSessionID: string,
+  parts: readonly CommandContentPart[] = [],
+  run: () => Promise<T>,
+): Promise<T> {
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
-  if (!mapping) return
-  const context = commandContext(parts)
-  if (context.length === 0) return
+  if (!mapping) return run()
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
-  await runtime.control.setContext(mapping.dshSessionID, context)
+  const context = commandContext(parts)
+  const turn = commandTurnContext(parts)
+  return runtimeCommandQueue(mapping.dshSessionID, async () => {
+    if (context.length > 0) await runtime.control.setContext(mapping.dshSessionID, context)
+    await runtime.control.setTurnContext(mapping.dshSessionID, turn)
+    try {
+      return await run()
+    } finally {
+      await runtime.control.setTurnContext(mapping.dshSessionID, "").catch(() => {})
+    }
+  })
 }
 
 /**
@@ -1630,6 +1670,61 @@ export async function getRuntimeSessionTrace(sessionID: string, fromSeq = 0, lim
   }
 }
 
+/**
+ * Tail-window read of the durable workflow records. The panel must not scan the
+ * whole trace from seq 0: one bounded read of the latest events is enough for
+ * the visible turns. `beforeSeq` reads the next older bounded page on an
+ * explicit user action; the native event sequence is inclusive at `fromSeq`
+ * and `lastSeq` is the last event's seq (zero-based), so the tail window must
+ * end at `lastSeq + 1` or it would drop the newest terminal event.
+ */
+export function workflowTraceWindow(lastSeq: number, limit: number, beforeSeq?: number) {
+  const pageSize = Math.max(0, Math.floor(limit))
+  const endSeq = beforeSeq === undefined ? lastSeq + 1 : Math.max(0, Math.min(beforeSeq, lastSeq + 1))
+  const fromSeq = Math.max(0, endSeq - pageSize)
+  return { fromSeq, count: Math.max(0, endSeq - fromSeq), hasMore: fromSeq > 0 }
+}
+
+export async function getRuntimeWorkflowTrace(sessionID: string, limit = 5_000, beforeSeq?: number) {
+  const mapping = mappingFor(sessionID)
+  if (!mapping) return undefined
+  const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  await refreshSessionProjection(runtime.control, {
+    dshSessionID: mapping.dshSessionID,
+    octoSessionID: mapping.octoSessionID,
+    directory: mapping.directory,
+    ...(mapping.agent === undefined ? {} : { agent: mapping.agent }),
+    migrated: mapping.migrated,
+    createdAt: mapping.createdAt,
+  }).catch(() => undefined)
+  const lastSeq = getProjection(mapping.dshSessionID)?.lastSeq ?? 0
+  const range = workflowTraceWindow(lastSeq, limit, beforeSeq)
+  const page =
+    range.count > 0
+      ? await readSessionEvents(runtime.control, mapping.dshSessionID, range.fromSeq, range.count)
+      : { events: [] as unknown[], eventState: undefined }
+  const last = page.events.at(-1) as { seq?: number } | undefined
+  const trace = buildTraceView(page.events)
+  return {
+    sessionID,
+    dshSessionID: mapping.dshSessionID,
+    fromSeq: range.fromSeq,
+    limit,
+    events: page.events.filter((event): event is { type: string } => {
+      const type = (event as { type?: string }).type
+      return typeof type === "string" && type.startsWith("tool-workflow/")
+    }),
+    eventState: page.eventState,
+    messages: [],
+    trace: {
+      turns: [],
+      toolCalls: trace.toolCalls.filter((call) => call.name === "workflow"),
+    },
+    nextFromSeq: typeof last?.seq === "number" ? last.seq + 1 : range.fromSeq,
+    hasMore: range.hasMore,
+  }
+}
+
 /** Which composition-gap plugins a runtime really activated (M10-C-1 probe). */
 export async function getRuntimeComposition(directory?: string) {
   const runtime = await getRuntime(directory)
@@ -2461,10 +2556,18 @@ export async function commandRuntimeSession(
   if (!mapping) return undefined
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
   const text = `/${command}${args ? ` ${args}` : ""}`
-  const context = commandContext(parts)
-  if (context.length > 0) await runtime.control.setContext(mapping.dshSessionID, context)
   const blocks = await toCommandContentBlocks(text, parts)
-  return runtime.query(mapping.dshSessionID, blocks)
+  const context = commandContext(parts)
+  const turn = commandTurnContext(parts)
+  return runtimeCommandQueue(mapping.dshSessionID, async () => {
+    if (context.length > 0) await runtime.control.setContext(mapping.dshSessionID, context)
+    await runtime.control.setTurnContext(mapping.dshSessionID, turn)
+    try {
+      return await runtime.query(mapping.dshSessionID, blocks)
+    } finally {
+      await runtime.control.setTurnContext(mapping.dshSessionID, "").catch(() => {})
+    }
+  })
 }
 
 /**
@@ -2529,17 +2632,25 @@ export async function commandRuntimeNative(
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
-  const context = commandContext(parts)
-  if (context.length > 0) await runtime.control.setContext(mapping.dshSessionID, context)
   const blocks = await toCommandContentBlocks(line, parts)
-  const result = await runtime.query(mapping.dshSessionID, blocks)
-  if (result.kind !== "command") {
-    throw Object.assign(new Error("the DSH command registry did not accept /goal"), { code: "command/unavailable" })
-  }
-  // The command events are log-only; flush so an immediate history read sees them.
-  await runtime.control.flush(mapping.dshSessionID).catch(() => {})
-  RuntimeSessionMap.markMaterialized(mapping.dshSessionID)
-  return result
+  const context = commandContext(parts)
+  const turn = commandTurnContext(parts)
+  return runtimeCommandQueue(mapping.dshSessionID, async () => {
+    if (context.length > 0) await runtime.control.setContext(mapping.dshSessionID, context)
+    await runtime.control.setTurnContext(mapping.dshSessionID, turn)
+    try {
+      const result = await runtime.query(mapping.dshSessionID, blocks)
+      if (result.kind !== "command") {
+        throw Object.assign(new Error("the DSH command registry did not accept /goal"), { code: "command/unavailable" })
+      }
+      // The command events are log-only; flush so an immediate history read sees them.
+      await runtime.control.flush(mapping.dshSessionID).catch(() => {})
+      RuntimeSessionMap.markMaterialized(mapping.dshSessionID)
+      return result
+    } finally {
+      await runtime.control.setTurnContext(mapping.dshSessionID, "").catch(() => {})
+    }
+  })
 }
 
 /**

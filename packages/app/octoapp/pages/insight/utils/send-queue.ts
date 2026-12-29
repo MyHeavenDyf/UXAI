@@ -3,6 +3,7 @@ import type { Node as PMNode } from "prosemirror-model"
 import type { McpSelection } from "../store/mcp-trigger"
 import type { FileReference } from "../components/mention-popover"
 import type { PluginToolSelection } from "@/utils/plugin-tool-intent"
+import type { WorkflowIntent } from "@/utils/workflow-intent"
 
 /**
  * 发送排队队列(SPEC-INS-007 §3.3.3)
@@ -40,6 +41,8 @@ export interface QueuedSend {
   chip?: { selection: McpSelection }
   /** M15 T2.2:入队时的插件工具选择意图；后台 drain 时作为本轮隐藏上下文发送。 */
   pluginTool?: PluginToolSelection | null
+  /** M15 T4:入队时的 DSH workflow 选择意图；后台 drain 时作为本轮隐藏上下文发送。 */
+  workflow?: WorkflowIntent | null
   /**
    * SPEC-INS-027:入队时**上传的**非图片附件快照(已 done、已从 .octo/tmps 搬进会话 uploads/ 的最终 path)。
    * 附件属于「排队的这条消息」,drain 时据此重建 [附件] 清单 synthetic + txt/md FilePart。

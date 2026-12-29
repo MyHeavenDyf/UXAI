@@ -10,6 +10,7 @@ import { currentAccount, currentUserId } from "./account"
 import { artifactTrackingExtra } from "./artifact-tracking"
 import { formatPromptLocalDocuments, resolvePromptLocalDocuments } from "./prompt-local-files"
 import { pluginToolIntentText } from "@/utils/plugin-tool-intent"
+import { workflowIntentText } from "@/utils/workflow-intent"
 import { containsProductAssetPath, prepareAssetReferences } from "./asset-references"
 import type { Attachment } from "../components/attachment-bar"
 import type { QueuedSend } from "./send-queue"
@@ -99,6 +100,8 @@ export async function sendQueuedItem(
   }
   const pluginIntent = pluginToolIntentText(item.pluginTool)
   if (pluginIntent) syntheticTexts.push(pluginIntent)
+  const workflowIntent = workflowIntentText(item.workflow)
+  if (workflowIntent) syntheticTexts.push(workflowIntent)
 
   // SPEC-INS-023 @技能：自读 SKILL.md 作 synthetic 注入；读不到只 console.warn（后台不弹 toast）
   // SPEC-INS-029：与 doSendPrompt 同口径——只把**注入成功**的技能名报进 extra.skills，供服务端发 skill.used。

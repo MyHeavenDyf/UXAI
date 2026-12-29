@@ -109,8 +109,11 @@ const cors = (corsOptions?: CorsOptions) =>
       // requests (`Last-Event-ID` for SSE resume, `x-opencode-workspace` from
       // the SDK client, `x-opencode-idempotency-key` read by the
       // session/runtime routes, `x-octo-trace-id` from the app's perf logger,
-      // and `x-opencode-ticket` for the D12 PTY connect-token fetch). Without
-      // them a cross-origin *browser* preflight is rejected.
+      // `x-opencode-ticket` for the D12 PTY connect-token fetch, and the
+      // models-api credentials the app SDK attaches to every local request:
+      // `uiplustoken`, `X-Auth-Token`, `x-opencode-w3-account`, and the
+      // optional models-api source/url pair). Without them a cross-origin
+      // *browser* preflight is rejected.
       allowedHeaders: [
         "Content-Type",
         "Authorization",
@@ -122,6 +125,11 @@ const cors = (corsOptions?: CorsOptions) =>
         "x-opencode-workspace",
         "x-opencode-idempotency-key",
         "x-opencode-ticket",
+        "uiplustoken",
+        "X-Auth-Token",
+        "x-opencode-w3-account",
+        "x-opencode-models-api-source",
+        "x-opencode-models-api-url",
       ],
       // Must stay identical to the legacy Hono instance router
       // (`routes/instance/index.ts`): the middleware overwrites a handler's

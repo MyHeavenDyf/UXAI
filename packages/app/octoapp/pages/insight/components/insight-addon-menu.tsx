@@ -38,6 +38,7 @@ export function InsightAddonMenu(props: {
   onMcpSelect: (selection: McpSelection) => void
   onMcpClear: () => void
   onOpenPlugins?: (tab?: "installed" | "discover") => void
+  onWorkflowIntent?: () => void
   pluginToolSelection: PluginToolSelection | null
   onPluginToolSelect: (selection: PluginToolSelection) => void
   onPluginToolClear: () => void
@@ -146,10 +147,7 @@ export function InsightAddonMenu(props: {
               class="addon-menu-item"
               onClick={() => {
                 ctx.closeMenu()
-                const editor = props.editor()
-                if (!editor) return
-                editor.focus()
-                editor.insertText(language.t("prompt.workflow.template"))
+                props.onWorkflowIntent?.()
               }}
             >
               <span class="addon-menu-item-icon"><Icon name="fork" size="small" /></span>

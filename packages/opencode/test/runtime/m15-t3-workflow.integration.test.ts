@@ -303,6 +303,23 @@ describeM15("M15 T3: the workflow tool writes durable run and member events", ()
     const sessionTools = await runtime.control.sessionTools(sessionId)
     expect(sessionTools.live).toBe(true)
     expect(sessionTools.tools).toContain("workflow")
+
+    const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
+    RuntimeSessionMap.upsert({
+      dshSessionID: sessionId,
+      octoSessionID: sessionId,
+      directory: workspace,
+      migrated: false,
+    })
+    const { getRuntimeWorkflowTrace } = await import("../../src/runtime/session-view")
+    const workflowTrace = await getRuntimeWorkflowTrace(sessionId)
+    expect(workflowTrace?.events.map((event) => event.type)).toEqual([
+      "tool-workflow/run-start",
+      "tool-workflow/agent-start",
+      "tool-workflow/agent-end",
+      "tool-workflow/run-end",
+    ])
+    expect(workflowTrace?.trace.toolCalls.some((call) => call.name === "workflow")).toBe(true)
   }, 60_000)
 
   test("a background workflow records the durable run and the job id from its tool result", async () => {

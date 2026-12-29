@@ -35,11 +35,29 @@ describe("M15 T5 command receipts", () => {
       error: "offline",
     })
   })
+
+  test("a DSH command envelope is read from execution.result", () => {
+    expect(
+      interpretSessionCommandResult({
+        data: { kind: "command", execution: { result: { kind: "error", text: "unknown preset" } } },
+      }),
+    ).toEqual({ outcome: "rejected", error: "unknown preset" })
+    expect(
+      interpretSessionCommandResult({
+        data: { kind: "command", execution: { result: { kind: "success", text: "ok" } } },
+      }),
+    ).toEqual({ outcome: "accepted", info: undefined })
+  })
+
+  test("a response without a command receipt is unknown", () => {
+    expect(interpretSessionCommandResult({ data: { kind: "command" } })).toEqual({ outcome: "unknown" })
+    expect(interpretSessionCommandResult({ data: {} })).toEqual({ outcome: "unknown" })
+  })
 })
 
 const reader = (overrides: Partial<CommandStateReader> = {}): CommandStateReader => ({
   plan: async () => ({ active: true }),
-  goal: async () => ({ goal: { phase: "active", objective: "ship it" } }),
+  goal: async () => ({ live: true, goal: { phase: "active", objective: "ship it", activation: "armed" } }),
   permissions: async () => ({ currentValue: "workspace-write" }),
   ...overrides,
 })
@@ -82,6 +100,51 @@ describe("M15 T5 command state verification", () => {
     expect(await verifyCommandState({ sessionID: "s", command: "goal" }, reader())).toBe("unknown")
     expect(await verifyCommandState({ sessionID: "s", command: "goal", arguments: "edit" }, reader())).toBe("unknown")
     expect(await verifyCommandState({ sessionID: "s", command: "permission" }, reader())).toBe("unknown")
+  })
+
+  test("goal clear requires an explicit null goal, not a missing field", async () => {
+    expect(
+      await verifyCommandState(
+        { sessionID: "s", command: "goal", arguments: "clear" },
+        reader({ goal: async () => undefined }),
+      ),
+    ).toBe("unknown")
+    expect(
+      await verifyCommandState(
+        { sessionID: "s", command: "goal", arguments: "clear" },
+        reader({ goal: async () => ({}) }),
+      ),
+    ).toBe("unknown")
+  })
+
+  test("goal resume requires a live, armed goal", async () => {
+    expect(await verifyCommandState({ sessionID: "s", command: "goal", arguments: "resume" }, reader())).toBe(
+      "accepted",
+    )
+    expect(
+      await verifyCommandState(
+        { sessionID: "s", command: "goal", arguments: "resume" },
+        reader({ goal: async () => ({ live: true, goal: { phase: "active", objective: "ship it", activation: "disarmed" } }) }),
+      ),
+    ).toBe("unknown")
+    expect(
+      await verifyCommandState(
+        { sessionID: "s", command: "goal", arguments: "resume" },
+        reader({ goal: async () => ({ live: false, goal: { phase: "active", objective: "ship it", activation: "armed" } }) }),
+      ),
+    ).toBe("unknown")
+    expect(
+      await verifyCommandState(
+        { sessionID: "s", command: "goal", arguments: "resume" },
+        reader({ goal: async () => ({ live: true, goal: { phase: "active", objective: "ship it" } }) }),
+      ),
+    ).toBe("unknown")
+    expect(
+      await verifyCommandState(
+        { sessionID: "s", command: "goal", arguments: "resume" },
+        reader({ goal: async () => ({ live: true, goal: null }) }),
+      ),
+    ).toBe("unknown")
   })
 
   test("permission compares the native current value", async () => {

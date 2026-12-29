@@ -32,7 +32,7 @@ import { INSIGHT_AGENT } from "@/constants/agent"
 import { encodeFilePath } from "@/context/file/path"
 import { Identifier } from "@/utils/id"
 import { createAgentTaskClient } from "@/utils/agent-task-client"
-import { useRuntimeComposition } from "@/utils/runtime-composition"
+import { projectionUnit, useRuntimeComposition } from "@/utils/runtime-composition"
 import { same } from "@/utils/same"
 import { Icon } from "@opencode-ai/ui/icon"
 import { IconNotepad } from "@/pages/_shell/icons"
@@ -98,8 +98,15 @@ import { useTerminalCommands } from "@/pages/session/use-terminal-commands"
 import { TerminalToggleButton } from "@/components/terminal-toggle-button"
 import { isRuntimeSession, reasoningEffortRefusalOf } from "@/utils/runtime-capability"
 import { isPureControlCommand, modelSupportsCommandImages } from "@/utils/command-dispatch"
+import {
+  interpretSessionCommandResult,
+  verifyCommandState,
+  type SessionCommandOutcome,
+} from "@/utils/command-receipt"
 import { PluginToolChip } from "@/components/plugin-tool-menu"
+import { WorkflowIntentChip } from "@/components/workflow-intent-chip"
 import { pluginToolIntentPart, pluginToolIntentText, type PluginToolSelection } from "@/utils/plugin-tool-intent"
+import { workflowIntentPart, workflowIntentText, type WorkflowIntent } from "@/utils/workflow-intent"
 import { requestPluginInstall } from "@/utils/plugin-install-intent"
 import { validateInsightFile, validateFileForExternal, externalUploadErrorMessage, insightUploadErrorMessage, formatUploadsForPrompt, formatMentionedFilesForPrompt, formatDispatchNote, parseUploadedFiles, isImageFile, imageMimeFor, getExt, MENTION_BLOCK_HEADER } from "./lib/upload"
 import { importFileToWorktree } from "./utils/worktree-import"
@@ -297,6 +304,15 @@ function InsightContent() {
     },
   }
   const nativeEngine = useSessionEngine(() => params.id ?? "")
+  const hasWorkflowToolCall = createMemo(() => {
+    const sid = params.id
+    if (!sid) return false
+    const messages = (sync.data.message?.[sid] ?? []) as Message[]
+    return messages.some((message) => {
+      const parts = (sync.data.part?.[message.id] ?? []) as Array<{ type?: string; tool?: string }>
+      return parts.some((part) => part.type === "tool" && part.tool === "workflow")
+    })
+  })
   const local = useLocal()
   useTabModel("insight")
   const language = useLanguage()
@@ -818,12 +834,13 @@ function InsightContent() {
         trigger: "workflow",
         title: language.t("prompt.workflow.title"),
         description: language.t("prompt.workflow.description"),
-        insert: language.t("prompt.workflow.template"),
+        execute: true,
       },
     ]
     const builtin = new Set(["goal", "plan", "compact", "workflow"])
     for (const command of sync.data.command ?? []) {
-      if (command.source !== "command" || builtin.has(command.name)) continue
+      // 技能改走 @ 引用，`/` 菜单只保留 MCP 命令；内置命令由下方产品内置项提供。
+      if (command.source !== "mcp" || builtin.has(command.name)) continue
       list.push({
         trigger: command.name,
         title: command.name,
@@ -847,6 +864,10 @@ function InsightContent() {
   })
 
   function handleSlashExecute(trigger: string) {
+    if (trigger === "workflow") {
+      toggleWorkflowIntent()
+      return
+    }
     if (trigger !== "compact") return
     const sessionID = params.id
     if (!sessionID) {
@@ -868,11 +889,47 @@ function InsightContent() {
     command: string,
     args: string,
     parts?: Array<TextPartInput | FilePartInput>,
-  ) {
+  ): Promise<SessionCommandOutcome> {
     const request = local.model.request()
+    const verifiable = ["plan", "goal", "permission"].includes(command)
+    const settleAmbiguous = async (): Promise<SessionCommandOutcome> => {
+      if (!verifiable) {
+        showOctoToast({
+          title: language.t("toast.insight.command.pending", { command }),
+          description: language.t("toast.insight.command.pending.description"),
+          variant: "warn",
+        })
+        return "unknown"
+      }
+      await new Promise((resolve) => setTimeout(resolve, 500))
+      const state = await verifyCommandState(
+        { sessionID, command, arguments: args },
+        {
+          plan: async (id) =>
+            projectionUnit<{ active?: boolean }>(await composition.projection(id, "plan"), "plan"),
+          goal: (id) => composition.goal(id),
+          permissions: async (id) =>
+            projectionUnit<{ currentValue?: string }>(
+              await composition.projection(id, "permissions"),
+              "permissions",
+            ),
+        },
+      )
+      if (state === "accepted") {
+        showOctoToast({ title: language.t("toast.insight.command.applied", { command }) })
+        return "accepted"
+      }
+      showOctoToast({
+        title: language.t("toast.insight.command.pending", { command }),
+        description: language.t("toast.insight.command.pending.description"),
+        variant: "warn",
+      })
+      return "unknown"
+    }
+
     setContextCommandPending(true)
     try {
-      const result = await sdk.client.session.command({
+      const call = sdk.client.session.command({
         sessionID,
         command,
         arguments: args,
@@ -881,25 +938,27 @@ function InsightContent() {
         variant: request.variant,
         ...(parts && parts.length > 0 ? { parts } : {}),
       })
-      const data = result.data as { info?: { error?: unknown } } | undefined
-      const error = result.error ?? data?.info?.error
-      if (error) {
+      const result = verifiable
+        ? await Promise.race([
+            call,
+            new Promise<"timeout">((resolve) => setTimeout(() => resolve("timeout"), 12_000)),
+          ])
+        : await call
+      if (result === "timeout") return await settleAmbiguous()
+      const interpretation = interpretSessionCommandResult(result)
+      if (interpretation.outcome === "rejected") {
         showOctoToast({
           title: language.t("toast.insight.command.failed", { command }),
-          description: contextCommandErrorMessage(error) ?? language.t("toast.insight.tryAgain"),
+          description: interpretation.error ?? language.t("toast.insight.tryAgain"),
           variant: "error",
         })
-        return false
+        return "rejected"
       }
-      return true
+      if (interpretation.outcome === "unknown") return await settleAmbiguous()
+      return "accepted"
     } catch (error) {
       console.error(`[InsightPage] command /${command} failed`, error)
-      showOctoToast({
-        title: language.t("toast.insight.command.failed", { command }),
-        description: sessionErrorMessage(error, language.t("toast.insight.tryAgain")),
-        variant: "error",
-      })
-      return false
+      return await settleAmbiguous()
     } finally {
       setContextCommandPending(false)
     }
@@ -1091,6 +1150,17 @@ function InsightContent() {
   const setQueueFor = updateSessionQueue
   const [attachments, setAttachments] = createSignal<Attachment[]>([])
   const [pluginToolSelection, setPluginToolSelection] = createSignal<PluginToolSelection | null>(null)
+  const [workflowIntent, setWorkflowIntent] = createSignal<WorkflowIntent | null>(null)
+
+  function toggleWorkflowIntent() {
+    setWorkflowIntent((current) => (current ? null : { mode: "foreground" }))
+  }
+
+  function toggleWorkflowMode() {
+    setWorkflowIntent((current) =>
+      current ? { mode: current.mode === "foreground" ? "background" : "foreground" } : current,
+    )
+  }
   const [isDragOver, setIsDragOver] = createSignal(false)
   // 首次带附件发送会 createAndNavigate 改 params.id,触发下方 session 切换 effect 清空附件草稿。
   // 但首次发送的这批附件要留给 doSendPrompt consume,不能被 effect 抢清 → 用此 flag 标记
@@ -1825,6 +1895,8 @@ function InsightContent() {
       setFilesRefreshKey(k => k + 1)
     }
     const pluginIntent = opts.consumeAttachments ? pluginToolIntentText(pluginToolSelection()) : undefined
+    const workflowIntentValue = opts.consumeAttachments ? workflowIntentText(workflowIntent()) : undefined
+    const workflowIntentSnapshot = workflowIntent()
     const assetPrompt = prepareAssetReferences(text, opts.mentions?.files ?? [])
     const mentionFiles = assetPrompt.files
     // SPEC-INS-015 文件传参路由:发送时按「文件类 × 用途」分流(spec docs/specs/infra/insight-file-passing.md)。
@@ -1991,7 +2063,7 @@ function InsightContent() {
     // 此处只按既定顺序组装 + 映射可内联文件·图片 FilePart。顺序:cleanText → [附件] → chip → @技能/@文件 → 内联文件 → 图片。
     // dispatchNote(SPEC-INS-032)排在**末尾**:附件/@引用/正文路径清单都出现后再给总述；
     // drain 路径同样放末尾(那边是 push 式构建),防两套漂移。
-    const syntheticTexts = [uploadBlock, chipTemplate, chipDeclaration, ...mentionBlocks, promptLocalDocumentBlock, dispatchNote, pluginIntent].filter(
+    const syntheticTexts = [uploadBlock, chipTemplate, chipDeclaration, ...mentionBlocks, promptLocalDocumentBlock, dispatchNote, pluginIntent, workflowIntentValue].filter(
       (t): t is string => !!t,
     )
     // 2026-08-20:`@` 引用的文件与附件走**同一条**内联路径(SPEC-INS-023 §7.2 修订)——用户 `@` 一个
@@ -2048,7 +2120,7 @@ function InsightContent() {
       } as Part)
     }
     // chip 模板/声明 + @ 引用块镜像进 optimistic:与 server 回传同构,替换无闪烁(气泡本就不渲染 synthetic)
-    for (const t of [chipTemplate, chipDeclaration, ...mentionBlocks, pluginIntent]) {
+    for (const t of [chipTemplate, chipDeclaration, ...mentionBlocks, pluginIntent, workflowIntentValue]) {
       if (!t) continue
       optimisticParts.push({
         id: Identifier.ascending("part"),
@@ -2137,6 +2209,7 @@ function InsightContent() {
       filesById.clear()
       setAttachments([])
       setPluginToolSelection(null)
+      setWorkflowIntent(null)
     }
 
     try {
@@ -2177,6 +2250,7 @@ function InsightContent() {
     } catch (err) {
       console.error("[octo:prompt] failed", { source: opts.source, messageID, err })
       sync.session.optimistic.remove({ sessionID: sessionId, messageID })
+      if (workflowIntentSnapshot && workflowIntent() === null) setWorkflowIntent(workflowIntentSnapshot)
       if (opts.throwOnError) throw err
       const refusal = reasoningEffortRefusalOf(err)
       showToast({
@@ -2357,6 +2431,7 @@ function InsightContent() {
         skills: mentionSkills,
         files: mentionFileRefs,
         pluginTool: pluginToolSelection(),
+        workflow: workflowIntent(),
         images: commandImages.map((image) => ({ ...image })),
       }
       const commandImageIDs = new Set(commandImages.map((image) => image.id))
@@ -2386,6 +2461,7 @@ function InsightContent() {
         if (commandDraft.doc) setPromptDoc(commandDraft.doc)
         setMentionSelections(commandDraft.mentions)
         setPluginToolSelection(commandDraft.pluginTool)
+        setWorkflowIntent(commandDraft.workflow)
         if (commandDraft.images.length > 0) setAttachments([...commandDraft.images])
       }
 
@@ -2394,6 +2470,7 @@ function InsightContent() {
       clearComposers()
       setMentionSelections([])
       setPluginToolSelection(null)
+      setWorkflowIntent(null)
       if (commandImageIDs.size > 0) {
         setAttachments((prev) => prev.filter((attachment) => !commandImageIDs.has(attachment.id)))
       }
@@ -2447,11 +2524,16 @@ function InsightContent() {
         ? pluginToolIntentPart(commandDraft.pluginTool)
         : undefined
       if (pluginIntent) parts.push(pluginIntent)
-      const ok = await executeInsightCommand(sid, slashCommand.name, slashCommand.args, parts)
-      if (!ok) {
+      const workflowPart = !isPureControlCommand(slashCommand.name, slashCommand.args)
+        ? workflowIntentPart(commandDraft.workflow)
+        : undefined
+      if (workflowPart) parts.push(workflowPart)
+      const outcome = await executeInsightCommand(sid, slashCommand.name, slashCommand.args, parts)
+      if (outcome === "rejected") {
         restoreCommandDraft()
         return
       }
+      if (outcome === "unknown") return
       discardCommandImages()
       return
     }
@@ -2522,6 +2604,7 @@ function InsightContent() {
           ...request,
           chip: chipPayload,
           pluginTool: pluginToolSelection(),
+          workflow: workflowIntent(),
           uploads: snap.uploads.length ? snap.uploads : undefined,
           images: snap.images.length ? snap.images : undefined,
         },
@@ -2535,6 +2618,7 @@ function InsightContent() {
         images: snap.images.length,
       })
       setPluginToolSelection(null)
+      setWorkflowIntent(null)
       return
     }
 
@@ -2587,6 +2671,8 @@ function InsightContent() {
       const doc = queuedDoc(item)
       pmRefWelcome?.replaceDoc(doc, "end")
       pmRefConv?.replaceDoc(doc, "end")
+      if (pluginToolSelection() === null && item.pluginTool) setPluginToolSelection(item.pluginTool)
+      if (workflowIntent() === null && item.workflow) setWorkflowIntent(item.workflow)
     }
     // SPEC-INS-027 §3.7:取消排队 = 回到编辑态,把随这条消息快照走的附件也还原到附件栏(栏为空才还原,
     // 不覆盖用户正在选的附件),使编辑后可原样重发;文件本就在会话目录、不会丢,这里补回可见的 chip。
@@ -3284,6 +3370,7 @@ function InsightContent() {
         pluginToolSelection={pluginToolSelection()}
         onPluginToolSelect={(selection) => setPluginToolSelection(selection)}
         onPluginToolClear={() => setPluginToolSelection(null)}
+        onWorkflowIntent={() => toggleWorkflowIntent()}
       />
     }</Show>
   )
@@ -3430,6 +3517,11 @@ function InsightContent() {
                       <PluginToolChip
                         selection={pluginToolSelection()}
                         onClear={() => setPluginToolSelection(null)}
+                      />
+                      <WorkflowIntentChip
+                        intent={workflowIntent()}
+                        onToggleMode={toggleWorkflowMode}
+                        onClear={() => setWorkflowIntent(null)}
                       />
                       <ProseMirrorEditor
                         ref={(el) => (pmRefWelcome = el)}
@@ -3717,7 +3809,11 @@ function InsightContent() {
                 <NativeGoalBar sessionID={params.id ?? ""} />
                 <NativePlanStatus sessionID={params.id ?? ""} />
                 <Show when={nativeEngine() === "native"}>
-                  <NativeWorkflowPanel sessionID={params.id ?? ""} onOpenSession={(id) => navigate(`/make/${id}`)} />
+                  <NativeWorkflowPanel
+                    sessionID={params.id ?? ""}
+                    hasWorkflow={hasWorkflowToolCall()}
+                    onOpenSession={(id) => navigate(`/make/${id}`)}
+                  />
                   <NativeCollabPanel
                     sessionID={params.id ?? ""}
                     onOpenSession={(id, kind) => navigate(kind === "child" ? `/make/${id}` : `/insight/${id}`)}
@@ -3763,6 +3859,11 @@ function InsightContent() {
                   <PluginToolChip
                     selection={pluginToolSelection()}
                     onClear={() => setPluginToolSelection(null)}
+                  />
+                  <WorkflowIntentChip
+                    intent={workflowIntent()}
+                    onToggleMode={toggleWorkflowMode}
+                    onClear={() => setWorkflowIntent(null)}
                   />
                   <ProseMirrorEditor
                     ref={(el) => (pmRefConv = el)}

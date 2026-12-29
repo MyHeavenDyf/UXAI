@@ -258,6 +258,8 @@ import type {
   RuntimeUsageErrors,
   RuntimeUsageResponses,
   RuntimeWarmResponses,
+  RuntimeWorkflowTraceErrors,
+  RuntimeWorkflowTraceResponses,
   RuntimeWorkspacesResponses,
   ScheduleCreateErrors,
   ScheduleCreatePayload,
@@ -8635,6 +8637,41 @@ export class Runtime2 extends HeyApiClient {
     )
     return (options?.client ?? this.client).get<RuntimeTraceResponses, RuntimeTraceErrors, ThrowOnError>({
       url: "/experimental/runtime/session/{sessionID}/trace",
+      ...options,
+      ...params,
+    })
+  }
+
+  public workflowTrace<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+      limit?: number
+      beforeSeq?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "limit" },
+            { in: "query", key: "beforeSeq" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<
+      RuntimeWorkflowTraceResponses,
+      RuntimeWorkflowTraceErrors,
+      ThrowOnError
+    >({
+      url: "/experimental/runtime/session/{sessionID}/workflow-trace",
       ...options,
       ...params,
     })

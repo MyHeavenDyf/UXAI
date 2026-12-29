@@ -298,7 +298,7 @@ export function NativeGoalBar(props: { sessionID: string }): JSX.Element {
     } catch (cause) {
       if (ticket !== read || sessionID !== props.sessionID) return
       const reason = message(cause)
-      setOffline(/no server available|failed to fetch|network|offline/i.test(reason))
+      setOffline(/no server available|failed to fetch|network|offline|timed out|timeout/i.test(reason))
       if (!writeFailure()) setError(reason)
     }
   }

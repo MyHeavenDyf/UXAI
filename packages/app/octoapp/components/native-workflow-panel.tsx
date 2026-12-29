@@ -1,9 +1,10 @@
 import { Icon } from "@opencode-ai/ui/icon"
 import { createEffect, createSignal, For, on, onCleanup, Show, type Component } from "solid-js"
 import { useLanguage } from "@/context/language"
-import { useRuntimeComposition, type RuntimeTrace } from "@/utils/runtime-composition"
+import { useRuntimeComposition } from "@/utils/runtime-composition"
 import {
   applyWorkflowEvent,
+  mergeWorkflowRuns,
   workflowPhases,
   workflowRunsFromTrace,
   type WorkflowAgentOutcome,
@@ -35,6 +36,8 @@ const subtle = { color: "var(--octo-text-secondary, #777)", "font-size": "11px",
  */
 export const NativeWorkflowPanel: Component<{
   sessionID: string
+  /** True when the currently visible conversation already shows a workflow tool call. */
+  hasWorkflow?: boolean
   onOpenSession?: (id: string) => void
 }> = (props) => {
   const language = useLanguage()
@@ -43,48 +46,42 @@ export const NativeWorkflowPanel: Component<{
   const [expanded, setExpanded] = createSignal(false)
   const [loading, setLoading] = createSignal(false)
   const [error, setError] = createSignal<string | undefined>()
+  const [incomplete, setIncomplete] = createSignal(false)
+  const [olderSeq, setOlderSeq] = createSignal<number | undefined>()
+  const [openError, setOpenError] = createSignal<string | undefined>()
 
   let generation = 0
   let eventsController: AbortController | undefined
   let reloadTimer: ReturnType<typeof setTimeout> | undefined
 
-  const loadHistory = async () => {
+  const loadHistory = async (beforeSeq?: number) => {
     const id = props.sessionID
     if (!id) return
     const current = ++generation
     setLoading(true)
     setError(undefined)
     try {
-      const events: RuntimeTrace["events"] = []
-      const toolCalls: RuntimeTrace["trace"]["toolCalls"] = []
-      let fromSeq = 0
-      for (let page = 0; page < 10; page++) {
-        const result = await composition.trace(id, fromSeq, 1000)
-        events.push(...result.events)
-        toolCalls.push(...result.trace.toolCalls)
-        if (!result.hasMore || result.nextFromSeq <= fromSeq) break
-        fromSeq = result.nextFromSeq
-      }
+      const result = await composition.workflowTrace(id, 5_000, beforeSeq)
       if (current !== generation) return
-      setRuns(
-        workflowRunsFromTrace({
-          sessionID: id,
-          dshSessionID: "",
-          fromSeq: 0,
-          limit: events.length,
-          events,
-          messages: [],
-          trace: { turns: [], toolCalls },
-          nextFromSeq: fromSeq,
-          hasMore: false,
-        }),
-      )
+      const nextOldest =
+        beforeSeq === undefined
+          ? Math.min(olderSeq() ?? result.fromSeq, result.fromSeq)
+          : result.fromSeq
+      setOlderSeq(nextOldest)
+      setIncomplete(nextOldest > 0)
+      setRuns((previous) => mergeWorkflowRuns(previous, workflowRunsFromTrace(result)))
     } catch (failure) {
       if (current !== generation) return
       setError(failure instanceof Error ? failure.message : String(failure))
     } finally {
       if (current === generation) setLoading(false)
     }
+  }
+
+  const loadOlder = () => {
+    const before = olderSeq()
+    if (before === undefined || before <= 0 || loading()) return
+    void loadHistory(before)
   }
 
   const scheduleHistoryReload = () => {
@@ -99,21 +96,32 @@ export const NativeWorkflowPanel: Component<{
     on(
       () => props.sessionID,
       (id) => {
+        generation += 1
         eventsController?.abort()
         if (reloadTimer !== undefined) {
           clearTimeout(reloadTimer)
           reloadTimer = undefined
         }
+        setRuns([])
+        setIncomplete(false)
+        setOlderSeq(undefined)
+        setOpenError(undefined)
         if (!id) return
         const current = new AbortController()
         eventsController = current
-        void loadHistory()
         void composition
           .events(
             id,
             (event, data) => {
               if (!event?.startsWith("tool-workflow/")) return
               setRuns((previous) => applyWorkflowEvent(previous, event, data))
+              const value = data as { stopReason?: string; outcome?: string } | undefined
+              if (
+                (event === "tool-workflow/run-end" && value?.stopReason === "error") ||
+                (event === "tool-workflow/agent-end" && value?.outcome === "failed")
+              ) {
+                setExpanded(true)
+              }
               if (event === "tool-workflow/run-start" || event === "tool-workflow/run-end") scheduleHistoryReload()
             },
             current.signal,
@@ -122,6 +130,32 @@ export const NativeWorkflowPanel: Component<{
       },
     ),
   )
+
+  createEffect(
+    on(
+      () => [props.sessionID, props.hasWorkflow] as const,
+      ([id, hasWorkflow]) => {
+        if (!id || !hasWorkflow) return
+        void loadHistory()
+      },
+    ),
+  )
+
+  const openChild = async (childId: string) => {
+    setOpenError(undefined)
+    try {
+      const instances = await composition.agentInstances(props.sessionID)
+      const normalized = childId.startsWith("dsh:") ? childId : `dsh:${childId}`
+      const target = instances.instances.find((instance) => instance.id === childId || instance.id === normalized)
+      if (!target?.productSessionID) {
+        setOpenError(language.t("native.workflow.childUnavailable"))
+        return
+      }
+      props.onOpenSession?.(target.productSessionID)
+    } catch {
+      setOpenError(language.t("native.workflow.childUnavailable"))
+    }
+  }
 
   onCleanup(() => {
     generation += 1
@@ -145,7 +179,7 @@ export const NativeWorkflowPanel: Component<{
   }
 
   return (
-    <Show when={runs().length > 0 || loading() || error()}>
+    <Show when={runs().length > 0 || loading() || error() || incomplete()}>
       <div
         data-native-workflow-panel
         role="region"
@@ -181,6 +215,11 @@ export const NativeWorkflowPanel: Component<{
             <Show when={loading()}>
               <span style={subtle}>{language.t("native.workflow.loading")}</span>
             </Show>
+            <Show when={!loading() && error()}>
+              <span data-native-workflow-error style={{ ...subtle, color: "#C62828" }}>
+                {language.t("native.workflow.error")}
+              </span>
+            </Show>
             <span style={{ margin: "0 0 0 auto", color: "var(--octo-text-secondary, #777)", "flex-shrink": 0 }}>
               {expanded() ? language.t("native.workflow.collapse") : language.t("native.workflow.expand")}
             </span>
@@ -201,6 +240,30 @@ export const NativeWorkflowPanel: Component<{
                   {language.t("native.workflow.error")}
                 </div>
               </Show>
+              <Show when={incomplete()}>
+                <div data-workflow-incomplete style={subtle}>
+                  {language.t("native.workflow.incomplete")}
+                  <button
+                    type="button"
+                    data-workflow-load-older
+                    disabled={loading()}
+                    onClick={loadOlder}
+                    style={{
+                      all: "unset",
+                      cursor: loading() ? "default" : "pointer",
+                      "text-decoration": "underline",
+                      "margin-left": "8px",
+                    }}
+                  >
+                    {loading() ? language.t("common.loading") : language.t("common.loadMore")}
+                  </button>
+                </div>
+              </Show>
+              <Show when={openError()}>
+                <div role="alert" data-workflow-open-error style={subtle}>
+                  {openError()}
+                </div>
+              </Show>
               <Show when={runs().length === 0 && !loading()}>
                 <div style={subtle}>{language.t("native.workflow.empty")}</div>
               </Show>
@@ -218,14 +281,26 @@ export const NativeWorkflowPanel: Component<{
                     }}
                   >
                     <div style={{ display: "flex", "align-items": "center", gap: "8px", "flex-wrap": "wrap" }}>
-                      <span style={{ "font-weight": 500, color: "var(--octo-text-primary, #191919)" }}>
-                        {run.name}
+                      <span
+                        data-workflow-run-name
+                        style={{ "font-weight": 500, color: "var(--octo-text-primary, #191919)" }}
+                      >
+                        {run.name || run.runId}
                       </span>
+                      <Show when={!run.name}>
+                        <span data-workflow-run-incomplete style={subtle}>
+                          {language.t("native.workflow.unknown")}
+                        </span>
+                      </Show>
                       <span data-workflow-status style={subtle}>
                         {runStatus(run)}
                       </span>
                       <span style={subtle}>
-                        {run.jobId ? language.t("native.workflow.background") : language.t("native.workflow.foreground")}
+                        {run.jobId
+                          ? language.t("native.workflow.background")
+                          : run.mode === "foreground"
+                            ? language.t("native.workflow.foreground")
+                            : language.t("native.workflow.unknown")}
                       </span>
                       <Show when={run.jobId}>
                         <span data-workflow-job style={subtle} title={run.jobId}>
@@ -275,7 +350,7 @@ export const NativeWorkflowPanel: Component<{
                                     type="button"
                                     data-workflow-open-session
                                     title={agent.childId}
-                                    onClick={() => props.onOpenSession?.(agent.childId)}
+                                    onClick={() => void openChild(agent.childId)}
                                     style={{
                                       all: "unset",
                                       cursor: "pointer",

@@ -130,3 +130,31 @@ describe("fetchArtifactList 鉴权", () => {
     }
   })
 })
+
+describe("fetchArtifactList 请求参数", () => {
+  test("Project scope 不携带 sessionId,Session scope 保留 sessionId", async () => {
+    const seen: string[] = []
+    const server = Bun.serve({
+      port: 0,
+      fetch(request) {
+        seen.push(request.url)
+        return new NativeResponse(JSON.stringify({ files: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })
+      },
+    })
+    servers.push(server)
+    const url = `http://127.0.0.1:${server.port}`
+
+    await fetchArtifactList(url, "/project", "ses_a", "generated", undefined, false, "project")
+    const projectQuery = new URL(seen[0]!).searchParams
+    expect(projectQuery.get("scope")).toBe("project")
+    expect(projectQuery.has("sessionId")).toBe(false)
+
+    await fetchArtifactList(url, "/project", "ses_a", "uploaded")
+    const sessionQuery = new URL(seen[1]!).searchParams
+    expect(sessionQuery.get("sessionId")).toBe("ses_a")
+    expect(sessionQuery.get("category")).toBe("uploaded")
+  })
+})

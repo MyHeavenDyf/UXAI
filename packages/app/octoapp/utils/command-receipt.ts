@@ -10,6 +10,8 @@ export type SessionCommandResultLike = {
   data?: {
     info?: SessionCommandInfo
     result?: { kind?: string; text?: string }
+    /** DSH `session/query` returns `{ kind: "command", execution: { result } }`. */
+    execution?: { result?: { kind?: string; text?: string } }
     kind?: string
     text?: string
   }
@@ -38,19 +40,34 @@ function errorText(error: unknown): string | undefined {
  */
 export function interpretSessionCommandResult(result: SessionCommandResultLike): SessionCommandInterpretation {
   const data = result.data
-  const outcome = data?.result ?? data
+  const outcome = data?.result ?? data?.execution?.result ?? data
   const rejected = outcome?.kind === "error" ? outcome.text : undefined
   if (rejected) return { outcome: "rejected", error: rejected }
   const infoError = errorText(data?.info?.error)
   if (infoError) return { outcome: "rejected", error: infoError, info: data?.info }
   const transportError = errorText(result.error)
   if (transportError) return { outcome: "rejected", error: transportError }
+  const hasReceipt =
+    data?.result !== undefined ||
+    data?.execution?.result !== undefined ||
+    data?.info !== undefined ||
+    data?.kind === "success" ||
+    data?.kind === "error"
+  if (!hasReceipt) return { outcome: "unknown" }
   return { outcome: "accepted", info: data?.info }
 }
 
 export type CommandStateReader = {
   plan(sessionID: string): Promise<{ active?: boolean } | undefined>
-  goal(sessionID: string): Promise<{ goal?: { phase?: string; objective?: string } | null } | undefined>
+  goal(
+    sessionID: string,
+  ): Promise<
+    | {
+        live?: boolean
+        goal?: { phase?: string; objective?: string; activation?: "armed" | "disarmed" } | null
+      }
+    | undefined
+  >
   permissions(sessionID: string): Promise<{ currentValue?: string } | undefined>
 }
 
@@ -76,9 +93,16 @@ export async function verifyCommandState(
       const state = await read.goal(input.sessionID)
       const goal = state?.goal
       const control = args.toLowerCase()
-      if (control === "clear") return goal == null ? "accepted" : "unknown"
+      if (control === "clear") return state?.goal === null ? "accepted" : "unknown"
       if (control === "pause") return goal?.phase === "paused" ? "accepted" : "unknown"
-      if (control === "resume") return goal?.phase === "active" ? "accepted" : "unknown"
+      // DSH's `/goal resume` is only complete when the goal is live and its
+      // activation is armed. A cold projection or an active-but-disarmed
+      // goal means the target is preserved, not that the resume succeeded.
+      if (control === "resume") {
+        return state?.live === true && goal?.phase === "active" && goal?.activation === "armed"
+          ? "accepted"
+          : "unknown"
+      }
       if (control === "edit") return "unknown"
       const objective = /^edit\s/iu.test(args) ? args.slice(4).trim() : args
       return goal?.objective === objective ? "accepted" : "unknown"
