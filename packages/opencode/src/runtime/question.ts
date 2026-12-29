@@ -19,6 +19,12 @@ export type DshQuestionItem = {
   header?: string
   options?: Array<{ label?: string; description?: string }>
   multiSelect?: boolean
+  /**
+   * M16-T1: presentation intent passthrough. DSH tags structured questions
+   * (plan-review carries the plan in `detail`, the deciding call in `callId`);
+   * a capable UI renders them as review decisions instead of generic asks.
+   */
+  intent?: { kind?: string; approve?: string; callId?: string }
 }
 
 export type QuestionAnswer = { id: string; selected: string[]; custom?: string }
@@ -101,6 +107,15 @@ export const Questions = {
           ? { options: [{ label: "Answer", description: "Type your answer" }] }
           : {}),
         ...(item.multiSelect === true ? { multiple: true } : {}),
+        ...(typeof item.intent?.kind === "string"
+          ? {
+              intent: {
+                kind: item.intent.kind,
+                ...(text(item.intent.approve) === undefined ? {} : { approve: text(item.intent.approve) }),
+                ...(text(item.intent.callId) === undefined ? {} : { callId: text(item.intent.callId) }),
+              },
+            }
+          : {}),
         custom: true,
       },
     }))

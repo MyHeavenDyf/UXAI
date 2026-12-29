@@ -40,6 +40,21 @@ const base = {
   multiple: Schema.optional(Schema.Boolean).annotate({
     description: "Allow selecting multiple choices",
   }),
+  intent: Schema.optional(
+    Schema.Struct({
+      kind: Schema.String.annotate({
+        description: "Presentation intent; a capable UI renders e.g. plan-review as a review decision instead of a generic question",
+      }),
+      approve: Schema.optional(Schema.String).annotate({
+        description: "Option label that approves the intent action",
+      }),
+      callId: Schema.optional(Schema.String).annotate({
+        description: "Tool call this intent decides, when it decides one",
+      }),
+    }),
+  ).annotate({
+    description: "Runtime-provided presentation intent (M16-T1): passthrough of the DSH question intent",
+  }),
 }
 
 export class Info extends Schema.Class<Info>("QuestionInfo")({

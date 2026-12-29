@@ -1,3 +1,8 @@
+/**
+ * Isolation-layer bridge; DSH is an unmodifiable black box (public surface ④,
+ * capability-ownership: product agent metadata served to DSH).
+ * Boundary charter: docs/goal/deepseek-harness-migration/CONTRACTS/boundary-charter.md
+ */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import { Effect } from "effect"
 import * as Log from "@opencode-ai/core/util/log"

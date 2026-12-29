@@ -6,6 +6,7 @@ import { DockPrompt } from "@opencode-ai/ui/dock-prompt"
 import { Icon } from "@opencode-ai/ui/icon"
 import { showToast } from "@opencode-ai/ui/toast"
 import { useLanguage } from "@/context/language"
+import { isPlanReviewQuestion, NativePlanReview } from "@/components/native-plan-review"
 import { useSDK } from "@/context/sdk"
 import { beginInsightOperation } from "../utils/interaction-tracking"
 import { useSync } from "@/context/sync"
@@ -128,6 +129,25 @@ export function QuestionDockView(props: {
   let focusFrame: number | undefined
 
   const question = createMemo(() => questions()[store.tab])
+
+  // M16-T1: a plan-review question (intent.kind = plan-review, S-M16-1)
+  // renders as a review decision instead of the generic option form; the
+  // replied/cache bookkeeping matches submit/reject below.
+  if (questions().length === 1 && isPlanReviewQuestion(questions()[0])) {
+    const settle = (send: () => void) => {
+      replied = true
+      if (props.cacheKey) cache.delete(props.cacheKey)
+      send()
+    }
+    return (
+      <NativePlanReview
+        question={questions()[0]!}
+        busy={props.busy === true}
+        onAnswer={(answers) => settle(() => props.onReply(answers))}
+        onDismiss={() => settle(() => props.onReject())}
+      />
+    )
+  }
   const options = createMemo(() => question()?.options ?? [])
   const input = createMemo(() => store.custom[store.tab] ?? "")
   const on = createMemo(() => store.customOn[store.tab] === true)

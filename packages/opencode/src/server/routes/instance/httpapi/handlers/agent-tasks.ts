@@ -20,7 +20,7 @@ import {
 } from "@/runtime/plan-board"
 import { localOperatorIdentity } from "@/runtime/operator"
 import { RuntimeSessionMap } from "@/runtime/session-map"
-import { AgentTaskEvents, type AgentTaskEvent } from "@/runtime/agent-task-events"
+import { AgentTaskEvents, onTeamTaskEvents, type AgentTaskEvent } from "@/runtime/agent-task-events"
 import { abortAndConfirmSession, submitRuntimePromptAsync } from "@/runtime/session-view"
 
 const sseEvent = (event: string, data: unknown): Sse.Event => ({
@@ -265,7 +265,8 @@ export const agentTaskHandlers = HttpApiBuilder.group(InstanceHttpApi, "agent-ta
       .handleRaw(
         "events",
         Effect.fn("AgentTaskHttpApi.events")(function* (ctx: { params: { planId: string } }) {
-          const plan = yield* load(ctx.params.planId, (yield* InstanceState.context).directory)
+          const directory = (yield* InstanceState.context).directory
+          const plan = yield* load(ctx.params.planId, directory)
           let boardSignature: string | undefined
           if (isBoardPlan(plan.planId)) {
             const initial = yield* Effect.promise(() => statusBoardPlan(plan.planId).catch(() => undefined))
@@ -276,8 +277,23 @@ export const agentTaskHandlers = HttpApiBuilder.group(InstanceHttpApi, "agent-ta
             return Effect.sync(() => unsubscribe())
           })
           const boardPoll = isBoardPlan(plan.planId)
-            ? Stream.tick("2 seconds").pipe(
-                Stream.drop(1),
+            ? // M16-T3: native `team/task` journal events (surface ①) drive the
+              // re-read; the slow tick is a missed-notification backstop only.
+              Stream.merge(
+                Stream.tick("15 seconds").pipe(Stream.drop(1), Stream.map((): undefined => undefined)),
+                Stream.callback<undefined>((queue) => {
+                  let unsubscribe: (() => void) | undefined
+                  let disposed = false
+                  void onTeamTaskEvents(directory, () => Queue.offerUnsafe(queue, undefined)).then((stop) => {
+                    if (disposed) stop?.()
+                    else unsubscribe = stop
+                  })
+                  return Effect.sync(() => {
+                    disposed = true
+                    unsubscribe?.()
+                  })
+                }),
+              ).pipe(
                 Stream.mapEffect((): Effect.Effect<AgentTaskEvent | undefined> =>
                   Effect.promise(async (): Promise<AgentTaskEvent | undefined> => {
                     const merged = await statusBoardPlan(plan.planId).catch(() => undefined)

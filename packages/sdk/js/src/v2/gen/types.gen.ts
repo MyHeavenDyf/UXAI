@@ -308,6 +308,14 @@ export type QuestionInfo = {
    */
   options: Array<QuestionOption>
   multiple?: boolean
+  intent?: {
+    /**
+     * Presentation intent; a capable UI renders e.g. plan-review as a review decision instead of a generic question
+     */
+    kind: string
+    approve?: string
+    callId?: string
+  }
   custom?: boolean
 }
 
@@ -2019,6 +2027,14 @@ export type RuntimeSubmitRefusedError = {
 }
 
 export type RuntimeWriteTimeoutError = {
+  error: {
+    name: string
+    code: string
+    message?: string
+  }
+}
+
+export type RuntimePluginError = {
   error: {
     name: string
     code: string
@@ -11214,6 +11230,48 @@ export type RuntimeTraceResponses = {
 
 export type RuntimeTraceResponse = RuntimeTraceResponses[keyof RuntimeTraceResponses]
 
+export type RuntimeWorkflowTraceData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+    limit?: number
+    beforeSeq?: string
+  }
+  url: "/experimental/runtime/session/{sessionID}/workflow-trace"
+}
+
+export type RuntimeWorkflowTraceErrors = {
+  /**
+   * RuntimeSessionNotMappedError
+   */
+  404: RuntimeSessionNotMappedError
+  /**
+   * RuntimeNotMountedError
+   */
+  501: RuntimeNotMountedError
+  /**
+   * RuntimeDisabledError
+   */
+  503: RuntimeDisabledError
+}
+
+export type RuntimeWorkflowTraceError = RuntimeWorkflowTraceErrors[keyof RuntimeWorkflowTraceErrors]
+
+export type RuntimeWorkflowTraceResponses = {
+  /**
+   * Tail-window DSH workflow trace
+   */
+  200: {
+    [key: string]: unknown
+  }
+}
+
+export type RuntimeWorkflowTraceResponse = RuntimeWorkflowTraceResponses[keyof RuntimeWorkflowTraceResponses]
+
 export type RuntimeUsageData = {
   body?: never
   path: {
@@ -12261,6 +12319,86 @@ export type RuntimeAgentInstancesResponses = {
 
 export type RuntimeAgentInstancesResponse = RuntimeAgentInstancesResponses[keyof RuntimeAgentInstancesResponses]
 
+export type RuntimeSessionToolsData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/runtime/session/{sessionID}/tools"
+}
+
+export type RuntimeSessionToolsErrors = {
+  /**
+   * RuntimeSessionNotMappedError
+   */
+  404: RuntimeSessionNotMappedError
+  /**
+   * RuntimeNotMountedError
+   */
+  501: RuntimeNotMountedError
+  /**
+   * RuntimeDisabledError
+   */
+  503: RuntimeDisabledError
+}
+
+export type RuntimeSessionToolsError = RuntimeSessionToolsErrors[keyof RuntimeSessionToolsErrors]
+
+export type RuntimeSessionToolsResponses = {
+  /**
+   * Tools one live session can see after its engine mask
+   */
+  200: {
+    [key: string]: unknown
+  }
+}
+
+export type RuntimeSessionToolsResponse = RuntimeSessionToolsResponses[keyof RuntimeSessionToolsResponses]
+
+export type RuntimeSessionCommandsData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/runtime/session/{sessionID}/commands"
+}
+
+export type RuntimeSessionCommandsErrors = {
+  /**
+   * RuntimeSessionNotMappedError
+   */
+  404: RuntimeSessionNotMappedError
+  /**
+   * RuntimeNotMountedError
+   */
+  501: RuntimeNotMountedError
+  /**
+   * RuntimeDisabledError
+   */
+  503: RuntimeDisabledError
+}
+
+export type RuntimeSessionCommandsError = RuntimeSessionCommandsErrors[keyof RuntimeSessionCommandsErrors]
+
+export type RuntimeSessionCommandsResponses = {
+  /**
+   * Slash commands one live session can invoke
+   */
+  200: {
+    [key: string]: unknown
+  }
+}
+
+export type RuntimeSessionCommandsResponse = RuntimeSessionCommandsResponses[keyof RuntimeSessionCommandsResponses]
+
 export type RuntimeEventsData = {
   body?: never
   path: {
@@ -12281,6 +12419,84 @@ export type RuntimeEventsResponses = {
 }
 
 export type RuntimeEventsResponse = RuntimeEventsResponses[keyof RuntimeEventsResponses]
+
+export type RuntimePluginsData = {
+  body?: {
+    operation:
+      | "list-bundles"
+      | "list-plugins"
+      | "inspect"
+      | "list-versions"
+      | "install"
+      | "cancel-install"
+      | "wait-install"
+      | "set-plugin-enabled"
+      | "set-bundle-enabled"
+      | "update"
+      | "remove"
+      | "market-list-indexes"
+      | "market-set-indexes"
+      | "market-search"
+      | "market-detail"
+    args?: {
+      [key: string]: unknown
+    }
+    directory?: string
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/runtime/plugins"
+}
+
+export type RuntimePluginsErrors = {
+  /**
+   * RuntimePluginError
+   */
+  400: RuntimePluginError
+  /**
+   * RuntimeNotMountedError
+   */
+  501: RuntimeNotMountedError
+  /**
+   * RuntimeDisabledError
+   */
+  503: RuntimeDisabledError
+}
+
+export type RuntimePluginsError = RuntimePluginsErrors[keyof RuntimePluginsErrors]
+
+export type RuntimePluginsResponses = {
+  /**
+   * DSH plugin manager or market operation
+   */
+  200: {
+    [key: string]: unknown
+  }
+}
+
+export type RuntimePluginsResponse = RuntimePluginsResponses[keyof RuntimePluginsResponses]
+
+export type RuntimePluginEventsData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/runtime/plugins/events"
+}
+
+export type RuntimePluginEventsResponses = {
+  /**
+   * Success
+   */
+  200: string
+}
+
+export type RuntimePluginEventsResponse = RuntimePluginEventsResponses[keyof RuntimePluginEventsResponses]
 
 export type AgentTaskListData = {
   body?: never

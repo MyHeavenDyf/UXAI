@@ -1,3 +1,8 @@
+/**
+ * Isolation-layer bridge; DSH is an unmodifiable black box (public surface ④,
+ * capability-ownership D1: tools execute in the Octo ToolRegistry).
+ * Boundary charter: docs/goal/deepseek-harness-migration/CONTRACTS/boundary-charter.md
+ */
 import { createHash, timingSafeEqual } from "node:crypto"
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import { Effect, Schema } from "effect"

@@ -224,6 +224,9 @@ import type {
   RuntimeLogExportResponses,
   RuntimeMessagesErrors,
   RuntimeMessagesResponses,
+  RuntimePluginEventsResponses,
+  RuntimePluginsErrors,
+  RuntimePluginsResponses,
   RuntimeProjectionErrors,
   RuntimeProjectionResponses,
   RuntimePromptErrors,
@@ -232,7 +235,11 @@ import type {
   RuntimeQueueActionResponses,
   RuntimeQueuedRouteErrors,
   RuntimeQueuedRouteResponses,
+  RuntimeSessionCommandsErrors,
+  RuntimeSessionCommandsResponses,
   RuntimeSessionsResponses,
+  RuntimeSessionToolsErrors,
+  RuntimeSessionToolsResponses,
   RuntimeStatusResponses,
   RuntimeSubagentInterruptErrors,
   RuntimeSubagentInterruptResponses,
@@ -251,6 +258,8 @@ import type {
   RuntimeUsageErrors,
   RuntimeUsageResponses,
   RuntimeWarmResponses,
+  RuntimeWorkflowTraceErrors,
+  RuntimeWorkflowTraceResponses,
   RuntimeWorkspacesResponses,
   ScheduleCreateErrors,
   ScheduleCreatePayload,
@@ -8633,6 +8642,41 @@ export class Runtime2 extends HeyApiClient {
     })
   }
 
+  public workflowTrace<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+      limit?: number
+      beforeSeq?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "limit" },
+            { in: "query", key: "beforeSeq" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<
+      RuntimeWorkflowTraceResponses,
+      RuntimeWorkflowTraceErrors,
+      ThrowOnError
+    >({
+      url: "/experimental/runtime/session/{sessionID}/workflow-trace",
+      ...options,
+      ...params,
+    })
+  }
+
   public usage<ThrowOnError extends boolean = false>(
     parameters: {
       sessionID: string
@@ -9417,6 +9461,64 @@ export class Runtime2 extends HeyApiClient {
     })
   }
 
+  public sessionTools<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<RuntimeSessionToolsResponses, RuntimeSessionToolsErrors, ThrowOnError>({
+      url: "/experimental/runtime/session/{sessionID}/tools",
+      ...options,
+      ...params,
+    })
+  }
+
+  public sessionCommands<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<
+      RuntimeSessionCommandsResponses,
+      RuntimeSessionCommandsErrors,
+      ThrowOnError
+    >({
+      url: "/experimental/runtime/session/{sessionID}/commands",
+      ...options,
+      ...params,
+    })
+  }
+
   public events<ThrowOnError extends boolean = false>(
     parameters: {
       sessionID: string
@@ -9439,6 +9541,92 @@ export class Runtime2 extends HeyApiClient {
     )
     return (options?.client ?? this.client).sse.get<RuntimeEventsResponses, unknown, ThrowOnError>({
       url: "/experimental/runtime/session/{sessionID}/events",
+      ...options,
+      ...params,
+    })
+  }
+
+  public plugins<ThrowOnError extends boolean = false>(
+    parameters?: {
+      query_directory?: string
+      workspace?: string
+      operation?:
+        | "list-bundles"
+        | "list-plugins"
+        | "inspect"
+        | "list-versions"
+        | "install"
+        | "cancel-install"
+        | "wait-install"
+        | "set-plugin-enabled"
+        | "set-bundle-enabled"
+        | "update"
+        | "remove"
+        | "market-list-indexes"
+        | "market-set-indexes"
+        | "market-search"
+        | "market-detail"
+      args?: {
+        [key: string]: unknown
+      }
+      body_directory?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            {
+              in: "query",
+              key: "query_directory",
+              map: "directory",
+            },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "operation" },
+            { in: "body", key: "args" },
+            {
+              in: "body",
+              key: "body_directory",
+              map: "directory",
+            },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<RuntimePluginsResponses, RuntimePluginsErrors, ThrowOnError>({
+      url: "/experimental/runtime/plugins",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  public pluginEvents<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).sse.get<RuntimePluginEventsResponses, unknown, ThrowOnError>({
+      url: "/experimental/runtime/plugins/events",
       ...options,
       ...params,
     })

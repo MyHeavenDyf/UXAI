@@ -18,7 +18,7 @@ import {
   statusBoardPlan,
 } from "@/runtime/plan-board"
 import { RuntimeSessionMap } from "@/runtime/session-map"
-import { AgentTaskEvents } from "@/runtime/agent-task-events"
+import { AgentTaskEvents, onTeamTaskEvents } from "@/runtime/agent-task-events"
 import { abortAndConfirmSession, submitRuntimePromptAsync } from "@/runtime/session-view"
 import { errors } from "../../error"
 
@@ -176,6 +176,8 @@ export const AgentTaskRoutes = () => {
             void stream.writeSSE({ event: event.type, data: JSON.stringify(event) })
           })
           let boardPoll: ReturnType<typeof setInterval> | undefined
+          let boardEvents: (() => void) | undefined
+          let boardEventsAborted = false
           if (isBoardPlan(plan.planId)) {
             let lastSignature: string | undefined
             const pollBoard = async () => {
@@ -202,7 +204,17 @@ export const AgentTaskRoutes = () => {
               }
             }
             void pollBoard()
-            boardPoll = setInterval(() => void pollBoard(), 2_000)
+            // M16-T3: native `team/task` journal events (surface ①) drive the
+            // re-read; the interval is a missed-notification backstop only.
+            boardPoll = setInterval(() => void pollBoard(), 15_000)
+            // The subscription can resolve after the stream aborted (a cold
+            // getRuntime takes seconds): a late unsubscribe must not leak a
+            // listener that keeps polling a dead stream (the httpapi twin has
+            // the same guard).
+            void onTeamTaskEvents(Instance.directory, () => void pollBoard()).then((unsubscribe) => {
+              if (boardEventsAborted) unsubscribe?.()
+              else boardEvents = unsubscribe
+            })
           }
           const heartbeat = setInterval(() => {
             void stream.writeSSE({
@@ -213,6 +225,8 @@ export const AgentTaskRoutes = () => {
           stream.onAbort(() => {
             clearInterval(heartbeat)
             if (boardPoll !== undefined) clearInterval(boardPoll)
+            boardEventsAborted = true
+            boardEvents?.()
             unsubscribe()
             done()
           })

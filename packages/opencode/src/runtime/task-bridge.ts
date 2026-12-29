@@ -1,3 +1,8 @@
+/**
+ * Isolation-layer bridge; DSH is an unmodifiable black box (public surface ④,
+ * capability-ownership: board step authorization and bookkeeping).
+ * Boundary charter: docs/goal/deepseek-harness-migration/CONTRACTS/boundary-charter.md
+ */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import * as Log from "@opencode-ai/core/util/log"
 import { TaskPlan, authorizePlanAccess, type PlanActor } from "./task-plan"

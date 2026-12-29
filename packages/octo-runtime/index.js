@@ -10,6 +10,10 @@
  * Rules:
  * - stdout belongs to the SDK JSON-RPC transport: this plugin writes to stderr only.
  * - the channel binds 127.0.0.1 with an ephemeral port and requires a bearer token.
+ * - the DSH zero-modification boundary applies: DSH code is never patched or
+ *   imported; only the four public surfaces (stdio protocol, profile composition,
+ *   cordis-injected services, this loopback control plane) are used.
+ *   Charter: docs/goal/deepseek-harness-migration/CONTRACTS/boundary-charter.md
  *
  * @module @octo-agent-ai/dsh-runtime-plugin
  */
