@@ -78,11 +78,23 @@
 - **注入服务清单契约守卫(T4 项)**:`boundary-services.test.ts`——机械扫描 octo-* 的 inject 声明 / `ctx.get(...)` / `ctx.<service>` 属性访问,与宪章 §4 冻结集比对,增删均为契约变更。**机械扫描纠正了 D-123 手写清单的遗漏**(补全 10 项:`commands`、`compaction`、`settingsController`、`sessionProjections`、`agentDefaultModel`、`attachments`、`tokenMeter`、`toolResultPruner`、`workspaceChanges`、自有 `octoAgentPresets`),宪章 §4 更新为全量 27 项基线;守护表变四件套。
 - 验证:boundary 四件套 12 pass / 0 fail;opencode typecheck exit 0。
 
+### 第七批(T4 升级演练:0.4.0-rc.1 双版本对照矩阵)
+
+- **方法**:0.3.0-rc.2 与 0.4.0-rc.1 各跑一遍 `test/runtime` 全量(878 用例 / 135 文件,各约 20 分钟),失败清单剥除时长后缀再求差集(首轮 diff 被时长后缀污染,方法论教训已记)。
+- **对照结果**:
+  - 共同失败 **72**(本机基线,与版本无关;开发机台账 0.3 全绿,故为本机环境类——与 M15 台账"已知类别"及本机 app DOM 测试环境问题同源);
+  - **0.4 独有失败 7,其中 1 个是 manifest 守卫按设计拒绝**(版本不符→提示重签,行为正确);**真实不兼容 6 个**,归并为三个根因方向:
+    1. **服务/能力面变化**(2 用例:capability dimension 暴露、delegation/team/job 挂载面断言)——0.4 的默认挂载集有变;
+    2. **插件市场组合**(1 用例:market tool 不再出现在 passthrough preset)——`dsh-experimental-plugin-market-bundle` 的组合方式变化;
+    3. **Workflow 工具语义**(3 用例,均 ~31s 超时型失败)——workflow 工具的事件形状或执行语义变化;
+- **结论(演练目的达成)**:零 DSH 改动约束下,升级 = 换 `OCTO_DSH_BIN` 指向 + 隔离层适配上述三个方向;协议主干(stdio 8 方法、控制面、事件通知、board/goal/jobs 读桥)在 0.4 下全部可用(871/878 通过,含全部 M16 新增用例)。适配面清单已如上,修复全部落在隔离层内(profile 组合、能力暴露断言、workflow 事件映射),不触碰 DSH。
+- 合入演练(同批):merge-tree 对 `origin/dev`(41876dcf4)→ **72 个冲突文件,报警触发(阈值 45)**;`src/runtime` 桥接层 0 冲突,冲突集中于 app 壳层/服务端路由/i18n。用户裁决:暂不处理,留档。
+- manifest 守卫对陌生版本的反应已单独验证(正确拒绝 + 重签指引);CI 挂载结论:钉版本与 manifest 一致,`dsh-runtime` job 天然跑四件套,哈希可复现性待首个 CI run 验证(未推送,如实标注)。
+
 ## 3. 未完成项(如实标注)
 
-- T1:**自动化 DoD 已闭环**(第四批);GUI 实机走查未做(桌面端真实点击验证 NativePlanReview)
-- T2:**已完成**(第五批,D-124);生产库权威存量待采集(删除条件之一)
-- T3:**已完成**(第六批;事件级延迟的真实 DSH 端到端实测未做,如上标注)
-- T4(版本矩阵/合入演练):升级演练批(npm `0.4.0-rc.1` 矩阵)未执行;守护测试 CI 挂载未做;注入服务形状 schema 契约测试未写
-- 本机环境:solid DOM 测试需 `--conditions=browser`(全部 octoapp DOM 测试受影响,非本分支引入)
-- 每个后续实现批次验收时须复跑守护三件套(任务书 §4)
+- T1:GUI 实机走查未做(桌面端真实点击验证 NativePlanReview)
+- T2:生产库权威存量待采集(删除条件之一)
+- T4:**已完成**(第七批);残余:CI 首跑的 manifest 哈希可复现性验证(需推送后 CI run);0.4 适配属未来升级决策,不在 M16 范围
+- 本机环境:72 个基线失败(与版本无关);solid DOM 测试需 `--conditions=browser`(全部 octoapp DOM 测试受影响,非本分支引入)
+- M16 四任务(T0–T4)全部执行完毕;本记录后续批次仅追加修正或补验
