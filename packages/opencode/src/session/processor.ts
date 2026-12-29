@@ -8,6 +8,7 @@ import { Permission } from "@/permission"
 import { Plugin } from "@/plugin"
 import { Snapshot } from "@/snapshot"
 import * as Session from "./session"
+import { DesignTimeline } from "./design-timeline"
 import { LLM } from "./llm"
 import { ModelRouting } from "./model-routing"
 import { StreamIncomplete } from "./stream-incomplete"
@@ -327,7 +328,8 @@ export const layer: Layer.Layer<
       ) {
         const match = yield* readToolCall(toolCallID)
         const report = match?.part.tool === "octo-d2c_get_design_data" || output.metadata?.octoDesignPreview || output.metadata?.octoDesignIssue
-          ? DesignTrace.bind({ sessionID: ctx.assistantMessage.sessionID, assistantID: ctx.assistantMessage.id, callID: toolCallID })
+          ? DesignTimeline.get(ctx.assistantMessage.id)?.bind(toolCallID) ??
+            DesignTrace.bind({ sessionID: ctx.assistantMessage.sessionID, assistantID: ctx.assistantMessage.id, callID: toolCallID })
           : undefined
         if (!match || match.part.state.status !== "running") {
           report?.({ stage: "tool.persist", reason: match ? "not_running" : "missing_part" })
@@ -586,6 +588,7 @@ export const layer: Layer.Layer<
             }
 
             const agent = yield* agents.get(ctx.assistantMessage.agent)
+            const finish = DesignTimeline.get(ctx.assistantMessage.id)?.permission(value.toolCallId, "repeat_guard")
             yield* permission.ask({
               permission: "doom_loop",
               patterns: [value.toolName],
@@ -593,7 +596,9 @@ export const layer: Layer.Layer<
               metadata: { tool: value.toolName, input },
               always: [value.toolName],
               ruleset: agent.permission,
-            })
+            }).pipe(Effect.onExit((exit) => Effect.sync(() =>
+              finish?.(Exit.isSuccess(exit) ? "success" : Cause.hasInterruptsOnly(exit.cause) ? "cancelled" : "denied"),
+            )))
             return
           }
 
@@ -1019,6 +1024,7 @@ export const layer: Layer.Layer<
       })
 
       const process = Effect.fn("SessionProcessor.process")(function* (streamInput: LLM.StreamInput) {
+        const trace = DesignTimeline.get(ctx.assistantMessage.id)
         autoRouting = !streamInput.routingDisabled && ModelRouting.isAuto(streamInput.user.model)
         slog.info("process")
         ctx.needsCompaction = false
@@ -1098,6 +1104,10 @@ export const layer: Layer.Layer<
             const stream = llm.stream({
               ...streamInput,
               authorizationGeneration,
+              onDispatched() {
+                streamInput.onDispatched?.()
+                trace?.dispatch()
+              },
               onModelSelected(model, variant) {
                 ctx.model = model
                 ctx.assistantMessage.modelID = model.id
@@ -1106,6 +1116,7 @@ export const layer: Layer.Layer<
                 ctx.assistantMessage.variant = variant
               },
               onRoutingStatus(attempt, message, next) {
+                if (attempt !== undefined && next !== undefined) trace?.retry(next - Date.now())
                 return status.set(
                   ctx.sessionID,
                   attempt === undefined
@@ -1126,7 +1137,10 @@ export const layer: Layer.Layer<
             })
 
             yield* stream.pipe(
-              Stream.tap((event) => handleEvent(event)),
+              Stream.tap((event) => {
+                trace?.progress(event)
+                return handleEvent(event)
+              }),
               Stream.takeUntil(() => ctx.needsCompaction || !!ctx.assistantMessage.error),
               Stream.runDrain,
             )
@@ -1191,6 +1205,7 @@ export const layer: Layer.Layer<
                   return decision.retry
                 },
                 set: (info) => {
+                  trace?.retry(info.next - Date.now())
                   // 重试等待期：模型仍在“使用中”，只是排队等下一次尝试。
                   if (activeModelRequestID) ModelStatus.track.retrying(activeModelRequestID, info.attempt, instanceCtx)
                   // TODO(v2): Temporary dual-write while migrating session messages to v2 events.
@@ -1215,6 +1230,9 @@ export const layer: Layer.Layer<
             ),
             Effect.onExit((exit) =>
               Effect.sync(() => {
+                trace?.modelEnd(aborted || (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) ? "cancelled"
+                  : Exit.isFailure(exit) || ctx.assistantMessage.error || ctx.assistantMessage.finish === "error"
+                    ? "failure" : ctx.needsCompaction ? "compact" : "success")
                 if (!incomplete) return
                 const outcome = incompleteOutcome ?? { retrying: false, recoveryResult: "unknown" }
                 let recoveryResult = outcome.recoveryResult

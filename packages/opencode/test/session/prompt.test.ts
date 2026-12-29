@@ -765,7 +765,47 @@ it.live("skill trace separates injected skills, resource hints and model calls i
       expect(skills[2].call).toBeTruthy()
       expect(skills[2].call).toBe(skills[3].call)
       expect(new Set(skills.map((event) => event.turn)).size).toBe(1)
+      expect(events.find((event) => event.stage === "turn.end")?.summary)
+        .toMatchObject({ skills: 2, injected: 1, tools: 2, failures: 1 })
       expect(JSON.stringify(events)).not.toMatch(/AbCd1234|private-unknown-skill|Private skill content/)
+    }),
+    { git: true, config: providerCfg },
+  ),
+  30_000,
+)
+
+it.live("design timeline separates a model retry from file and shell operations", () =>
+  provideTmpdirServer(
+    Effect.fnUntraced(function* ({ dir, llm }) {
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const chat = yield* sessions.create({
+        title: "Trace tools", permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      })
+      const filePath = path.join(dir, "index.html")
+      yield* Effect.promise(() => Bun.write(filePath, "private-file-body"))
+      const events = yield* collectDesignEvents()
+      yield* llm.error(503, { error: { message: "private-503" } })
+      yield* llm.tool("read", { filePath })
+      yield* llm.tool("bash", { command: "pwd", description: "private-command", workdir: dir })
+      yield* llm.text("private-reply")
+      yield* prompt.prompt({
+        sessionID: chat.id, agent: "build", model: ref,
+        parts: [{ type: "text", text: "传送口令 ##AbCd1234##" }],
+      })
+      expect(yield* llm.calls).toBe(4)
+      expect(events.filter((e) => e.stage === "model.retry")).toHaveLength(1)
+      expect(events.filter((e) => e.stage === "model.dispatch").map((e) => e.attempt)).toEqual([1, 2, 1, 1])
+      expect(events.filter((e) => e.stage === "tool.end")).toMatchObject([
+        { seq: 1, tool: "read", target: "index", outcome: "success" },
+        { seq: 2, tool: "bash", action: "pwd", exitCode: 0, outcome: "success" },
+      ])
+      expect(events.find((e) => e.stage === "turn.end")).toMatchObject({
+        scope: "missing", outcome: "success",
+        summary: { tools: 2, reads: 1, commands: 1, modelRequests: 4, retries: 1, failures: 0 },
+      })
+      expect(JSON.stringify(events)).not.toMatch(/private-|AbCd1234|index.html/)
+      expect(JSON.stringify(events)).not.toContain(dir)
     }),
     { git: true, config: providerCfg },
   ),
@@ -3541,14 +3581,28 @@ itMcp.live(
         expect(tools[1].state.metadata.octoDesignPreview).toBeUndefined()
         expect(tools[1].state.output).toContain("分享口令模式")
         const first = events.filter((event) => event.call === traceKey(tools[0].callID, tools[0].messageID))
-        expect(first.map((event) => event.stage)).toEqual([
-          "mcp.start", "mcp.execute", "mcp.result", "import.manifest", "import.source",
+        expect(first.filter((e) => e.stage !== "tool.start" && e.stage !== "tool.end").map((e) => e.stage)).toEqual([
+          "mcp.start", "permission.start", "permission.end", "mcp.execute", "mcp.response", "mcp.result",
+          "import.manifest", "import.source",
           "import.target", "import.copy", "import.ready", "tool.return", "tool.persist",
         ])
-        expect(first.at(-1)).toMatchObject({ hasPreview: true })
+        expect(first.filter((e) => e.stage === "tool.start" || e.stage === "tool.end")).toMatchObject([
+          { stage: "tool.start", tool: "mcp", action: "get_design_data" },
+          { stage: "tool.end", outcome: "success", durationMs: expect.any(Number) },
+        ])
+        expect(first.find((e) => e.stage === "permission.end")?.durationMs).toBeGreaterThanOrEqual(0)
+        expect(first.find((e) => e.stage === "mcp.response")?.durationMs).toBeGreaterThanOrEqual(0)
+        expect(first.find((e) => e.stage === "tool.persist")).toMatchObject({ hasPreview: true })
         expect(events.find((event) => event.call === traceKey(tools[1].callID, tools[1].messageID) && event.stage === "mcp.result"))
           .toMatchObject({ reason: "missing_context", hasTitle: true, hasList: true, hasIndex: true })
-        expect(events.filter((e) => e.stage === "turn.end")).toHaveLength(2)
+        const turns = events.filter((e) => e.stage === "turn.end")
+        expect(turns).toHaveLength(2)
+        expect(turns[0].turn).not.toBe(turns[1].turn)
+        for (const turn of turns) {
+          expect(turn.summary).toMatchObject({ modelRequests: 2, tools: 1, mcps: 1, polls: 0 })
+          const requests = events.filter((e) => e.turn === turn.turn && e.stage === "model.first")
+          expect(requests.map((e) => e.response)).toEqual(["tool", "text"])
+        }
         expect(JSON.stringify(events)).not.toContain("AbCd1234")
         expect(JSON.stringify(events)).not.toContain(dir)
       }),
@@ -3562,6 +3616,7 @@ itMcp.live(
   () =>
     provideTmpdirServer(
       Effect.fnUntraced(function* ({ dir, llm }) {
+        const events = yield* collectDesignEvents()
         const prompt = yield* SessionPrompt.Service
         const sessions = yield* Session.Service
         const chat = yield* sessions.create({
@@ -3590,6 +3645,20 @@ itMcp.live(
         const file = path.join(dir, ".octo", chat.id, "outputs", preview.path)
         expect(yield* Effect.promise(() => Bun.file(file).text())).toBe("<p>page</p>")
         expect(yield* llm.calls).toBe(4)
+        const turns = events.filter((e) => e.stage === "turn.end")
+        expect(turns).toMatchObject([{
+          session: traceKey(chat.id),
+          summary: { modelRequests: 4, tools: 2, tasks: 1, mcps: 1, polls: 1 },
+        }])
+        const task = events.find((e) => e.stage === "tool.start" && e.tool === "task")
+        expect(task?.call).toBeTruthy()
+        const agents = events.filter((e) => e.child && (e.stage === "agent.start" || e.stage === "agent.end"))
+        expect(agents).toMatchObject([
+          { stage: "agent.start", agent: "octo_design", turn: turns[0].turn, parentCall: task?.call },
+          { stage: "agent.end", agent: "octo_design", turn: turns[0].turn, durationMs: expect.any(Number) },
+        ])
+        expect(events.filter((e) => e.stage === "mcp.response")).toHaveLength(2)
+        expect(JSON.stringify(events)).not.toContain("AbCd1234")
       }),
       { git: true, config: providerCfg },
     ),
@@ -3820,6 +3889,7 @@ itMcp.live(
   () =>
     provideTmpdirServer(
       Effect.fnUntraced(function* ({ dir, llm }) {
+        const events = yield* collectDesignEvents()
         const previous = process.env.OCTO_DIAGNOSTICS_DIR
         process.env.OCTO_DIAGNOSTICS_DIR = dir
         yield* Effect.addFinalizer(() => Effect.sync(() => {
@@ -3834,19 +3904,17 @@ itMcp.live(
               title: "Tool search MCP",
               permission: [{ permission: "*", pattern: "*", action: "allow" }],
             })
-            yield* prompt.prompt({
-              sessionID: chat.id,
-              agent: "build",
-              model: ref,
-              noReply: true,
-              parts: [{ type: "text", text: "use the fixture tool" }],
-            })
             yield* llm.tool("search_tools", { query: "select:testfixture_probe" })
             yield* llm.tool("execute_tool", { tool_name: "testfixture_probe", params: { mode: "success" } })
             yield* llm.tool("execute_tool", { tool_name: "testfixture_probe", params: { mode: "failure" } })
             yield* llm.text("done")
 
-            const result = yield* prompt.loop({ sessionID: chat.id })
+            const result = yield* prompt.prompt({
+              sessionID: chat.id,
+              agent: "build",
+              model: ref,
+              parts: [{ type: "text", text: "use the fixture tool", metadata: { octoDesignScope: "project" } }],
+            })
             expect(yield* llm.calls).toBe(4)
             expect(result.info.role).toBe("assistant")
 
@@ -3890,6 +3958,19 @@ itMcp.live(
             expect(executions[0].state.metadata).not.toHaveProperty("mcpIsError")
             expect(executions[1].state.output).toContain("fixture result: failure")
             expect(executions[1].state.metadata.mcpIsError).toBe(true)
+            const calls = executions.map((part) => traceKey(part.callID, part.messageID))
+            expect(events.filter((e) => e.stage === "tool.start")).toMatchObject([
+              { tool: "search_tools" },
+              { tool: "mcp", deferred: true, call: calls[0], toolKey: traceKey("testfixture_probe") },
+              { tool: "mcp", deferred: true, call: calls[1], toolKey: traceKey("testfixture_probe") },
+            ])
+            expect(events.filter((e) => e.stage === "tool.end" && e.tool === "mcp")).toMatchObject([
+              { call: calls[0], outcome: "success" },
+              { call: calls[1], outcome: "failure" },
+            ])
+            expect(events.find((e) => e.stage === "turn.end")?.summary)
+              .toMatchObject({ modelRequests: 4, tools: 3, mcps: 2, failures: 1 })
+            expect(JSON.stringify(events)).not.toMatch(/testfixture_probe|fixture result:|use the fixture tool/)
             const log = yield* Effect.promise(() => Bun.file(path.join(dir, "tool-trace.jsonl")).text())
             expect(log).not.toContain("fixture result:")
             expect(log).not.toContain("use the fixture tool")
@@ -5810,6 +5891,7 @@ it.live(
           permission: [{ permission: "*", pattern: "*", action: "allow" }],
         })
         seedAutoHealth()
+        const events = yield* collectDesignEvents()
         yield* llm.text("child result")
         yield* llm.text("parent result")
 
@@ -5817,11 +5899,16 @@ it.live(
           sessionID: chat.id,
           command: "subtaskcmd",
           arguments: "inspect",
+          parts: [{ type: "text", text: "", metadata: { octoDesignScope: "project" } }],
           model: "auto/auto",
           candidates: ["test/test-model"],
         })
 
         expect(result.info.role).toBe("assistant")
+        expect(events.filter((e) => e.stage === "turn.end")).toMatchObject([
+          { summary: { tasks: 1, tools: 1, modelRequests: 2 } },
+        ])
+        expect(events.filter((e) => e.stage === "model.dispatch").map((e) => e.child)).toEqual([true, false])
         const children = yield* sessions.children(chat.id)
         expect(children.length).toBeGreaterThan(0)
         for (const child of children) {

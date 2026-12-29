@@ -10,6 +10,7 @@ import { SessionID, MessageID, PartID } from "./schema"
 import { MessageV2 } from "./message-v2"
 import { getOctoDesignTask, importOctoDesign, OctoDesignImportError, type OctoDesignPreview } from "./octo-design-import"
 import { DesignTrace } from "./design-trace"
+import { DesignTimeline } from "./design-timeline"
 import { skillTraceFields } from "@opencode-ai/core/design-preview-trace"
 import * as Log from "@opencode-ai/core/util/log"
 import { SessionRevert } from "./revert"
@@ -306,11 +307,12 @@ export const layer = Layer.effect(
           : undefined
     // A task may reuse a child session. Inherit the initiating turn, never the last session's scope.
     const designTurns = new Map<MessageID, DesignTurn>()
-    const ops = Effect.fn("SessionPrompt.ops")(function* (design?: DesignTurn) {
+    const timelines = new Map<MessageID, DesignTimeline.Turn>()
+    const ops = Effect.fn("SessionPrompt.ops")(function* (design?: DesignTurn, parent?: DesignTimeline.Turn) {
       return {
         cancel: (sessionID: SessionID) => cancel(sessionID).pipe(Effect.asVoid),
         resolvePromptParts: (template: string) => resolvePromptParts(template),
-        prompt: (input: PromptInput) => prompt(input, undefined, design),
+        prompt: (input: PromptInput) => prompt(input, undefined, design, parent),
         autoCandidates: (sessionID: SessionID) => sessionAutoCandidates(sessionID),
       } satisfies TaskPromptOps
     })
@@ -834,7 +836,16 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       const descriptors: Parameters<typeof ToolCalls.configure>[1] = {}
       const run = yield* runner()
       const design = designTurns.get(input.processor.message.parentID)
-      const promptOps = yield* ops(design)
+      const stepTrace = DesignTimeline.get(input.processor.message.id)
+      const timeline = stepTrace?.turn
+      const bind = (callID: string) => stepTrace?.bind(callID, design?.scope ?? "missing") ?? DesignTrace.bind({
+        sessionID: design?.sessionID ?? input.session.id,
+        messageID: design?.messageID ?? input.processor.message.parentID,
+        assistantID: input.processor.message.id,
+        scope: design?.scope ?? "missing",
+        callID,
+      })
+      const promptOps = yield* ops(design, timeline)
 
       // 渐进式披露(Flag.OPENCODE_TOOL_SEARCH):除交互协议核心工具(invalid/question/
       // task/plan_exit/skill,见 CORE_DIRECT_TOOLS)外的全部内置工具与全部 MCP 工具
@@ -961,19 +972,14 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             const args = artifactTracking ? structuredClone(requestedArgs) : requestedArgs
             const skill = item.id === "skill" ? skillTraceFields(record(args).name) : undefined
             const read = item.id === "read" ? DesignTrace.resourceInstructions(record(args).filePath) : undefined
-            const report = skill || read ? DesignTrace.bind({
-              sessionID: design?.sessionID ?? input.session.id,
-              messageID: design?.messageID ?? input.processor.message.parentID,
-              assistantID: input.processor.message.id,
-              callID: options.toolCallId,
-            }) : undefined
+            const report = skill || read ? bind(options.toolCallId) : undefined
             const detail = report ? {
               ...skill, ...read, agent: DesignTrace.agent(input.agent.name), child: !!input.session.parentID, source: "model" as const,
             } : undefined
             report?.({ stage: skill ? "skill.call" : "skill.read_instructions", ...detail })
             return run.promise(
               ToolCalls.observe({ messageID: input.processor.message.id, sessionID: input.session.id,
-                callID: options.toolCallId, tool: item.id, args: requestedArgs }, Effect.gen(function* () {
+                callID: options.toolCallId, tool: item.id, args: requestedArgs, deferred: ENVELOPE in options }, Effect.gen(function* () {
                 const ctx = context(args, options)
                 yield* plugin.trigger(
                   "tool.execute.before",
@@ -1010,6 +1016,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   output,
                 )
                 if (options.abortSignal?.aborted) {
+                  stepTrace?.end(options.toolCallId, output, "cancelled")
                   yield* input.processor.completeToolCall(options.toolCallId, output)
                 }
                 return output
@@ -1043,13 +1050,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         const transformed = ProviderTransform.schema(input.model, schema)
         const wrapped = (requestedArgs: any, opts: ToolExecutionOptions) => {
           const report = key.startsWith("octo-d2c_") || key.endsWith("_get_design_data")
-            ? DesignTrace.bind({
-                sessionID: design?.sessionID ?? input.session.id,
-                messageID: design?.messageID ?? input.processor.message.parentID,
-                assistantID: input.processor.message.id,
-                scope: design?.scope ?? "missing",
-                callID: opts.toolCallId,
-              })
+            ? bind(opts.toolCallId)
             : undefined
           report?.({ stage: "mcp.start", child: !!input.session.parentID, reason: designTool ? undefined : "other_tool" })
           const trace = MCPDiagnostics.start({
@@ -1059,7 +1060,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           const args = artifactTracking ? structuredClone(requestedArgs) : requestedArgs
           return run.promise(
             ToolCalls.observe({ messageID: input.processor.message.id, sessionID: input.session.id,
-              callID: opts.toolCallId, tool: key, args: requestedArgs }, Effect.gen(function* () {
+              callID: opts.toolCallId, tool: key, args: requestedArgs, deferred: ENVELOPE in opts }, Effect.gen(function* () {
               const ctx = context(args, opts)
               trace?.step("plugin.before")
               yield* plugin.trigger(
@@ -1074,8 +1075,16 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 yield* ToolCalls.safely(() => ToolCalls.executing(ctx.messageID, opts.toolCallId))
                 trace?.step("execute")
                 report?.({ stage: "mcp.execute", input: DesignTrace.inputKind(record(args)), hasRoot: record(args).projectRoot !== undefined })
-                const invoke = (params: Record<string, unknown>) =>
-                  Effect.promise<Awaited<ReturnType<typeof execute>>>(() => MCPDiagnostics.run(trace, () => execute(params, opts)))
+                const invoke = (params: Record<string, unknown>, attempt = 1) => {
+                  const started = performance.now()
+                  const call = Effect.promise<Awaited<ReturnType<typeof execute>>>(() => MCPDiagnostics.run(trace, () => execute(params, opts)))
+                  if (!report) return call
+                  return call.pipe(Effect.onExit((exit) => Effect.sync(() => report({
+                    stage: "mcp.response", attempt, durationMs: Math.round(performance.now() - started),
+                    outcome: opts.abortSignal?.aborted ? "cancelled"
+                      : Exit.isFailure(exit) || exit.value.isError ? "failure" : "success",
+                  }))))
+                }
                 let reply = yield* invoke(args)
                 // MCP long-polls for up to ~40s per request. Follow only this download, never resubmit input.
                 // Bound retries to cover the normal five-minute MCP budget even if a server returns immediately.
@@ -1085,7 +1094,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                     const task = first?.type === "text" && getOctoDesignTask(record(args), first.text)
                     if (!task) break
                     report?.({ stage: "mcp.poll", attempt: n + 1 })
-                    reply = yield* invoke({ task, projectRoot: design.directory })
+                    if (timeline) timeline.totals.summary.polls++
+                    reply = yield* invoke({ task, projectRoot: design.directory }, n + 2)
                   }
                 }
                 return reply
@@ -1181,6 +1191,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 content: result.content,
               }
               if (opts.abortSignal?.aborted) {
+                stepTrace?.end(opts.toolCallId, output, "cancelled")
                 yield* input.processor.completeToolCall(opts.toolCallId, output)
               }
               trace?.step("mcp.return", output)
@@ -1239,6 +1250,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             const name = String(args?.tool_name ?? "")
             const entry = deferred[name]
             if (!entry) {
+              stepTrace?.reject(options.toolCallId)
               return Promise.resolve({
                 title: "execute_tool",
                 metadata: {},
@@ -1250,6 +1262,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             // 根因无关的内部错误)。合法调用逐字节透传,零误伤。
             const checked = ToolSearch.guardExecuteParams(args, entry.schema)
             if (!checked.ok) {
+              stepTrace?.reject(options.toolCallId)
               return Promise.resolve({
                 title: "execute_tool",
                 metadata: {},
@@ -1502,6 +1515,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
 
     const handleSubtask = Effect.fn("SessionPrompt.handleSubtask")(function* (input: {
       task: MessageV2.SubtaskPart
+      timeline?: DesignTimeline.Turn
+      step: number
+      started: number
       model: Provider.Model
       lastUser: MessageV2.User
       sessionID: SessionID
@@ -1510,7 +1526,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
     }) {
       const { task, model, lastUser, sessionID, session, msgs } = input
       const ctx = yield* InstanceState.context
-      const promptOps = yield* ops(designTurns.get(lastUser.id))
+      const timeline = input.timeline
+      const promptOps = yield* ops(designTurns.get(lastUser.id), timeline)
       const { task: taskTool } = yield* registry.named()
       const inheritedAutoCandidates = task.autoCandidates ?? userAutoCandidates(lastUser)
       const taskAutoCandidates =
@@ -1597,6 +1614,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
 
       let error: Error | undefined
       const taskAbort = new AbortController()
+      const trace = timeline && new DesignTimeline.Step(timeline, assistantMessage.id, input.step, input.started)
+      trace?.start(part.callID, TaskTool.id, taskArgs)
       const result = yield* taskTool
         .execute(taskArgs, {
           agent: task.agent,
@@ -1624,6 +1643,10 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               .pipe(Effect.orDie),
         })
         .pipe(
+          Effect.onExit((exit) => Effect.sync(() => {
+            trace?.end(part.callID, undefined, Exit.isSuccess(exit) ? "success" : Cause.hasInterruptsOnly(exit.cause) ? "cancelled" : "failure")
+            trace?.close()
+          })),
           Effect.catchCause((cause) => {
             const defect = Cause.squash(cause)
             error = defect instanceof Error ? defect : new Error(String(defect))
@@ -1700,7 +1723,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         } satisfies MessageV2.ToolPart)
       }
 
-      if (!task.command) return
+      if (!task.command) return undefined
 
       const summaryUserMsg: MessageV2.User = {
         id: MessageID.ascending(),
@@ -1719,6 +1742,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         text: "Summarize the task tool output above and continue with your task.",
         synthetic: true,
       } satisfies MessageV2.TextPart)
+      return summaryUserMsg.id
     })
 
     const shellImpl = Effect.fn("SessionPrompt.shellImpl")(function* (input: ShellInput, ready?: Latch.Latch) {
@@ -2697,8 +2721,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       return { info, parts }
     }, Effect.scoped)
 
-    const prompt: (input: PromptInput, identity?: SessionRunState.TaskIdentity, design?: DesignContext) => Effect.Effect<MessageV2.WithParts> = Effect.fn("SessionPrompt.prompt")(
-      function* (input: PromptInput, identity?: SessionRunState.TaskIdentity, design: DesignContext | undefined = designScope(input.parts)) {
+    const prompt: (input: PromptInput, identity?: SessionRunState.TaskIdentity, design?: DesignContext, parent?: DesignTimeline.Turn) => Effect.Effect<MessageV2.WithParts> = Effect.fn("SessionPrompt.prompt")(
+      function* (input: PromptInput, identity?: SessionRunState.TaskIdentity, design: DesignContext | undefined = designScope(input.parts), parent?: DesignTimeline.Turn) {
+        const started = performance.now()
         if (input.extra) sessionExtras.set(input.sessionID, input.extra)
         const session = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
         yield* revert.cleanup(session)
@@ -2719,7 +2744,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         // 故按"旁路观测绝不影响主流程"加双保险:①`readActivatedSkills` 对脏输入静默返回空(见其注释);
         // ②publish 用 catchDefect 兜底——`GlobalBus.emit` 是同步 EventEmitter,某个 SSE 订阅者抛错会
         // 顺着栈冒上来变成 defect,不兜就会让一次正常发送失败。上报失败宁可丢事件,不能丢消息。
-        for (const skillName of readActivatedSkills(input.extra)) {
+        const activated = readActivatedSkills(input.extra)
+        for (const skillName of activated) {
           // session.command and explicit extra.skills converge here. A user-side tool card is not a model call.
           DesignTrace.bind({ sessionID: session.id, messageID: message.info.id })({
             stage: "skill.injected", source: "frontend", agent: DesignTrace.agent(message.info.agent),
@@ -2743,23 +2769,33 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         }
 
         if (input.noReply === true) return message
-        const watch = input.parts.some((part) => part.type === "text" && /##[\w-]{8}##|传送口令|分享口令/.test(part.text))
-          ? DesignTrace.bind({
-              sessionID: typeof design === "object" ? design.sessionID : session.id,
-              messageID: typeof design === "object" ? design.messageID : message.info.id,
-              scope: typeof design === "object" ? design.scope : design ?? "missing",
-            })
-          : undefined
-        watch?.({ stage: "turn.start", child: !!session.parentID })
-        const action = loop({ sessionID: input.sessionID }, identity)
-        const run = watch
-          ? action.pipe(Effect.ensuring(Effect.sync(() => watch({ stage: "turn.end", child: !!session.parentID }))))
-          : action
-        if (!design || (typeof design === "string" && session.parentID)) return yield* run
-        designTurns.set(message.info.id, typeof design === "string"
-          ? { scope: design, directory: session.directory, sessionID: session.id, messageID: message.info.id }
-          : design)
-        return yield* run.pipe(Effect.ensuring(Effect.sync(() => designTurns.delete(message.info.id))))
+        const watch = DesignTrace.enabled() && (parent || design || message.info.agent === "octo_make" ||
+          message.info.agent === "octo_make_plan" || message.info.agent === "octo_design" || input.parts.some((part) =>
+            /##[\w-]{8}##|传送口令|分享口令/.test(part.type === "text" ? part.text : part.type === "subtask" ? part.prompt : "")))
+        const timeline = watch ? new DesignTimeline.Turn({
+          sessionID: session.id, messageID: message.info.id, child: !!session.parentID,
+          agent: message.info.agent, scope: typeof design === "object" ? design.scope : design,
+        }, started, parent) : undefined
+        if (timeline) {
+          timeline.totals.summary.injected += activated.length
+          timelines.set(message.info.id, timeline)
+        }
+        if (design && !(typeof design === "string" && session.parentID)) {
+          designTurns.set(message.info.id, typeof design === "string"
+            ? { scope: design, directory: session.directory, sessionID: session.id, messageID: message.info.id }
+            : design)
+        }
+        const run = loop({ sessionID: input.sessionID }, identity)
+        if (!timeline && !designTurns.has(message.info.id)) return yield* run
+        return yield* run.pipe(Effect.onExit((exit) => Effect.sync(() => {
+          designTurns.delete(message.info.id)
+          timelines.delete(message.info.id)
+          if (!timeline) return
+          if (Exit.isFailure(exit)) return timeline.end(Cause.hasInterruptsOnly(exit.cause) ? "cancelled" : "failure")
+          const info = exit.value.info
+          if (info.role === "assistant" && info.error?.name === "MessageAbortedError") return timeline.end("cancelled")
+          timeline.end(info.role === "assistant" && (info.error || info.finish === "error") ? "failure" : "success")
+        })))
       },
     )
 
@@ -2784,6 +2820,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         let autoExplored = false
         const session = yield* sessions.get(sessionID).pipe(Effect.orDie)
         let estimateAfterAutoCompaction: MessageV2.CompactionPart | undefined
+        // Auto-compaction and command summaries write synthetic user messages within this run.
+        // Carry diagnostics across those boundaries without forwarding preview permissions.
+        let previous: { id: MessageID; timeline?: DesignTimeline.Turn } | undefined
 
         while (true) {
           yield* status.set(sessionID, { type: "busy" })
@@ -2841,6 +2880,12 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           }
 
           step++
+          const resume = previous?.id === lastUser.id || estimateAfterAutoCompaction ||
+            tasks.some((part) => part.type === "compaction" && part.auto)
+          const timeline: DesignTimeline.Turn | undefined = timelines.get(lastUser.id) ?? (resume ? previous?.timeline : undefined)
+          previous = { id: lastUser.id, timeline }
+          const started = performance.now()
+          timeline?.emit({ stage: "step.start", step })
           // 标题任务不再在这里 fork：原位置早于 getModel / agents / insertReminders /
           // updateMessage / processor.create / prepareRequest，标题请求会先于正式 Agent
           // 的本地准备发出并争抢 provider 连接池。改为在 handle.process 之前启动。
@@ -2880,13 +2925,15 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           const task = tasks.pop()
 
           if (task?.type === "subtask") {
-            yield* handleSubtask({ task, model, lastUser, sessionID, session, msgs })
+            const summaryID = yield* handleSubtask({ task, model, lastUser, sessionID, session, msgs, step, started, timeline })
+            if (summaryID) previous.id = summaryID
             continue
           }
 
           if (task?.type === "compaction") {
             if (task.auto && !AUTOMATIC_COMPACTION_ENABLED) continue
             compactionAttempts++
+            timeline?.emit({ stage: "context.compact", step })
             yield* dumpCompactionContext({ sessionID, session, model, phase: "before" })
             // 上下文构成明细(system/tools)供压缩服务做「no-op 跳过」与「地板预检」判定
             const contextTokens = yield* estimateCompactedContext({ sessionID, session, model }).pipe(
@@ -2913,6 +2960,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                         : usable({ cfg: yield* config.get(), model }),
                     },
             })
+            timeline?.emit({ stage: "context.compacted", step, durationMs: Math.round(performance.now() - started),
+              outcome: result === "stop" ? "failure" : "success" })
             yield* dumpCompactionContext({
               sessionID,
               session,
@@ -3032,6 +3081,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             }),
           )
 
+          const trace = timeline && new DesignTimeline.Step(timeline, handle.message.id, step, started)
           const outcome: "break" | "continue" = yield* Effect.gen(function* () {
             if (step === 1)
               yield* summary.summarize({ sessionID, messageID: lastUser.id }).pipe(Effect.ignore, Effect.forkIn(scope))
@@ -3115,6 +3165,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 Effect.ignore,
                 Effect.forkIn(scope),
               )
+            trace?.ready()
             const result = yield* traceStage(
               "loop.process",
               { sessionID, step },
@@ -3237,7 +3288,10 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               })
             }
             return "continue" as const
-          }).pipe(Effect.ensuring(instruction.clear(handle.message.id)))
+          }).pipe(
+            Effect.ensuring(Effect.sync(() => trace?.close())),
+            Effect.ensuring(instruction.clear(handle.message.id)),
+          )
           if (outcome === "break") break
           continue
         }

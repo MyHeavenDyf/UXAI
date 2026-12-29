@@ -1,7 +1,7 @@
 import log from "electron-log/main.js"
-import { sanitizeDesignTrace } from "@opencode-ai/core/design-preview-trace"
 import { readFileSync, readdirSync, statSync, unlinkSync } from "node:fs"
 import { dirname, join } from "node:path"
+import { formatDesignLog } from "./design-log-format"
 
 const MAX_LOG_AGE_DAYS = 7
 const TAIL_LINES = 1000
@@ -13,8 +13,8 @@ const designPreviewLog = log.create({ logId: "design-preview" })
 
 export function logDesignPreview(value: unknown) {
   try {
-    const event = sanitizeDesignTrace(value)
-    if (event) designPreviewLog.info(JSON.stringify(event))
+    const line = formatDesignLog(value)
+    if (line) designPreviewLog.info(line)
   } catch {
     // 诊断失败不能阻断工具执行或页面加载。
   }

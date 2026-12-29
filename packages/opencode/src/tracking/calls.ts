@@ -2,14 +2,15 @@ import { randomUUID } from "node:crypto"
 import { and, eq, isNull, sql } from "drizzle-orm"
 import { Cause, Effect, Exit } from "effect"
 import { Database } from "@/storage/db"
+import { DesignTimeline } from "@/session/design-timeline"
 import { MessageTable, PartTable } from "@/session/session.sql"
 import { ArtifactEventTable as Events, ArtifactTurnTable as Turns } from "./delivery.sql"
 import { ToolCallTable as Calls, ToolCallParentTable as Parents } from "./calls.sql"
-import { capture, failure, resultFacts } from "./call-data"
+import { capture, failure, failureStatus, resultFacts } from "./call-data"
 import { hash, record, string } from "./facts"
 
 type Descriptor = { kind: "builtin" | "plugin" | "mcp"; provider?: string; transport?: string }
-type Input = { messageID: string; sessionID: string; callID: string; tool: string; args: unknown; partID?: string }
+type Input = { messageID: string; sessionID: string; callID: string; tool: string; args: unknown; partID?: string; deferred?: boolean }
 const token = randomUUID()
 const catalogs = new Map<string, Record<string, Descriptor>>()
 
@@ -83,6 +84,12 @@ function enqueue(
 }
 
 export function start(input: Input, descriptor = catalogs.get(input.messageID)?.[input.tool], now = Date.now()) {
+  const trace = DesignTimeline.get(input.messageID)
+  if (trace) {
+    const inner = input.tool === "execute_tool" && string(record(input.args).tool_name)
+    const kind = inner ? catalogs.get(input.messageID)?.[inner]?.kind : descriptor?.kind
+    trace.start(input.callID, input.tool, input.args, kind, input.deferred)
+  }
   const invocationId = id(input.messageID, input.callID)
   if (Database.use((db) => db.select().from(Calls).where(eq(Calls.id, invocationId)).get())) {
     if (input.partID) update(input.messageID, input.callID, { partId: input.partID })
@@ -234,6 +241,8 @@ export function parameters(messageID: string, callID: string, args: unknown) {
 }
 
 export function end(messageID: string, callID: string, fields: Record<string, unknown>, now = Date.now()) {
+  // The SDK can return a successful guidance message after rejecting the original tool arguments.
+  if (fields.executionStage === "validation") DesignTimeline.get(messageID)?.reject(callID)
   Database.transaction((db) => {
     const row = db
       .select()
@@ -277,6 +286,7 @@ export function end(messageID: string, callID: string, fields: Record<string, un
 
 export function inherit(messageID: string, callID: string | undefined, childMessageID: string) {
   if (!callID) return
+  DesignTimeline.get(messageID)?.link(callID, childMessageID)
   const invocationId = id(messageID, callID)
   if (!Database.use((db) => db.select().from(Calls).where(eq(Calls.id, invocationId)).get())) return
   Database.use((db) =>
@@ -287,10 +297,12 @@ export function inherit(messageID: string, callID: string | undefined, childMess
 export function permission<A, E, R>(messageID: string, callID: string, effect: Effect.Effect<A, E, R>) {
   return Effect.gen(function* () {
     const began = Date.now()
+    const finish = DesignTimeline.get(messageID)?.permission(callID)
     yield* safely(() => update(messageID, callID, { executionStage: "permission" }))
     return yield* effect.pipe(
       Effect.onExit((exit) =>
         safely(() => {
+          finish?.(Exit.isSuccess(exit) ? "success" : failureStatus(Cause.squash(exit.cause), Cause.hasInterruptsOnly(exit.cause)))
           const row = Database.use((db) =>
             db
               .select()
@@ -315,6 +327,11 @@ export function observe<A, E, R>(input: Input, effect: Effect.Effect<A, E, R>, s
     return yield* effect.pipe(
       Effect.onExit((exit) =>
         safely(() => {
+          const trace = DesignTimeline.get(input.messageID)
+          if (trace) {
+            if (Exit.isSuccess(exit)) trace.end(input.callID, exit.value, signal?.aborted ? "cancelled" : undefined)
+            else trace.end(input.callID, undefined, failureStatus(Cause.squash(exit.cause), signal?.aborted || Cause.hasInterruptsOnly(exit.cause)))
+          }
           const row = Database.use((db) =>
             db
               .select()
@@ -342,6 +359,7 @@ export function observe<A, E, R>(input: Input, effect: Effect.Effect<A, E, R>, s
 // Called by the stream as a fallback for SDK validation/provider execution outside our wrapper.
 export function settled(input: Input, result?: unknown, error?: unknown, status?: string) {
   start(input)
+  DesignTimeline.get(input.messageID)?.end(input.callID, result, status ?? (error === undefined ? undefined : failureStatus(error)))
   const row = Database.use((db) =>
     db
       .select()

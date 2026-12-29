@@ -101,18 +101,23 @@ export function capture(value: unknown, limit = 16 * 1024) {
   }
 }
 
-export function failure(error: unknown, cancelled = false) {
+export function failureStatus(error: unknown, cancelled = false) {
   const info = record(error)
   const name = string(info._tag || info.name || (error instanceof Error ? error.name : undefined))
-  const status = /Permission(?:Denied|Rejected|Corrected)Error/.test(name)
+  return /Permission(?:Denied|Rejected|Corrected)Error/.test(name)
     ? "denied"
     : /Timeout/i.test(name) || info.code === "ETIMEDOUT" || info.code === ErrorCode.RequestTimeout
       ? "timeout"
       : cancelled || /AbortError|QuestionRejectedError/.test(name)
         ? "cancelled"
         : "failure"
+}
+
+export function failure(error: unknown, cancelled = false) {
+  const info = record(error)
+  const name = string(info._tag || info.name || (error instanceof Error ? error.name : undefined))
   return {
-    status,
+    status: failureStatus(error, cancelled),
     errorType: name || "Error",
     errorCode: string(info.code) || undefined,
     errorMessage: capture(error instanceof Error ? error.message : string(info.message) || String(error), 2048).value,

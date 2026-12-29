@@ -22,6 +22,10 @@ export function skillTraceFields(name: unknown, label?: unknown) {
 
 const key = z.string().regex(/^k_[a-z0-9]{1,7}$/)
 const count = z.number().int().nonnegative()
+const tool = z.enum([
+  "read", "write", "edit", "glob", "grep", "bash", "skill", "task", "question", "search_tools",
+  "webfetch", "websearch", "mcp", "plugin", "other",
+])
 const errno = z.enum(["ENOENT", "EACCES", "EPERM", "ENOSPC", "EEXIST", "ENOTDIR", "ENAMETOOLONG", "EBUSY", "OTHER"])
 
 export function traceErrno(error: unknown) {
@@ -38,7 +42,38 @@ const event = z.object({
     "ui.send", "ui.event", "ui.skip", "ui.open", "ui.tab", "ui.load", "ui.error",
     "skill.insert", "skill.send", "skill.stash", "skill.injected", "skill.call", "skill.done", "skill.failed",
     "skill.alias", "skill.resource_prompt", "skill.read_instructions",
+    "agent.start", "agent.end", "step.start", "step.ready", "model.dispatch", "model.first", "model.retry",
+    "model.end", "tool.start", "tool.end", "permission.start", "permission.end", "mcp.response",
+    "context.compact", "context.compacted",
   ]),
+  tool: tool.optional(),
+  action: z.enum([
+    "list", "pwd", "search", "copy", "move", "mkdir", "read", "script", "archive", "network", "build",
+    "other", "get_design_data", "generate_arkui_dsl", "arkui_dsl_to_arkts", "get_octoagent_design",
+  ]).optional(),
+  target: z.enum(["skill", "index", "asset", "config", "design", "output", "html", "image", "script", "other"]).optional(),
+  targetKey: key.optional(),
+  toolKey: key.optional(),
+  branch: key.optional(),
+  request: key.optional(),
+  parentCall: key.optional(),
+  step: count.optional(),
+  seq: count.optional(),
+  elapsedMs: count.optional(),
+  durationMs: count.optional(),
+  waitMs: count.optional(),
+  parallel: count.optional(),
+  deferred: z.boolean().optional(),
+  outcome: z.enum(["success", "failure", "denied", "cancelled", "timeout", "interrupted", "compact"]).optional(),
+  response: z.enum(["text", "reasoning", "tool"]).optional(),
+  exitCode: z.number().int().min(-65535).max(65535).optional(),
+  outputBytes: count.optional(),
+  truncated: z.boolean().optional(),
+  summary: z.object({
+    modelRequests: count, retries: count, maxFirstMs: count, tools: count, reads: count, commands: count,
+    skills: count, injected: count, mcps: count, polls: count, tasks: count, failures: count, maxParallel: count,
+    toolBusyMs: count, slowestMs: count, slowestCall: key.optional(), slowestTool: tool.optional(),
+  }).optional(),
   skill: z.enum(["octoAgentDesignResourceLibrary", "resourceLibrary", "other"]).optional(),
   skillKey: key.optional(),
   source: z.enum(["auto", "manual", "selector", "slash", "plan", "unknown", "frontend", "model"]).optional(),
@@ -54,7 +89,7 @@ const event = z.object({
     "missing_entry", "copy_failed", "duplicate", "missing_context", "session_mismatch", "created", "reused",
     "read_failed", "other_tool", "aborted", "invalid_request", "root_mismatch", "unsupported_input",
     "unknown_task", "pending", "title_mismatch", "source_missing", "source_mismatch", "invalid_manifest",
-    "unsafe_path", "outside_source", "multiple_pages", "missing_part", "not_running",
+    "unsafe_path", "outside_source", "multiple_pages", "missing_part", "not_running", "repeat_guard",
   ]).optional(),
   input: z.enum(["wrapped", "bare", "file", "task", "other"]).optional(),
   child: z.boolean().optional(),

@@ -4,6 +4,8 @@ import { skillTraceFields, traceKey, type DesignTraceEvent } from "@opencode-ai/
 // Only the desktop sidecar subscribes. Diagnostics never enter tool output, model context or session history.
 const events = channel("octo.design-preview")
 
+export const enabled = () => events.hasSubscribers
+
 export function emit(event: DesignTraceEvent) {
   if (events.hasSubscribers) events.publish(event)
 }
