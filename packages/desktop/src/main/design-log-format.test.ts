@@ -1,6 +1,15 @@
 import { expect, test } from "bun:test"
 import { formatDesignLog } from "./design-log-format"
 
+test("记录口令补正和返回类型，区分列目录与设计稿转换", () => {
+  expect(formatDesignLog({ stage: "mcp.execute", input: "bare", inputCorrected: true })).toContain("已按用户原文补正设计码")
+  expect(formatDesignLog({ stage: "mcp.execute", input: "empty" })).toContain("未提供设计来源")
+  expect(formatDesignLog({ stage: "mcp.result", resultKind: "inventory" })).toContain("本地文件列表")
+  expect(formatDesignLog({ stage: "mcp.result", resultKind: "converted" })).toContain("设计稿转换")
+  expect(formatDesignLog({ stage: "skill.skip" })).toContain("跳过未选用的资源库 Skill")
+  expect(formatDesignLog({ stage: "mcp.result", resultKind: "##PRIVATE1##" })).toBeUndefined()
+})
+
 test("按工具序号、子任务、命令类型和耗时说明调用，保留脱敏 JSON", () => {
   const event = {
     stage: "tool.end",

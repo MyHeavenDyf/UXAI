@@ -8,8 +8,9 @@ import os from "os"
 import * as EffectZod from "@/util/effect-zod"
 import { SessionID, MessageID, PartID } from "./schema"
 import { MessageV2 } from "./message-v2"
-import { getOctoDesignTask, importOctoDesign, OctoDesignImportError, type OctoDesignPreview } from "./octo-design-import"
+import { designResultKind, getOctoDesignTask, importOctoDesign, OctoDesignImportError, type OctoDesignPreview } from "./octo-design-import"
 import { DesignTrace } from "./design-trace"
+import { DesignInput } from "./design-input"
 import { DesignTimeline } from "./design-timeline"
 import { skillTraceFields } from "@opencode-ai/core/design-preview-trace"
 import * as Log from "@opencode-ai/core/util/log"
@@ -235,8 +236,27 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Se
 // 按 sessionID 存储前端透传的 extra 数据，供工具 ctx.extra 读取
 const sessionExtras = new Map<string, Record<string, unknown>>()
 
-type DesignTurn = Pick<OctoDesignPreview, "sessionID" | "scope"> & { messageID: string; directory: string }
-type DesignContext = DesignTurn | DesignTurn["scope"]
+const DESIGN_TOOL = "octo-d2c_get_design_data"
+type DesignTurn = {
+  preview?: Pick<OctoDesignPreview, "sessionID" | "scope"> & { messageID: string; directory: string }
+  transfer?: { input: string; attempted: boolean; standalone: boolean; html: boolean }
+}
+type DesignContext = DesignTurn | OctoDesignPreview["scope"]
+
+// Derive the source once from the actual user message. Never infer it from an agent's task
+// description, an earlier turn, the workspace path or the existing artifact inventory.
+function designTransfer(parts: PromptInput["parts"], agent: string, skills: string[]): DesignTurn["transfer"] {
+  if (agent !== "octo_make" && agent !== "octo_design") return undefined
+  const text = parts.flatMap((part) => {
+    if (part.type !== "text" || part.synthetic || part.ignored) return []
+    return [part.text.replace(/^\[(?:Workspace|Artifact Folder)\]:[^\n]*\n[\s\S]*?\n---\r?\n/, "")]
+  }).join("\n")
+  const input = DesignInput.detect(text)
+  if (!input) return undefined
+  const standalone = !skills.length && !parts.some((part) => part.type === "file" || part.type === "agent" ||
+    (part.type === "text" && (/^\[Resource Library\]\s*$/m.test(part.text) || part.metadata?.command)))
+  return { input, attempted: false, standalone, html: /html/i.test(text.replaceAll(input, "")) }
+}
 
 function designScope(parts: PromptInput["parts"] = []) {
   for (const part of parts) {
@@ -835,7 +855,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       const tools: Record<string, AITool> = {}
       const descriptors: Parameters<typeof ToolCalls.configure>[1] = {}
       const run = yield* runner()
-      const design = designTurns.get(input.processor.message.parentID)
+      const turn = designTurns.get(input.processor.message.parentID)
+      const design = turn?.preview
+      const transfer = input.agent.name === "octo_make" || input.agent.name === "octo_design" ? turn?.transfer : undefined
       const stepTrace = DesignTimeline.get(input.processor.message.id)
       const timeline = stepTrace?.turn
       const bind = (callID: string) => stepTrace?.bind(callID, design?.scope ?? "missing") ?? DesignTrace.bind({
@@ -845,7 +867,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         scope: design?.scope ?? "missing",
         callID,
       })
-      const promptOps = yield* ops(design, timeline)
+      const promptOps = yield* ops(turn, timeline)
 
       // 渐进式披露(Flag.OPENCODE_TOOL_SEARCH):除交互协议核心工具(invalid/question/
       // task/plan_exit/skill,见 CORE_DIRECT_TOOLS)外的全部内置工具与全部 MCP 工具
@@ -976,6 +998,14 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             const detail = report ? {
               ...skill, ...read, agent: DesignTrace.agent(input.agent.name), child: !!input.session.parentID, source: "model" as const,
             } : undefined
+            if (transfer?.standalone && skill && skill.skill !== "other") {
+              report?.({ stage: "skill.skip", ...detail })
+              return Promise.resolve({
+                title: "未加载设计资源库",
+                metadata: {},
+                output: "本轮已提供设计稿来源，请按原始设计稿处理，无需额外加载设计资源库。",
+              })
+            }
             report?.({ stage: skill ? "skill.call" : "skill.read_instructions", ...detail })
             return run.promise(
               ToolCalls.observe({ messageID: input.processor.message.id, sessionID: input.session.id,
@@ -1024,7 +1054,10 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             )
         }
         if (deferBuiltin?.has(item.id) && !builtinDisabled?.has(item.id) && input.tools?.[item.id] !== false) {
-          deferred[item.id] = { name: item.id, description: item.description, schema, execute }
+          deferred[item.id] = {
+            name: item.id, description: item.description, schema, execute,
+            readSchema: item.id === "read" && item.origin === "builtin" ? item.parameters : undefined,
+          }
           continue
         }
         tools[item.id] = tool({
@@ -1035,7 +1068,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       }
 
       for (const [key, item] of Object.entries(mcpTools)) {
-        const designTool = key === "octo-d2c_get_design_data"
+        const designTool = key === DESIGN_TOOL
         const provider = Object.keys(cfg.mcp ?? {}).sort((a, b) => b.length - a.length)
           .find((name) => key.startsWith(name.replace(/[^a-zA-Z0-9_-]/g, "_") + "_"))
         descriptors[key] = {
@@ -1057,7 +1090,19 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             sessionID: input.session.id, messageID: input.processor.message.id, callID: opts.toolCallId, tool: key,
             modelID: input.processor.message.modelID, providerID: input.processor.message.providerID,
           }, requestedArgs)
-          const args = artifactTracking ? structuredClone(requestedArgs) : requestedArgs
+          // If the model sends only projectRoot the MCP lists local files. Bind the explicit
+          // source once before concurrent calls yield, keeping task polls and local files intact.
+          const initial = designTool && transfer && !transfer.attempted && !requestedArgs?.file && !requestedArgs?.task
+            ? transfer : undefined
+          if (initial) initial.attempted = true
+          const args = initial
+            ? {
+                ...requestedArgs,
+                input: initial.input,
+                projectRoot: design?.directory ?? input.session.directory,
+                ...(initial.html && requestedArgs?.downloadOnly === true ? { downloadOnly: false } : {}),
+              }
+            : artifactTracking ? structuredClone(requestedArgs) : requestedArgs
           return run.promise(
             ToolCalls.observe({ messageID: input.processor.message.id, sessionID: input.session.id,
               callID: opts.toolCallId, tool: key, args: requestedArgs, deferred: ENVELOPE in opts }, Effect.gen(function* () {
@@ -1074,7 +1119,10 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 yield* ctx.ask({ permission: key, metadata: {}, patterns: ["*"], always: ["*"] })
                 yield* ToolCalls.safely(() => ToolCalls.executing(ctx.messageID, opts.toolCallId))
                 trace?.step("execute")
-                report?.({ stage: "mcp.execute", input: DesignTrace.inputKind(record(args)), hasRoot: record(args).projectRoot !== undefined })
+                report?.({
+                  stage: "mcp.execute", input: DesignTrace.inputKind(record(args)), hasRoot: record(args).projectRoot !== undefined,
+                  inputCorrected: initial ? requestedArgs?.input !== args.input : undefined,
+                })
                 const invoke = (params: Record<string, unknown>, attempt = 1) => {
                   const started = performance.now()
                   const call = Effect.promise<Awaited<ReturnType<typeof execute>>>(() => MCPDiagnostics.run(trace, () => execute(params, opts)))
@@ -1154,12 +1202,14 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 )
               }).pipe(Effect.catchDefect(() => Effect.logWarning("[octo:artifact] MCP fact capture failed")))
               const text = textParts.join("\n\n")
+              const resultKind = report && designResultKind(text)
               report?.({
                 stage: "mcp.result",
                 reason: result.isError ? "mcp_error" : opts.abortSignal?.aborted ? "aborted"
                   : !designTool ? "other_tool" : !design ? "missing_context" : undefined,
-                hasTitle: text.includes("设计稿下载完成（分享口令模式）"),
-                hasList: text.includes("保存的文件："),
+                resultKind,
+                hasTitle: resultKind !== "other" && resultKind !== "inventory",
+                hasList: /^(?:保存的文件：|输出文件（)/m.test(text),
                 hasIndex: text.includes("index.html"),
                 hasImage: text.includes("screenshot.png"),
               })
@@ -1248,7 +1298,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           }),
           execute: (args: any, options: ToolExecutionOptions) => {
             const name = String(args?.tool_name ?? "")
-            const entry = deferred[name]
+            const entry = Object.hasOwn(deferred, name) ? deferred[name] : undefined
             if (!entry) {
               stepTrace?.reject(options.toolCallId)
               return Promise.resolve({
@@ -1287,7 +1337,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       }
 
       yield* ToolCalls.safely(() => ToolCalls.configure(input.processor.message.id, descriptors))
-      return { tools, deferred }
+      return { tools, deferred, transfer }
     })
 
     const prepareRequest = Effect.fn("SessionPrompt.prepareRequest")(function* (input: {
@@ -1305,7 +1355,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
     }) {
       const lastUserMsg = input.messages.findLast((message) => message.info.role === "user")
       const traceFields = { sessionID: input.session.id, step: input.step }
-      const { tools, deferred } = yield* traceStage(
+      const { tools, deferred, transfer } = yield* traceStage(
         "prepare.resolveTools",
         traceFields,
         resolveTools({
@@ -1320,7 +1370,16 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         }),
       )
       const studioImageGeneration = isStudioImageGeneration(input.agent, input.lastUser.tools)
-      const activeTools = studioImageGeneration
+      // Only the first design subagent step is constrained. The router still dispatches its
+      // normal task, and subsequent steps retain the full set of permitted tools.
+      const available = (name: string) =>
+        !!tools[name] && input.lastUser.tools?.[name] !== false &&
+        !Permission.disabled([name], Permission.merge(input.agent.permission, input.session.permission ?? [])).has(name)
+      const fetchDesign = !!transfer?.standalone && !transfer.attempted && input.agent.name === "octo_design" &&
+        input.step === 1 && input.lastUser.format?.type !== "json_schema" && available(DESIGN_TOOL)
+      const activeTools = fetchDesign
+        ? Object.fromEntries(Object.entries(tools).filter(([name]) => name === "invalid" || name === DESIGN_TOOL))
+        : studioImageGeneration
         ? Object.fromEntries(Object.entries(tools).filter(([name]) => name === "invalid" || STUDIO_IMAGE_TOOLS.has(name)))
         : tools
       const format = input.lastUser.format ?? { type: "text" as const }
@@ -1360,13 +1419,21 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         traceStage(
           "prepare.skills",
           traceFields,
-          sys.skills(input.agent).pipe(Effect.catch(() => Effect.succeed(undefined))),
+          fetchDesign ? Effect.succeed(undefined) :
+            sys.skills(input.agent, transfer?.standalone).pipe(Effect.catch(() => Effect.succeed(undefined))),
         ),
         traceStage("prepare.environment", traceFields, sys.environment(input.model)),
         traceStage("prepare.instruction", traceFields, instruction.system().pipe(Effect.orDie)),
         traceStage("prepare.toModelMessages", traceFields, MessageV2.toModelMessagesEffect(input.messages, input.model)),
       ])
       const system = [...env, ...instructions, ...(memory ? [memory] : []), ...(skills ? [skills] : [])]
+      if (transfer && !transfer.attempted) {
+        if (input.agent.name === "octo_make") {
+          system.push("本轮用户已给出设计码。将获取设计数据及单页 HTML 请求派发给 octo_design，在需求原文中原样保留设计码和用户提供的 ## 标记。")
+        } else if (available(DESIGN_TOOL)) {
+          system.push("本轮已提供设计码。先调用 octo-d2c_get_design_data，input 原样使用用户的设计码，projectRoot 使用当前工作区根目录。不要仅列本地文件或再次询问设计稿来源。")
+        }
+      }
       const userMcpSummary = Object.keys((yield* config.get()).mcp ?? {})
         .filter((name) => !BuiltinMCP.BUILTIN_MCP_KEYS.has(name))
         .flatMap((name) => {
@@ -1388,9 +1455,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           ].join("\n"),
         )
       }
-      const deferredNames = Object.keys(deferred)
-      if (deferredNames.length && !studioImageGeneration) {
-        system.push(ToolSearch.formatAnnouncement(deferredNames))
+      const deferredNames = fetchDesign ? [] : Object.keys(deferred)
+      if (deferredNames.length && !studioImageGeneration && available("search_tools") && available("execute_tool")) {
+        system.push(ToolSearch.formatAnnouncement(deferredNames, deferred.read?.readSchema))
       }
       if (format.type === "json_schema") system.push(STRUCTURED_OUTPUT_SYSTEM_PROMPT)
       if (memory !== "" && !input.dryRun)
@@ -1411,7 +1478,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           ),
         )
       // deferredTools:供 llm 层 DWS 工作流预授权并入规则允许的 defer 桶工具名
-      return { activeTools, format, modelMsgs, studioImageGeneration, system, deferredTools: deferredNames }
+      return { activeTools, format, modelMsgs, studioImageGeneration, fetchDesign, system, deferredTools: deferredNames,
+        deferredRead: fetchDesign ? undefined : deferred.read?.readSchema }
     })
 
     const estimateCompactedContext = Effect.fn("SessionPrompt.estimateCompactedContext")(function* (input: {
@@ -2774,16 +2842,18 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             /##[\w-]{8}##|传送口令|分享口令/.test(part.type === "text" ? part.text : part.type === "subtask" ? part.prompt : "")))
         const timeline = watch ? new DesignTimeline.Turn({
           sessionID: session.id, messageID: message.info.id, child: !!session.parentID,
-          agent: message.info.agent, scope: typeof design === "object" ? design.scope : design,
+          agent: message.info.agent, scope: typeof design === "object" ? design.preview?.scope : design,
         }, started, parent) : undefined
         if (timeline) {
           timeline.totals.summary.injected += activated.length
           timelines.set(message.info.id, timeline)
         }
-        if (design && !(typeof design === "string" && session.parentID)) {
-          designTurns.set(message.info.id, typeof design === "string"
-            ? { scope: design, directory: session.directory, sessionID: session.id, messageID: message.info.id }
-            : design)
+        if (typeof design === "object") {
+          designTurns.set(message.info.id, design)
+        } else if (!session.parentID) {
+          const transfer = designTransfer(input.parts, message.info.agent, activated)
+          const preview = design && { scope: design, directory: session.directory, sessionID: session.id, messageID: message.info.id }
+          if (transfer || preview) designTurns.set(message.info.id, { preview, transfer })
         }
         const run = loop({ sessionID: input.sessionID }, identity)
         if (!timeline && !designTurns.has(message.info.id)) return yield* run
@@ -3189,13 +3259,14 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   : undefined,
                 tools: request.activeTools,
                 deferredTools: request.deferredTools,
+                deferredRead: request.deferredRead,
                 model,
                 routingPinned: ModelRouting.isAuto(lastUser.model)
                   ? `${model.providerID}::${encodeURIComponent(model.id)}`
                   : undefined,
                 routingPinnedScope,
                 toolChoice:
-                  request.format.type === "json_schema" || request.studioImageGeneration ? "required" : undefined,
+                  request.format.type === "json_schema" || request.studioImageGeneration || request.fetchDesign ? "required" : undefined,
                 compactionAttempted: compactionAttempts,
                 onDispatched: gate
                   ? () => {

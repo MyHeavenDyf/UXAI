@@ -34,12 +34,123 @@ function request(directory: string, paths: string[]) {
   }
 }
 
+function converted(directory: string, page = "支付 完成") {
+  return {
+    ...request(directory, []),
+    input: { input: code, projectRoot: directory },
+    text: [
+      "# 设计稿处理完成",
+      "",
+      "| 项目 | 值 |",
+      "|------|------|",
+      `| 源文件 | \`${page}\` |`,
+      `| 来源 | fileKey ${code} |`,
+      "",
+      "输出文件（最多显示 12 条）",
+      "- `screenshot.png` (1.0 KB)",
+      "- `index.html` (5.6 KB)",
+      "- `skills/example/helper.js` (2.1 KB)",
+      "",
+      "资源文件 (assets/, 最多显示 12 条)",
+      "- `assets/icon.svg` (845 B)",
+      "",
+      `> 文件已写入 .octo/${page}/ 目录，可直接使用。`,
+      "> ✅ HTML 已生成完毕。ArkUI DSL 和 ArkTS 代码也正在生成中。",
+      "",
+      "# ArkUI DSL → ArkTS 转换完成",
+      "| 源文件 | `other/file.json` |",
+    ].join("\r\n"),
+  }
+}
+
+test("fileKey conversion imports only the emitted page and excludes the key, SDK files and stale siblings", async () => {
+  await using tmp = await tmpdir()
+  const page = path.join(tmp.path, ".octo", "支付 完成")
+  await Bun.write(path.join(page, "index.html"), "<img src='./assets/icon.svg'>")
+  await Bun.write(path.join(page, "screenshot.png"), "shot")
+  await Bun.write(path.join(page, "assets/icon.svg"), "<svg/>")
+  await Bun.write(path.join(page, "dsl.json"), "private")
+  await Bun.write(path.join(tmp.path, ".octo", code, "index.html"), "stale")
+  await Bun.write(path.join(tmp.path, ".octo", "other", "index.html"), "unrelated")
+  const req = converted(tmp.path)
+  const result = await importOctoDesign({ ...req, scope: "project" })
+  expect(result?.path).toMatch(/^output\/0123456789ab\/支付 完成-[a-f0-9]{12}\/index\.html$/)
+  expect(JSON.stringify(result)).not.toContain(code)
+  expect(JSON.stringify(result)).not.toContain(".octo")
+  const copy = path.join(tmp.path, result!.path)
+  expect(await Bun.file(copy).text()).toBe("<img src='./assets/icon.svg'>")
+  expect(await Bun.file(path.join(path.dirname(copy), "assets/icon.svg")).text()).toBe("<svg/>")
+  expect((await fs.readdir(path.dirname(copy))).sort()).toEqual([".octo-d2c.json", "assets", "index.html", "screenshot.png"])
+  const partial = req.text.replace(/^> 文件已写入 .*$/m, "> 设计稿截图和部分图片资源未下载成功。")
+  expect((await importOctoDesign({ ...req, text: partial }))?.kind).toBe("html")
+})
+
+test("fileKey results require the exact source, directory and emitted HTML, including after a handoff", async () => {
+  await using tmp = await tmpdir()
+  const req = converted(tmp.path)
+  const entry = path.join(tmp.path, ".octo", "支付 完成", "index.html")
+  await Bun.write(entry, "page")
+  await Bun.write(path.join(path.dirname(entry), "screenshot.png"), "shot")
+  for (const text of [
+    req.text.replace(code, "Other123"),
+    req.text.replace("fileKey", "URL"),
+    req.text.replace(".octo/支付 完成/", ".octo/其它页面/"),
+    req.text.replace("`index.html`", "`index.ets`") + "\n请打开 index.html",
+    "总页面数：2，全部成功\n- 共生成 2 个输出文件，0 个资源文件",
+    `# 下载完成\n| 保存目录 | \`${path.dirname(entry)}\` |\n目录中的文件：\n- \`${entry}\``,
+    `# 设计稿下载完成\n| 来源 | fileKey ${code} |\n| 保存路径 | \`${path.join(path.dirname(entry), "dsl.json")}\` |`,
+  ]) expect(await importOctoDesign({ ...req, text })).toBeUndefined()
+  expect(await importOctoDesign({ ...req, input: { file: "支付 完成" } })).toBeUndefined()
+  const task = `input:${code}`
+  const pending = `# 任务仍在后台处理中\n| taskId | \`${task}\` |\n| 任务 | 处理设计稿: ${code} |\n`
+  expect(getOctoDesignTask(req.input, pending)).toBe(task)
+  expect(getOctoDesignTask(req.input, pending.replace(task, "input:Other123"))).toBeUndefined()
+  expect(await importOctoDesign({ ...req, text: pending })).toBeUndefined()
+  const poll = { ...req, callID: "call_poll", input: { task } }
+  expect(await importOctoDesign({ ...poll, messageID: "msg_next" })).toBeUndefined()
+  expect((await importOctoDesign(poll))?.kind).toBe("html")
+})
+
+test("supports a DesignGit archive and a download that explicitly saved this input's HTML", async () => {
+  await using tmp = await tmpdir()
+  const sc = "_Abcd1234Abcd1234"
+  const base = request(tmp.path, ["页面/index.html"])
+  const text = base.text.replaceAll(code, sc)
+    .replace("分享口令模式", "DesignGit 分享链接")
+    .replace(`分享口令 ${sc}（原始压缩包: export.zip）`, `DesignGit 分享码 (sc=${sc})`)
+  await Bun.write(path.join(tmp.path, ".octo", sc, "页面/index.html"), "zip")
+  expect(await importOctoDesign({ ...base, input: { input: sc }, text })).toMatchObject({ name: "页面", kind: "html" })
+  expect(await importOctoDesign({ ...base, text })).toBeUndefined()
+  const file = path.join(tmp.path, ".octo", code, "index.html")
+  await Bun.write(file, "direct")
+  const download = `# 设计稿下载完成\n| 来源 | fileKey ${code} |\n| 保存路径 | \`${file}\` |`
+  expect(await importOctoDesign({ ...base, text: download })).toMatchObject({ name: "设计预览", kind: "html" })
+  await rejects(importOctoDesign({ ...base, text: download.replace(file, path.join(tmp.path, "index.html")) }), {
+    code: "copy_failed",
+  })
+})
+
+test("rejects unsafe fileKey page names, relative escapes and symlinked source directories", async () => {
+  await using tmp = await tmpdir()
+  for (const name of [".cache", "skills", "node_modules", "../outside", "A\\..\\outside"]) {
+    await rejects(importOctoDesign(converted(tmp.path, name)), { code: "copy_failed" })
+  }
+  const req = converted(tmp.path)
+  await rejects(importOctoDesign({ ...req, text: req.text.replace("`index.html`", "`../index.html`") }), {
+    code: "copy_failed",
+  })
+  await Bun.write(path.join(tmp.path, "outside/index.html"), "unrelated")
+  await fs.mkdir(path.join(tmp.path, ".octo"))
+  await fs.symlink(path.join(tmp.path, "outside"), path.join(tmp.path, ".octo/支付 完成"), "junction")
+  await rejects(importOctoDesign(req), { code: "copy_failed" })
+})
+
 test("diagnostics identify silent skips, entry failures and successful imports without leaking the manifest", async () => {
   await using tmp = await tmpdir()
   const req = request(tmp.path, ["页面/index.html"])
-  const events: DesignTraceEvent[] = []
+  const raw: unknown[] = []
   const bus = channel("octo.design-preview")
-  const observe = (event: unknown) => events.push(event as DesignTraceEvent)
+  const observe = (event: unknown) => raw.push(event)
   bus.subscribe(observe)
   try {
     await importOctoDesign({ ...req, input: { ...req.input, projectRoot: path.dirname(tmp.path) } })
@@ -50,11 +161,12 @@ test("diagnostics identify silent skips, entry failures and successful imports w
     await rejects(importOctoDesign(request(tmp.path, ["A/index.html", "B/index.html"])))
     await Bun.write(path.join(tmp.path, ".octo", code, "页面/index.html"), "secret-content")
     const result = await importOctoDesign(req)
+    const events = raw.map(sanitizeDesignTrace).filter((item): item is DesignTraceEvent => !!item)
+    expect(raw).toEqual(events)
     expect(events.flatMap((e) => e.reason ?? [])).toEqual([
       "root_mismatch", "unknown_task", "title_mismatch", "source_mismatch", "invalid_manifest", "multiple_pages", "created",
     ])
     expect(events.at(-1)).toMatchObject({ stage: "import.ready", preview: result?.id, scope: "session", kind: "html" })
-    expect(events.map(sanitizeDesignTrace)).toEqual(events)
     for (const value of [code, tmp.path, "页面", "secret-content", req.sessionID, req.callID, req.messageID]) {
       expect(JSON.stringify(events)).not.toContain(value)
     }
@@ -126,7 +238,7 @@ test("the declared file list decides the entry, even with a stale HTML file from
   expect(await Bun.file(path.join(path.dirname(copy), "index.html")).exists()).toBe(false)
 })
 
-test("automatic polling requires an explicit share code and the matching task in a pending response", () => {
+test("automatic polling requires a matching input and task in a pending response", () => {
   const input = { input: `##${code}##` }
   const id = `input:${code}`
   const handoff = `# 任务仍在后台处理中\n\n| taskId | \`${id}\` |\n| 任务 | 处理设计稿: ${input.input} |\n`

@@ -1,10 +1,14 @@
-import type { JSONSchema7 } from "@ai-sdk/provider"
-import type { ToolExecutionOptions } from "ai"
+import type { JSONSchema7, LanguageModelV3ToolCall } from "@ai-sdk/provider"
+import { safeParseJSON } from "@ai-sdk/provider-utils"
+import type { Tool, ToolExecutionOptions } from "ai"
+import { Option, Schema } from "effect"
 
 export interface DeferredTool {
   name: string
   description: string
   schema: JSONSchema7
+  // Only the current request's deferred built-in read can opt into SDK call repair.
+  readSchema?: Schema.Decoder<unknown>
   // AI SDK tool execute 签名;由 prompt.ts 的完整包装链(权限询问/追踪/截断)构造,
   // 元工具只做透传委托,不重复包装。
   execute: (args: any, options: ToolExecutionOptions) => Promise<any>
@@ -26,7 +30,7 @@ Keyword search returns at most 20 tools and select: at most 16; large results ar
 Deferred tools CANNOT be called directly. You MUST use this two-step pattern:
 
 Step 1 — Search: call this tool to discover the target tool and read its parameter schema.
-Step 2 — Execute: call execute_tool with {"tool_name": "<name>", "params": {...}}.
+Step 2 — Execute: call execute_tool with {"tool_name": "<name>", "params": {...}}. The discovered name goes in tool_name even when a skill or an earlier message mentions it as a direct tool.
 
 If you don't know the exact tool name, use keyword search first, then read the matched tool's schema before calling execute_tool.
 
@@ -45,13 +49,35 @@ ONLY for deferred tools. Tools already in your tool list must be called directly
 ## Failure handling
 If this tool reports a parameter structure error (missing, misplaced, or malformed params), fix the parameters and call it ONCE more. For any other error, do NOT retry or re-search — tell the user what failed and suggest alternatives.`
 
-export function formatAnnouncement(names: string[]): string {
+export function formatAnnouncement(names: string[], readSchema?: DeferredTool["readSchema"]): string {
   return [
     "<available-deferred-tools>",
-    "The following tools are connected but NOT loaded in your tool list. To use one, first call search_tools to read its schema, then execute_tool to run it:",
+    "Never call the names below directly. First call search_tools to discover the schema, then call execute_tool with the exact name in tool_name and all arguments inside params.",
     ...names.toSorted().map((name) => `- ${name}`),
+    ...(readSchema && names.includes("read")
+      ? ['For a file read, call search_tools with {"query":"select:read"}, then execute_tool with {"tool_name":"read","params":{"filePath":"<absolute path>"}}.']
+      : []),
     "</available-deferred-tools>",
   ].join("\n")
+}
+
+// Return a new SDK call, never invoke the tool here. The SDK re-parses it and execute_tool
+// applies the normal envelope guard, request-local lookup, permissions and tool validation.
+export async function repairDeferredRead(
+  call: LanguageModelV3ToolCall,
+  tools: Record<string, Tool>,
+  input: { deferredTools?: string[]; deferredRead?: DeferredTool["readSchema"] },
+) {
+  if (call.toolName !== "read" || call.providerExecuted || call.dynamic || tools.read) return undefined
+  if (!input.deferredRead || !input.deferredTools?.includes("read")) return undefined
+  if (!tools.search_tools?.execute || !tools.execute_tool?.execute) return undefined
+  const parsed = await safeParseJSON({ text: call.input })
+  if (!parsed.success) return undefined
+  const params = parsed.value
+  if (!params || typeof params !== "object" || Array.isArray(params)) return undefined
+  if (typeof params.filePath !== "string" || !params.filePath.trim()) return undefined
+  if (Option.isNone(Schema.decodeUnknownOption(input.deferredRead)(params, { onExcessProperty: "error" }))) return undefined
+  return { ...call, toolName: "execute_tool", input: JSON.stringify({ tool_name: "read", params }) }
 }
 
 // 元工具自身占用的名字:MCP 工具 key(provider 前缀拼接)若撞上,prompt.ts 会整体
@@ -266,11 +292,8 @@ export function searchDeferredTools(bucket: Record<string, DeferredTool>, query:
     }
     const requested = parsed.names
     const selected = requested.slice(0, MAX_SELECT_NAMES)
-    const found = selected.flatMap((name) => {
-      const entry = bucket[name]
-      return entry ? [entry] : []
-    })
-    const missing = selected.filter((name) => !bucket[name])
+    const found = selected.flatMap((name) => Object.hasOwn(bucket, name) ? [bucket[name]] : [])
+    const missing = selected.filter((name) => !Object.hasOwn(bucket, name))
     const { body, omitted } = assembleWithBudget(found)
     const parts: string[] = []
     if (found.length) {

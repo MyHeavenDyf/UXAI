@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test"
+import { jsonSchema, tool } from "ai"
+import { Parameters as readSchema } from "../../src/tool/read"
 import {
   EXECUTE_TOOL_DESCRIPTION,
   OUTPUT_BUDGET_CHARS,
@@ -8,6 +10,7 @@ import {
   guardExecuteParams,
   parseQuery,
   rankTools,
+  repairDeferredRead,
   scoreTool,
   searchDeferredTools,
   unwrapMetaTool,
@@ -119,6 +122,12 @@ describe("tool-search.searchDeferredTools", () => {
     expect(out).toContain("Available deferred tools: bash, fetch, pixso_get_file")
   })
 
+  test("select ignores inherited names", () => {
+    const out = searchDeferredTools(bucket, "select:constructor,__proto__,toString", 5)
+    expect(out).toContain('No deferred tool named "constructor", "__proto__", "toString"')
+    expect(out).not.toContain("###")
+  })
+
   test("keyword search formats ranked matches", () => {
     const out = searchDeferredTools(bucket, "design", 5)
     expect(out).toContain("### pixso_get_file")
@@ -224,6 +233,71 @@ describe("tool-search.formatAnnouncement", () => {
     expect(out).toEndWith("</available-deferred-tools>")
     const body = out.split("\n")
     expect(body.slice(2, 5)).toEqual(["- bash", "- fetch", "- pixso_get_file"])
+  })
+
+  test("shows the read example only when this request exposes the built-in deferred read", () => {
+    const out = formatAnnouncement(["read"], readSchema)
+    expect(out).toContain('{"query":"select:read"}')
+    expect(out).toContain('{"tool_name":"read","params":{"filePath":"<absolute path>"}}')
+    expect(formatAnnouncement(["read"])).not.toContain("filePath")
+    expect(formatAnnouncement(["bash"], readSchema)).not.toContain("select:read")
+  })
+})
+
+describe("tool-search.repairDeferredRead", () => {
+  const params = { filePath: "/tmp/example.txt", offset: 1, limit: 10 }
+  const call = { type: "tool-call" as const, toolCallId: "read-1", toolName: "read", input: JSON.stringify(params) }
+  const request = { deferredTools: ["read"], deferredRead: readSchema }
+  const meta = tool<unknown, string>({
+    inputSchema: jsonSchema({ type: "object" }),
+    execute: async () => {
+      throw new Error("repair must not execute tools")
+    },
+  })
+  const tools = { search_tools: meta, execute_tool: meta }
+
+  test("returns the same call ID with the original arguments inside the execute_tool envelope", async () => {
+    expect(await repairDeferredRead(call, tools, request)).toEqual({
+      ...call,
+      toolName: "execute_tool",
+      input: JSON.stringify({ tool_name: "read", params }),
+    })
+  })
+
+  test("requires both available meta-tools and a deferred built-in schema on the same request", async () => {
+    expect(await repairDeferredRead(call, tools, {})).toBeUndefined()
+    expect(await repairDeferredRead(call, tools, { deferredTools: ["read"] })).toBeUndefined()
+    expect(await repairDeferredRead(call, tools, { ...request, deferredTools: ["bash"] })).toBeUndefined()
+    expect(await repairDeferredRead(call, { execute_tool: meta }, request)).toBeUndefined()
+    expect(await repairDeferredRead(call, { search_tools: meta }, request)).toBeUndefined()
+    expect(await repairDeferredRead(call, { ...tools, read: meta }, request)).toBeUndefined()
+  })
+
+  test("never repairs other names, provider calls or dynamic tools", async () => {
+    for (const toolName of ["unknown", "write", "bash", "Read", "execute_tool", "server_read"]) {
+      expect(await repairDeferredRead({ ...call, toolName }, tools, request)).toBeUndefined()
+    }
+    expect(await repairDeferredRead({ ...call, providerExecuted: true }, tools, request)).toBeUndefined()
+    expect(await repairDeferredRead({ ...call, dynamic: true }, tools, request)).toBeUndefined()
+  })
+
+  test("keeps malformed JSON, extra fields, incorrect types and invalid line ranges on the error path", async () => {
+    for (const input of [
+      "{",
+      "null",
+      "[]",
+      "{}",
+      '{"filePath":"  "}',
+      '{"filePath":42}',
+      '{"filePath":"ok","__proto__":{}}',
+      JSON.stringify({ ...params, extra: true }),
+      JSON.stringify({ ...params, offset: -1 }),
+      JSON.stringify({ ...params, offset: 1.5 }),
+      JSON.stringify({ ...params, limit: "1" }),
+      JSON.stringify({ tool_name: "read", params }),
+    ]) {
+      expect(await repairDeferredRead({ ...call, input }, tools, request)).toBeUndefined()
+    }
   })
 })
 

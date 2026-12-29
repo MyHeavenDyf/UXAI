@@ -29,6 +29,7 @@ export function bind(context: {
 export function inputKind(args: Record<string, unknown>) {
   if (args.file) return "file"
   if (args.task) return "task"
+  if (args.input == null || (typeof args.input === "string" && !args.input.trim())) return "empty"
   const input = typeof args.input === "string" ? args.input.trim() : ""
   if (/^##[\w-]{8}##$/.test(input)) return "wrapped"
   if (/^[\w-]{8}$/.test(input)) return "bare"

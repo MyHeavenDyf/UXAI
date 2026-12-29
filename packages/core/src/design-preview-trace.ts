@@ -6,16 +6,18 @@ export function traceKey(value: string, assistantID?: string) {
   return "k_" + (checksum(assistantID ? JSON.stringify([assistantID, value]) : value) ?? "0")
 }
 
+export function resourceLibraryName(value: unknown) {
+  if (typeof value !== "string") return undefined
+  const key = value.toLowerCase().replace(/[-_\s]/g, "")
+  if (key === "octoagentdesignresourcelibrary") return "octoAgentDesignResourceLibrary" as const
+  if (key === "resourcelibrary") return "resourceLibrary" as const
+  return undefined
+}
+
 // The panel may show a different label than the command name. Never record other names or labels.
 export function skillTraceFields(name: unknown, label?: unknown) {
-  const identify = (value: unknown) => {
-    if (typeof value !== "string") return
-    const key = value.toLowerCase().replace(/[-_\s]/g, "")
-    if (key === "octoagentdesignresourcelibrary") return "octoAgentDesignResourceLibrary" as const
-    if (key === "resourcelibrary") return "resourceLibrary" as const
-  }
   return {
-    skill: identify(name) ?? identify(label) ?? "other" as const,
+    skill: resourceLibraryName(name) ?? resourceLibraryName(label) ?? "other" as const,
     skillKey: typeof name === "string" && name ? traceKey(name) : undefined,
   }
 }
@@ -41,7 +43,7 @@ const event = z.object({
     "import.copy", "import.ready", "import.failed", "tool.return", "tool.persist", "protocol.html",
     "ui.send", "ui.event", "ui.skip", "ui.open", "ui.tab", "ui.load", "ui.error",
     "skill.insert", "skill.send", "skill.stash", "skill.injected", "skill.call", "skill.done", "skill.failed",
-    "skill.alias", "skill.resource_prompt", "skill.read_instructions",
+    "skill.alias", "skill.resource_prompt", "skill.read_instructions", "skill.skip",
     "agent.start", "agent.end", "step.start", "step.ready", "model.dispatch", "model.first", "model.retry",
     "model.end", "tool.start", "tool.end", "permission.start", "permission.end", "mcp.response",
     "context.compact", "context.compacted",
@@ -91,7 +93,9 @@ const event = z.object({
     "unknown_task", "pending", "title_mismatch", "source_missing", "source_mismatch", "invalid_manifest",
     "unsafe_path", "outside_source", "multiple_pages", "missing_part", "not_running", "repeat_guard",
   ]).optional(),
-  input: z.enum(["wrapped", "bare", "file", "task", "other"]).optional(),
+  input: z.enum(["wrapped", "bare", "file", "task", "empty", "other"]).optional(),
+  inputCorrected: z.boolean().optional(),
+  resultKind: z.enum(["share", "designgit", "converted", "download", "inventory", "other"]).optional(),
   child: z.boolean().optional(),
   hasRoot: z.boolean().optional(),
   hasTitle: z.boolean().optional(),

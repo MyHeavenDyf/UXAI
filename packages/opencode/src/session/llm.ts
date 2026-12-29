@@ -2,7 +2,8 @@ import { Provider } from "@/provider/provider"
 import * as Log from "@opencode-ai/core/util/log"
 import { Cause, Context, Effect, Exit, Layer, Record } from "effect"
 import * as Stream from "effect/Stream"
-import { streamText, wrapLanguageModel, type ModelMessage, type Tool, tool, jsonSchema } from "ai"
+import { streamText, wrapLanguageModel, type ModelMessage, type Tool, tool, jsonSchema, NoSuchToolError } from "ai"
+import { repairDeferredRead, type DeferredTool } from "@/tool/tool-search"
 import { mergeDeep } from "remeda"
 import { GitLabWorkflowLanguageModel } from "gitlab-ai-provider"
 import { ProviderTransform } from "@/provider/transform"
@@ -106,6 +107,7 @@ export type StreamInput = {
    *  DWS 工作流的 sessionPreapprovedTools 按权限规则允许的全量工具计算,缺名单
    *  会让规则允许的 deferred 工具退化为走 approvalHandler 额外询问一次。 */
   deferredTools?: string[]
+  deferredRead?: DeferredTool["readSchema"]
   retries?: number
   toolChoice?: "auto" | "required" | "none"
   compactionAttempted?: number
@@ -620,6 +622,20 @@ const live: Layer.Layer<
             return {
               ...failed.toolCall,
               toolName: lower,
+            }
+          }
+          if (
+            failed.toolCall.toolName === "read" &&
+            NoSuchToolError.isInstance(failed.error) &&
+            Flag.OPENCODE_TOOL_SEARCH &&
+            input.toolChoice !== "none" &&
+            input.user.tools?.read !== false &&
+            !Permission.disabled(["read"], Permission.merge(input.agent.permission, input.permission ?? [])).has("read")
+          ) {
+            const repaired = await repairDeferredRead(failed.toolCall, tools, input)
+            if (repaired) {
+              l.info("repairing deferred tool call", { tool: "read", repaired: "execute_tool" })
+              return repaired
             }
           }
           if (input.trackingMessageID) {
