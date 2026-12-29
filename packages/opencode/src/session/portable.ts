@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url"
 import JSZip from "jszip"
 import { Effect, Option, Schema } from "effect"
 import { Global } from "@opencode-ai/core/global"
+import { sanitizeErrorText } from "@opencode-ai/core/error-business"
 import { InstanceState } from "@/effect/instance-state"
 import { Filesystem } from "@/util/filesystem"
 import { NonNegativeInt } from "@/util/schema"
@@ -151,6 +152,53 @@ function reportPortableProgress(operationID: string | undefined, progress: Porta
 
 const asRecord = (input: unknown) =>
   input && typeof input === "object" && !Array.isArray(input) ? input as Record<string, unknown> : undefined
+
+/** Share/export must not carry credential echoes or raw provider bodies. */
+function sanitizePortableMetadata(input: Record<string, unknown>) {
+  const next = { ...input }
+  for (const key of ["message", "detail", "errorMessage", "causeMessage"]) {
+    if (typeof next[key] === "string") next[key] = sanitizeErrorText(next[key])
+  }
+  return next
+}
+
+function sanitizePortableError(input: unknown): unknown {
+  const error = asRecord(input)
+  if (!error) return input
+  const data = asRecord(error.data)
+  const dataMetadata = data ? asRecord(data.metadata) : undefined
+  const metadata = asRecord(error.metadata)
+  return {
+    ...error,
+    ...(typeof error.message === "string" ? { message: sanitizeErrorText(error.message) } : {}),
+    ...(typeof error.responseBody === "string" ? { responseBody: sanitizeErrorText(error.responseBody) } : {}),
+    ...(metadata ? { metadata: sanitizePortableMetadata(metadata) } : {}),
+    ...(data
+      ? {
+          data: {
+            ...data,
+            ...(typeof data.message === "string" ? { message: sanitizeErrorText(data.message) } : {}),
+            ...(typeof data.responseBody === "string" ? { responseBody: sanitizeErrorText(data.responseBody) } : {}),
+            ...(dataMetadata ? { metadata: sanitizePortableMetadata(dataMetadata) } : {}),
+          },
+        }
+      : {}),
+  }
+}
+
+function sanitizePortableEntry(entry: SessionEntry): SessionEntry {
+  return {
+    ...entry,
+    messages: entry.messages.map((message) => {
+      const info = asRecord(message.info)
+      if (!info?.error) return message
+      return {
+        ...message,
+        info: { ...message.info, error: sanitizePortableError(info.error) } as typeof message.info,
+      }
+    }),
+  }
+}
 
 function clampLegacyTokenCounts(input: unknown) {
   const tokens = asRecord(input)
@@ -459,7 +507,7 @@ export const exportPortableSession = Effect.fn("SessionPortable.export")(functio
     })
   const context = yield* InstanceState.context
   update({ type: "export", stage: "正在整理聊天记录", percent: 1 })
-  const entries = yield* collectSessions(input.sessionID)
+  const entries = (yield* collectSessions(input.sessionID)).map(sanitizePortableEntry)
   if (entries.some((entry) => entry.info.studio_mode === "board"))
     return yield* new PortableValidationError({ message: "画布暂不支持分享或导出，请保留原会话" })
   // 模型展示名快照:分享页没有 provider 目录,导出时把用到的 providerID/modelID 解析成友好名一并带走

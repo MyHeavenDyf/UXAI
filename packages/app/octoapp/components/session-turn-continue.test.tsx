@@ -146,7 +146,7 @@ test("deterministic auth failure keeps content, hides continue and shows friendl
     parts: [{ id: "p1", messageID: assistantID, sessionID, type: "text", text: "partial", time: { start: 1, end: 2 } }],
   })
   try {
-    expect(mounted.container.querySelector(".error-card")?.textContent).toContain("登录已失效，请重新登录")
+    expect(mounted.container.querySelector(".error-card")?.textContent).toContain("模型服务认证失败")
     expect(mounted.container.querySelector('[data-slot="session-turn-continue"]')).toBeNull()
     expect(mounted.container.textContent).toContain("partial")
   } finally {

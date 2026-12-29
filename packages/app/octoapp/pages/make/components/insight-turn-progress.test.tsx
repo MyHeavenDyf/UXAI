@@ -898,6 +898,32 @@ test("multiple tasks aggregate status and keep result attribution when collapsed
   }
 })
 
+test("multiple running tasks use aggregate progress instead of one task's step", async () => {
+  const data = makeTwoChildData("第二个子任务报告")
+  const firstTask = data.part[parentAssistantID][0] as { state: Record<string, unknown> }
+  firstTask.state = {
+    ...firstTask.state,
+    status: "running",
+    metadata: { ...(firstTask.state.metadata as Record<string, unknown>), taskStatus: "pending" },
+  }
+  delete firstTask.state.output
+  data.session_status[childSessionID] = { type: "busy" }
+  data.session_status[secondChildSessionID] = { type: "busy" }
+  const mounted = mount("", { data, collapsibleDetails: true })
+  try {
+    await Bun.sleep(10)
+    const main = mounted.container.querySelector<HTMLElement>("[data-turn-progress]")
+    expect(main).not.toBeNull()
+    expect(main!.textContent ?? "").toContain("正在处理 2 项任务")
+    expect(main!.textContent ?? "").toContain("运行中")
+    expect(main!.textContent ?? "").not.toContain("生成中")
+  } finally {
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
 test("collapsed main row surfaces child tool errors", async () => {
   const data = makeData("")
   data.session_status[childSessionID] = { type: "idle" }

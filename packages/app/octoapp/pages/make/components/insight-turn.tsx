@@ -405,7 +405,7 @@ function TurnProgressMeta(props: {
   return (
     <>
       <Show when={props.stepLabel}>
-        <span class="shrink-0 text-[11px]" style={{ color: "var(--octo-text-secondary)" }}>
+        <span class="min-w-0 max-w-[40%] truncate text-[11px]" style={{ color: "var(--octo-text-secondary)" }}>
           {props.stepLabel}…
         </span>
       </Show>
@@ -1826,11 +1826,16 @@ export function InsightTurn(props: {
             : primary === "running" || primary === "recovering"
               ? "running"
               : undefined
-    // 运行中的子任务会派生出更具体的阶段；与主状态重复时不再展示第二遍。
-    const activeStep = subtasks()
-      .filter((task) => task.status === "running" || task.active)
-      .map((task) => task.stepLabel)
-      .find((step): step is string => step === "执行工具中" || step === "深度思考中" || step === "生成中")
+    // 单个运行中子任务才展示其具体阶段；多个并行任务使用聚合进度，避免
+    // 把第一个子任务的状态误当成全部任务的状态。
+    const activeTasks = subtasks().filter((task) => task.status === "running" || task.active)
+    const activeStep =
+      activeTasks.length === 1
+        ? (() => {
+            const step = activeTasks[0].stepLabel
+            return step === "执行工具中" || step === "深度思考中" || step === "生成中" ? step : undefined
+          })()
+        : undefined
     const stepCandidate =
       primary === "running"
         ? activeStep ?? (showGenerating() ? deriveStatusLabel(assistantParts()) : undefined)
@@ -2737,7 +2742,7 @@ export function InsightTurn(props: {
                   border: "1px solid var(--octo-border-default)",
                 }}
               >
-                <span class="flex-1 min-w-0 truncate" style={{ color: "var(--octo-text-primary)", "font-weight": 500 }}>
+                <span class="flex-1 min-w-[4.5rem] truncate" style={{ color: "var(--octo-text-primary)", "font-weight": 500 }}>
                   {turnProgress().label}
                 </span>
                 <TurnProgressMeta
@@ -2765,7 +2770,7 @@ export function InsightTurn(props: {
                 style={{ transform: detailsExpanded() ? "rotate(90deg)" : "rotate(0deg)", transition: "transform 0.15s", color: "var(--octo-text-disabled)" }}>
                 <path d="M4 2l4 4-4 4" stroke="currentColor" stroke-width="1.5" fill="none" />
               </svg>
-              <span class="flex-1 min-w-0 truncate" style={{ color: "var(--octo-text-primary)", "font-weight": 500 }}>
+              <span class="flex-1 min-w-[4.5rem] truncate" style={{ color: "var(--octo-text-primary)", "font-weight": 500 }}>
                 {turnProgress().label}
               </span>
               <TurnProgressMeta

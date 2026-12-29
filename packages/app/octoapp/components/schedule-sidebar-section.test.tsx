@@ -87,8 +87,16 @@ function task(id: string, extra: Partial<ScheduleTask> = {}): ScheduleTask {
 //   2. 映射指向已删除任务的会话不分类(闹钟入口也不该出现)
 //   3. 普通会话仍留在「最近」
 // pages 提供时走分页 fetchSessionPage(服务端分页路径),否则整页 fetchSessions。
-async function scheduleSidebarHarness(sessions: Session[], pages?: Session[][], options?: { scheduleHooks?: number }) {
-  const url = `http://schedule-${crypto.randomUUID()}.test`
+async function scheduleSidebarHarness(
+  sessions: Session[],
+  pages?: Session[][],
+  options?: {
+    scheduleHooks?: number
+    url?: string
+    scheduleResponse?: (path: "history" | "list") => Response | Promise<Response> | undefined
+  },
+) {
+  const url = options?.url ?? `http://schedule-${crypto.randomUUID()}.test`
   const events = createGlobalEmitter<{ [key: string]: SDKEvent }>()
   const calls: string[] = []
   const tasks = [task("sch_live")]
@@ -102,11 +110,11 @@ async function scheduleSidebarHarness(sessions: Session[], pages?: Session[][], 
       const path = new URL(request.url).pathname
       if (path === "/schedule/history") {
         calls.push("history")
-        return Response.json(runs)
+        return options?.scheduleResponse?.("history") ?? Response.json(runs)
       }
       if (path === "/schedule") {
         calls.push("list")
-        return Response.json({ tasks })
+        return options?.scheduleResponse?.("list") ?? Response.json({ tasks })
       }
       throw new Error(`Unexpected request: ${request.method} ${request.url}`)
     },
@@ -243,6 +251,22 @@ test("多个组件共享同目录的定时任务索引时只请求一次 schedul
   }
 })
 
+test("共享 Store 在最后一个消费者卸载后释放", async () => {
+  const url = `http://schedule-release-${crypto.randomUUID()}.test`
+  const first = await scheduleSidebarHarness([sidebarSession("ses_regular")], undefined, { url })
+  expect(first.calls).toContain("list")
+  expect(first.calls).toContain("history")
+  first.dispose()
+
+  const second = await scheduleSidebarHarness([sidebarSession("ses_regular")], undefined, { url })
+  try {
+    expect(second.calls.filter((call) => call === "list").length).toBe(1)
+    expect(second.calls.filter((call) => call === "history").length).toBe(1)
+  } finally {
+    second.dispose()
+  }
+})
+
 test("schedule.* 事件触发索引刷新(任务删除后闹钟映射消失)", async () => {
   const value = await scheduleSidebarHarness([sidebarSession("ses_hist", { title: "Scheduled: task sch_live" })])
   try {
@@ -252,8 +276,121 @@ test("schedule.* 事件触发索引刷新(任务删除后闹钟映射消失)", a
       type: "schedule.updated",
       properties: { taskID: "sch_live", info: value.tasks[0] },
     })
-    await Bun.sleep(50)
+    await Bun.sleep(120)
     expect(value.calls.length).toBeGreaterThan(before)
+  } finally {
+    value.dispose()
+  }
+})
+
+test("连续 schedule.* 事件合并为一次刷新", async () => {
+  const value = await scheduleSidebarHarness([sidebarSession("ses_hist")])
+  try {
+    const before = value.calls.length
+    const types = ["schedule.updated", "schedule.updated", "schedule.created", "schedule.deleted"] as const
+    for (const type of types) {
+      value.events.emit("/test", {
+        id: crypto.randomUUID(),
+        type,
+        properties: { taskID: "sch_live", info: value.tasks[0] },
+      })
+    }
+    await Bun.sleep(120)
+    expect(value.calls.length - before).toBe(2)
+  } finally {
+    value.dispose()
+  }
+})
+
+test("刷新失败时保留最近一次有效的定时任务索引", async () => {
+  let fail = false
+  const value = await scheduleSidebarHarness(
+    [
+      sidebarSession("ses_hist", { title: "普通历史会话" }),
+      sidebarSession("ses_plain", { title: "普通会话" }),
+    ],
+    undefined,
+    {
+      scheduleResponse: () => {
+        if (fail) return Promise.reject(new Error("schedule refresh failed"))
+        return undefined
+      },
+    },
+  )
+  try {
+    const rows = () =>
+      [...value.container.querySelectorAll("[data-session-id]")].map((el) => el.getAttribute("data-session-id"))
+    expect(rows()).toEqual(["ses_hist", "ses_plain"])
+    fail = true
+    value.events.emit("/test", {
+      id: crypto.randomUUID(),
+      type: "schedule.updated",
+      properties: { taskID: "sch_live", info: value.tasks[0] },
+    })
+    await Bun.sleep(120)
+    expect(rows()).toEqual(["ses_hist", "ses_plain"])
+  } finally {
+    value.dispose()
+  }
+})
+
+test("旧请求晚返回时不会覆盖新的定时任务索引", async () => {
+  let historyRequests = 0
+  let releaseFirst: (() => void) | undefined
+  const firstHistory = new Promise<Response>((resolve) => {
+    releaseFirst = () =>
+      resolve(
+        Response.json([
+          {
+            id: "sru_old",
+            task_id: "sch_live",
+            name: "task sch_live",
+            status: "success",
+            started_at: 1,
+            session_id: "ses_old",
+            agent: "octo_insight",
+          },
+        ]),
+      )
+  })
+  const value = await scheduleSidebarHarness(
+    [
+      sidebarSession("ses_old", { title: "旧映射会话" }),
+      sidebarSession("ses_new", { title: "新映射会话" }),
+    ],
+    undefined,
+    {
+      scheduleResponse: (path) => {
+        if (path === "list") return Response.json({ tasks: [task("sch_live")] })
+        historyRequests += 1
+        if (historyRequests === 1) return firstHistory
+        return Response.json([
+          {
+            id: "sru_new",
+            task_id: "sch_live",
+            name: "task sch_live",
+            status: "success",
+            started_at: 1,
+            session_id: "ses_new",
+            agent: "octo_insight",
+          },
+        ])
+      },
+    },
+  )
+  try {
+    value.events.emit("/test", {
+      id: crypto.randomUUID(),
+      type: "schedule.updated",
+      properties: { taskID: "sch_live", info: value.tasks[0] },
+    })
+    await Bun.sleep(120)
+    releaseFirst?.()
+    await Bun.sleep(20)
+    const rows = [...value.container.querySelectorAll("[data-session-id]")].map((el) =>
+      el.getAttribute("data-session-id"),
+    )
+    expect(rows).toEqual(["ses_new", "ses_old"])
   } finally {
     value.dispose()
   }

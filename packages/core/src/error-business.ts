@@ -18,7 +18,10 @@ export type BusinessReason =
   | "model_retired"
   | "account_frozen"
   | "auth_key"
+  | "auth_failed"
   | "auth_login"
+  | "access_denied"
+  | "timeout"
   | "content"
   | "context"
   | "attachment"
@@ -152,6 +155,11 @@ const AUTH_HEADER =
 const COOKIE_HEADER = /((?:set-)?cookie\s*[:=：]\s*)[^\r\n}]*/gi
 const SECRET_ASSIGNMENT =
   /((?:"|')?(?:password|passwd|secret|token|api[_-]?key|x-api-key|x-auth-token|access[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|private[_-]?key|session[_-]?id|密码|密钥|令牌)(?:"|')?\s*[:=：]\s*)(?:"[^"]*"|'[^']*'|[^\s,;}\]]+)/gi
+// Natural-language credential echoes such as "Incorrect API key provided: <value>".
+const SECRET_PHRASE =
+  /\b((?:(?:incorrect|invalid|expired|missing|revoked|wrong)\s+)?(?:api[\s_-]?key|access[\s_-]?token|refresh[\s_-]?token|auth[\s_-]?token|session[\s_-]?token|token|secret|credential(?:s)?|password)(?:\s+(?:provided|supplied|used|returned))?\s*[:=：]\s*)(?:"[^"]*"|'[^']*'|[^\s,;}\]]+)/gi
+const SECRET_PHRASE_VALUE =
+  /\b((?:(?:api[\s_-]?key|access[\s_-]?token|refresh[\s_-]?token|auth[\s_-]?token|session[\s_-]?token|token|secret|credential(?:s)?|password)(?:\s+(?:provided|supplied|used|returned))?\s+(?:is|was|has been)\s+))(?:"[^"]*"|'[^']*'|[A-Za-z0-9_\-./+=]{8,})/gi
 const BEARER_TOKEN = /(\bbearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi
 const KNOWN_KEY = /\b(?:sk|pk|rk|ghp|gho|github_pat|xoxb|xoxp)[-_][A-Za-z0-9_-]{8,}\b/g
 const STACK_TRACE = /(?:^|\s)(?:at\s+[\w.$<>]+\s*\(?[^)]*:\d+:\d+\)?|traceback\s*\(most recent call last\))/i
@@ -178,6 +186,8 @@ export function sanitizeErrorText(value: unknown): string {
     .replace(BEARER_TOKEN, "$1***")
     .replace(KNOWN_KEY, "***")
     .replace(SECRET_ASSIGNMENT, "$1***")
+    .replace(SECRET_PHRASE, "$1***")
+    .replace(SECRET_PHRASE_VALUE, "$1***")
     .trim()
   if (!text || /^\*+$/.test(text)) return ""
   return text
@@ -482,7 +492,8 @@ const STRONG_CODE_REASONS: Record<string, BusinessReason> = {
   too_many_concurrent_requests: "concurrency_limit",
   concurrent_requests_limit: "concurrency_limit",
   model_access_denied: "permission",
-  permission_denied: "permission",
+  permission_denied: "access_denied",
+  access_denied: "access_denied",
   model_not_authorized: "permission",
   model_permission_denied: "permission",
   model_not_open: "model_unavailable",
@@ -498,6 +509,12 @@ const STRONG_CODE_REASONS: Record<string, BusinessReason> = {
   account_frozen: "account_frozen",
   account_suspended: "account_frozen",
   invalid_api_key: "auth_key",
+  invalid_token: "auth_key",
+  authentication_error: "auth_failed",
+  auth_failed: "auth_failed",
+  login_expired: "auth_failed",
+  octo_login_expired: "auth_login",
+  octo_session_expired: "auth_login",
   content_filter: "content",
   content_policy_violation: "content",
   safety_block: "content",
@@ -524,22 +541,21 @@ const WEAK_CODE_REASONS: Record<string, BusinessReason> = {
   service_unavailable: "busy",
   provider_busy: "busy",
   overloaded: "busy",
-  authentication_error: "auth_login",
-  auth_failed: "auth_login",
-  unauthorized: "auth_login",
-  invalid_token: "auth_key",
-  login_expired: "auth_login",
-  session_expired: "auth_login",
+  unauthorized: "auth_failed",
+  session_expired: "auth_failed",
   model_unavailable: "model_unavailable",
   usage_not_included: "model_unavailable",
-  insufficient_permissions: "permission",
-  forbidden: "permission",
+  insufficient_permissions: "access_denied",
+  forbidden: "access_denied",
   quota: "quota",
 }
 
 const AUTH_KEY_PATTERN =
-  /invalid[_\s-]?(?:api[_\s-]?)?key|invalid token|expired (?:api )?token|incorrect api key|api key (?:is )?(?:invalid|not valid|missing|revoked)|api\s*key\s*无效|密钥无效|invalid[_\s-]?token/i
-const LOGIN_PATTERN = /登录.*(?:失效|过期|无效)|未登录|重新登录|login (?:expired|required)|session expired|authentication failed/i
+  /invalid[_\s-]?(?:api[_\s-]?)?key|invalid token|invalid[_\s-]?token|incorrect api key|api key (?:is )?(?:invalid|not valid|missing|revoked)|expired api key|api\s*key\s*无效|密钥无效/i
+const AUTH_FAILED_PATTERN =
+  /authentication failed|auth(?:entication)?[_\s-]?fail(?:ed|ure)?|invalid credentials?|认证失败|凭据.*(?:失效|无效|过期)|(?:token|session)\s+(?:has\s+)?expired|expired\s+(?:token|session)|(?:token|令牌|会话)[^，。；;]{0,12}(?:过期|失效|无效)/i
+const LOGIN_PATTERN =
+  /(?:octoagent|octo)[\s\S]{0,24}(?:登录|login)[\s\S]{0,24}(?:失效|过期|无效|expired|required)|登录.*(?:失效|过期|无效)|未登录|重新登录/i
 const DAILY_PATTERN = /今日.*(?:次数|调用|额度|上限|限制)|超出每日|每日.*(?:上限|限制|次数|额度)|每天.*(?:上限|限制|次数)|daily[\s\S]{0,24}?limit|per day/i
 const MONTHLY_PATTERN = /每月.*(?:上限|限制|次数|额度)|月度.*(?:上限|限制)|monthly[\s\S]{0,24}?limit/i
 const HOURLY_PATTERN = /每小时.*(?:上限|限制|次数|额度)|小时.*(?:上限|限制)|hourly[\s\S]{0,24}?limit/i
@@ -548,10 +564,12 @@ const MINUTE_PATTERN =
 const RATE_PATTERN = /每秒请求数|每秒.*(?:超限|限制)|当前请求受到频率限制|频率限制|rate[_ -]?limit|too[_ -]?many[_ -]?requests|throttl/i
 const CONCURRENCY_PATTERN = /并发.*(?:上限|限制|超限|达到)|concurrency[\s\S]{0,24}?limit|too many concurrent/i
 const PERMISSION_PATTERN =
-  /无使用权限|无权限|没有权限|权限不足|暂无.*权限|未授权|无权(?:访问|使用|调用)?|(?:没有|无)[^，。；;]{0,16}?权限|access denied|not allowed|not permitted|no permission|permission denied|not authorized|do(?:es)? not have (?:access|permission)|do(?:es)?n't have (?:access|permission)|(?:no|not)\s+(?:access|permission|permitted|allowed)[\s\S]{0,60}?model|model[\s\S]{0,60}?(?:access|permission)/i
+  /(?:无|没有|缺少|暂无)[^，。；;]{0,16}?模型[^，。；;]{0,16}?(?:权限|授权)|(?:该|此|当前)?模型[^，。；;]{0,16}?(?:无权限|没有权限|缺少权限|暂无权限|权限不足|未授权)|(?:无|没有|缺少|暂无)权(?:使用|访问|调用)[^，。；;]{0,12}?模型|(?:no|not)\s+(?:access|permission|permitted|allowed)[\s\S]{0,60}?\bmodel\b|(?:do|does|did)(?:\s+not|n't)\s+have\s+(?:access|permission)[\s\S]{0,40}?\bmodel\b|permission\s+to\s+(?:access|use|call|invoke)[\s\S]{0,30}?\bmodel\b|\bmodel\b[\s\S]{0,60}?(?:access denied|not permitted|not allowed|permission denied|forbidden)/i
+const ACCESS_DENIED_PATTERN =
+  /permission denied|access denied|not allowed|not permitted|no permission|not authorized|forbidden|无权(?:访问|读取|使用|调用)?|(?:没有|无)[^，。；;]{0,16}?(?:权限|授权)|未授权|权限不足/i
 const MODEL_UNAVAILABLE_PATTERN =
   /当前模型未开通|模型未开通|当前租户未开通|租户.*未开通|服务未开通|未开通此服务|未订阅|not subscribed|model[\s\S]{0,30}?(?:not available|not enabled|not activated|not open)/i
-const MAINTENANCE_PATTERN = /正在维护|维护中|系统维护|服务维护|maintenance|under maintenance/i
+const MAINTENANCE_PATTERN = /正在维护|维护中|系统维护|服务维护|暂停服务|服务暂停|maintenance|under maintenance/i
 const RETIRED_PATTERN = /模型.*(?:已下架|下线|已停用|不存在|找不到)|model[\s\S]{0,30}?(?:not found|does not exist|doesn't exist|retired|deprecated|no such)/i
 const FROZEN_PATTERN = /账号.*(?:冻结|封禁|停用)|account[\s\S]{0,20}?(?:frozen|suspended|disabled)/i
 const QUOTA_PATTERN =
@@ -562,7 +580,7 @@ const CONTEXT_PATTERN =
 const ATTACHMENT_PATTERN = /附件.*(?:过大|超限|超出|限制)|文件.*过大|file too large|attachment[\s\S]{0,20}?(?:too large|limit)/i
 const CAPABILITY_PATTERN =
   /不支持.*(?:图片|图像|视频|音频|工具|函数|多模态)|模型不支持|unsupported (?:modality|image|tool)|does not support[\s\S]{0,20}?(?:image|tool|vision)/i
-const BUSY_PATTERN = /system cpu overloaded|overloaded|服务繁忙|at capacity|server is busy/i
+const BUSY_PATTERN = /system cpu overloaded|overloaded|服务繁忙|at capacity|server is busy|temporarily unavailable/i
 const INVALID_PATTERN = /invalid (?:request|prompt|parameter|argument)|bad request|请求参数.*(?:错误|无效|不合法)|参数错误/i
 
 const TEXT_PATTERNS: [BusinessReason, RegExp][] = [
@@ -572,11 +590,13 @@ const TEXT_PATTERNS: [BusinessReason, RegExp][] = [
   ["content", CONTENT_PATTERN],
   ["auth_key", AUTH_KEY_PATTERN],
   ["auth_login", LOGIN_PATTERN],
+  ["auth_failed", AUTH_FAILED_PATTERN],
   ["account_frozen", FROZEN_PATTERN],
   ["model_retired", RETIRED_PATTERN],
   ["model_maintenance", MAINTENANCE_PATTERN],
   ["model_unavailable", MODEL_UNAVAILABLE_PATTERN],
   ["permission", PERMISSION_PATTERN],
+  ["access_denied", ACCESS_DENIED_PATTERN],
   ["monthly_limit", MONTHLY_PATTERN],
   ["daily_limit", DAILY_PATTERN],
   ["hourly_limit", HOURLY_PATTERN],
@@ -610,23 +630,24 @@ function reasonFromCode(code: string): { reason?: BusinessReason; strong: boolea
 
 function statusReason(signal: ErrorSignal, texts: string[]): BusinessReason | undefined {
   const status = signal.statusCode
-  if (status === 401) return texts.some((text) => AUTH_KEY_PATTERN.test(text)) ? "auth_key" : "auth_login"
+  // 401 only proves this request was rejected. A bare status must never be
+  // promoted to "OctoAgent login expired"; explicit credential/login evidence
+  // is handled by the code and text patterns above.
+  if (status === 401) return texts.some((text) => AUTH_KEY_PATTERN.test(text)) ? "auth_key" : "auth_failed"
   if (status === 402) return "quota"
-  if (status === 403) return "permission"
+  if (status === 403) return "access_denied"
   if (status === 404) return RETIRED_PATTERN.test(texts.join(" ")) ? "model_retired" : undefined
   if (status === 413) return "attachment"
   if (status === 429) return "rate_limit"
   if (status === 503) return MAINTENANCE_PATTERN.test(texts.join(" ")) ? "model_maintenance" : "busy"
-  if (status === 502 || status === 504) return "busy"
+  if (status === 502) return "busy"
+  if (status === 504) return "timeout"
+  if (status === 408) return "timeout"
   if (status === 400) return "invalid_request"
   return undefined
 }
 
-export function classifyBusinessError(
-  error: unknown,
-  options: { receivedAt?: number; now?: number } = {},
-): BusinessClassification | null {
-  const signal = extractErrorSignal(error, options)
+export function classifyBusinessSignal(signal: ErrorSignal): BusinessClassification | null {
   const codeReasons = signal.codes.map((code) => reasonFromCode(code))
   const strongCode = codeReasons.find((item) => item.strong && item.reason)?.reason
   const weakCode = codeReasons.find((item) => !item.strong && item.reason)?.reason
@@ -636,8 +657,8 @@ export function classifyBusinessError(
 
   // Priority: explicit specific business code > explicit trusted business text >
   // generic structured code > HTTP status / technical signals > fallback.
-  // Generic auth/login codes are weak so a concrete model-permission message
-  // wins instead of being reported as an expired login.
+  // Ambiguous auth/session codes stay weak so concrete model evidence (paused,
+  // permission, quota) wins instead of being reported as an expired login.
   const reason = strongCode ?? textReason ?? weakCode ?? status
   const source: BusinessClassification["source"] = strongCode
     ? "code"
@@ -664,15 +685,24 @@ export function classifyBusinessError(
   }
 }
 
+export function classifyBusinessError(
+  error: unknown,
+  options: { receivedAt?: number; now?: number } = {},
+): BusinessClassification | null {
+  return classifyBusinessSignal(extractErrorSignal(error, options))
+}
+
 const DETERMINISTIC_REASONS = new Set<BusinessReason>([
   "daily_limit",
   "monthly_limit",
   "quota",
   "permission",
+  "access_denied",
   "model_unavailable",
   "model_retired",
   "account_frozen",
   "auth_key",
+  "auth_failed",
   "auth_login",
   "content",
   "context",
@@ -693,6 +723,7 @@ export function isTemporaryBusinessReason(reason: BusinessReason) {
     reason === "rate_limit" ||
     reason === "concurrency_limit" ||
     reason === "busy" ||
+    reason === "timeout" ||
     reason === "model_maintenance"
   )
 }

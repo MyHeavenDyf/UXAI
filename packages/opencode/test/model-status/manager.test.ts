@@ -971,6 +971,40 @@ describe("ModelStatus manager", () => {
     })
   })
 
+  test("single-model permission denial does not mark the provider as auth failed", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([
+        { providerID: "ascend", modelID: "glm" },
+        { providerID: "ascend", modelID: "other" },
+      ])
+      begin("req_1")
+      ModelStatus.track.attemptFailed("req_1", {
+        statusCode: 401,
+        responseBody: '{"error":{"message":"当前账号没有使用该模型的权限"}}',
+      })
+      ModelStatus.track.end("req_1", "failed")
+      expect(ModelStatus.get(KEY)?.availability).toBe("unavailable")
+      expect(ModelStatus.get(KEY)?.reasonCode).toBe("MODEL_ACCESS_DENIED")
+      const other = ModelStatus.get(ModelKey.make("ascend", "other"))
+      expect(other?.availability).not.toBe("unavailable")
+      expect(other?.reasonCode).not.toBe("AUTH_FAILED")
+    })
+  })
+
+  test("file permission errors do not pollute model health", async () => {
+    await withInstance(() => {
+      ModelStatus.registerModels([{ providerID: "ascend", modelID: "glm" }])
+      begin("req_1")
+      ModelStatus.track.attemptFailed("req_1", {
+        statusCode: 403,
+        message: "Permission denied: cannot read attachment",
+      })
+      ModelStatus.track.end("req_1", "failed")
+      expect(ModelStatus.get(KEY)?.availability).not.toBe("unavailable")
+      expect(ModelStatus.get(KEY)?.reasonCode).not.toBe("MODEL_ACCESS_DENIED")
+    })
+  })
+
   test("model level definitive errors only affect that model", async () => {
     await withInstance(() => {
       ModelStatus.registerModels([

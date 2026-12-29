@@ -151,11 +151,17 @@ describe("error-presentation", () => {
       }).message,
     ).toBe("当前模型额度不足，请切换模型或检查账户。")
     expect(
-      resolveErrorPresentation({ error: api({ message: "unauthorized", statusCode: 401 }) }).message,
-    ).toBe("登录已失效，请重新登录。")
-    expect(resolveErrorPresentation({ error: api({ message: "forbidden", statusCode: 403 }) }).message).toBe(
-      "当前账号暂无该模型的使用权限，请切换模型。",
-    )
+      resolveErrorPresentation({ error: api({ message: "unauthorized", statusCode: 401 }) }),
+    ).toMatchObject({
+      reason: "auth_failed",
+      action: "check-settings",
+      message: "unauthorized\n模型服务认证失败，请检查模型配置或联系管理员。",
+    })
+    expect(resolveErrorPresentation({ error: api({ message: "forbidden", statusCode: 403 }) })).toMatchObject({
+      reason: "access_denied",
+      action: "none",
+      message: "forbidden\n访问被拒绝，请检查权限或联系管理员。",
+    })
     expect(resolveErrorPresentation({ error: api({ message: "服务繁忙", statusCode: 429 }) }).reason).toBe("busy")
     expect(resolveErrorPresentation({ error: api({ message: "内容安全限制", statusCode: 429 }) }).reason).toBe("content")
   })
@@ -172,7 +178,7 @@ describe("error-presentation", () => {
     })
     expect(permission).toMatchObject({
       reason: "permission",
-      message: "当前账号没有使用该模型的权限",
+      message: "当前账号没有使用该模型的权限，请切换模型。",
       action: "switch-model",
       level: "fatal",
     })
@@ -184,7 +190,12 @@ describe("error-presentation", () => {
         responseBody: JSON.stringify({ error: { message: "该模型今日暂停服务，请联系管理员" } }),
       }),
     })
-    expect(unknownProviderMessage.message).toBe("该模型今日暂停服务，请联系管理员")
+    expect(unknownProviderMessage).toMatchObject({
+      reason: "model_maintenance",
+      message: "该模型今日暂停服务，请联系管理员，请稍后重试或切换模型。",
+      action: "switch-model",
+      level: "partial",
+    })
 
     const englishProviderMessage = resolveErrorPresentation({
       error: api({
@@ -193,7 +204,10 @@ describe("error-presentation", () => {
         responseBody: JSON.stringify({ error: { message: "Model is temporarily unavailable" } }),
       }),
     })
-    expect(englishProviderMessage.message).toBe("Model is temporarily unavailable")
+    expect(englishProviderMessage).toMatchObject({
+      reason: "busy",
+      message: "Model is temporarily unavailable\n当前模型服务繁忙，请稍后重试。",
+    })
 
     const englishPermission = resolveErrorPresentation({
       error: api({
@@ -203,7 +217,7 @@ describe("error-presentation", () => {
     })
     expect(englishPermission).toMatchObject({
       reason: "permission",
-      message: "当前账号暂无该模型的使用权限，请切换模型。",
+      message: "You do not have permission to access this model\n当前账号暂无该模型的使用权限，请切换模型。",
       action: "switch-model",
     })
 
@@ -270,7 +284,7 @@ describe("error-presentation", () => {
         name: "429 unknown rate limit",
         error: api({ message: "rate limited", statusCode: 429 }),
         reason: "rate_limit",
-        message: "当前请求受到频率限制，请稍后重试。",
+        message: "rate limited\n当前请求受到频率限制，请稍后重试。",
         action: "retry",
         level: "partial",
       },
@@ -302,7 +316,7 @@ describe("error-presentation", () => {
         name: "404 model not found",
         error: api({ message: "Model not found", statusCode: 404 }),
         reason: "model_retired",
-        message: "当前模型已下架，请切换模型。",
+        message: "Model not found\n当前模型已下架，请切换模型。",
         action: "switch-model",
         level: "fatal",
       },
@@ -318,7 +332,7 @@ describe("error-presentation", () => {
         name: "200 top-level code insufficient_quota",
         error: api({ message: "调用失败", statusCode: 200, responseBody: '{"code":"insufficient_quota"}' }),
         reason: "quota",
-        message: "当前模型额度不足，请切换模型或检查账户。",
+        message: "调用失败\n当前模型额度不足，请切换模型或检查账户。",
         action: "switch-model",
         level: "fatal",
       },
@@ -342,7 +356,7 @@ describe("error-presentation", () => {
           responseBody: '{"error":{"message":"超出分钟限制"}}',
         }),
       }),
-    ).toMatchObject({ reason: "minute_limit", message: "超出分钟限制" })
+    ).toMatchObject({ reason: "minute_limit", message: "超出分钟限制，请稍后重试。" })
 
     expect(
       resolveErrorPresentation({
@@ -386,7 +400,7 @@ describe("error-presentation", () => {
           responseBody: '{"data":{"error":{"code":"insufficient_quota","message":"余额不足"}}}',
         }),
       }),
-    ).toMatchObject({ reason: "quota", message: "余额不足" })
+    ).toMatchObject({ reason: "quota", message: "余额不足，请切换模型或检查账户。" })
 
     expect(
       resolveErrorPresentation({
@@ -396,7 +410,10 @@ describe("error-presentation", () => {
           responseBody: '{"data":{"error":{"code":"model_access_denied","message":"权限不足"}}}',
         }),
       }),
-    ).toMatchObject({ reason: "permission", message: "权限不足" })
+    ).toMatchObject({
+      reason: "permission",
+      message: "权限不足\n当前账号暂无该模型的使用权限，请切换模型。",
+    })
 
     expect(
       resolveErrorPresentation({
@@ -559,7 +576,7 @@ describe("error-presentation", () => {
       resolveErrorPresentation({
         error: api({ message: "APIError", statusCode: 200, responseBody: '{"error":{"message":"超出分钟限制"}}' }),
       }).message,
-    ).toBe("超出分钟限制")
+    ).toBe("超出分钟限制，请稍后重试。")
 
     expect(
       resolveErrorPresentation({
@@ -839,12 +856,14 @@ describe("error-presentation", () => {
     ).toBe("回复可能未完成，已保留生成内容。")
     expect(friendlyErrorMessage(api({ message: "ECONNRESET" }))).toBe("连接中断，请重试。")
     expect(friendlyErrorMessage(api({ message: "system cpu overloaded" }))).toBe(
-      "当前模型服务繁忙，请稍后重试。",
+      "system cpu overloaded\n当前模型服务繁忙，请稍后重试。",
     )
     expect(friendlyErrorMessage(api({ message: "insufficient_quota", statusCode: 429 }))).toBe(
       "当前模型额度不足，请切换模型或检查账户。",
     )
-    expect(friendlyErrorMessage({ name: "ProviderAuthError", data: {} })).toBe("登录已失效，请重新登录。")
+    expect(friendlyErrorMessage({ name: "ProviderAuthError", data: {} })).toBe(
+      "模型服务认证失败，请检查模型配置或联系管理员。",
+    )
   })
 
   test("shows pending and unknown recovery status with specific copy", () => {
@@ -858,7 +877,7 @@ describe("error-presentation", () => {
       level: "partial",
       reason: "recovery_pending",
       action: "continue",
-      message: "已保留已完成的步骤，仍有操作尚未执行，请确认后继续。",
+      message: "connection reset\n已保留已完成的步骤，仍有操作尚未执行，请确认后继续。",
     })
     expect(
       resolveErrorPresentation({
@@ -869,7 +888,7 @@ describe("error-presentation", () => {
       level: "partial",
       reason: "recovery_unknown",
       action: "continue",
-      message: "已保留生成内容，可继续生成。",
+      message: "connection reset\n已保留生成内容，可继续生成。",
     })
   })
 
@@ -881,7 +900,7 @@ describe("error-presentation", () => {
         error: api({ message: "unauthorized", statusCode: 401 }),
         parts: pending,
       }),
-    ).toMatchObject({ reason: "auth_login", action: "login" })
+    ).toMatchObject({ reason: "auth_failed", action: "check-settings" })
     expect(
       resolveErrorPresentation({
         error: api({ message: "超出分钟限制", statusCode: 429 }),
@@ -894,5 +913,98 @@ describe("error-presentation", () => {
         parts: [...unknown, ...unknownTool],
       }),
     ).toMatchObject({ reason: "tool_unknown", action: "check-result" })
+  })
+
+  test("keeps upstream wording and the concrete business reason for coded limits", () => {
+    expect(
+      resolveErrorPresentation({
+        error: api({
+          statusCode: 429,
+          message: "Too Many Requests",
+          responseBody: '{"error":{"code":"daily_limit_exceeded"}}',
+        }),
+      }),
+    ).toMatchObject({
+      reason: "daily_limit",
+      level: "fatal",
+      action: "switch-model",
+      message: "Too Many Requests\n已达到今日使用上限，请切换模型或稍后再试。",
+    })
+  })
+
+  test("stream recovery keeps upstream wording without losing recovery advice", () => {
+    expect(
+      resolveErrorPresentation({
+        error: { name: "StreamIncompleteError", message: "upstream disconnected" },
+        parts: [{ type: "text", text: "partial", metadata: { recovery: { status: "pending" } } }],
+      }),
+    ).toMatchObject({
+      reason: "recovery_pending",
+      level: "partial",
+      action: "continue",
+      message: "upstream disconnected\n已保留已完成的步骤，仍有操作尚未执行，请确认后继续。",
+    })
+    expect(
+      resolveErrorPresentation({
+        error: { name: "StreamIncompleteError", message: "upstream disconnected" },
+        parts: [{ type: "text", text: "partial", metadata: { recovery: { status: "unknown" } } }],
+      }),
+    ).toMatchObject({
+      reason: "recovery_unknown",
+      action: "continue",
+      message: "upstream disconnected\n已保留生成内容，可继续生成。",
+    })
+    expect(
+      resolveErrorPresentation({
+        error: { name: "StreamIncompleteError", message: "upstream disconnected" },
+        parts: [...text, ...unknownTool],
+      }),
+    ).toMatchObject({
+      reason: "tool_unknown",
+      action: "check-result",
+      message: "无法确认操作是否完成，请先检查执行结果。",
+    })
+  })
+
+  test("keeps the server permission wording without repeating the action hint", () => {
+    const result = resolveErrorPresentation({
+      error: api({
+        statusCode: 403,
+        responseBody: JSON.stringify({
+          error: { message: "当前账号没有使用该模型的权限，请联系管理员。" },
+        }),
+      }),
+    })
+    expect(result).toMatchObject({
+      reason: "permission",
+      action: "switch-model",
+      level: "fatal",
+    })
+    expect(result.message).toContain("当前账号没有使用该模型的权限，请联系管理员")
+    expect(result.message.split("请切换模型").length - 1).toBe(1)
+  })
+
+  test("file permission failures are not reported as model permission problems", () => {
+    const result = resolveErrorPresentation({
+      error: api({ statusCode: 403, message: "Permission denied: cannot read attachment" }),
+    })
+    expect(result).toMatchObject({
+      reason: "access_denied",
+      action: "none",
+      level: "fatal",
+    })
+    expect(result.message).toContain("Permission denied: cannot read attachment")
+  })
+
+  test("explicit login expiry still offers the login action", () => {
+    expect(
+      resolveErrorPresentation({
+        error: api({ statusCode: 401, message: "登录已失效，请重新登录" }),
+      }),
+    ).toMatchObject({
+      reason: "auth_login",
+      action: "login",
+      level: "fatal",
+    })
   })
 })

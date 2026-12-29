@@ -27,27 +27,43 @@ function acquireStore(globalSDK: ReturnType<typeof useGlobalSDK>, dir: string): 
     const [sessionTaskId, setSessionTaskId] = createSignal<Map<string, string>>(EMPTY_SESSION_TASK_ID)
     const client = globalSDK.createClient({ directory: dir })
     let cancelled = false
+    let requestSeq = 0
+    let refreshTimer: ReturnType<typeof setTimeout> | undefined
     const refresh = () => {
+      const seq = ++requestSeq
       void Promise.all([client.schedule.list().catch(() => undefined), client.schedule.history().catch(() => undefined)]).then(
         ([tasksResult, historyResult]) => {
-          if (cancelled) return
-          setTasks(new Map((tasksResult?.data?.tasks ?? []).map((task) => [task.id, task])))
-          setSessionTaskId(
-            new Map(
-              ((historyResult?.data ?? []) as Array<{ session_id?: string | null; task_id?: string | null }>).flatMap(
-                (run) => (run.session_id && run.task_id ? ([[run.session_id, run.task_id]] as const) : []),
+          // 晚返回的旧请求不能覆盖新数据；失败时保留最近一次有效快照。
+          if (cancelled || seq !== requestSeq) return
+          const nextTasks = tasksResult?.data?.tasks
+          if (nextTasks) setTasks(new Map(nextTasks.map((task) => [task.id, task])))
+          const nextHistory = historyResult?.data
+          if (Array.isArray(nextHistory)) {
+            setSessionTaskId(
+              new Map(
+                (nextHistory as Array<{ session_id?: string | null; task_id?: string | null }>).flatMap(
+                  (run) => (run.session_id && run.task_id ? ([[run.session_id, run.task_id]] as const) : []),
+                ),
               ),
-            ),
-          )
+            )
+          }
         },
       )
     }
+    const scheduleRefresh = () => {
+      if (refreshTimer !== undefined) return
+      refreshTimer = setTimeout(() => {
+        refreshTimer = undefined
+        refresh()
+      }, 50)
+    }
     refresh()
     const off = globalSDK.event.on(dir, (event: { type?: string }) => {
-      if (typeof event.type === "string" && event.type.startsWith("schedule.")) refresh()
+      if (typeof event.type === "string" && event.type.startsWith("schedule.")) scheduleRefresh()
     })
     onCleanup(() => {
       cancelled = true
+      if (refreshTimer !== undefined) clearTimeout(refreshTimer)
       off()
     })
     return { key, refs: 0, tasks, sessionTaskId, dispose }

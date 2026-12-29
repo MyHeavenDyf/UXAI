@@ -284,4 +284,76 @@ describe("ModelStatusClassify", () => {
     expect(ModelStatusClassify.isLocalFailure(classify({ code: "ENOTFOUND" }))).toBe(true)
     expect(ModelStatusClassify.isLocalFailure(classify({ statusCode: 500 }))).toBe(false)
   })
+
+  test("401 stays conservative and follows explicit model evidence", () => {
+    expect(classify({ statusCode: 401, message: "Unauthorized" })).toEqual({
+      kind: "definitive",
+      reasonCode: "AUTH_FAILED",
+      scope: "account",
+    })
+    expect(
+      classify({
+        statusCode: 401,
+        responseBody: '{"error":{"message":"该模型今日暂停服务，请联系管理员"}}',
+      }),
+    ).toEqual({ kind: "busy", reasonCode: "PROVIDER_BUSY" })
+    expect(
+      classify({
+        statusCode: 401,
+        responseBody: '{"error":{"message":"当前账号没有使用该模型的权限"}}',
+      }),
+    ).toEqual({ kind: "definitive", reasonCode: "MODEL_ACCESS_DENIED", scope: "model" })
+    expect(classify({ statusCode: 401, message: "Invalid API Key" })).toEqual({
+      kind: "definitive",
+      reasonCode: "AUTH_FAILED",
+      scope: "account",
+    })
+  })
+
+  test("provider session expiry is not treated as an OctoAgent login expiry", () => {
+    expect(
+      classify({
+        statusCode: 401,
+        responseBody: '{"error":{"code":"session_expired","message":"token expired"}}',
+      }),
+    ).toEqual({ kind: "definitive", reasonCode: "AUTH_FAILED", scope: "account" })
+    expect(
+      classify({
+        statusCode: 401,
+        responseBody: '{"error":{"code":"session_expired","message":"当前账号没有使用该模型的权限"}}',
+      }),
+    ).toEqual({ kind: "definitive", reasonCode: "MODEL_ACCESS_DENIED", scope: "model" })
+  })
+
+  test("explicit auth failure is not hidden by a generic busy text", () => {
+    expect(
+      classify({
+        statusCode: 401,
+        responseBody: '{"error":{"code":"auth_failed","message":"service busy"}}',
+      }),
+    ).toEqual({ kind: "definitive", reasonCode: "AUTH_FAILED", scope: "account" })
+  })
+
+  test("file and tool permission failures do not mark the model unavailable", () => {
+    for (const message of [
+      "Permission denied: cannot read attachment",
+      "Permission denied: cannot read model_config.json",
+      "无权读取当前目录",
+    ]) {
+      expect(classify({ statusCode: 403, message })).toEqual({
+        kind: "transient",
+        reasonCode: "PROVIDER_ERROR_TRANSIENT",
+      })
+    }
+    expect(classify({ statusCode: 403, message: "当前账号没有该模型的使用权限" })).toEqual({
+      kind: "definitive",
+      reasonCode: "MODEL_ACCESS_DENIED",
+      scope: "model",
+    })
+    expect(classify({ statusCode: 403, message: "You do not have permission to access this model" })).toEqual({
+      kind: "definitive",
+      reasonCode: "MODEL_ACCESS_DENIED",
+      scope: "model",
+    })
+  })
 })
