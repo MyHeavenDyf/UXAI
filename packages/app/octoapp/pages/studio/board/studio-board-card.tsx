@@ -3,7 +3,6 @@ import { createStore } from "solid-js/store"
 import {
   BOARD_CARD_TITLE_LIMIT,
   boardDisplayedMedia,
-  boardFailed,
   boardMedia,
   boardRebootable,
   boardCardSize,
@@ -23,8 +22,7 @@ export function StudioBoardCardView(props: {
   selected: boolean
   locked: boolean
   editingBlocked: boolean
-  historyCover: boolean
-  failureSuppressed: boolean
+  showFailure: boolean
   rebootBlocked: boolean
   mediaURL: (value?: string) => string | undefined
   onOperate: (action: "cancel" | "reboot") => void
@@ -44,9 +42,7 @@ export function StudioBoardCardView(props: {
   zoom?: number
 }) {
   const current = () => props.results[props.card.currentGenerationID ?? ""]
-  const hasFailure = () =>
-    !props.operation && (!!props.submissionError || (!props.failureSuppressed && boardFailed(current())))
-  const showFailure = () => !props.historyCover && hasFailure()
+  const showFailure = () => props.showFailure
   const needsRefresh = () => props.operation === "unknown" || (!props.operation && current()?.status === "abnormal")
   const cancellable = () => !props.operation && ["creating", "queued", "running"].includes(current()?.status ?? "")
   const operationLabel = () =>

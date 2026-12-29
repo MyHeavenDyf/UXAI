@@ -10,6 +10,7 @@ import { BoardDocument, BoardImport, BoardSnapshot, BOARD_CUTOUT_PROMPT, BOARD_U
 import { STUDIO_STYLE_MODEL_CONFIG, defaultStudioStyleModel } from "@opencode-ai/core/studio/model-availability"
 import { studioReferenceNames } from "@opencode-ai/core/studio-mentions"
 import { styleModelLabel } from "../data"
+import { boardFailed } from "./studio-board-state"
 import { clearStudioPermissionCache, ensureStudioPermission } from "../studio-permission-store"
 import type { BoardGenerationRequest } from "./studio-board-api"
 import type { StudioGenerationResult } from "../types"
@@ -131,6 +132,7 @@ async function setup(
     uploadResponses?: Promise<Response>[]
     historyPages?: { items: { id: string; url: string; generationID?: string; kind?: "image" | "video"; sessionID?: string; mediaIndex?: number; createdAt?: number }[]; nextCursor?: string }[]
     historyFailures?: number
+    failSecondPageOnce?: boolean
     importFailure?: "reject" | "lost" | "network" | "empty"
     unmountOnExit?: boolean
     header?: Pick<Parameters<typeof StudioBoard>[0], "title" | "loadSessions" | "onRenameSession" | "onSelectSession" | "onThumbnail" | "onBoardThumbnail" | "thumbnails">
@@ -197,7 +199,7 @@ async function setup(
         if (path === "/studio/history" && options.historyPages) {
           const url = new URL(String(input), "http://board.test")
           historyRequests.push(url.search)
-          if (historyFailures > 0) {
+          if (historyFailures > 0 || (options.failSecondPageOnce && historyRequests.length === 2)) {
             historyFailures--
             return Response.json({ error: "素材列表暂不可用" }, { status: 503 })
           }
@@ -762,8 +764,9 @@ test.each(["image", "video"] as const)("%s card uses real task status without ch
           return this.locked
         },
         selected: false,
-        historyCover: false,
-        failureSuppressed: false,
+        get showFailure() {
+          return !state.operation && boardFailed(state.result)
+        },
         rebootBlocked: false,
         mediaURL: (url) => url,
         onOperate: (action) => actions.push(action),
@@ -6342,7 +6345,14 @@ test.each([
   { kind: "image", seedream: false, video: false, limit: 3 },
   { kind: "video", seedream: false, video: true, limit: 4 },
 ] as const)("selection generation %o respects permissions and undoes all links together", async (options) => {
-  const cards = [4, 3, 2, 1, 0].map((i) => newBoardCard(String(i), "image", { x: 100, y: i * 350 }))
+  const cards = [4, 3, 2, 1, 0].map((i) => {
+    const card = newBoardCard(String(i), "image", { x: 100, y: i * 350 })
+    card.uploadedImage = {
+      id: `image-${i}`, name: `${i}.png`, url: `/source-${i}.png`, mime: "image/png", width: 300, height: 300,
+    }
+    return card
+  })
+  cards.push(newBoardCard("empty", "image", { x: 450, y: 320 }))
   cards.push(newBoardCard("clip", "video", { x: 450, y: 0 }))
   using value = await canvasReview({ ...options, document: { ...emptyBoard(), cards } })
   await Bun.sleep(50)
@@ -6367,6 +6377,42 @@ test.each([
   await Bun.sleep(50)
   expect(value.stored.document.cards).toHaveLength(cards.length)
   expect(value.stored.document.draftEdges).toEqual([])
+})
+
+test.each(["queued", "running", "failed", "abnormal"] as const)(
+  "selection generation skips a historical cover when task status is %s",
+  async (status) => {
+    const history = canvasReviewHistory(1)
+    const card = history.document.cards[0]
+    card.currentGenerationID = "latest"
+    card.taskLinks.push({ ...card.taskLinks[0], generationID: "latest", submissionID: crypto.randomUUID() })
+    const blank = newBoardCard("blank", "image", { x: 500, y: 100 })
+    blank.draft.prompt = "尚未生成"
+    using value = await canvasReview({
+      document: { ...emptyBoard(), cards: [card, blank] },
+      results: {
+        ...history.results,
+        latest: { ...history.results["history-review-task"], id: "latest", status, images: [] },
+      },
+    })
+    expect(value.node(card.id).querySelector(".studio-board-card-task")).not.toBeNull()
+    value.select(card.id)
+    value.select(blank.id, true)
+    const tools = value.container.querySelector<HTMLElement>(".studio-board-selection-tools")!
+    expect(button(tools, "图片生成").disabled).toBe(true)
+    expect(button(tools, "视频生成").disabled).toBe(true)
+  },
+)
+
+test("selection generation connects a displayed result and skips a blank image", async () => {
+  const history = canvasReviewHistory(1)
+  history.document.cards.push(newBoardCard("blank", "image", { x: 500, y: 100 }))
+  using value = await canvasReview(history)
+  value.select("history-review")
+  value.select("blank", true)
+  button(value.container, "图片生成").click()
+  await value.save()
+  expect(value.stored.document.draftEdges.map((edge) => edge.sourceID)).toEqual(["history-review"])
 })
 
 test("NC-051 NC-052 NC-053 NC-057 groups are single-level and ungrouping preserves nodes", async () => {
@@ -7118,7 +7164,15 @@ test("NC-076 asset library retries paginates deduplicates and cancels without cr
   button(value.container.querySelector<HTMLElement>(".studio-board-assets")!, "重试").click()
   await Bun.sleep(20)
   expect(value.container.querySelectorAll(".studio-board-assets-grid button")).toHaveLength(1)
-  button(value.container.querySelector<HTMLElement>(".studio-board-assets")!, "加载更多").click()
+  const viewport = value.container.querySelector<HTMLElement>(".studio-board-assets .scroll-view__viewport")!
+  expect(viewport.querySelector("header")).toBeNull()
+  Object.defineProperties(viewport, { clientHeight: { value: 400 }, scrollHeight: { value: 1000 } })
+  viewport.scrollTop = 399
+  viewport.dispatchEvent(new Event("scroll"))
+  expect(value.historyRequests).toHaveLength(2)
+  viewport.scrollTop = 400
+  viewport.dispatchEvent(new Event("scroll"))
+  viewport.dispatchEvent(new Event("scroll"))
   await Bun.sleep(20)
   expect(value.historyRequests).toEqual(["?kind=image&limit=48", "?kind=image&limit=48", "?kind=image&limit=48&cursor=page-2"])
   expect(value.container.querySelectorAll(".studio-board-assets-grid button")).toHaveLength(2)
@@ -7126,6 +7180,28 @@ test("NC-076 asset library retries paginates deduplicates and cancels without cr
   expect(value.container.querySelector(".studio-board-assets")).toBeNull()
   expect(value.container.querySelectorAll(".studio-board-card")).toHaveLength(2)
   expect(value.requests).toEqual([])
+})
+
+test("asset library fills a short viewport and retries only the failed page", async () => {
+  using value = await canvasReview({
+    failSecondPageOnce: true,
+    historyPages: [
+      { items: [{ id: "one", url: "https://example.test/one.png" }], nextCursor: "page-2" },
+      { items: [{ id: "two", url: "https://example.test/two.png" }] },
+    ],
+  })
+  button(value.container, "素材库").click()
+  const panel = value.container.querySelector<HTMLElement>(".studio-board-assets")!
+  const viewport = panel.querySelector<HTMLElement>(".scroll-view__viewport")!
+  Object.defineProperties(viewport, { clientHeight: { value: 400 }, scrollHeight: { value: 400 } })
+  await Bun.sleep(50)
+  expect(panel.querySelector<HTMLButtonElement>(".studio-board-assets-grid button")?.disabled).toBe(false)
+  viewport.dispatchEvent(new Event("scroll"))
+  expect(value.historyRequests).toHaveLength(2)
+  button(panel, "重试").click()
+  await Bun.sleep(20)
+  expect(value.historyRequests.slice(1)).toEqual(Array(2).fill("?kind=image&limit=48&cursor=page-2"))
+  expect(panel.querySelectorAll(".studio-board-assets-grid button")).toHaveLength(2)
 })
 
 test("asset library image import becomes a normal generation card that shows the image, keeps its task parameters and generates on the same card", async () => {

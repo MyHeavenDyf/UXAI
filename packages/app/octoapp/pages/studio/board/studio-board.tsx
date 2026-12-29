@@ -4,6 +4,7 @@ import { styleTemplateTargetModel } from "../studio-style-template-utils"
 import { showFloatingNotice } from "@/components/floating-notice"
 import type { StudioStyleTemplateListInput, StudioStyleTemplateListResult } from "../studio-style-template-menu"
 import { Graph, Path, Point, Shape, type Edge, type Node } from "@antv/x6"
+import { ScrollView } from "@opencode-ai/ui/scroll-view"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
 import {
   batch,
@@ -293,6 +294,7 @@ export default function StudioBoard(props: {
     size: { width: 1000, height: 800 },
     assetsOpen: false,
     assetsLoading: false,
+    assetsLoadingMore: false,
     importing: false,
     pendingImport: undefined as BoardImportRequest | undefined,
     assetsError: "",
@@ -366,6 +368,16 @@ export default function StudioBoard(props: {
   }
   const locked = (card: BoardCard) =>
     !!operations.state[card.id] || card.taskLinks.some((link) => boardBusy(state.results[link.generationID]))
+  const submissionError = (card: BoardCard) => {
+    if (card.currentGenerationID || locked(card)) return
+    return state.submissionErrors[card.id] ||
+      (card.operation ? `${boardImageOperationName(card.operation.capability)}任务尚未提交，可重新提交` : undefined)
+  }
+  const showFailure = (card: BoardCard) =>
+    !operations.state[card.id] &&
+    (!!submissionError(card) ||
+      (!state.suppressedFailureIDs.includes(card.currentGenerationID ?? "") && boardFailed(current(card)))) &&
+    !historyCover(card)
   const editingBlocked = (card: BoardCard) =>
     state.exiting ||
     state.undoing ||
@@ -1054,7 +1066,13 @@ export default function StudioBoard(props: {
   const selectionImages = createMemo(() => {
     const ids = new Set(state.selectedIDs)
     return state.document.cards
-      .filter((card) => ids.has(card.id) && card.kind === "image")
+      .filter((card) =>
+        ids.has(card.id) &&
+        card.kind === "image" &&
+        !locked(card) &&
+        !showFailure(card) &&
+        !!boardDisplayedMedia(card, state.results),
+      )
       .sort((a, b) => a.position.y - b.position.y || a.position.x - b.position.x)
   })
   const showSelectionVideo = () => !props.demo && studioPermissionState.video
@@ -1729,33 +1747,60 @@ export default function StudioBoard(props: {
     })
     queueMicrotask(() => board.querySelector<HTMLButtonElement>(".studio-board-context button:not(:disabled)")?.focus())
   }
+  let assetsViewport: HTMLDivElement | undefined
+  let assetsRequest = 0
+
+  function maybeLoadMoreAssets() {
+    const viewport = assetsViewport
+    if (!viewport?.clientHeight || !state.assetsOpen || !state.assetsCursor || state.assetsError) return
+    if (viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 200) {
+      void openAssetLibrary(undefined, true)
+    }
+  }
+
+  createEffect(() => {
+    if (!state.assetsOpen || state.assetsLoading || state.assetsLoadingMore || !state.assetsCursor || state.assetsError) return
+    const frame = requestAnimationFrame(maybeLoadMoreAssets)
+    const observer = new ResizeObserver(maybeLoadMoreAssets)
+    if (assetsViewport) observer.observe(assetsViewport)
+    onCleanup(() => {
+      cancelAnimationFrame(frame)
+      observer.disconnect()
+    })
+  })
+
   async function openAssetLibrary(point?: { x: number; y: number }, more = false) {
-    if (awaitingRecovery() || state.assetsLoading) return
-    if (point) uploadPoint = point
-    closeMenu()
-    setState({ assetsOpen: true, assetsLoading: true, assetsError: "" })
+    if (awaitingRecovery() || state.assetsLoading || (more && state.assetsLoadingMore)) return
+    const id = ++assetsRequest
+    const cursor = more ? state.assetsCursor : undefined
+    if (!more) {
+      if (point) uploadPoint = point
+      closeMenu()
+      setState({ assets: [], assetsCursor: undefined })
+    }
+    setState({ assetsOpen: true, assetsLoading: !more, assetsLoadingMore: more, assetsError: "" })
     await request<{ items: HistoryMedia[]; nextCursor?: string }>(
-      `/studio/history?kind=image&limit=48${more && state.assetsCursor ? `&cursor=${encodeURIComponent(state.assetsCursor)}` : ""}`,
+      `/studio/history?kind=image&limit=48${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
     )
       .then((page) => {
-        if (disposed) return
+        if (disposed || id !== assetsRequest) return
         setState("assets", (items) =>
           more ? [...items, ...page.items.filter((item) => !items.some((old) => old.id === item.id))] : page.items,
         )
-        setState("assetsCursor", page.nextCursor)
+        setState("assetsCursor", page.nextCursor === cursor ? undefined : page.nextCursor)
       })
       .catch((error: unknown) => {
-        if (!disposed) setState("assetsError", boardErrorMessage(error))
+        if (!disposed && id === assetsRequest) setState("assetsError", boardErrorMessage(error))
       })
       .finally(() => {
-        if (!disposed) setState("assetsLoading", false)
+        if (!disposed && id === assetsRequest) setState(more ? "assetsLoadingMore" : "assetsLoading", false)
       })
   }
   // 资产库置入。修图产物（变清晰/抠图/重绘/扩图）不是普通生图的产物：下载后作为上传图片卡片置入，
   // 没有输入区，也不能再次生成。普通生图先准备全部参考图，再原子提交任务副本和完整卡片。
   async function importAsset(item: HistoryMedia) {
     if (state.assetsLoading || busy() || awaitingRecovery() || state.exiting || state.saveError) return
-    setState({ assetsLoading: true, assetsError: "" })
+    setState("assetsLoading", true)
     await Promise.resolve()
       .then(async () => {
         const result = await request<StudioGenerationResult>(
@@ -2591,8 +2636,7 @@ export default function StudioBoard(props: {
                   selected={!state.selectedGroupID && state.selectedIDs.includes(id)}
                   locked={locked(value())}
                   editingBlocked={editingBlocked(value())}
-                  historyCover={historyCover(value())}
-                  failureSuppressed={state.suppressedFailureIDs.includes(value().currentGenerationID ?? "")}
+                  showFailure={showFailure(value())}
                   rebootBlocked={generationBlocked(value())}
                   mediaURL={mediaURL}
                   playerMount={() => board}
@@ -2609,14 +2653,7 @@ export default function StudioBoard(props: {
                   onOperate={(action) => void operate(id, action)}
                   onRefresh={() => void reconcile(id)}
                   onRemove={() => removeCard(id)}
-                  submissionError={
-                    !value().currentGenerationID && !locked(value())
-                      ? state.submissionErrors[id] ||
-                        (value().operation
-                          ? `${boardImageOperationName(value().operation!.capability)}任务尚未提交，可重新提交`
-                          : undefined)
-                      : undefined
-                  }
+                  submissionError={submissionError(value())}
                   onRetry={() => (value().operation ? retryDerived(value()) : void generate(id, true))}
                   inpaint={state.inpaint?.cardID === id ? inpaintDrawing : undefined}
                   outpaint={state.outpaint?.cardID === id ? outpaintEditor : undefined}
@@ -5402,43 +5439,40 @@ export default function StudioBoard(props: {
                 ×
               </button>
             </header>
-            <Show when={state.assetsError}>
-              <p role="alert">
-                {state.assetsError}{" "}
-                <button type="button" onClick={() => void openAssetLibrary()}>
-                  重试
-                </button>
-              </p>
-            </Show>
-            <div class="studio-board-assets-grid">
-              <For each={state.assets}>
-                {(item) => (
-                  <button
-                    type="button"
-                    disabled={state.assetsLoading || busy()}
-                    aria-label="添加素材图片"
-                    onClick={() => void importAsset(item)}
-                  >
-                    <img src={mediaURL(item.thumbnailUrl ?? item.url)} alt="素材图片" loading="lazy" />
+            <ScrollView
+              class="studio-board-assets-scroll"
+              viewportRef={(el) => (assetsViewport = el)}
+              onScroll={maybeLoadMoreAssets}
+            >
+              <div class="studio-board-assets-grid">
+                <For each={state.assets}>
+                  {(item) => (
+                    <button
+                      type="button"
+                      disabled={state.assetsLoading || busy()}
+                      aria-label="添加素材图片"
+                      onClick={() => void importAsset(item)}
+                    >
+                      <img src={mediaURL(item.thumbnailUrl ?? item.url)} alt="素材图片" loading="lazy" />
+                    </button>
+                  )}
+                </For>
+              </div>
+              <Show when={state.assetsLoading || state.assetsLoadingMore}>
+                <p role="status">正在加载素材…</p>
+              </Show>
+              <Show when={!state.assetsLoading && !state.assets.length && !state.assetsError}>
+                <p>暂无图片素材，可通过本地上传添加。</p>
+              </Show>
+              <Show when={state.assetsError}>
+                <p role="alert">
+                  {state.assetsError}{" "}
+                  <button type="button" onClick={() => void openAssetLibrary(undefined, !!state.assetsCursor)}>
+                    重试
                   </button>
-                )}
-              </For>
-            </div>
-            <Show when={state.assetsLoading}>
-              <p role="status">正在加载素材…</p>
-            </Show>
-            <Show when={!state.assetsLoading && !state.assets.length && !state.assetsError}>
-              <p>暂无图片素材，可通过本地上传添加。</p>
-            </Show>
-            <Show when={state.assetsCursor}>
-              <button
-                type="button"
-                disabled={state.assetsLoading}
-                onClick={() => void openAssetLibrary(undefined, true)}
-              >
-                加载更多
-              </button>
-            </Show>
+                </p>
+              </Show>
+            </ScrollView>
           </section>
         </div>
       </Show>
