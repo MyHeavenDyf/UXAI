@@ -727,3 +727,26 @@ diagnostics: { mode: 'napi', product: 'require-builtin', node: '24.15.0', napi_v
   - **C7 MCP OAuth** 需自建；
   - 方案 B 的控制面通道形态（i / ii）留到阶段 2 定稿。
 - 不在本阶段处理：DSH 上游 PR、Electron 升级、turbo/CI 改造。
+
+---
+
+## M16 Spike 任务卡(S-M16-1,任务书 V1.1 T1)
+
+### S-M16-1 结论(2026-12-28)
+
+- DSH 版本 / commit:`@deepseek-ai/dsh@0.3.0-rc.2`(pristine npm,`~/octo-dsh-runtime`;manifest 聚合 `72572de5…`)
+- 执行人:Agent(M16-T1 S1,自主)
+- 结论:**Pass——首选形态成立,无需降级**。Plan 批准的全部素材都已在四个公开面上,不需要 DSH 配合任何新接口。
+- 关键证据(`packages/opencode/test/runtime/m16-t1-s1-plan-approval.integration.test.ts`,真实 DSH + mock provider,2 pass):
+  - plan 模式经命令面 `/plan` 进入,事件面出现 `plan/mode {active:true}`;模型工具列表新增 `exit_plan_mode`;计划参数须为 `#` 标题开头的 markdown(DSH 校验)。
+  - `exit_plan_mode` 触发 **`user-question/ask`**(stdio 协议,initialize 已声明 `capabilities.userQuestions`):载荷 `{requestId, sessionId, questions:[{id:"plan-review", header:"Plan review", question:"Approve this plan and leave plan mode?", detail:<计划全文>, options:[Approve / Keep planning], intent:{kind:"plan-review", approve:"Approve", callId}}]}`——**结构化、含计划正文与工具 callId 关联**。
+  - 批准:应答 `{selected:["Approve"]}` → 工具结果 `"Plan approved — plan mode exited; carry out the plan starting with your next step."`,回合结束;模式关闭在下个模型步生效(projection `active` 在本回合末仍为 true,`plan/mode` 事件仅有进入一条)。
+  - 修改意见:custom 文本应答 → 工具结果错误 `"The user chose to keep planning; their feedback: <用户原文>"`(`PlanModeError/PLAN_REVISION_REQUESTED`)回流模型;plan 模式保持 active。
+  - 驳回:`{cancelled:true}` → `"The user dismissed the plan review to reply in their own words; plan mode remains active."`,回合结束。
+- **隔离层缺口(T1 实现清单)**:
+  1. `Questions.request` 的产品 Info 映射**丢弃了 DSH 问题的 `id` 与 `intent`**——前端目前只能按文本识别 plan-review;桥需保留 `intent`(kind/approve/callId)透传到产品 Question 模型与 SSE;
+  2. 批准/修改/驳回全部可复用既有 question 应答通道,无需新增控制面路由(任务书 D2 的"首选控制面原语"修正为"question 通道 + intent 透传");
+  3. 陈旧保护天然存在:question 已被解析/驳回后 reply 无效(Question 服务 deferred 语义),revision 即 requestID + callId。
+- 附带发现(测试脚手架,非产品缺陷):adapter 层裸 `submit` 不落 session 映射(生产走 session-view 会落),问题桥因此 MISS→自动驳回;spike 测试显式 upsert 映射,并复用 m15-t7 的 runtime 冷重启模式隔离跨会话干扰。
+- 未解决项:plan projection 的 `pending` 字段语义未深究(本探测中恒为 false);T3 的 board 变更 hook 探测未做(列 T3 批次)。
+- 后续动作:T1 按"intent 透传 → NativePlanReview"实现(责任:M16;入口:任务书 V1.1 T1)。
