@@ -1,3 +1,4 @@
+// Regression coverage for compact execution details and degraded task output.
 import { expect, test } from "bun:test"
 import { plugin } from "bun"
 import solid from "vite-plugin-solid"
@@ -875,11 +876,11 @@ test("collapsible parent details default closed and keep child results visible",
   const mounted = mount("", { data, collapsibleDetails: true })
   try {
     await Bun.sleep(10)
-    const detailsButton = Array.from(mounted.container.querySelectorAll("button")).find((button) =>
-      button.textContent?.includes("执行详情"),
-    )
-    expect(detailsButton).toBeDefined()
+    const detailsButton = mounted.container.querySelector<HTMLButtonElement>('[data-turn-progress="toggle"]')
+    expect(detailsButton).not.toBeNull()
+    expect(detailsButton!.textContent ?? "").toContain("流式报告")
     expect(detailsButton!.getAttribute("aria-expanded")).toBe("false")
+    expect(mounted.container.querySelector("[data-subtask-key] button")).toBeNull()
     expect(mounted.container.textContent ?? "").not.toContain("思考过程")
     expect(mounted.container.textContent ?? "").toContain("子任务结果正文")
 
@@ -941,6 +942,17 @@ function markTaskDone(data: TestData) {
   taskPart.state.output = "<task_result>完成</task_result>"
   taskPart.state.metadata = {
     ...(taskPart.state.metadata as Record<string, unknown>),
+    taskStatus: "complete",
+  }
+}
+
+function markDegradedTask(data: TestData, output: string) {
+  data.message[childSessionID] = []
+  const taskPart = data.part[parentAssistantID][0] as { state: Record<string, unknown> }
+  taskPart.state.status = "completed"
+  taskPart.state.output = output
+  taskPart.state.metadata = {
+    childMessageID: childUserID,
     taskStatus: "complete",
   }
 }
@@ -1096,10 +1108,30 @@ test("unresolved tool errors surface on task title without marking recovered err
     callID: "call_bash_error",
     state: { status: "error", error: "failed", input: { command: "false" }, time: { start: 1 } },
   }
+  const toolNonZeroExit = {
+    id: "prt_child_tool_exit",
+    messageID: childAssistantID,
+    sessionID: childSessionID,
+    type: "tool",
+    tool: "bash",
+    callID: "call_bash_exit",
+    state: {
+      status: "completed",
+      input: { command: "false" },
+      metadata: { exit: 1 },
+      time: { start: 1, end: 2 },
+    },
+  }
   const cases = [
     {
       name: "unresolved",
       parts: [toolError],
+      assistantError: undefined,
+      expectBadge: true,
+    },
+    {
+      name: "completed command with non-zero exit",
+      parts: [toolNonZeroExit],
       assistantError: undefined,
       expectBadge: true,
     },
@@ -1160,7 +1192,10 @@ test("unresolved tool errors surface on task title without marking recovered err
       await Bun.sleep(10)
       const header = mounted.container.querySelector<HTMLButtonElement>("[data-subtask-key] button")
       expect(header).not.toBeNull()
-      expect((header!.textContent ?? "").includes("工具失败"), testCase.name).toBe(testCase.expectBadge)
+      const text = header!.textContent ?? ""
+      expect(text.includes("存在异常"), testCase.name).toBe(testCase.expectBadge)
+      expect(text.includes("完成"), testCase.name).toBe(!testCase.expectBadge)
+      expect(text.includes("工具失败"), testCase.name).toBe(false)
     } finally {
       mounted.observer.disconnect()
       mounted.dispose()
@@ -1272,11 +1307,13 @@ test("repeated details toggles keep child turn mounted and do not re-trigger sav
     expect(artifactSaved).toBe(1)
     expect(htmlSaved).toBe(1)
     expect(desktopWrites.length).toBe(1)
-    const header = card!.querySelector<HTMLButtonElement>("button")!
+    const header = mounted.container.querySelector<HTMLButtonElement>('[data-turn-progress="toggle"]')!
+    expect(header).not.toBeNull()
     for (let i = 0; i < 10; i++) {
       header.click()
       await Bun.sleep(5)
     }
+    expect(header.getAttribute("aria-expanded")).toBe("false")
     expect(mounted.container.querySelector(`[data-turn-id="${childUserID}"]`)).toBe(childTurn)
     expect(mounted.container.textContent ?? "").toContain("自动保存.html")
     expect(artifactSaved).toBe(1)
@@ -1322,6 +1359,181 @@ test("text-only child task does not show an invalid details arrow", async () => 
     const header = mounted.container.querySelector<HTMLButtonElement>("[data-subtask-key] button")
     expect(header).not.toBeNull()
     expect(header!.getAttribute("aria-expanded")).toBeNull()
+  } finally {
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("degraded task output keeps a complete markdown code block without a trailing newline", async () => {
+  const data = makeData("")
+  markDegradedTask(
+    data,
+    '<task_result>\n```html\n<div class="only-code">代码块正文</div>\n```</task_result>',
+  )
+  const mounted = mount("", { data })
+  try {
+    await Bun.sleep(10)
+    const body = mounted.container.textContent ?? ""
+    expect(body).toContain("代码块正文")
+    expect(body).toContain("```html")
+    expect(body).not.toContain("<artifact")
+  } finally {
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("degraded task output keeps prose before a complete markdown code block", async () => {
+  const data = makeData("")
+  markDegradedTask(
+    data,
+    "<task_result>说明文字\n```js\nconst answer = 42\n```</task_result>",
+  )
+  const mounted = mount("", { data })
+  try {
+    await Bun.sleep(10)
+    const body = mounted.container.textContent ?? ""
+    expect(body).toContain("说明文字")
+    expect(body).toContain("const answer = 42")
+  } finally {
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("degraded task output keeps a markdown code block after an svg artifact", async () => {
+  const data = makeData("")
+  markDegradedTask(
+    data,
+    '<task_result><artifact title="图标" type="svg"><svg viewBox="0 0 1 1"><circle cx="0.5" cy="0.5" r="0.4"></circle></svg></artifact>\n```md\n# 使用说明\n```</task_result>',
+  )
+  const opened: OutputCard[] = []
+  const mounted = mount("", { data, onOpenResult: (card) => opened.push(card) })
+  try {
+    await Bun.sleep(10)
+    const body = mounted.container.textContent ?? ""
+    expect(body).toContain("图标")
+    expect(body).toContain("# 使用说明")
+    expect(body).not.toContain("<svg")
+    const svgButton = findButtonByText(mounted.container, "图标")
+    expect(svgButton).toBeDefined()
+    svgButton!.click()
+    expect(opened[0]?.type).toBe("svg")
+  } finally {
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("unsupported artifact type keeps readable content through a fallback card", async () => {
+  const data = makeData("")
+  markDegradedTask(
+    data,
+    '<task_result>\n<artifact type="markdown">\n# 登录页面设计方案\n</artifact>\n</task_result>',
+  )
+  const opened: OutputCard[] = []
+  const mounted = mount("", { data, onOpenResult: (card) => opened.push(card) })
+  try {
+    await Bun.sleep(10)
+    const body = mounted.container.textContent ?? ""
+    expect(body).toContain("登录页面设计方案")
+    expect(body).not.toContain("<artifact")
+    const fallbackButton = findButtonByText(mounted.container, "登录页面设计方案")
+    expect(fallbackButton).toBeDefined()
+    fallbackButton!.click()
+    expect(opened[0]?.type).toBe("text")
+    expect(opened[0]?.content).toContain("# 登录页面设计方案")
+  } finally {
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("design-plan and plan- prefixed artifacts stay hidden from task output", async () => {
+  const outputs = [
+    '<task_result>\n<artifact type="text/design-plan" identifier="plan-login" title="PLAN_TITLE">设计规划正文</artifact>\n</task_result>',
+    '<task_result>\n<artifact type="markdown" identifier="plan-login" title="PLAN_TITLE">设计规划正文</artifact>\n</task_result>',
+  ]
+  for (const output of outputs) {
+    const data = makeData("")
+    markDegradedTask(data, output)
+    const mounted = mount("", { data })
+    try {
+      await Bun.sleep(10)
+      const body = mounted.container.textContent ?? ""
+      expect(body).not.toContain("设计规划正文")
+      expect(body).not.toContain("PLAN_TITLE")
+    } finally {
+      mounted.observer.disconnect()
+      mounted.dispose()
+      mounted.container.remove()
+    }
+  }
+})
+
+test("completed tool with a non-zero exit code is not shown as successful", async () => {
+  for (const exit of [1, 0]) {
+    const data = makeData("")
+    data.part[parentAssistantID] = [
+      {
+        id: "prt_parent_bash",
+        messageID: parentAssistantID,
+        sessionID: parentSessionID,
+        type: "tool",
+        tool: "bash",
+        callID: "call_parent_bash_exit",
+        state: {
+          status: "completed",
+          input: { command: "false" },
+          metadata: { exit },
+          time: { start: 1, end: 2 },
+        },
+      },
+    ]
+    const mounted = mount("", { data, collapsibleDetails: true })
+    try {
+      await Bun.sleep(10)
+      const detailsButton = findButtonByText(mounted.container, "执行详情")
+      expect(detailsButton).toBeDefined()
+      detailsButton!.click()
+      await Bun.sleep(10)
+      const body = mounted.container.textContent ?? ""
+      expect(body).toContain("执行命令")
+      if (exit === 0) {
+        expect(body).toContain("完成")
+        expect(body).not.toContain("错误")
+        expect(mounted.container.querySelector('[title*="退出码"]')).toBeNull()
+      } else {
+        expect(body).toContain("错误")
+        expect(body).not.toContain("完成")
+        expect(mounted.container.querySelector('[title*="退出码"]')?.getAttribute("title")).toContain("退出码 1")
+      }
+    } finally {
+      mounted.observer.disconnect()
+      mounted.dispose()
+      mounted.container.remove()
+    }
+  }
+})
+
+test("degraded task output does not leak an incomplete artifact as prose", async () => {
+  const data = makeData("")
+  markDegradedTask(
+    data,
+    '<task_result><artifact type="html"><div class="secret">未完成产物</div></task_result>',
+  )
+  const mounted = mount("", { data })
+  try {
+    await Bun.sleep(10)
+    const body = mounted.container.textContent ?? ""
+    expect(body).not.toContain("未完成产物")
+    expect(body).not.toContain("<artifact")
   } finally {
     mounted.observer.disconnect()
     mounted.dispose()

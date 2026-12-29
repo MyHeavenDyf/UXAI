@@ -973,7 +973,16 @@ archiving={featureMutex.state.archiving}
                       <PdfRenderer filePath={tab.filePath!} refreshKey={combinedRefreshKey()} />
                     </Match>
                     <Match when={tabType === "text"}>
-                      <TextRenderer filePath={tab.filePath!} refreshKey={combinedRefreshKey()} />
+                      <Show
+                        when={tab.filePath}
+                        fallback={
+                          <div class="p-4 overflow-auto h-full">
+                            <pre class="text-sm text-[var(--octo-text-primary)] whitespace-pre-wrap font-mono">{tab.content}</pre>
+                          </div>
+                        }
+                      >
+                        <TextRenderer filePath={tab.filePath!} refreshKey={combinedRefreshKey()} />
+                      </Show>
                     </Match>
                     <Match when={tabType === "file"}>
                       <div class="flex items-center justify-center h-full">

@@ -9,6 +9,7 @@ export type ToolCallInfo = {
   output?: string
   filePath?: string
   displayName?: string
+  exitCode?: number
 }
 
 type ToolFamily = "write" | "edit" | "read" | "bash" | "glob" | "grep" | "search" | "task" | "skill" | "other"
@@ -83,9 +84,16 @@ function SingleToolCard(props: { call: ToolCallInfo }): JSX.Element {
   })
   const tooltipText = createMemo(() => {
     const input = props.call.input
-    if (props.call.filePath) return props.call.filePath
-    if (typeof input?.command === "string") return input.command
-    return undefined
+    const base = props.call.filePath
+      ? props.call.filePath
+      : typeof input?.command === "string"
+        ? input.command
+        : undefined
+    const exit =
+      props.call.status === "error" && props.call.exitCode !== undefined
+        ? `退出码 ${props.call.exitCode}`
+        : undefined
+    return [base, exit].filter(Boolean).join("\n") || undefined
   })
   return (
     <div

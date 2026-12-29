@@ -55,9 +55,13 @@ export function extractLinkTitle(content: string): string {
   return filename
 }
 
-export function parseAllArtifactsFromText(text: string): Omit<OutputCard, "id" | "createdAt">[] {
+export function parseAllArtifactsFromText(
+  text: string,
+  options?: { includeFallback?: boolean },
+): Omit<OutputCard, "id" | "createdAt">[] {
   if (!/<artifact/i.test(text)) return []
   const results: Omit<OutputCard, "id" | "createdAt">[] = []
+  const includeFallback = options?.includeFallback !== false
 
   try {
     const parser = createArtifactParser()
@@ -84,7 +88,31 @@ export function parseAllArtifactsFromText(text: string): Omit<OutputCard, "id" |
           startEvent = null
           return
         }
-        if (!mappedType) return
+        if (!mappedType) {
+          // 完整闭合但未识别的 artifact 不能静默消失：降级为纯文本查看卡，
+          // 不猜测为 HTML/SVG，也不把源码直接铺到消息正文。
+          if (!includeFallback) {
+            startEvent = null
+            return
+          }
+          if (!fullContent.trim()) {
+            startEvent = null
+            return
+          }
+          const fallbackTitle =
+            startEvent.title || startEvent.artifactType || startEvent.identifier || "未识别产物"
+          results.push({
+            title: fallbackTitle,
+            type: "text",
+            subtype: extractSubtypeFromTitle(fallbackTitle),
+            content: fullContent,
+            artifactKind: startEvent.artifactType,
+            artifactIdentifier: startEvent.identifier || undefined,
+            designSystemId: startEvent.designSystemId || null,
+          })
+          startEvent = null
+          return
+        }
         const explicitExports = startEvent.exports
           ? startEvent.exports.split(",").map((s) => s.trim() as ArtifactExportKind)
           : undefined
