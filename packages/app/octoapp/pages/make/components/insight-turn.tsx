@@ -417,6 +417,28 @@ function toolPartName(part: Record<string, unknown>): string {
   return unwrapped?.tool ?? ((part.tool as string) ?? (part.name as string) ?? (state?.name as string) ?? "unknown")
 }
 
+function nonEmptyId(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim().length > 0 ? value : undefined
+}
+
+/**
+ * 工具调用的局部唯一身份：优先非空 part.id，其次非空 callID。
+ * 真实 ID 都缺失时用 messageID + 原始 part 位置兜底，避免同类型工具仅按名称分组而互相覆盖。
+ */
+function toolCallIdentity(
+  part: Record<string, unknown>,
+  fallbackMessageID: string | undefined,
+  fallbackPosition: number,
+  sourceParts: (messageID: string) => readonly unknown[] | undefined,
+): string {
+  const id = nonEmptyId(part.id) ?? nonEmptyId(part.callID)
+  if (id) return id
+  const messageID = nonEmptyId(part.messageID) ?? nonEmptyId(fallbackMessageID) ?? "message"
+  const sourceIndex = sourceParts(messageID)?.indexOf(part)
+  const position = sourceIndex !== undefined && sourceIndex >= 0 ? sourceIndex : fallbackPosition
+  return `part:${messageID}:${position}`
+}
+
 function toolPartStatus(part: Record<string, unknown>): ToolCallStatus {
   const state = part.state as Record<string, unknown> | undefined
   if (!state) return "running"
@@ -856,6 +878,8 @@ export function InsightTurn(props: {
   const [toolGroupExpanded, setToolGroupExpanded] = createStore<Record<string, boolean>>({})
   // 顶层主会话的过程详情开关；embedded 子轮次由父任务卡通过 detailsOpen 受控。
   const [detailsExpanded, setDetailsExpanded] = createSignal(false)
+  // 单任务继承到多任务时的展开状态（不写入用户手动状态，手动选择始终优先）。
+  const [singleSubtask, setSingleSubtask] = createSignal<{ key: string; open: boolean }>()
   const processOpen = createMemo(() => {
     if (props.detailsOpen !== undefined) return props.detailsOpen
     if (props.collapsibleDetails) return detailsExpanded()
@@ -867,6 +891,7 @@ export function InsightTurn(props: {
   const hasExpandedContent = createMemo(
     () =>
       detailsExpanded() ||
+      !!singleSubtask()?.open ||
       Object.values(subtaskExpandState).some(Boolean) ||
       Object.values(toolGroupExpanded).some(Boolean),
   )
@@ -1186,48 +1211,40 @@ export function InsightTurn(props: {
     const parts = assistantParts()
     const skillData = props.skillConfig?.skill
     
-    return parts
-      .filter((p) => p.type === "tool")
-      .map((p) => {
-        const raw = p as Record<string, unknown>
-        const id =
-          typeof raw.id === "string"
-            ? raw.id
-            : typeof raw.callID === "string"
-              ? raw.callID
-              : typeof raw.tool === "string"
-                ? raw.tool
-                : "unknown"
-        const state = raw.state as Record<string, unknown> | undefined
-        if (!state) return { id, name: "unknown", status: "running" as const }
-        // execute_tool(渐进式披露)按内层工具名/入参统计
-        const unwrapped = unwrapMetaTool(raw.tool as string, state.input)
-        const stateInput =
-          typeof state.input === "object" && state.input !== null ? (state.input as Record<string, unknown>) : undefined
-        const input = unwrapped?.input ?? stateInput
-        const filePath = toolFilePath(input) ?? ""
-        const hasOutput = typeof state.output === "string" && (state.output as string).length > 0
-        const metadata = state.metadata as Record<string, unknown> | undefined
-        const exitCode = typeof metadata?.exit === "number" ? metadata.exit : undefined
-        const toolName = toolPartName(raw)
-        
-        // 查找 displayName（仅对 skill 工具）
-        let displayName: string | undefined
-        if (toolName === "skill" && input && typeof input.name === "string") {
-          displayName = lookupDisplayName(skillData, input.name as string)
-        }
-        
-        return {
-          id,
-          name: toolName,
-          status: toolPartStatus(raw),
-          input: input ?? undefined,
-          output: hasOutput ? (state.output as string) : undefined,
-          filePath: filePath || undefined,
-          displayName,
-          exitCode,
-        }
-      })
+    return parts.flatMap((p, index): ToolCallInfo[] => {
+      if (p.type !== "tool") return []
+      const raw = p as Record<string, unknown>
+      const id = toolCallIdentity(raw, props.messageID, index, (messageID) => partStore?.[messageID])
+      const state = raw.state as Record<string, unknown> | undefined
+      if (!state) return [{ id, name: "unknown", status: "running" as const }]
+      // execute_tool(渐进式披露)按内层工具名/入参统计
+      const unwrapped = unwrapMetaTool(raw.tool as string, state.input)
+      const stateInput =
+        typeof state.input === "object" && state.input !== null ? (state.input as Record<string, unknown>) : undefined
+      const input = unwrapped?.input ?? stateInput
+      const filePath = toolFilePath(input) ?? ""
+      const hasOutput = typeof state.output === "string" && (state.output as string).length > 0
+      const metadata = state.metadata as Record<string, unknown> | undefined
+      const exitCode = typeof metadata?.exit === "number" ? metadata.exit : undefined
+      const toolName = toolPartName(raw)
+
+      // 查找 displayName（仅对 skill 工具）
+      let displayName: string | undefined
+      if (toolName === "skill" && input && typeof input.name === "string") {
+        displayName = lookupDisplayName(skillData, input.name as string)
+      }
+
+      return [{
+        id,
+        name: toolName,
+        status: toolPartStatus(raw),
+        input: input ?? undefined,
+        output: hasOutput ? (state.output as string) : undefined,
+        filePath: filePath || undefined,
+        displayName,
+        exitCode,
+      }]
+    })
   })
 
   // Non-task tool calls (for ToolCallGroupCard — task calls shown separately as subtask cards)
@@ -1238,32 +1255,24 @@ export function InsightTurn(props: {
   const userSkillToolCalls = createMemo((): ToolCallInfo[] => {
     const parts = (partStore?.[props.messageID] ?? []) as Array<Record<string, unknown>>
     const skillData = props.skillConfig?.skill
-    return parts
-      .filter((p) => p.type === "tool" && (p.tool as string | undefined) === "skill")
-      .map((p) => {
-        const state = (p.state as Record<string, unknown> | undefined) ?? {}
-        const input = state.input as { name?: string } | undefined
-        const displayName = input?.name
-          ? lookupDisplayName(skillData, input.name)
-          : undefined
-        const id =
-          typeof p.id === "string"
-            ? p.id
-            : typeof p.callID === "string"
-              ? p.callID
-              : typeof p.tool === "string"
-                ? p.tool
-                : "unknown"
-        return {
-          id,
-          name: "skill",
-          status: "done" as const,
-          input: input ?? undefined,
-          output: undefined,
-          filePath: undefined,
-          displayName,
-        }
-      })
+    return parts.flatMap((p, index): ToolCallInfo[] => {
+      if (p.type !== "tool" || (p.tool as string | undefined) !== "skill") return []
+      const state = (p.state as Record<string, unknown> | undefined) ?? {}
+      const input = state.input as { name?: string } | undefined
+      const displayName = input?.name
+        ? lookupDisplayName(skillData, input.name)
+        : undefined
+      const id = toolCallIdentity(p, props.messageID, index, (messageID) => partStore?.[messageID])
+      return [{
+        id,
+        name: "skill",
+        status: "done" as const,
+        input: input ?? undefined,
+        output: undefined,
+        filePath: undefined,
+        displayName,
+      }]
+    })
   })
 
   const skillToolCalls = createMemo(() => [
@@ -1587,6 +1596,17 @@ export function InsightTurn(props: {
 
   const subtaskKeys = createMemo(() => subtasks().map((task) => task.key))
   const subtaskMap = createMemo(() => new Map(subtasks().map((task) => [task.key, task])))
+
+  // 单任务时子任务过程由主执行详情直接控制；任务数量增长到多个时，
+  // 原任务继承当时已经生效的展开状态，新任务默认收起。
+  createEffect(() => {
+    const tasks = subtasks()
+    if (tasks.length !== 1) return
+    setSingleSubtask({
+      key: tasks[0].key,
+      open: !props.embedded && !!props.collapsibleDetails && detailsExpanded(),
+    })
+  })
 
   // 顶层主行需要的聚合状态。子任务流式 delta 只影响状态汇总，不重建任务对象。
   const subtaskProgress = createMemo(() => {
@@ -2710,7 +2730,14 @@ export function InsightTurn(props: {
               <Show when={task()} fallback={null}>
                 {(currentTask) => {
                   const t = currentTask
-                  const expanded = () => subtaskExpandState[key] ?? false
+                  const expanded = () => {
+                    // 用户手动切换优先；未切换时，多任务里的原任务继承单任务时的展开状态。
+                    const stored = subtaskExpandState[key]
+                    if (stored !== undefined) return stored
+                    const inherited = singleSubtask()
+                    if (inherited?.key === key) return inherited.open
+                    return false
+                  }
                   const hasChildTurns = () => t().childUserMessages.length > 0
                   const hasContent = () => hasChildTurns() || t().textParts.length > 0 || t().artifactOutputs.length > 0
                   const showHeader = () => {
@@ -2725,11 +2752,12 @@ export function InsightTurn(props: {
                     return detailsExpanded() && expanded()
                   }
                   const showResultLabel = () => !showHeader() && subtasks().length > 1 && hasContent()
-                  const childStatus = () => data.store.session_status[t().subSessionID] ?? { type: "idle" as const }
-                  const childActive = () => {
-                    const status = childStatus()
-                    return status.type === "busy" || status.type === "retry"
+                  const childStatus = () => {
+                    // 终态任务即使复用了仍处于 busy/retry 的子会话，也不能被当成当前运行轮次。
+                    if (!t().active) return { type: "idle" as const }
+                    return data.store.session_status[t().subSessionID] ?? { type: "idle" as const }
                   }
+                  const childActive = () => t().active
                   const hasProcess = () => t().hasProcess
                   const childHasUnresolvedToolError = () => t().hasToolError
                   return (
@@ -3139,7 +3167,12 @@ export function InsightTurn(props: {
 
       <SessionRetry
         status={props.status}
-        show={showGenerating() && !props.hasQuestionRequest && !props.hasRunningTool}
+        show={
+          showGenerating() &&
+          !waitingForQuestion() &&
+          !waitingForPermission() &&
+          !props.hasRunningTool
+        }
       />
 
       <Show when={isRecoveryContinuing(props.status) && showGenerating() && !showTurnProgressRow()}>
@@ -3156,7 +3189,8 @@ export function InsightTurn(props: {
       <Show
         when={
           showGenerating() &&
-          !props.hasQuestionRequest &&
+          !waitingForQuestion() &&
+          !waitingForPermission() &&
           !props.hasRunningTool &&
           props.status.type !== "retry" &&
           !!props.blockTime &&

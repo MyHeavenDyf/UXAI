@@ -186,6 +186,7 @@ import { getFileIcon as getFileKindIcon } from "./icons/file-type-icons"
 import { persistTabChanges, tabToOutputCard } from "./utils/tab-persistence"
 import { saveSessionTabs, loadSessionTabs } from "./utils/tab-state-store"
 import { keepMountedRowIndices } from "./utils/keep-mounted-rows"
+import { modelBlockSeconds, modelBlockTimerActive } from "./utils/model-block-timer"
 import { scanDesignPlanFromMessages, isPlanConfirmed } from "./utils/design-plan-scanner"
 import { scanStrategyFields, EMPTY_STRATEGY_FORM, type StrategyFormData } from "./utils/strategy-form-scanner"
 import { useMakeCommands } from "./use-make-commands"
@@ -2648,6 +2649,19 @@ const sessionMessagesLoaded = createMemo(() => {
     return false
   })
 
+  // 当前主轮次是否有待用户处理的权限请求/等待授权。阻塞计时与提示都要排除这段等待。
+  const permissionRequest = createMemo<PermissionRequest | undefined>(() => {
+    return sessionPermissionRequest(sync.data.session, sync.data.permission, params.id, (item) => {
+      return !permission.autoResponds(item, sdk.directory)
+    })
+  })
+
+  const permissionWaiting = createMemo<PermissionRequest | undefined>(() => {
+    return sessionPermissionRequest(sync.data.session, sync.data.permission, params.id, (item) => {
+      return permission.waiting(item, sdk.directory)
+    })
+  })
+
   // ── 阻塞检测计时器 ────────────────────────────────────────────
   const [lastDeltaTime, setLastDeltaTime] = createSignal(Date.now())
   const [blockTime, setBlockTime] = createSignal(0)
@@ -2658,7 +2672,13 @@ const sessionMessagesLoaded = createMemo(() => {
   let blockTimer: ReturnType<typeof setInterval> | undefined
   createEffect(() => {
     const hasQuestion = sessionQuestionRequest(sync.data.session, sync.data.question, params.id)
-    if (effectiveBusy() && !hasQuestion) {
+    const hasPermission = !!permissionRequest() || !!permissionWaiting()
+    const active = modelBlockTimerActive({
+      busy: effectiveBusy(),
+      waitingForQuestion: !!hasQuestion,
+      waitingForPermission: hasPermission,
+    })
+    if (active) {
       setLastDeltaTime(Date.now())
       blockTimer = setInterval(() => {
         const childActive = [...childSessionIDs()].some((id) => sync.data.session_status[id]?.type === "busy")
@@ -2668,8 +2688,7 @@ const sessionMessagesLoaded = createMemo(() => {
           return
         }
         setToolStale(hasRunningTool())
-        const blockedMs = Date.now() - lastDeltaTime()
-        setBlockTime(blockedMs > 3000 ? Math.floor(blockedMs / 1000) : 0)
+        setBlockTime(modelBlockSeconds({ now: Date.now(), lastDeltaTime: lastDeltaTime() }))
       }, 1000)
     } else {
       if (blockTimer) { clearInterval(blockTimer); blockTimer = undefined }
@@ -7933,18 +7952,6 @@ const sessionMessagesLoaded = createMemo(() => {
   createEffect(on(questionRequest, (request) => {
     if (request) handleQuestionAsked(request)
   }))
-
-  const permissionRequest = createMemo<PermissionRequest | undefined>(() => {
-    return sessionPermissionRequest(sync.data.session, sync.data.permission, params.id, (item) => {
-      return !permission.autoResponds(item, sdk.directory)
-    })
-  })
-
-  const permissionWaiting = createMemo<PermissionRequest | undefined>(() => {
-    return sessionPermissionRequest(sync.data.session, sync.data.permission, params.id, (item) => {
-      return permission.waiting(item, sdk.directory)
-    })
-  })
 
   const [permissionResponding, setPermissionResponding] = createSignal(false)
 
