@@ -28,13 +28,14 @@
 4. 绕过 DSH API 直写其 storages / session 日志(数据文件由其 API 产生);
 5. 依赖 DSH 内部文件布局:profile 生成器中的 `!!js` 路径解析必须命中白名单(当前仅 `@deepseek-ai/dsh-agent-preset`)。
 
-## 4. 注入服务清单(公开面③的基线,D-123)
+## 4. 注入服务清单(公开面③的基线,D-123;M16-T4 机械全量复核)
 
-`octo-runtime` 当前消费的 cordis 服务(变更须先改本清单并跑版本矩阵):
+octo-* 插件当前消费的 cordis 服务(**变更须先改本清单并跑版本矩阵**;由 `boundary-services.test.ts` 机械扫描冻结,含注入声明、`ctx.get(...)` 与 `ctx.<service>` 属性访问三种形式):
 
-`sessionController`、`sessions`、`sessionPersistence`、`agents`、`agentTeams`、`goals`、`jobs`、`subagents`、`pluginManager`、`pluginMarket`
+**octo-runtime**:`sessionController`、`sessions`、`sessionPersistence`、`agents`、`agentTeams`、`goals`、`jobs`、`subagents`、`pluginManager`、`pluginMarket`、`connection`、`modelController`、`settingsController`、`sessionProjections`、`commands`、`compaction`、`agentDefaultModel`、`attachments`、`tokenMeter`、`toolResultPruner`、`workspaceChanges`
+**octo-model-bridge**:`llm`　**octo-tool-bridge**:`tools`　**octo-mcp-bridge**:`mcpManager`　**octo-agent-presets**:`agentPresets`(及自有的 `octoAgentPresets`)　**octo-agent-persona**:`systemPrompt`　**octo-agent-tools**:`tools`
 
-新增服务消费 = 契约变更(本文件递增版本、`DECISIONS.md` 登记)。
+新增服务消费 = 契约变更(本文件递增版本、`DECISIONS.md` 登记,并更新 `boundary-services.test.ts` 的冻结集)。
 
 ## 5. DSH 安装完整性(manifest)
 
@@ -53,6 +54,7 @@
 | `boundary-imports.test.ts` | octo-* 与 `src/runtime` 对 `@deepseek-ai/*` 的 import 类引用为 0(cordis JSDoc 类型白名单);octo-* package.json 无 `@deepseek-ai/*` 依赖 | 无 |
 | `boundary-yaml-js.test.ts` | profile 生成器所有 `!!js` 行中的 `@deepseek-ai/*` 引用命中白名单 | 无 |
 | `boundary-manifest.test.ts` | DSH 安装与 manifest 一致;不符即失败并提示重签流程 | `OCTO_DSH_BIN`(未设则 skip,与真实 DSH 测试同惯例) |
+| `boundary-services.test.ts` | octo-* 消费的注入服务集与 §4 冻结清单一致(增删均为契约变更) | 无 |
 
 **每个实现批次验收时复跑三件套**,作为边界零突破的持续证据。
 
