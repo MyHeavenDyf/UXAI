@@ -5,7 +5,7 @@ import { createComponent, createSignal } from "solid-js"
 import { render } from "solid-js/web"
 import { createStore } from "solid-js/store"
 import type { Message } from "@opencode-ai/sdk/v2"
-import type { OutputCard } from "./insight-turn"
+import type { DeltaLogEntry, OutputCard } from "./insight-turn"
 
 const transform = solid({ hot: false }).transform
 if (typeof transform !== "function") throw new Error("Solid transform is unavailable")
@@ -27,6 +27,17 @@ mock.module("@/hooks/use-workspace-kind", () => ({
 }))
 mock.module("@/utils/tracker", () => ({
   tracker: { interaction: () => {} },
+}))
+
+const desktopWrites: string[] = []
+mock.module("../lib/electron-api", () => ({
+  getDesktopApi: () => ({
+    readFileBuffer: async () => null,
+    writeFileBuffer: async (path: string) => {
+      desktopWrites.push(path)
+    },
+  }),
+  getArtifactFilename: (filePath: string) => filePath.split(/[/\\]/).pop() || "",
 }))
 
 const { InsightTurn } = await import("./insight-turn")
@@ -465,6 +476,12 @@ function mount(
     onChildSession?: (sessionID: string) => void
     collapsibleDetails?: boolean
     onOpenResult?: (card: OutputCard) => void
+    projectDir?: string
+    onArtifactSaved?: (filePath: string) => void
+    onHtmlArtifactSaved?: (card: OutputCard, filePath: string, sessionID: string) => void
+    active?: boolean
+    status?: { type: string }
+    deltaLog?: DeltaLogEntry[]
   } = {},
 ) {
   const [store, setStore] = createStore<TestData>(options.data ?? makeData(initialText, options.reasoning))
@@ -523,13 +540,17 @@ function mount(
                       return createComponent(InsightTurn, {
                         get sessionID() { return view().sessionID },
                         get messageID() { return view().messageID },
-                        status: { type: "idle" },
-                        active: false,
+                        status: (options.status ?? { type: "idle" }) as never,
+                        active: options.active ?? false,
                         get mainSessionID() { return view().mainSessionID },
                         get childSessionIDs() { return view().childSessionIDs },
                         collapsibleDetails: options.collapsibleDetails,
                         onOpenResult: options.onOpenResult ?? (() => {}),
                         onChildSession: options.onChildSession,
+                        projectDir: options.projectDir,
+                        onArtifactSaved: options.onArtifactSaved,
+                        onHtmlArtifactSaved: options.onHtmlArtifactSaved,
+                        deltaLog: options.deltaLog,
                       })
                     },
                   })
@@ -603,7 +624,13 @@ test("streaming child content keeps task card, child turn and markdown mounted",
 test("reasoning, code/table content, collapse and final render keep mounted nodes stable", async () => {
   const markdownReport =
     "# 报告标题\n\n| 名称 | 数值 |\n| --- | --- |\n| A | 1 |\n| B | 2 |\n\n```ts\nconst answer = 42\n```\n\n"
-  const mounted = mount(markdownReport, { reasoning: true })
+  let opened: OutputCard | undefined
+  const mounted = mount(markdownReport, {
+    reasoning: true,
+    onOpenResult: (card) => {
+      opened = card
+    },
+  })
   try {
     await Bun.sleep(10)
     const card = mounted.container.querySelector<HTMLElement>("[data-subtask-key]")
@@ -663,6 +690,13 @@ test("reasoning, code/table content, collapse and final render keep mounted node
       mounted.container.querySelector(`[data-turn-id="${childUserID}"] [data-component='markdown']`),
     ).toBe(markdownRoot)
     expect(mounted.container.textContent ?? "").toContain("report.html")
+    const artifactButton = Array.from(mounted.container.querySelectorAll("button")).find((button) =>
+      button.textContent?.includes("report.html"),
+    )
+    expect(artifactButton).toBeDefined()
+    artifactButton!.click()
+    expect(opened?.title).toBe("report.html")
+    expect(opened?.type).toBe("html")
     expect(mounted.mutations.cardsRemoved.size).toBe(0)
     expect(mounted.mutations.childTurnsRemoved.size).toBe(0)
     expect(mounted.mutations.markdownRemoved.size).toBe(0)
@@ -890,6 +924,404 @@ test("degraded task output keeps artifact type instead of forcing html", async (
     expect(cardButton).toBeDefined()
     cardButton!.click()
     expect(opened?.type).toBe("svg")
+  } finally {
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+function findButtonByText(container: ParentNode, text: string): HTMLButtonElement | undefined {
+  return Array.from(container.querySelectorAll("button")).find((button) => button.textContent?.includes(text))
+}
+
+function markTaskDone(data: TestData) {
+  const taskPart = data.part[parentAssistantID][0] as { state: Record<string, unknown> }
+  taskPart.state.status = "completed"
+  taskPart.state.output = "<task_result>完成</task_result>"
+  taskPart.state.metadata = {
+    ...(taskPart.state.metadata as Record<string, unknown>),
+    taskStatus: "complete",
+  }
+}
+
+test("missing subSessionID keeps artifact prose and hides svg/html source", async () => {
+  const data = makeData("")
+  const taskPart = data.part[parentAssistantID][0] as { state: Record<string, unknown> }
+  taskPart.state.status = "completed"
+  taskPart.state.output = [
+    "<task_result>",
+    "前说明",
+    '<artifact title="矢量图" type="svg"><svg viewBox="0 0 1 1"><circle cx="0.5" cy="0.5" r="0.4"></circle></svg></artifact>',
+    "中间说明",
+    '<artifact title="页面" type="html"><div class="secret">页面内容</div></artifact>',
+    "后说明",
+    "</task_result>",
+  ].join("\n")
+  taskPart.state.metadata = { childMessageID: childUserID, taskStatus: "complete" }
+  const opened: OutputCard[] = []
+  const mounted = mount("", { data, onOpenResult: (card) => opened.push(card) })
+  try {
+    await Bun.sleep(10)
+    const body = mounted.container.textContent ?? ""
+    expect(body).toContain("前说明")
+    expect(body).toContain("中间说明")
+    expect(body).toContain("后说明")
+    expect(body).not.toContain("<artifact")
+    expect(body).not.toContain("<svg")
+    expect(body).not.toContain('<div class="secret">')
+    const svgButton = findButtonByText(mounted.container, "矢量图")
+    const htmlButton = findButtonByText(mounted.container, "页面")
+    expect(svgButton).toBeDefined()
+    expect(htmlButton).toBeDefined()
+    svgButton!.click()
+    htmlButton!.click()
+    expect(opened.map((card) => card.type)).toEqual(["svg", "html"])
+  } finally {
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("degraded bare html artifact is not duplicated as prose", async () => {
+  const data = makeData("")
+  data.message[childSessionID] = []
+  const taskPart = data.part[parentAssistantID][0] as { state: Record<string, unknown> }
+  taskPart.state.status = "completed"
+  taskPart.state.output = '<task_result><div class="bare">裸HTML内容</div></task_result>'
+  taskPart.state.metadata = {
+    ...(taskPart.state.metadata as Record<string, unknown>),
+    taskStatus: "complete",
+  }
+  const opened: OutputCard[] = []
+  const mounted = mount("", { data, onOpenResult: (card) => opened.push(card) })
+  try {
+    await Bun.sleep(10)
+    const body = mounted.container.textContent ?? ""
+    expect(body).toContain("HTML 片段")
+    expect(body).not.toContain('<div class="bare">')
+    const button = findButtonByText(mounted.container, "HTML 片段")
+    expect(button).toBeDefined()
+    button!.click()
+    expect(opened[0]?.type).toBe("html")
+  } finally {
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("identifier-less degraded artifacts keep distinct stable ids", async () => {
+  const data = makeData("")
+  data.message[childSessionID] = []
+  const taskPart = data.part[parentAssistantID][0] as { state: Record<string, unknown> }
+  taskPart.state.status = "completed"
+  taskPart.state.output =
+    '<task_result>\n<artifact title="第一" type="html"><div>one</div></artifact>\n<artifact title="第二" type="html"><div>two</div></artifact>\n</task_result>'
+  taskPart.state.metadata = {
+    ...(taskPart.state.metadata as Record<string, unknown>),
+    taskStatus: "complete",
+  }
+  const opened: OutputCard[] = []
+  const mounted = mount("", { data, onOpenResult: (card) => opened.push(card) })
+  try {
+    await Bun.sleep(10)
+    const firstButton = findButtonByText(mounted.container, "第一")
+    const secondButton = findButtonByText(mounted.container, "第二")
+    expect(firstButton).toBeDefined()
+    expect(secondButton).toBeDefined()
+    firstButton!.click()
+    secondButton!.click()
+    expect(opened).toHaveLength(2)
+    const firstId = opened[0]!.id
+    const secondId = opened[1]!.id
+    expect(firstId).toBeTruthy()
+    expect(secondId).toBeTruthy()
+    expect(firstId).not.toBe(secondId)
+    firstButton!.click()
+    secondButton!.click()
+    expect(opened[2]?.id).toBe(firstId)
+    expect(opened[3]?.id).toBe(secondId)
+  } finally {
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("ict_pattern text-only turn remains reachable through details", async () => {
+  const data = makeData("")
+  const baseAssistant = data.message[childSessionID][1] as Record<string, unknown>
+  data.message[childSessionID] = [
+    data.message[childSessionID][0],
+    { ...baseAssistant, agent: "ict_pattern" } as unknown as Message,
+  ]
+  data.part[childAssistantID] = [
+    {
+      id: childTextPartID,
+      messageID: childAssistantID,
+      sessionID: childSessionID,
+      type: "text",
+      text: "只有普通文本的特殊 Agent 内容",
+    },
+  ]
+  const mounted = mount("", { data })
+  try {
+    await Bun.sleep(10)
+    const card = mounted.container.querySelector<HTMLElement>("[data-subtask-key]")
+    const childTurn = mounted.container.querySelector(`[data-turn-id="${childUserID}"]`)
+    expect(card).not.toBeNull()
+    expect(childTurn).not.toBeNull()
+    const header = card!.querySelector<HTMLButtonElement>("button")!
+    expect(header.getAttribute("aria-expanded")).toBe("false")
+    expect(childTurn!.textContent ?? "").not.toContain("只有普通文本的特殊 Agent 内容")
+    header.click()
+    expect(header.getAttribute("aria-expanded")).toBe("true")
+    expect(childTurn!.textContent ?? "").toContain("只有普通文本的特殊 Agent 内容")
+  } finally {
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("unresolved tool errors surface on task title without marking recovered errors", async () => {
+  const toolError = {
+    id: "prt_child_tool_error",
+    messageID: childAssistantID,
+    sessionID: childSessionID,
+    type: "tool",
+    tool: "bash",
+    callID: "call_bash_error",
+    state: { status: "error", error: "failed", input: { command: "false" }, time: { start: 1 } },
+  }
+  const cases = [
+    {
+      name: "unresolved",
+      parts: [toolError],
+      assistantError: undefined,
+      expectBadge: true,
+    },
+    {
+      name: "recovered by final text",
+      parts: [
+        toolError,
+        {
+          id: "prt_child_text",
+          messageID: childAssistantID,
+          sessionID: childSessionID,
+          type: "text",
+          text: "已处理该错误并完成",
+        },
+      ],
+      assistantError: undefined,
+      expectBadge: false,
+    },
+    {
+      name: "recovered by later successful tool",
+      parts: [
+        toolError,
+        {
+          id: "prt_child_tool_success",
+          messageID: childAssistantID,
+          sessionID: childSessionID,
+          type: "tool",
+          tool: "bash",
+          callID: "call_bash_success",
+          state: { status: "completed", input: { command: "true" }, time: { start: 2, end: 3 } },
+        },
+      ],
+      assistantError: undefined,
+      expectBadge: false,
+    },
+    {
+      name: "assistant error already present",
+      parts: [toolError],
+      assistantError: { name: "UnknownError", data: { message: "子会话失败" } },
+      expectBadge: false,
+    },
+  ]
+  for (const testCase of cases) {
+    const data = makeData("")
+    markTaskDone(data)
+    data.session_status[childSessionID] = { type: "idle" }
+    data.part[childAssistantID] = testCase.parts
+    const baseAssistant = data.message[childSessionID][1] as Record<string, unknown>
+    const childAssistant = { ...baseAssistant }
+    if (testCase.assistantError) childAssistant.error = testCase.assistantError
+    else delete childAssistant.error
+    data.message[childSessionID] = [
+      data.message[childSessionID][0],
+      childAssistant as unknown as Message,
+    ]
+    const mounted = mount("", { data })
+    try {
+      await Bun.sleep(10)
+      const header = mounted.container.querySelector<HTMLButtonElement>("[data-subtask-key] button")
+      expect(header).not.toBeNull()
+      expect((header!.textContent ?? "").includes("工具失败"), testCase.name).toBe(testCase.expectBadge)
+    } finally {
+      mounted.observer.disconnect()
+      mounted.dispose()
+      mounted.container.remove()
+    }
+  }
+})
+
+test("turn status prefers a running tool and ignores other-session reasoning", async () => {
+  for (const toolStatus of ["running", "completed"] as const) {
+    const data = makeData("")
+    data.part[parentAssistantID] = [
+      {
+        id: "prt_parent_text",
+        messageID: parentAssistantID,
+        sessionID: parentSessionID,
+        type: "text",
+        text: "历史文本",
+      },
+      {
+        id: "prt_parent_tool",
+        messageID: parentAssistantID,
+        sessionID: parentSessionID,
+        type: "tool",
+        tool: "bash",
+        callID: "call_parent_bash",
+        state: { status: toolStatus, input: { command: "sleep 1" }, time: { start: 1 } },
+      },
+    ]
+    const deltaLog: DeltaLogEntry[] = [
+      {
+        timestamp: 1,
+        eventType: "message.part.updated",
+        sessionID: "ses_other",
+        messageID: "msg_other",
+        partID: "part_other",
+        field: "reasoning",
+        delta: "其他会话推理",
+      },
+    ]
+    const mounted = mount("", {
+      data,
+      collapsibleDetails: true,
+      active: true,
+      status: { type: "busy" },
+      deltaLog,
+    })
+    try {
+      await Bun.sleep(10)
+      const entry = findButtonByText(mounted.container, "执行详情")
+      expect(entry).toBeDefined()
+      const text = entry!.textContent ?? ""
+      if (toolStatus === "running") {
+        expect(text).toContain("执行工具中")
+        expect(text).not.toContain("深度思考中")
+        expect(text).not.toContain("生成中")
+      } else {
+        expect(text).toContain("生成中")
+        expect(text).not.toContain("执行工具中")
+        expect(text).not.toContain("深度思考中")
+      }
+    } finally {
+      mounted.observer.disconnect()
+      mounted.dispose()
+      mounted.container.remove()
+    }
+  }
+})
+
+test("repeated details toggles keep child turn mounted and do not re-trigger saves", async () => {
+  desktopWrites.length = 0
+  const data = makeData("")
+  data.session_status[childSessionID] = { type: "idle" }
+  data.part[childAssistantID] = [
+    {
+      id: childTextPartID,
+      messageID: childAssistantID,
+      sessionID: childSessionID,
+      type: "text",
+      text: '<artifact title="自动保存.html" type="html"><div>auto-save</div></artifact>',
+    },
+    {
+      id: "prt_child_reasoning",
+      messageID: childAssistantID,
+      sessionID: childSessionID,
+      type: "reasoning",
+      text: "思考",
+    },
+  ]
+  let artifactSaved = 0
+  let htmlSaved = 0
+  const mounted = mount("", {
+    data,
+    collapsibleDetails: true,
+    projectDir: "/tmp/octo-auto-save-test",
+    onArtifactSaved: () => {
+      artifactSaved++
+    },
+    onHtmlArtifactSaved: () => {
+      htmlSaved++
+    },
+  })
+  try {
+    await Bun.sleep(30)
+    const card = mounted.container.querySelector<HTMLElement>("[data-subtask-key]")
+    const childTurn = mounted.container.querySelector(`[data-turn-id="${childUserID}"]`)
+    expect(card).not.toBeNull()
+    expect(childTurn).not.toBeNull()
+    expect(artifactSaved).toBe(1)
+    expect(htmlSaved).toBe(1)
+    expect(desktopWrites.length).toBe(1)
+    const header = card!.querySelector<HTMLButtonElement>("button")!
+    for (let i = 0; i < 10; i++) {
+      header.click()
+      await Bun.sleep(5)
+    }
+    expect(mounted.container.querySelector(`[data-turn-id="${childUserID}"]`)).toBe(childTurn)
+    expect(mounted.container.textContent ?? "").toContain("自动保存.html")
+    expect(artifactSaved).toBe(1)
+    expect(htmlSaved).toBe(1)
+    expect(desktopWrites.length).toBe(1)
+  } finally {
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("reused task_id keeps artifacts scoped to their own round", async () => {
+  const data = makeReuseData(
+    '第二轮报告 <artifact title="第二轮.html" type="html"><div>second</div></artifact>',
+  )
+  data.part[childAssistantID][0].text =
+    '第一轮报告 <artifact title="第一轮.html" type="html"><div>first</div></artifact>'
+  data.session_status[childSessionID] = { type: "idle" }
+  const mounted = mount("", { data })
+  try {
+    await Bun.sleep(10)
+    const firstCard = mounted.container.querySelector('[data-subtask-key="call_reuse_first"]')
+    const secondCard = mounted.container.querySelector('[data-subtask-key="call_reuse_second"]')
+    expect(firstCard).not.toBeNull()
+    expect(secondCard).not.toBeNull()
+    expect(firstCard!.textContent ?? "").toContain("第一轮.html")
+    expect(firstCard!.textContent ?? "").not.toContain("第二轮.html")
+    expect(secondCard!.textContent ?? "").toContain("第二轮.html")
+    expect(secondCard!.textContent ?? "").not.toContain("第一轮.html")
+  } finally {
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("text-only child task does not show an invalid details arrow", async () => {
+  const data = makeData("只有最终回答")
+  const mounted = mount("", { data })
+  try {
+    await Bun.sleep(10)
+    const header = mounted.container.querySelector<HTMLButtonElement>("[data-subtask-key] button")
+    expect(header).not.toBeNull()
+    expect(header!.getAttribute("aria-expanded")).toBeNull()
   } finally {
     mounted.observer.disconnect()
     mounted.dispose()
