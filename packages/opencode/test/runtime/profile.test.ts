@@ -47,6 +47,10 @@ describe("runtime profile materialization", () => {
     // sdk-app disables model-backed titles; the product re-enables the base provider so
     // injected prompt context (`[Workspace]: …`) is not used as the session title.
     expect(patch).toContain("- id: session-title-llm\n  disabled: false")
+    // sdk-app disables HMR; the product re-enables config-only watching so plugin
+    // changes apply live instead of `restart-required` (verified against real DSH
+    // in plugin-manager.integration.test.ts).
+    expect(patch).toContain("- id: hmr\n  disabled: false\n  config:\n    root: []")
     expect(patch).toContain("- id: skill-filesystem")
     expect(patch).toContain("customSkillDirs:")
     expect(patch).toContain('"/tmp/octo-skill"')
@@ -132,6 +136,10 @@ describe("runtime profile materialization", () => {
       expect(patch).toContain(`- id: ${id}\n  disabled: true`)
     }
     expect(patch).toContain("- id: session-title-llm\n  disabled: false")
+    // sdk-app disables HMR; the product re-enables config-only watching so plugin
+    // changes apply live instead of `restart-required` (verified against real DSH
+    // in plugin-manager.integration.test.ts).
+    expect(patch).toContain("- id: hmr\n  disabled: false\n  config:\n    root: []")
     // 0.3 的 settings controller **不由 ensureProfile 直接写行**（它在 base/sdk-app 依赖闭包外，
     // 裸行无法解析）；改由调用方通过 plugins[] 链接并挂载（spike 发现，第一百一十八批）。
     expect(patch).not.toContain("id: dsh-api-settings-controller")

@@ -306,6 +306,19 @@ async function materializeProfile(
     "",
   )
 
+  // `dsh-sdk-app` disables the base `hmr` row, so every plugin install, toggle
+  // or removal was only saved (`restart-required` / `no-hmr`) and needed a
+  // runtime restart. Re-enable it with the base's config-only watching
+  // (`root: []`): profile changes recompose live, no source module watching.
+  // Both bundled DSH versions (0.2.2-rc.5, 0.3.0-rc.2) disable the same row.
+  rows.push(
+    "- id: hmr",
+    "  disabled: false",
+    "  config:",
+    "    root: []",
+    "",
+  )
+
   if (dsh03) {
     rows.push(
       // 0.3's base declares the registry with `disabled: true`, so the row is patched
@@ -423,6 +436,7 @@ async function materializeProfile(
     "session-turn-outline",
     "session-log-export",
     "workspace-changes",
+    "hmr",
   ])
   if (dsh03) {
     requiredIds.add("preset-octo-passthrough")
