@@ -29,6 +29,7 @@ import { createPrototypeArchiveZip } from "../../utils/archive-prototype"
 import { dirname, basename, joinPath } from "../../utils/references"
 import { hasExecutableScript, renderedDiffersFromSource } from "../../utils/is-static-html"
 import { isLocalPreviewUrl, parseFastuiPreview } from "../../utils/fastui-export"
+import { isDesignPreviewFile } from "../../utils/design-preview"
 import { createFastuiPreviewController, type FastuiPreviewError, type FastuiPreviewState } from "../../utils/fastui-preview"
 import type { ManualEditTarget, ManualEditPatch, ManualEditStyles } from "../../edit-mode/source-patches"
 
@@ -1433,6 +1434,8 @@ createEffect(() => {
   })
 
   const iframeSandbox = () => {
+    // 导入页面保留脚本与桥接能力，但不共享 Web 服务或 local:// 的源。
+    if (!shouldUseExternalUrl() && isDesignPreviewFile(props.filePath)) return "allow-scripts"
     // Keep desktop 3D previews isolated while loading their relative assets through local://.
     if (props.subtype === '3d' && !props.scene3dEditing && shouldUseLocalUrl()) return "allow-scripts"
     return shouldUseExternalUrl()

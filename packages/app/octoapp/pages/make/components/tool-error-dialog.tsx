@@ -4,6 +4,7 @@ import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { createSignal, For, Show } from "solid-js"
 import { ToolDiagnostics } from "../../../components/tool-diagnostics"
 import { getDesktopApi } from "../lib/electron-api"
+import { DESIGN_DATA_TOOL, redactDesignText } from "../utils/design-preview"
 import type { ToolCallInfo } from "./tool-call-card"
 
 type Entry = { name: string; context: string; blocks: { label?: string; text: string }[] }
@@ -57,6 +58,10 @@ function errorText(call: ToolCallInfo) {
   return [call.error, call.output !== call.error && call.output].filter(Boolean).join("\n\n")
 }
 
+function displayText(call: ToolCallInfo, text: string) {
+  return call.name === DESIGN_DATA_TOOL ? redactDesignText(text, call.input) : text
+}
+
 function localTime(value: number | undefined) {
   return value && new Date(value).toLocaleString("zh-CN", { hour12: false })
 }
@@ -72,14 +77,14 @@ function errorEntry(call: ToolCallInfo): Entry {
     ]
       .filter(Boolean)
       .join("  ·  "),
-    blocks: [{ text: redact(errorText(call)) || "工具未返回具体错误信息。" }],
+    blocks: [{ text: displayText(call, redact(errorText(call))) || "工具未返回具体错误信息。" }],
   }
 }
 
 function mcpResult(call: ToolCallInfo) {
-  if (call.status === "error") return { label: "错误", text: format(errorText(call)) || "MCP 未返回具体错误信息。" }
+  if (call.status === "error") return { label: "错误", text: displayText(call, format(errorText(call))) || "MCP 未返回具体错误信息。" }
   if (call.status === "running") return { label: "返回", text: "调用还没结束，完成后重新打开可查看返回内容。" }
-  return { label: "返回", text: format(call.output ?? "") || "MCP 没有返回文本内容。" }
+  return { label: "返回", text: displayText(call, format(call.output ?? "")) || "MCP 没有返回文本内容。" }
 }
 
 function mcpEntry(call: ToolCallInfo): Entry {
@@ -97,7 +102,7 @@ function mcpEntry(call: ToolCallInfo): Entry {
     blocks: [
       {
         label: "入参",
-        text: Object.keys(call.input ?? {}).length ? JSON.stringify(mask(call.input), null, 2) : "没有入参。",
+        text: Object.keys(call.input ?? {}).length ? displayText(call, JSON.stringify(mask(call.input), null, 2)) : "没有入参。",
       },
       mcpResult(call),
     ],

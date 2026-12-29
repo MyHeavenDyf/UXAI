@@ -518,11 +518,17 @@ export function registerLocalProtocol() {
           }
         }
 
+        // Downloaded pages open automatically. Keep their scripts isolated from local:// file reads.
+        const importedDesign = filename === "index.html" && existsSync(join(dirname(absolutePath), ".octo-d2c.json"))
         return new Response(new TextEncoder().encode(htmlStr), {
           headers: {
             "Content-Type": "text/html; charset=utf-8",
             "Access-Control-Allow-Origin": "*",
             "Cache-Control": "no-store",
+            ...(importedDesign ? {
+              "Content-Security-Policy": "sandbox allow-scripts; base-uri 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'",
+              "Referrer-Policy": "no-referrer",
+            } : {}),
           },
         })
       }

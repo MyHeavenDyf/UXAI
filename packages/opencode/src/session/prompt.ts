@@ -8,6 +8,7 @@ import os from "os"
 import * as EffectZod from "@/util/effect-zod"
 import { SessionID, MessageID, PartID } from "./schema"
 import { MessageV2 } from "./message-v2"
+import { getOctoDesignTask, importOctoDesign, OctoDesignImportError, type OctoDesignPreview } from "./octo-design-import"
 import * as Log from "@opencode-ai/core/util/log"
 import { SessionRevert } from "./revert"
 import * as Session from "./session"
@@ -231,6 +232,38 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Se
 // 按 sessionID 存储前端透传的 extra 数据，供工具 ctx.extra 读取
 const sessionExtras = new Map<string, Record<string, unknown>>()
 
+type DesignTurn = Pick<OctoDesignPreview, "sessionID" | "scope"> & { messageID: string; directory: string }
+type DesignContext = DesignTurn | DesignTurn["scope"]
+
+function designScope(parts: PromptInput["parts"] = []) {
+  for (const part of parts) {
+    if (part.type !== "text") continue
+    const scope: unknown = part.metadata?.octoDesignScope
+    if (scope === "session" || scope === "project") return scope
+  }
+  return undefined
+}
+
+async function previewResult(request: Parameters<typeof importOctoDesign>[0]) {
+  try {
+    const preview = await importOctoDesign(request)
+    if (!preview) return undefined
+    const folder = preview.scope === "project" ? "工作区" : "当前会话产物目录"
+    const kind = preview.kind === "html" ? "页面" : "原稿截图"
+    return {
+      preview,
+      text: `设计稿已下载并导入${folder}，入口为 ${JSON.stringify(preview.path)}。已提供${kind}预览，无需重复生成或输出文件链接。后续修改请使用此副本。`,
+    }
+  } catch (error) {
+    // A failed local copy must not turn a completed download into a failed MCP call.
+    const code = error instanceof OctoDesignImportError ? error.code : "copy_failed"
+    return {
+      issue: { code, sessionID: request.sessionID },
+      text: code === "missing_entry" ? "设计稿已下载，暂无可预览的页面。" : "设计稿已下载，预览副本创建失败。",
+    }
+  }
+}
+
 export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
@@ -269,11 +302,13 @@ export const layer = Layer.effect(
         : ModelRouting.isAuto(user.model) && user.model.candidates !== undefined
           ? user.model.candidates
           : undefined
-    const ops = Effect.fn("SessionPrompt.ops")(function* () {
+    // A task may reuse a child session. Inherit the initiating turn, never the last session's scope.
+    const designTurns = new Map<MessageID, DesignTurn>()
+    const ops = Effect.fn("SessionPrompt.ops")(function* (design?: DesignTurn) {
       return {
         cancel: (sessionID: SessionID) => cancel(sessionID).pipe(Effect.asVoid),
         resolvePromptParts: (template: string) => resolvePromptParts(template),
-        prompt: (input: PromptInput) => prompt(input),
+        prompt: (input: PromptInput) => prompt(input, undefined, design),
         autoCandidates: (sessionID: SessionID) => sessionAutoCandidates(sessionID),
       } satisfies TaskPromptOps
     })
@@ -796,7 +831,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       const tools: Record<string, AITool> = {}
       const descriptors: Parameters<typeof ToolCalls.configure>[1] = {}
       const run = yield* runner()
-      const promptOps = yield* ops()
+      const design = designTurns.get(input.processor.message.parentID)
+      const promptOps = yield* ops(design)
 
       // 渐进式披露(Flag.OPENCODE_TOOL_SEARCH):除交互协议核心工具(invalid/question/
       // task/plan_exit/skill,见 CORE_DIRECT_TOOLS)外的全部内置工具与全部 MCP 工具
@@ -974,6 +1010,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       }
 
       for (const [key, item] of Object.entries(mcpTools)) {
+        const designTool = key === "octo-d2c_get_design_data"
         const provider = Object.keys(cfg.mcp ?? {}).sort((a, b) => b.length - a.length)
           .find((name) => key.startsWith(name.replace(/[^a-zA-Z0-9_-]/g, "_") + "_"))
         descriptors[key] = {
@@ -1003,12 +1040,25 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 { args },
               )
               yield* ToolCalls.safely(() => ToolCalls.parameters(ctx.messageID, opts.toolCallId, args))
-              const result: Awaited<ReturnType<NonNullable<typeof execute>>> = yield* Effect.gen(function* () {
+              const result = yield* Effect.gen(function* () {
                 trace?.step("permission", args)
                 yield* ctx.ask({ permission: key, metadata: {}, patterns: ["*"], always: ["*"] })
                 yield* ToolCalls.safely(() => ToolCalls.executing(ctx.messageID, opts.toolCallId))
                 trace?.step("execute")
-                return yield* Effect.promise(() => MCPDiagnostics.run(trace, () => execute(args, opts)))
+                const invoke = (params: Record<string, unknown>) =>
+                  Effect.promise<Awaited<ReturnType<typeof execute>>>(() => MCPDiagnostics.run(trace, () => execute(params, opts)))
+                let reply = yield* invoke(args)
+                // MCP long-polls for up to ~40s per request. Follow only this download, never resubmit input.
+                // Bound retries to cover the normal five-minute MCP budget even if a server returns immediately.
+                if (design && designTool) {
+                  for (let n = 0; n < 8 && !reply.isError && !opts.abortSignal?.aborted; n++) {
+                    const first = reply.content[0]
+                    const task = first?.type === "text" && getOctoDesignTask(record(args), first.text)
+                    if (!task) break
+                    reply = yield* invoke({ task, projectRoot: design.directory })
+                  }
+                }
+                return reply
               }).pipe(
                 Effect.withSpan("Tool.execute", {
                   attributes: {
@@ -1063,9 +1113,14 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   key, result,
                 )
               }).pipe(Effect.catchDefect(() => Effect.logWarning("[octo:artifact] MCP fact capture failed")))
-              const truncated = yield* truncate.output(textParts.join("\n\n"), {}, input.agent)
+              const text = textParts.join("\n\n")
+              const local = design && designTool && !result.isError && !opts.abortSignal?.aborted
+                ? yield* Effect.promise(() => previewResult({ ...design, callID: opts.toolCallId, input: record(args), text }))
+                : undefined
+              const truncated = yield* truncate.output(local?.text ?? text, {}, input.agent)
               const metadata = {
                 ...result.metadata,
+                ...(designTool ? { octoDesignPreview: local?.preview, octoDesignIssue: local?.issue } : {}),
                 ...(result.isError === true ? { mcpIsError: true } : {}),
                 ...(artifactDelivery ? { artifactDelivery } : {}),
                 truncated: truncated.truncated,
@@ -1410,7 +1465,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
     }) {
       const { task, model, lastUser, sessionID, session, msgs } = input
       const ctx = yield* InstanceState.context
-      const promptOps = yield* ops()
+      const promptOps = yield* ops(designTurns.get(lastUser.id))
       const { task: taskTool } = yield* registry.named()
       const inheritedAutoCandidates = task.autoCandidates ?? userAutoCandidates(lastUser)
       const taskAutoCandidates =
@@ -2597,8 +2652,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       return { info, parts }
     }, Effect.scoped)
 
-    const prompt: (input: PromptInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts> = Effect.fn("SessionPrompt.prompt")(
-      function* (input: PromptInput, identity?: SessionRunState.TaskIdentity) {
+    const prompt: (input: PromptInput, identity?: SessionRunState.TaskIdentity, design?: DesignContext) => Effect.Effect<MessageV2.WithParts> = Effect.fn("SessionPrompt.prompt")(
+      function* (input: PromptInput, identity?: SessionRunState.TaskIdentity, design: DesignContext | undefined = designScope(input.parts)) {
         if (input.extra) sessionExtras.set(input.sessionID, input.extra)
         const session = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
         yield* revert.cleanup(session)
@@ -2633,7 +2688,12 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         }
 
         if (input.noReply === true) return message
-        return yield* loop({ sessionID: input.sessionID }, identity)
+        const run = loop({ sessionID: input.sessionID }, identity)
+        if (!design || (typeof design === "string" && session.parentID)) return yield* run
+        designTurns.set(message.info.id, typeof design === "string"
+          ? { scope: design, directory: session.directory, sessionID: session.id, messageID: message.info.id }
+          : design)
+        return yield* run.pipe(Effect.ensuring(Effect.sync(() => designTurns.delete(message.info.id))))
       },
     )
 
@@ -3371,6 +3431,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           extra: cmd.source === "skill" ? { skills: [input.command] } : undefined,
         },
         identity,
+        designScope(input.parts),
       )
       yield* bus.publish(Command.Event.Executed, {
         name: input.command,

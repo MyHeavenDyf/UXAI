@@ -5,6 +5,8 @@ import { resolveMediaUrl } from "./media-url"
 interface Props {
   filePath: string
   refreshKey: number
+  sdkUrl?: string
+  sdkDirectory?: string
 }
 
 export function ImageRenderer(props: Props): JSX.Element {
@@ -19,7 +21,7 @@ export function ImageRenderer(props: Props): JSX.Element {
         </div>
       }>
         <img
-          src={resolveMediaUrl(props.filePath, props.refreshKey)}
+          src={resolveMediaUrl(props.filePath, props.refreshKey, props.sdkUrl, props.sdkDirectory)}
           alt="preview"
           class="max-w-full max-h-full object-contain"
           onError={() => setErrored(true)}

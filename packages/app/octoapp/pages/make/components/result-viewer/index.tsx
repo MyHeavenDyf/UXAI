@@ -922,7 +922,12 @@ archiving={featureMutex.state.archiving}
                       />
                     </Match>
                     <Match when={tabType === "image"}>
-                      <ImageRenderer filePath={tab.filePath!} refreshKey={combinedRefreshKey()} />
+                      <ImageRenderer
+                        filePath={tab.filePath!}
+                        refreshKey={combinedRefreshKey()}
+                        sdkUrl={globalSDK.url}
+                        sdkDirectory={props.sdkDirectory}
+                      />
                     </Match>
                     <Match when={tabType === "video"}>
                       <VideoRenderer filePath={tab.filePath!} refreshKey={combinedRefreshKey()} />

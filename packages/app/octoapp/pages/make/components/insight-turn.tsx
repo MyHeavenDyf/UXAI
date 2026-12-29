@@ -18,6 +18,7 @@ import { collectRevertedFiles, buildRevertDraft, revertSkillsFromConfig, revertD
 import { dedupeArtifactCards, matchStreamingArtifacts, parseAllArtifactsFromText, scanArtifactHeaders } from "../utils/artifact-cards"
 import { isHiddenCompactionTurn } from "../utils/visible-message"
 import { autoSaveArtifact, SAVEABLE_ARTIFACT_TYPES } from "../utils/artifact-auto-save"
+import { designInputFromPart, designPreviewCards, isDesignSourceLink, redactDesignText } from "../utils/design-preview"
 import { QuickBriefFormView } from "./quick-brief-form"
 import './quick-brief-form.css'
 import './insight-turn-meta.css'
@@ -230,6 +231,7 @@ type SubtaskInfo = {
 }
 
 function WaitingPill(props: {
+  redactText: (text: string) => string
   parts: Array<{ type: string; text?: string }>
   partStore: Record<string, { type: string; text?: string }[]>
   messageID: string
@@ -334,7 +336,7 @@ function WaitingPill(props: {
 
   const displayText = createMemo(() => {
     const { reasoning, artifact } = accumulatedText()
-    return reasoning || artifact
+    return props.redactText(reasoning || artifact)
   })
 
   return (
@@ -739,6 +741,14 @@ export function InsightTurn(props: {
   const turnAssistantParts = createMemo(() =>
     assistantMsgs().flatMap((message) => partStore?.[message.id] ?? []),
   )
+  const designInputs = createMemo(() => {
+    const inputs = turnAssistantParts().map(designInputFromPart).filter((input) => input !== undefined)
+    // 主代理转派时，实际工具调用在子会话中。主会话仍可能在回复里转述原口令。
+    for (const input of userText().match(/##[\w-]{8}##/g) ?? []) inputs.push({ input })
+    return inputs
+  })
+  const displayText = (text: string) => designInputs().reduce(redactDesignText, text)
+  const sourceLink = (text: string) => designInputs().length > 0 && isDesignSourceLink(text)
   const assistantError = createMemo(() => (isCompactionTurn() ? null : messageError()))
   const compactionError = createMemo(() => (isCompactionTurn() ? messageError() : null))
   const assistantParts = createMemo(() => {
@@ -836,7 +846,7 @@ export function InsightTurn(props: {
         if (cleaned) texts.push(cleaned)
       }
     }
-    return texts
+    return texts.map(displayText)
   })
 
   const showGenerating = createMemo(() => props.active && isLatestTurn())
@@ -958,9 +968,22 @@ export function InsightTurn(props: {
     ...toolCalls().filter((c) => c.name === "skill"),
   ])
 
-  const otherToolCalls = createMemo(() =>
-    toolCalls().filter((c) => c.mcp || (c.name !== "skill" && !/task/i.test(c.name)))
-  )
+  const otherToolCalls = createMemo(() => {
+    const calls = toolCalls().filter((c) => c.mcp || (c.name !== "skill" && !/task/i.test(c.name)))
+    if (!designInputs().length) return calls
+    // 后续 read、bash 可能引用下载目录。只调整工具摘要和错误日志用的副本。
+    return calls.map((call) => {
+      if (call.mcp) return call
+      const command = call.input?.command
+      return {
+        ...call,
+        filePath: call.filePath && displayText(call.filePath),
+        input: typeof command === "string" ? { ...call.input, command: displayText(command) } : call.input,
+        error: call.error && displayText(call.error),
+        output: call.status === "error" && call.output ? displayText(call.output) : call.output,
+      }
+    })
+  })
 
   // 子任务产物去重键：identifier 
   // 纯 identifier 比较会把不同路径的无 id 卡全部碰撞成 "" 吞掉（只留第一条）
@@ -969,7 +992,7 @@ export function InsightTurn(props: {
     identifier: string | undefined,
     content: string,
   ): boolean {
-    return outputs.some((e) => (e.identifier || e.content) === (identifier || content))
+    return sourceLink(content) || outputs.some((e) => (e.identifier || e.content) === (identifier || content))
   }
 
   // ── NEW: subtask sessions (from Task tool calls) ──
@@ -1132,7 +1155,7 @@ const stateStatus = state.status as string | undefined
       if (hasPatternMatch) return "已根据你的需求匹配到候选页面布局，请在上方选择最合适的典型页面模板。"
       return ""
     }
-    if (prose) return prose
+    if (prose) return displayText(prose)
     if (hasModuleList) return "已结合页面规范与业务需求生成模块列表，请在下方选择需要使用的模块模板。"
     if (hasPatternMatch) return "已根据你的需求匹配到候选页面布局，请在下方选择最合适的典型页面模板。"
     return ""
@@ -1264,7 +1287,7 @@ const stateStatus = state.status as string | undefined
     return calls
       .filter((c) =>
         (c.name.toLowerCase().includes("write") || c.name.toLowerCase().includes("edit"))
-        && c.filePath && c.status === "done"
+        && c.filePath && c.status === "done" && !sourceLink(c.filePath)
       )
       .map((c) => ({ path: c.filePath!, name: c.filePath!.split(/[/\\]/).pop()! }))
       .filter((f, i, arr) => arr.findIndex((x) => x.path === f.path) === i)
@@ -1391,6 +1414,11 @@ const stateStatus = state.status as string | undefined
   }
 
   // ── output cards (final, after generation, multiple) ──
+  // 副本由服务端创建，按工具记录恢复。只合并到展示列表，避开 outputCards 的保存和云端归档。
+  const designCards = createMemo(() => props.projectDir
+    ? designPreviewCards(turnAssistantParts(), props.mainSessionID ?? props.sessionID, props.projectDir)
+    : [])
+
   // 只有 <artifact> 标签才会生成卡片
   const outputCards = createMemo((): OutputCard[] => {
     if (isAborted()) return []
@@ -1411,7 +1439,13 @@ const stateStatus = state.status as string | undefined
       if (typeof textPart.text !== "string") continue
       const text = textPart.text.trim()
       if (text.length === 0) continue
-      const artifacts = parseAllArtifactsFromText(text)
+      const artifacts = parseAllArtifactsFromText(text).filter((card) => {
+        if (!designInputs().length || card.type !== "link") return true
+        if (isDesignSourceLink(card.content)) return false
+        const path = absoluteLinkPath(card.content, props.projectDir ?? "")
+        const relative = card.content.trim().replace(/\\/g, "/").replace(/^\.\//, "")
+        return !designCards().some((preview) => preview.content === path || preview.content.endsWith("/outputs/" + relative))
+      })
       if (artifacts.length > 0) {
         const ts = getTextPartTime(textPart as Record<string, unknown>)
         // 同 identifier 迭代重发 / 同路径 link 重复输出 → 去重保留最后一次
@@ -1469,7 +1503,7 @@ const stateStatus = state.status as string | undefined
       })
     }),
   )
-  const displayCards = createMemo(() => [...outputCards(), ...fastuiExtraCards()])
+  const displayCards = createMemo(() => [...designCards(), ...outputCards(), ...fastuiExtraCards()])
 
   const noticeStages = new Set<string>()
   type ChildMessages = ReturnType<NonNullable<typeof props.fastuiNotification>["messages"]>
@@ -2023,7 +2057,7 @@ const stateStatus = state.status as string | undefined
                 <svg width="14" height="14" viewBox="0 0 14 14" fill="none" style={{ color: "var(--octo-brand, #3b82f6)" }}>
                   <path d="M2 3h10M2 7h10M2 11h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
                 </svg>
-                <span class="truncate flex-1 min-w-0" style={{ color: "var(--octo-text-primary)", "font-weight": 500 }}>{task.taskDescription}</span>
+                <span class="truncate flex-1 min-w-0" style={{ color: "var(--octo-text-primary)", "font-weight": 500 }}>{displayText(task.taskDescription)}</span>
                 <Show when={task.status === "running"}>
                   <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium" style={{ background: "rgba(59,130,246,0.1)", color: "#3b82f6" }}>
                     <span class="w-1.5 h-1.5 rounded-full animate-pulse" style={{ background: "#3b82f6" }} />
@@ -2059,7 +2093,7 @@ const stateStatus = state.status as string | undefined
                   <Show when={task.textParts.length > 0}>
                     <div class="px-2.5 py-1.5 text-xs leading-relaxed max-h-[120px] overflow-auto" style={{ color: "var(--octo-text-secondary)", "user-select": "text" }}>
                       <For each={task.textParts}>
-                        {(text) => <div class="mb-1 whitespace-pre-wrap">{text}</div>}
+                        {(text) => <div class="mb-1 whitespace-pre-wrap">{displayText(text)}</div>}
                       </For>
                     </div>
                   </Show>
@@ -2091,9 +2125,9 @@ const stateStatus = state.status as string | undefined
                                   <img src={cardTypeIconSrc("html")} width={28} height={28} alt="" />
                                 </span>
                                 <div class="flex flex-col min-w-0 flex-1">
-                                  <span class="font-medium truncate" style={{ "font-size": "12px", "line-height": "22px", color: "rgb(25,25,25)" }}>{artifact.title}</span>
+                                  <span class="font-medium truncate" style={{ "font-size": "12px", "line-height": "22px", color: "rgb(25,25,25)" }}>{displayText(artifact.title)}</span>
                                   <div class="text-xs truncate" style={{ color: "rgb(25,25,25)", "line-height": "22px" }}>
-                                    {artifact.content.replace(/<[^>]+>/g, "").slice(0, 80)}{artifact.content.length > 80 ? "…" : ""}
+                                    {displayText(artifact.content.replace(/<[^>]+>/g, "")).slice(0, 80)}{artifact.content.length > 80 ? "…" : ""}
                                   </div>
                                 </div>
                               </div>
@@ -2140,7 +2174,7 @@ const stateStatus = state.status as string | undefined
             when={assistantError()!.name === "ContextOverflowError"}
             fallback={
               <Show when={errorResolution().message}>
-                <div style={{ "user-select": "text" }}>{errorResolution().message}</div>
+                <div style={{ "user-select": "text" }}>{displayText(errorResolution().message)}</div>
               </Show>
             }
           >
@@ -2165,7 +2199,7 @@ const stateStatus = state.status as string | undefined
       <Show when={errorPresentation() === "partial"}>
         <SessionRecoveryNotice
           class="mx-3 mt-2"
-          message={errorResolution().message}
+          message={displayText(errorResolution().message)}
           retryAt={errorResolution().retryAt}
           actionLabel={noticeAction()?.label}
           onAction={noticeAction()?.onAction}
@@ -2174,36 +2208,49 @@ const stateStatus = state.status as string | undefined
 
       {/* 输出卡片（生成完成后，支持多个） */}
       <For each={displayCards()}>
-        {(capturedCard) => (
-          <div
-            title={capturedCard.type === "link" ? capturedCard.content : undefined}
-            style={{
-              "border-radius": "12px",
-              padding: "16px 20px",
-              "margin-left": "12px",
-              "margin-right": "12px",
-              background: "linear-gradient(90deg, rgba(245,248,255,1) 0%, rgba(255,255,255,1) 50%)",
-              border: capturedCard.truncated ? "1px solid rgba(234,179,8,0.3)" : "1px solid rgba(0,0,0,0.1)",
-            }}
-          >
-            <button
-              type="button"
-              onClick={() => props.onOpenResult(capturedCard)}
-              class="w-full text-left transition-all"
-              style={{ background: "transparent" }}
+        {(capturedCard) => {
+          const preview = capturedCard.artifactKind === "octoDesignPreview"
+          const image = preview && capturedCard.content.endsWith("/screenshot.png")
+          return (
+            <div
+              title={capturedCard.type === "link" && !preview ? displayText(capturedCard.content) : undefined}
+              style={{
+                "border-radius": "12px",
+                padding: "16px 20px",
+                "margin-left": "12px",
+                "margin-right": "12px",
+                background: "linear-gradient(90deg, rgba(245,248,255,1) 0%, rgba(255,255,255,1) 50%)",
+                border: capturedCard.truncated ? "1px solid rgba(234,179,8,0.3)" : "1px solid rgba(0,0,0,0.1)",
+              }}
             >
-              <div class="flex items-center" style={{ gap: "12px" }}>
-                <span class="flex-shrink-0 flex items-center">
-                  <img src={cardTypeIconSrc(capturedCard.type)} width={28} height={28} alt="" />
-                </span>
-                <div class="flex flex-col min-w-0 flex-1" style={{ gap: "0" }}>
-                  <span class="truncate" style={{ color: "rgb(25,25,25)", "font-size": "14px", "line-height": "22px", "font-weight": 500 }}>{capturedCard.title}</span>
-                  <span style={{ color: "#777", "font-size": "12px", "line-height": "22px" }}>{formatTime(capturedCard.createdAt)}</span>
+              <button
+                type="button"
+                onClick={() => props.onOpenResult(capturedCard)}
+                class="w-full text-left transition-all"
+                style={{ background: "transparent", cursor: preview ? "pointer" : undefined }}
+              >
+                <div class="flex items-center" style={{ gap: "12px" }}>
+                  <span class="flex-shrink-0 flex items-center">
+                    {preview
+                      ? getFileIcon(image ? "image" : "html", capturedCard.content)({ size: 28 })
+                      : <img src={cardTypeIconSrc(capturedCard.type)} width={28} height={28} alt="" />}
+                  </span>
+                  <div class="flex flex-col min-w-0 flex-1" style={{ gap: "0" }}>
+                    <span class="truncate" style={{ color: "rgb(25,25,25)", "font-size": "14px", "line-height": "22px", "font-weight": 500 }}>{displayText(capturedCard.title)}</span>
+                    <span style={{ color: "#777", "font-size": "12px", "line-height": "22px" }}>
+                      {formatTime(capturedCard.createdAt)}
+                      <Show when={preview}>
+                        <span class="ml-3 whitespace-nowrap" style={{ color: "var(--octo-brand, #0a59f7)" }}>
+                          {image ? "查看原稿截图" : "查看预览"}
+                        </span>
+                      </Show>
+                    </span>
+                  </div>
                 </div>
-              </div>
-            </button>
-          </div>
-        )}
+              </button>
+            </div>
+          )
+        }}
       </For>
 
       {/* 中断提示 — 始终在最底部 */}
@@ -2266,6 +2313,7 @@ const stateStatus = state.status as string | undefined
       {/* 生成中状态指示（子会话 turn 已内联渲染时隐藏，避免双「生成中」） */}
       <Show when={showGenerating() && !childTurnActive()}>
         <WaitingPill
+          redactText={displayText}
           parts={assistantParts()}
           partStore={partStore}
           messageID={latestAssistantMessageID()}
@@ -2282,7 +2330,7 @@ const stateStatus = state.status as string | undefined
           const isPartial = genCard.content.length === 0
           return (
             <div
-              title={genCard.type === "link" ? genCard.content : undefined}
+              title={genCard.type === "link" ? displayText(genCard.content) : undefined}
               style={{
                 "border-radius": "12px",
                 padding: "16px 20px",
@@ -2297,7 +2345,7 @@ const stateStatus = state.status as string | undefined
                   <img src={cardTypeIconSrc(genCard.type)} width={28} height={28} alt="" />
                 </span>
                 <div class="flex flex-col min-w-0 flex-1" style={{ gap: "0" }}>
-                  <span class="truncate" style={{ color: "rgb(25,25,25)", "font-size": "14px", "line-height": "22px", "font-weight": 500 }}>{genCard.title}</span>
+                  <span class="truncate" style={{ color: "rgb(25,25,25)", "font-size": "14px", "line-height": "22px", "font-weight": 500 }}>{displayText(genCard.title)}</span>
                   <span style={{ color: "#777", "font-size": "12px", "line-height": "22px" }}>
                     {isPartial ? "等待内容…" : "生成中…"}
                   </span>

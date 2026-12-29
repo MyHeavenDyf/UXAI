@@ -161,6 +161,7 @@ import { autoSaveArtifact, inferArtifactFilePath, sanitizeFilename, extractFileC
 import { parseAllArtifactsFromText, dedupeArtifactCards } from "./utils/artifact-cards"
 import { getFileIcon as getFileKindIcon } from "./icons/file-type-icons"
 import { persistTabChanges, tabToOutputCard } from "./utils/tab-persistence"
+import { createDesignPreviewListener, isDesignPreviewFile } from "./utils/design-preview"
 import { saveSessionTabs, loadSessionTabs } from "./utils/tab-state-store"
 import { scanDesignPlanFromMessages, isPlanConfirmed } from "./utils/design-plan-scanner"
 import { scanStrategyFields, EMPTY_STRATEGY_FORM, type StrategyFormData } from "./utils/strategy-form-scanner"
@@ -354,6 +355,7 @@ function MakeContent() {
   const projectSelection = useProjectSelection()
   // 代码类型工作区:session 只隔离对话不隔离产物 (统一文件树:产物/上传落项目根,标注走 .octo/comments)
   const isProjectScope = () => workspaceKind() === "code"
+  const designMetadata = () => ({ octoDesignScope: isProjectScope() ? "project" : "session" })
 
   // 评估状态上下文:assessment-state 按此推导评审文件路径与状态文件路径。
   
@@ -1273,11 +1275,24 @@ const sessionMessagesLoaded = createMemo(() => {
   // 切走了直接丢弃（基线已记录，用户可从文件面板手动打开）。
   const globalToolCallMap = new Map<string, { tool: string; path?: string }>()
   const pendingCodeArtifactTabs = new Map<string, Set<string>>()
+  const onDesignPreview = createDesignPreviewListener()
   const doneToolPaths = new Map<string, Set<string>>()
   createEffect(() => {
     const unsub = sdk.event.listen((evt) => {
       const e = evt.details
       const props = e.properties as Record<string, unknown> | undefined
+      if (e.type === "message.part.updated") {
+        const result = onDesignPreview(props?.part, params.id, sdk.directory)
+        if (result?.card) {
+          setFilesRefreshKey((k) => k + 1)
+          void handleOpenResult(result.card)
+          return
+        }
+        if (result?.warning) {
+          showOctoToast({ title: "设计稿已下载", description: result.warning })
+          return
+        }
+      }
       const eventSessionID = props?.sessionID as string | undefined
       if (!eventSessionID) return
 
@@ -3530,6 +3545,7 @@ const sessionMessagesLoaded = createMemo(() => {
   const codeArchiveDebounce = new Map<string, { timer: ReturnType<typeof setTimeout>; abandon: () => void }>()
 
   function handleCodeHtmlArtifactArchive(filePath: string, sessionID: string, opts?: { skipSubtypeGate?: boolean }) {
+    if (isDesignPreviewFile(filePath)) return
     if (!settings.general.cloudSyncPush()) return
     if (readAssistantPhase() !== "ACTIVE") return
     if (!isAssetLibraryLoggedIn()) {
@@ -4064,9 +4080,13 @@ const sessionMessagesLoaded = createMemo(() => {
             arguments: skillPrompt,
             agent: "octo_make",
             ...commandRequest,
-            parts: !prefixInjected && artifactFolderPrefix
-              ? [{ type: "text" as const, text: artifactFolderPrefix, synthetic: true }]
-              : undefined,
+            parts: [{
+              type: "text",
+              text: prefixInjected ? "" : artifactFolderPrefix,
+              synthetic: true,
+              ignored: prefixInjected,
+              metadata: designMetadata(),
+            }],
           })
           prefixInjected = true
         }
@@ -4079,7 +4099,7 @@ const sessionMessagesLoaded = createMemo(() => {
           sessionID: mainSid,
           agent: "octo_make",
           ...getModelRequest(modelKey),
-          parts: [{ type: "text", text: promptText, metadata: { displayText: cmd } }],
+          parts: [{ type: "text", text: promptText, metadata: { displayText: cmd, ...designMetadata() } }],
         })
       }
     } catch (err) {
@@ -5193,12 +5213,18 @@ const sessionMessagesLoaded = createMemo(() => {
   async function buildArtifactFolderPrefix(sessionId: string): Promise<string> {
     const folderProjDir = projectDir()
     if (!folderProjDir || !sessionId) return ""
+    const active = params.id === sessionId ? tabStore.tabs().find((tab) => tab.id === tabStore.activeId()) : undefined
+    const preview = isDesignPreviewFile(active?.filePath) && resultViewMode() === "tabs" ? active?.filePath : undefined
+    const editContext = preview
+      ? [`当前预览的设计稿副本为 ${JSON.stringify(preview)}。用户要求修改当前页面时，请直接编辑此文件，保留相对资源路径。`]
+      : []
     // 代码工作区：注入 [Workspace] 提示词（直接在本工作区内读写项目文件），不走产物目录规则。
     // 产物目录声明式映射为工作区目录本身,与 octo_make.txt 中按 [Workspace]/[Artifact Folder]
     // 前缀分流的输出规则一一对应。
     if (kindOf(layout.projects.list().find((x) => x.worktree === folderProjDir)) === "code") {
       return [
         `[Workspace]: ${folderProjDir}`,
+        ...editContext,
         `这是一个代码工作区，用户的代码项目就在此目录中。请直接在本工作区内工作：用 read / write / edit / bash 等工具读写、创建与修改项目文件，相对路径相对工作区根目录解析。本工作区的产物目录（artifact folder）即本工作区目录本身——需要落盘的文件在项目内选择合适位置写入，不要写入 .octo 会话目录，也不要用 <artifact> 标签直接输出产物内容（write / edit 成功后用 <artifact type="text/link"> 返回文件路径除外）。`,
         `---`,
         ``,
@@ -5210,10 +5236,11 @@ const sessionMessagesLoaded = createMemo(() => {
     try {
       const result = await sdk.client.file.list({ path: `.octo/${sessionId}/outputs` })
       const files = (result.data ?? []).filter((n) => n.type === "file" && !n.name.startsWith("."))
-      if (files.length > 0) {
+      if (files.length > 0 || preview) {
         existingList = [
           ``,
           `[Existing artifacts in this session]`,
+          ...(preview ? [`- ${preview}`] : []),
           ...files.map((n) => `- ${n.absolute}`),
           `用户在本会话中要求修改此前生成的产物时，请对上面匹配的文件路径使用 edit 工具。若目标文件不在列表中，则改为重新输出完整的 <artifact>，不要编辑此列表之外的文件。`,
         ].join("\n")
@@ -5225,6 +5252,7 @@ const sessionMessagesLoaded = createMemo(() => {
       `[Artifact Folder]: ${artifactFolder}`,
       `优先使用 <artifact> 标签输出，默认不要使用 write 工具。仅当用户明确要求使用 write 工具时，才必须把文件写入此目录内，不得写到其他任何位置。`,
       existingList,
+      ...editContext,
       `---`,
       ``,
     ].filter(Boolean).join("\n")
@@ -5496,8 +5524,14 @@ const sessionMessagesLoaded = createMemo(() => {
           if (manifestPart) cmdParts.push(manifestPart)
 
           // 注入 artifact folder context（仅注入一次）
-          if (artifactFolderPrefix && !artifactFolderInjected) {
-            cmdParts.unshift({ type: "text", text: artifactFolderPrefix, synthetic: true })
+          if (artifactFolderPrefix) {
+            cmdParts.unshift({
+              type: "text",
+              text: artifactFolderInjected ? "" : artifactFolderPrefix,
+              synthetic: true,
+              ignored: artifactFolderInjected,
+              metadata: designMetadata(),
+            })
             artifactFolderInjected = true
           }
           
@@ -5573,7 +5607,11 @@ const sessionMessagesLoaded = createMemo(() => {
       const textPart: TextPartInput = {
         type: "text",
         text: promptText,
-        ...(displayText || designSystem ? { metadata: { ...(displayText ? { displayText } : {}), ...(designSystem ? { designSystem } : {}) } } : {}),
+        metadata: {
+          ...(artifactFolderPrefix ? designMetadata() : {}),
+          ...(displayText ? { displayText } : {}),
+          ...(designSystem ? { designSystem } : {}),
+        },
       }
       
       octoLog("[sendMessage] textPart:", textPart)
@@ -6962,7 +7000,15 @@ const sessionMessagesLoaded = createMemo(() => {
   }
 
   /** 对话区卡片点击：上报打点后转交 handleOpenResult */
-  function handleConversationCardOpen(card: OutputCard) {
+  async function handleConversationCardOpen(card: OutputCard) {
+    if (card.artifactKind === "octoDesignPreview") {
+      const exists = await getDesktopApi()?.fileExists?.(card.content).catch(() => false)
+      if (params.id !== card.sessionId) return
+      if (exists === false) {
+        showOctoToast({ title: "无法打开设计稿", description: "预览副本已移走或无法读取" })
+        return
+      }
+    }
     tracker.interaction({
       module: "design",
       name: "result-card-open",
@@ -7177,6 +7223,7 @@ const sessionMessagesLoaded = createMemo(() => {
       tabStore.openTab({
         id: tabId,
         title: card.title,
+        sessionId: card.sessionId,
         type: inferredType,
         subtype: card.subtype,
         content: "",
@@ -7186,7 +7233,7 @@ const sessionMessagesLoaded = createMemo(() => {
         fromAttachment,
       })
 
-      if (inferredType !== "design-plan") {
+      if (inferredType !== "design-plan" && !(inferredType === "image" && card.artifactKind === "octoDesignPreview")) {
         const api = getDesktopApi()
         const buf = await api?.readFileBuffer?.(absolutePath)
         // 超大文件跳过 decode:防止巨型文本撑爆 tab store 与下游渲染器

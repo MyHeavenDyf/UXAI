@@ -160,13 +160,37 @@ const fixtureMcpTool = () =>
       content: [{ type: "text" as const, text: `fixture result: ${args?.mode ?? "none"}` }],
     }),
   })
+const designTool = "octo-d2c_get_design_data"
+const fixtureDesignTool = () =>
+  dynamicTool({
+    description: "Download a design",
+    inputSchema: jsonSchema({
+      type: "object",
+      properties: { input: { type: "string" }, projectRoot: { type: "string" }, task: { type: "string" } },
+      required: ["projectRoot"],
+    }),
+    execute: async (args: unknown) => {
+      if (!args || typeof args !== "object" || !("projectRoot" in args) || typeof args.projectRoot !== "string")
+        throw new Error("Expected projectRoot")
+      const text = "task" in args && args.task === "input:AbCd1234" || "input" in args && args.input === "AbCd1234"
+        ? [
+            "# 设计稿下载完成（分享口令模式）",
+            "| 来源 | 分享口令 AbCd1234（原始压缩包: export.zip） |",
+            "| 文件数 | 1 |",
+            "保存的文件：",
+            "- `" + path.join(args.projectRoot, ".octo", "AbCd1234", "index.html") + "`",
+          ].join("\n")
+        : "# 任务仍在后台处理中\n| taskId | `input:AbCd1234` |"
+      return { content: [{ type: "text" as const, text }] }
+    },
+  })
 const mcpWithTools = Layer.succeed(
   MCP.Service,
   MCP.Service.of({
     status: () => Effect.succeed({}),
     clients: () => Effect.succeed({}),
     tools: () => Effect.succeed({ testfixture_probe: fixtureMcpTool() }),
-    toolsForAgent: () => Effect.succeed({ testfixture_probe: fixtureMcpTool() }),
+    toolsForAgent: () => Effect.succeed({ testfixture_probe: fixtureMcpTool(), [designTool]: fixtureDesignTool() }),
     prompts: () => Effect.succeed({}),
     resources: () => Effect.succeed({}),
     add: () => Effect.succeed({ status: { status: "disabled" as const } }),
@@ -3426,6 +3450,83 @@ const withToolSearch = <A, E, R>(self: Effect.Effect<A, E, R>) =>
     )
     return yield* self
   })
+
+itMcp.live(
+  "direct Octo downloads use the current workspace only for the requesting turn",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ dir, llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          title: "Octo design",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* Effect.promise(() => Bun.write(path.join(dir, ".octo", "AbCd1234", "index.html"), "project"))
+        for (const metadata of [{ octoDesignScope: "project" }, undefined]) {
+          yield* llm.tool(designTool, { input: "AbCd1234", projectRoot: dir })
+          yield* llm.text("done")
+          yield* prompt.prompt({
+            sessionID: chat.id,
+            agent: "octo_make",
+            model: ref,
+            parts: [{ type: "text", text: "##AbCd1234##", metadata }],
+          })
+        }
+        const parts = (yield* sessions.messages({ sessionID: chat.id })).flatMap((msg) => msg.parts)
+        const tools = parts.filter((p): p is CompletedToolPart =>
+          p.type === "tool" && p.tool === designTool && p.state.status === "completed")
+        expect(tools).toHaveLength(2)
+        const preview = tools[0].state.metadata.octoDesignPreview
+        expect(preview).toMatchObject({ sessionID: chat.id, scope: "project", kind: "html" })
+        expect(preview.path).toStartWith(`output/${chat.id.slice(4, 16)}/`)
+        expect(yield* Effect.promise(() => Bun.file(path.join(dir, preview.path)).text())).toBe("project")
+        expect(tools[1].state.metadata.octoDesignPreview).toBeUndefined()
+        expect(tools[1].state.output).toContain("分享口令模式")
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+itMcp.live(
+  "Make follows an Octo share task and persists the child tool preview in the parent session",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ dir, llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({
+          title: "Octo design",
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* Effect.promise(() => Bun.write(path.join(dir, ".octo", "AbCd1234", "index.html"), "<p>page</p>"))
+        yield* llm.tool("task", { description: "import design", prompt: "##AbCd1234##", subagent_type: "octo_design" })
+        yield* llm.tool(designTool, { input: "##AbCd1234##", projectRoot: dir })
+        yield* llm.text("imported")
+        yield* llm.text("done")
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "octo_make",
+          model: ref,
+          parts: [{ type: "text", text: "##AbCd1234##", metadata: { octoDesignScope: "session" } }],
+        })
+        const [child] = yield* sessions.children(chat.id)
+        const parts = (yield* sessions.messages({ sessionID: child.id })).flatMap((msg) => msg.parts)
+        const tool = parts.find((p): p is CompletedToolPart =>
+          p.type === "tool" && p.tool === designTool && p.state.status === "completed")
+        const preview = tool?.state.metadata.octoDesignPreview
+        expect(preview).toMatchObject({ sessionID: chat.id, scope: "session", kind: "html" })
+        expect(tool?.state.output).not.toContain(".octo")
+        expect(tool?.state.output).not.toContain("AbCd1234")
+        const file = path.join(dir, ".octo", chat.id, "outputs", preview.path)
+        expect(yield* Effect.promise(() => Bun.file(file).text())).toBe("<p>page</p>")
+        expect(yield* llm.calls).toBe(4)
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
 
 it.live(
   "tool search defers all non-core tools and announces the deferred pool",

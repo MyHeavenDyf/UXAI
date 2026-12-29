@@ -183,6 +183,42 @@ it("MCP 调用成功也能查看服务名、耗时、入参和返回，凭据已
   expect(text).not.toContain("secret-value")
 })
 
+it("设计稿调用的详情、复制和导出均隐藏口令与原始下载目录", async () => {
+  const copied: string[] = []
+  const files: string[] = []
+  desktop({
+    saveFilePicker: async () => "/tmp/design.txt",
+    writeFileBuffer: async (_, bytes) => {
+      files.push(new TextDecoder().decode(bytes))
+    },
+  })
+  const write = spyOn(navigator.clipboard, "writeText").mockImplementation(async (text) => {
+    copied.push(text)
+  })
+  try {
+    const name = "octo-d2c_get_design_data"
+    const mcp = { server: "octo-d2c", tool: "get_design_data" }
+    await mount([
+      { name, mcp, status: "done", input: { input: "##Ax12Bc34##" }, output: "轮询 input:Ax12Bc34" },
+      {
+        name, mcp, status: "done", input: { task: "input:Ax12Bc34" },
+        output: "下载完成\n分享口令 Ax12Bc34（Ax12Bc34.zip）\n- /repo/.octo/Ax12Bc34/index.html",
+      },
+    ])
+    buttons("查看详情")[0].click()
+    buttons("复制")[3].click()
+    buttons("导出日志")[0].click()
+    await Bun.sleep(0)
+    for (const text of [files[0], copied[0], dialog()?.textContent]) {
+      expect(text).toContain("下载完成")
+      expect(text).not.toContain("Ax12Bc34")
+      expect(text).not.toContain(".octo")
+    }
+  } finally {
+    write.mockRestore()
+  }
+})
+
 it("MCP 失败显示错误，运行中可先看入参，同组一次列出全部调用并可导出", async () => {
   const file = { path: "", text: "" }
   desktop({
