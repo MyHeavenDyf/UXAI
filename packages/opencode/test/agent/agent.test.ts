@@ -676,6 +676,30 @@ description: Permission skill.
   }
 })
 
+test("built-in memory files are readable without user permission for every agent", async () => {
+  await using tmp = await tmpdir()
+  await WithInstance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      const memoryFile = path.join(Global.Path.data, "memory", "personal", "topics", "preference.md")
+      const agents = await load(tmp.path, (svc) => svc.list())
+      for (const agent of agents) {
+        expect(evalPermPattern(agent, "read", memoryFile)).toBe("allow")
+        expect(evalPermPattern(agent, "external_directory", memoryFile)).toBe("allow")
+      }
+
+      // 只放行记忆目录:octo_make_plan 对其余文件的 read: "ask"、外部目录的原始配置保持原样
+      const plan = await load(tmp.path, (svc) => svc.get("octo_make_plan"))
+      expect(evalPermPattern(plan, "read", path.join(tmp.path, "notes.md"))).toBe("ask")
+      expect(evalPermPattern(plan, "external_directory", path.join(tmp.path, "..", "outside", "notes.md"))).toBe(
+        "deny",
+      )
+      const octoAi = await load(tmp.path, (svc) => svc.get("octo_ai"))
+      expect(evalPermPattern(octoAi, "external_directory", "/some/other/path")).toBe("ask")
+    },
+  })
+})
+
 test("defaultAgent returns octo_ai when no default_agent config", async () => {
   await using tmp = await tmpdir()
   await WithInstance.provide({

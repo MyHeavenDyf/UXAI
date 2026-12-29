@@ -966,6 +966,17 @@ export const layer = Layer.effect(
         // Ensure Truncate.GLOB is allowed unless explicitly configured
         for (const name in agents) {
           const agent = agents[name]
+          // 内置记忆文件不是用户文件:模型读取 topics 下的记忆正文时不应向用户申请权限。
+          // 放在最终合并之后,确保覆盖 agent 自身的 read: "ask"(如 octo_make_plan)与用户配置。
+          // 记忆根目录与 memory/persist.ts 保持一致;规则仅放行 memory 目录,其他文件权限不变。
+          const memoryGlob = path.join(Global.Path.data, "memory", "**")
+          agent.permission = Permission.merge(
+            agent.permission,
+            Permission.fromConfig({
+              read: { [memoryGlob]: "allow" },
+              external_directory: { [memoryGlob]: "allow" },
+            }),
+          )
           const explicit = agent.permission.some((r) => {
             if (r.permission !== "external_directory") return false
             if (r.action !== "deny") return false
