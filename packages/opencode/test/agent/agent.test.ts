@@ -1,4 +1,4 @@
-import { afterEach, test, expect } from "bun:test"
+import { afterEach, beforeEach, describe, test, expect } from "bun:test"
 import { Effect } from "effect"
 import path from "path"
 import { disposeAllInstances, provideInstance, tmpdir } from "../fixture/fixture"
@@ -7,6 +7,8 @@ import { WithInstance } from "../../src/project/with-instance"
 import { Agent } from "../../src/agent/agent"
 import { Permission } from "../../src/permission"
 import { Global } from "@opencode-ai/core/global"
+import { MemoryStore } from "../../src/memory/store"
+import { paths as memoryPaths } from "../../src/memory/persist"
 
 // Helper to evaluate permission for a tool with wildcard pattern
 function evalPerm(agent: Agent.Info | undefined, permission: string): Permission.Action | undefined {
@@ -676,27 +678,202 @@ description: Permission skill.
   }
 })
 
-test("built-in memory files are readable without user permission for every agent", async () => {
-  await using tmp = await tmpdir()
-  await WithInstance.provide({
-    directory: tmp.path,
-    fn: async () => {
-      const memoryFile = path.join(Global.Path.data, "memory", "personal", "topics", "preference.md")
-      const agents = await load(tmp.path, (svc) => svc.list())
-      for (const agent of agents) {
-        expect(evalPermPattern(agent, "read", memoryFile)).toBe("allow")
-        expect(evalPermPattern(agent, "external_directory", memoryFile)).toBe("allow")
-      }
+describe("built-in memory auto-approval", () => {
+  // preload 对整个测试进程设置了 OCTO_DISABLE_MEMORY=1;记忆规则只在记忆功能开启时追加
+  const envDisabled = process.env.OCTO_DISABLE_MEMORY
+  beforeEach(() => {
+    delete process.env.OCTO_DISABLE_MEMORY
+  })
+  afterEach(() => {
+    process.env.OCTO_DISABLE_MEMORY = envDisabled
+  })
 
-      // 只放行记忆目录:octo_make_plan 对其余文件的 read: "ask"、外部目录的原始配置保持原样
-      const plan = await load(tmp.path, (svc) => svc.get("octo_make_plan"))
-      expect(evalPermPattern(plan, "read", path.join(tmp.path, "notes.md"))).toBe("ask")
-      expect(evalPermPattern(plan, "external_directory", path.join(tmp.path, "..", "outside", "notes.md"))).toBe(
-        "deny",
-      )
-      const octoAi = await load(tmp.path, (svc) => svc.get("octo_ai"))
-      expect(evalPermPattern(octoAi, "external_directory", "/some/other/path")).toBe("ask")
-    },
+  const project = (dir: string) => memoryPaths(MemoryStore.scopeID(dir))
+  const personal = () => memoryPaths(MemoryStore.PERSONAL_SCOPE_ID)
+  // read 工具询问 external_directory 时用的是所在目录的 `<dir>/*`
+  const askGlob = (file: string) => path.join(path.dirname(file), "*")
+  const writeConfig = (dir: string, config: Record<string, unknown>) =>
+    Bun.write(
+      path.join(dir, "opencode.json"),
+      JSON.stringify({ $schema: "https://opencode.ai/config.json", ...config }),
+    )
+
+  test("当前项目的记忆索引与正文自动放行,内部状态文件与普通文件的权限不变", async () => {
+    await using tmp = await tmpdir()
+    await WithInstance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const octoAi = await load(tmp.path, (svc) => svc.get("octo_ai"))
+        const { dir, index, topics } = project(tmp.path)
+        const topic = path.join(topics, "pkg_manager.md")
+        // 索引与正文:read 与 external_directory 两道检查都放行,不会弹授权
+        for (const file of [index, topic]) {
+          expect(evalPermPattern(octoAi, "read", file)).toBe("allow")
+          expect(evalPermPattern(octoAi, "external_directory", askGlob(file))).toBe("allow")
+        }
+        // 作用域目录及其下的锁/墓碑/游标等内部文件、topics 下的非记忆文件仍需用户确认
+        for (const file of [
+          dir,
+          path.join(dir, ".lock"),
+          path.join(dir, ".tombstones.json"),
+          path.join(dir, ".cursors", "ses_1"),
+          path.join(dir, ".migrations", "journal.json"),
+          path.join(topics, "notes.txt"),
+        ]) {
+          expect(evalPermPattern(octoAi, "read", file)).toBe("ask")
+        }
+        // 普通文件保持原有行为
+        expect(evalPermPattern(octoAi, "read", path.join(tmp.path, "notes.md"))).toBe("allow")
+        expect(evalPermPattern(octoAi, "read", path.join(tmp.path, ".env"))).toBe("ask")
+        expect(evalPermPattern(octoAi, "external_directory", "/some/other/path")).toBe("ask")
+      },
+    })
+  })
+
+  test("启用个人记忆时,个人作用域的索引与正文同样自动放行", async () => {
+    await using tmp = await tmpdir()
+    await WithInstance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const octoAi = await load(tmp.path, (svc) => svc.get("octo_ai"))
+        const { index, topics } = personal()
+        for (const file of [index, path.join(topics, "language_preference.md")]) {
+          expect(evalPermPattern(octoAi, "read", file)).toBe("allow")
+          expect(evalPermPattern(octoAi, "external_directory", askGlob(file))).toBe("allow")
+        }
+      },
+    })
+  })
+
+  test("关闭个人记忆时不授予个人作用域的读取权限", async () => {
+    await using tmp = await tmpdir({ config: { memory: { personal: false } } })
+    await WithInstance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const octoAi = await load(tmp.path, (svc) => svc.get("octo_ai"))
+        const { index, topics } = personal()
+        expect(evalPermPattern(octoAi, "external_directory", askGlob(index))).toBe("ask")
+        expect(evalPermPattern(octoAi, "external_directory", askGlob(path.join(topics, "x.md")))).toBe("ask")
+        // 当前项目的记忆不受影响
+        expect(evalPermPattern(octoAi, "external_directory", askGlob(project(tmp.path).index))).toBe("allow")
+      },
+    })
+  })
+
+  test("其他项目的记忆不获得自动授权", async () => {
+    await using tmp = await tmpdir()
+    await WithInstance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const octoAi = await load(tmp.path, (svc) => svc.get("octo_ai"))
+        const other = memoryPaths(MemoryStore.scopeID(path.join(tmp.path, "other-project")))
+        expect(evalPermPattern(octoAi, "external_directory", askGlob(other.index))).toBe("ask")
+        expect(evalPermPattern(octoAi, "external_directory", askGlob(path.join(other.topics, "x.md")))).toBe("ask")
+      },
+    })
+  })
+
+  test("用户为 agent 显式配置的 read: ask 同样优先于记忆放行", async () => {
+    // 内置 agent 的默认 ask(external_directory)会被记忆放行覆盖(见上方用例);
+    // 配置文件里为 agent 写的 permission 属于用户配置,与 deny 一样保持优先
+    await using tmp = await tmpdir({
+      config: { agent: { planner: { mode: "primary", permission: { read: "ask" } } } },
+    })
+    await WithInstance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const planner = await load(tmp.path, (svc) => svc.get("planner"))
+        const { index, topics } = project(tmp.path)
+        expect(evalPermPattern(planner, "read", index)).toBe("ask")
+        expect(evalPermPattern(planner, "read", path.join(topics, "pkg_manager.md"))).toBe("ask")
+        expect(evalPermPattern(planner, "read", path.join(tmp.path, "notes.md"))).toBe("ask")
+        // 用户未触及的 external_directory 默认 ask 仍被覆盖为放行
+        expect(evalPermPattern(planner, "external_directory", askGlob(path.join(topics, "pkg_manager.md")))).toBe(
+          "allow",
+        )
+      },
+    })
+  })
+
+  test("用户显式配置的 external_directory deny 不被放宽", async () => {
+    await using tmp = await tmpdir({ config: { permission: { external_directory: "deny" } } })
+    await WithInstance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const octoAi = await load(tmp.path, (svc) => svc.get("octo_ai"))
+        const { index, topics } = project(tmp.path)
+        expect(evalPermPattern(octoAi, "external_directory", askGlob(index))).toBe("deny")
+        expect(evalPermPattern(octoAi, "external_directory", askGlob(path.join(topics, "pkg_manager.md")))).toBe(
+          "deny",
+        )
+      },
+    })
+  })
+
+  test("用户显式配置的 read deny 仍然优先于记忆放行", async () => {
+    await using tmp = await tmpdir()
+    const { index, topics } = project(tmp.path)
+    const denied = path.join(topics, "pkg_manager.md")
+    await writeConfig(tmp.path, { permission: { read: { [denied]: "deny" } } })
+    await WithInstance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const octoAi = await load(tmp.path, (svc) => svc.get("octo_ai"))
+        expect(evalPermPattern(octoAi, "read", denied)).toBe("deny")
+        // 未被 deny 的记忆照常放行
+        expect(evalPermPattern(octoAi, "read", index)).toBe("allow")
+        expect(evalPermPattern(octoAi, "read", path.join(topics, "deploy_flow.md"))).toBe("allow")
+      },
+    })
+  })
+
+  test("agent 级 read: deny 使 read 工具整体禁用,不追加记忆规则", async () => {
+    await using tmp = await tmpdir({ config: { agent: { octo_ai: { permission: { read: "deny" } } } } })
+    await WithInstance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const octoAi = await load(tmp.path, (svc) => svc.get("octo_ai"))
+        expect(Permission.disabled(["read"], octoAi.permission).has("read")).toBe(true)
+        expect(evalPermPattern(octoAi, "read", project(tmp.path).index)).toBe("deny")
+      },
+    })
+  })
+
+  test("read 被整体禁用的内置 agent 不追加记忆规则", async () => {
+    await using tmp = await tmpdir()
+    await WithInstance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const compaction = await load(tmp.path, (svc) => svc.get("compaction"))
+        // 追加带具体路径的 read 规则会让 Permission.disabled 误判为可用,把 read 工具暴露给模型
+        expect(Permission.disabled(["read"], compaction.permission).has("read")).toBe(true)
+        expect(evalPermPattern(compaction, "read", project(tmp.path).index)).toBe("deny")
+        // octo_make_plan 的 external_directory 本就是 deny:不放宽,read 仍为其自带的 ask
+        const plan = await load(tmp.path, (svc) => svc.get("octo_make_plan"))
+        const { index, topics } = project(tmp.path)
+        expect(evalPermPattern(plan, "external_directory", askGlob(index))).toBe("deny")
+        expect(evalPermPattern(plan, "read", path.join(topics, "pkg_manager.md"))).toBe("ask")
+      },
+    })
+  })
+
+  test("路径分隔符不影响权限匹配(Windows 与 Linux 行为一致)", async () => {
+    await using tmp = await tmpdir()
+    await WithInstance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const octoAi = await load(tmp.path, (svc) => svc.get("octo_ai"))
+        const { index, topics } = project(tmp.path)
+        const variants = (file: string) => [file.replaceAll("\\", "/"), file.replaceAll("/", "\\")]
+        for (const file of variants(index)) expect(evalPermPattern(octoAi, "read", file)).toBe("allow")
+        for (const file of variants(path.join(topics, "pkg_manager.md"))) {
+          expect(evalPermPattern(octoAi, "read", file)).toBe("allow")
+        }
+        for (const file of variants(askGlob(index))) {
+          expect(evalPermPattern(octoAi, "external_directory", file)).toBe("allow")
+        }
+      },
+    })
   })
 })
 

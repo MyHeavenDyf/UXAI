@@ -54,6 +54,9 @@ import { Cause, Effect, Exit, Context, Layer, Schema } from "effect"
 import { InstanceState } from "@/effect/instance-state"
 import { Identifier } from "@/id/id"
 import { ModelStatus } from "@/model-status/manager"
+import { AppFileSystem } from "@opencode-ai/core/filesystem"
+import { MemoryStore } from "@/memory/store"
+import { paths as memoryPaths } from "@/memory/persist"
 import * as Option from "effect/Option"
 import * as OtelTracer from "@effect/opentelemetry/Tracer"
 import { zod } from "@/util/effect-zod"
@@ -966,17 +969,45 @@ export const layer = Layer.effect(
         // Ensure Truncate.GLOB is allowed unless explicitly configured
         for (const name in agents) {
           const agent = agents[name]
-          // 内置记忆文件不是用户文件:模型读取 topics 下的记忆正文时不应向用户申请权限。
-          // 放在最终合并之后,确保覆盖 agent 自身的 read: "ask"(如 octo_make_plan)与用户配置。
-          // 记忆根目录与 memory/persist.ts 保持一致;规则仅放行 memory 目录,其他文件权限不变。
-          const memoryGlob = path.join(Global.Path.data, "memory", "**")
-          agent.permission = Permission.merge(
-            agent.permission,
-            Permission.fromConfig({
-              read: { [memoryGlob]: "allow" },
-              external_directory: { [memoryGlob]: "allow" },
-            }),
-          )
+          // 内置记忆的索引(MEMORY.md)与正文(topics/*.md)不是用户文件:模型按注入的索引去 read 时
+          // 不应弹授权。规则插在内置规则之后、用户配置之前(末尾的 user 条数即用户配置,见下方
+          // 合并顺序):覆盖 agent 自带的 ask,但用户显式的 deny/ask 仍优先。
+          // 作用域只取当前实例目录与(启用时的)个人作用域,其他项目的记忆不放行。
+          if (!MemoryStore.disabled(cfg.memory) && !Permission.disabled(["read"], agent.permission).has("read")) {
+            const read: Record<string, "allow" | "ask"> = {}
+            const external: Record<string, "allow"> = {}
+            const scopes = [MemoryStore.scopeID(ctx.directory)]
+            if (!MemoryStore.personalDisabled(cfg.memory)) scopes.push(MemoryStore.PERSONAL_SCOPE_ID)
+            for (const scopeID of scopes) {
+              const { dir, index, topics } = memoryPaths(scopeID)
+              // read 工具在 Windows 上会先解析真实路径再询问,规则按同一口径规范化
+              const root = AppFileSystem.normalizePath(dir)
+              const glob = path.join(root, "*")
+              // 只把原本会询问(ask)的访问改为放行:原本 deny 的不放宽,原本 allow 的无需处理
+              if (Permission.evaluate("external_directory", glob, agent.permission).action !== "ask") continue
+              // external_directory 的询问模式是所在目录的 `<dir>/*`(通配符可跨目录),放行后会
+              // 连带作用域下的锁/墓碑/游标等内部文件;read 级别先把它们拦回询问,记忆文件再放行
+              read[root] = "ask"
+              read[glob] = "ask"
+              external[glob] = "allow"
+              read[AppFileSystem.normalizePath(index)] = "allow"
+              read[path.join(AppFileSystem.normalizePath(topics), "*.md")] = "allow"
+            }
+            // 用户配置是规则列表的尾部:全局 permission + 各 agent 配置(octo_ai 另含旧键 build)
+            const extras = (name === "octo_ai" ? ["build", "octo_ai"] : [name]).reduce(
+              (sum, key) => sum + Permission.fromConfig(cfg.agent?.[key]?.permission ?? {}).length,
+              0,
+            )
+            const at = agent.permission.length - extras - user.length
+            const insertAt = user.every((rule, index) => agent.permission[at + index] === rule)
+              ? at
+              : agent.permission.length - extras
+            agent.permission = Permission.merge(
+              agent.permission.slice(0, insertAt),
+              Permission.fromConfig({ read, external_directory: external }),
+              agent.permission.slice(insertAt),
+            )
+          }
           const explicit = agent.permission.some((r) => {
             if (r.permission !== "external_directory") return false
             if (r.action !== "deny") return false
