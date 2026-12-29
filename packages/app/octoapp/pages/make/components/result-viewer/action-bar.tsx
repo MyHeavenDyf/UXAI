@@ -12,7 +12,7 @@ import { getDesktopApi } from "../../lib/electron-api"
 import { tracker } from "@/utils/tracker"
 import { createHtmlAssetsZip } from "../../utils/html-assets-zip"
 import { sendTextToAgent } from "../../utils/agent-events"
-import { criticReviewBusy, requestCriticReview } from "../../utils/critic-review-state"
+import { criticPageLockMessage, criticReviewBusy, requestCriticReview } from "../../utils/critic-review-state"
 import { isCriticPath } from "../../utils/critic-review"
 import {
   selectedSkillFor,
@@ -436,6 +436,8 @@ function AssessmentDropdown(props: { tab: ResultTab; skillConfig?: SkillConfig; 
   // 主对话回复中(props.disabled)沿用原规则整个按钮不可点。DMG 评审进行中只禁用「DMG预审」这一项
   // (SPEC-DES-013:同一个对话一次只评一个页面),按钮与「规范遵从性评估」等其他项照常可用
   const dmgBusy = () => criticReviewBusy()
+  // 这个页面的上一次修改还没处理完,先处理再评审(SPEC-DES-014 §10.5)
+  const dmgLock = () => criticPageLockMessage(props.tab.filePath)
   // 评审报告与页面快照副本都在 .critic/ 下:不提供「DMG预审」(避免误评审报告本身)
   const showDmg = () => !isCriticPath(props.tab.filePath)
 
@@ -598,19 +600,31 @@ function AssessmentDropdown(props: { tab: ResultTab; skillConfig?: SkillConfig; 
                   <span class="octo-assessment-item-text">规范遵从性评估</span>
                 </button>
                 <Show when={showDmg()}>
-                  <button
-                    type="button"
-                    class="octo-assessment-item"
-                    disabled={dmgBusy()}
-                    title={dmgBusy() ? "当前对话已有评审在进行" : undefined}
-                    onClick={() => {
-                      if (dmgBusy()) return
-                      close()
-                      startDmgReview()
-                    }}
-                  >
-                    <span class="octo-assessment-item-text">{dmgBusy() ? "DMG预审（评审中）" : "DMG预审"}</span>
-                  </button>
+                  <div class="octo-assessment-row">
+                    <button
+                      type="button"
+                      class="octo-assessment-item"
+                      disabled={dmgBusy() || !!dmgLock()}
+                      title={dmgBusy() ? "当前对话已有评审在进行" : undefined}
+                      aria-description={dmgLock()}
+                      onClick={() => {
+                        if (dmgBusy() || dmgLock()) return
+                        close()
+                        startDmgReview()
+                      }}
+                    >
+                      <span class="octo-assessment-item-text">{dmgBusy() ? "DMG预审（评审中）" : "DMG预审"}</span>
+                    </button>
+                    <Show when={!dmgBusy() && dmgLock()}>
+                      {/* 右侧放不下时显示在左侧 */}
+                      <span
+                        class="octo-assessment-tip"
+                        data-side={(rect?.left ?? 0) + 320 > window.innerWidth ? "left" : "right"}
+                      >
+                        {dmgLock()}
+                      </span>
+                    </Show>
+                  </div>
                 </Show>
                 <button type="button" class="octo-assessment-item" disabled>
                   <span class="octo-assessment-item-text">美学评估</span>

@@ -105,6 +105,8 @@ import { CriticReviewCard } from "./components/critic-review-card"
 import {
   createCriticSnapshot,
   criticBlocksLaunch,
+  criticErrorText,
+  criticRawError,
   criticTurnMessageID,
   deriveCriticState,
   fileNameFromCriticTitle,
@@ -120,17 +122,24 @@ import {
   CRITIC_REVIEW_EVENT,
   criticSourceOf,
   rememberCriticSource,
+  setCriticPageLocks,
   setCriticReviewBusy,
+  criticPageLockMessage,
+  criticStartErrorOf,
+  rememberCriticStartError,
   type CriticReviewEventDetail,
 } from "./utils/critic-review-state"
 import { createCriticLauncher } from "./utils/critic-launch"
 import { createCriticFixer } from "./utils/critic-fix-launch"
 import {
   CRITIC_FIX_AGENT,
+  FIX_LOCK_MESSAGE,
   FIX_MESSAGE,
   deriveFixState,
   fileNameFromFixTitle,
   findReportSource,
+  fixLockOfPage,
+  fixLockOfReport,
   isFixablePage,
   normalizePath as normalizeFixPath,
   outputDirOfSnapshot,
@@ -139,6 +148,7 @@ import {
   readFixRecords,
   saveFixRecord,
   type CriticFixFiles,
+  type CriticFixItem,
   type CriticFixMeta,
   type CriticFixState,
   type CriticFixSupport,
@@ -1313,7 +1323,9 @@ const sessionMessagesLoaded = createMemo(() => {
       const eventSessionID = props?.sessionID as string | undefined
       if (!eventSessionID) return
 
-      if (e.type === "session.next.tool.called") {
+      if (e.type === "session.error") {
+        handleCriticSessionError(eventSessionID, props?.error)
+      } else if (e.type === "session.next.tool.called") {
         const callID = props?.callID as string | undefined
         const rawToolName = props?.tool as string | undefined
         const rawInput = (props?.input ?? {}) as Record<string, unknown>
@@ -1838,12 +1850,17 @@ const sessionMessagesLoaded = createMemo(() => {
   let criticRestoreSeq = 0
 
   const criticMessages = (id: string) => (sync.data.message?.[id] ?? []) as Message[]
+  /** 消息缓存被清掉了:较早的对话里,新建任何会话都会触发裁剪(event-reducer 的 cleanupDroppedSessionCaches),
+   *  空闲的子会话会被清空。此时不能判断结果,否则会显示成「评审未能开始」;下面的 effect 会重新加载 */
+  const criticEvicted = (id: string) => sync.data.message?.[id] === undefined && !criticStarting().has(id)
+  const criticLoadOf = (id: string): CriticLoad | undefined =>
+    criticLoad()[id] ?? (criticEvicted(id) ? "loading" : undefined)
   const criticStateOf = (id: string): CriticState =>
     deriveCriticState({
-      load: criticLoad()[id],
+      load: criticLoadOf(id),
       status: sync.data.session_status[id]?.type,
       starting: criticStarting().has(id),
-      startError: criticStartErrors()[id],
+      startError: criticStartErrors()[id] ?? criticStartErrorOf(id),
       messages: criticMessages(id),
       parts: (messageID) => sync.data.part[messageID] as Array<{ type: string; text?: string; synthetic?: boolean }> | undefined,
     })
@@ -1923,10 +1940,33 @@ const sessionMessagesLoaded = createMemo(() => {
     })
   }
 
+  /** 发起失败的报错原文:会话里没有回复,存到本地,刷新或重启后卡片仍能显示 */
+  function setCriticStartError(id: string, message: string) {
+    setCriticStartErrors((prev) => ({ ...prev, [id]: message }))
+    rememberCriticStartError(id, message)
+  }
+  function setFixStartError(id: string, message: string) {
+    setCriticStartErrors((prev) => ({ ...prev, [id]: message }))
+    const record = fixRecords()[id]
+    if (record) setFixRecords((known) => saveFixRecord(id, { ...record, startError: message }, known))
+  }
+  /** 还没开始就出错时,修改的发送接口返回 200 和空内容,原因只在 session.error 事件里 */
+  function handleCriticSessionError(id: string, error: unknown) {
+    if ((error as { name?: string } | undefined)?.name === "MessageAbortedError") return
+    if (criticMessages(id).some((m) => m.role === "assistant")) return
+    if (criticSessionIDs().includes(id)) return setCriticStartError(id, criticRawError(error, "评审未能开始"))
+    if (!fixSessionIDs().includes(id)) return
+    const message = criticRawError(error, "修改未能开始")
+    octoWarn("[octo:critic-fix] prompt-failed", { id, message })
+    setFixStartError(id, message)
+    showOctoToast({ title: "修改未能开始", description: criticErrorText(message), variant: "error" })
+  }
+
   const criticLauncher = createCriticLauncher({
     currentSessionID: () => params.id,
     modelKey: () => activeModelKey() ?? undefined,
     isBusy: () => criticBlocking(),
+    blockedBy: criticPageLockMessage,
     setLaunching: setCriticLaunching,
     snapshot: (filePath) => createCriticSnapshot(getDesktopApi() ?? {}, filePath),
     createSession: async (input) => {
@@ -1943,9 +1983,9 @@ const sessionMessagesLoaded = createMemo(() => {
       const result = await sdk.client.session.command(input)
       return (result as { error?: unknown } | undefined)?.error
     },
-    setStartError: (criticID, message) => setCriticStartErrors((prev) => ({ ...prev, [criticID]: message })),
+    setStartError: setCriticStartError,
     hasStarted: (criticID) => criticMessages(criticID).some((m) => m.role === "assistant"),
-    errorMessage: sessionErrorMessage,
+    errorMessage: criticRawError,
     notify: (toast) => showOctoToast(toast),
     log: (event, data) => octoInfo(`[octo:critic] ${event}`, data),
     warn: (event, data) => console.warn(`[octo:critic] ${event}`, data),
@@ -1956,6 +1996,16 @@ const sessionMessagesLoaded = createMemo(() => {
     octoInfo("[octo:critic] stop", { criticID })
     void sdk.client.session.abort({ sessionID: criticID }).catch(() => {})
   }
+
+  createEffect(() => {
+    const sid = params.id
+    if (!sid) return
+    for (const id of [...criticSessionIDs(), ...fixSessionIDs()]) {
+      if (criticLoad()[id] || !criticEvicted(id)) continue
+      octoInfo("[octo:critic] reload-evicted", { id })
+      void loadCriticRecord(id, sid)
+    }
+  })
 
   // critic 会话补齐全部历史:首批只加载最近 80 条,卡片里的评审过程需要完整的一轮
   async function loadCriticHistory(criticID: string) {
@@ -1972,6 +2022,8 @@ const sessionMessagesLoaded = createMemo(() => {
       await sync.session.sync(criticID)
       await loadCriticHistory(criticID)
       if (params.id !== sid) return
+      // 没有加载出来就停在「加载失败」,可以手动重试;当成加载完会被上面的 effect 反复重新加载
+      if (sync.data.message?.[criticID] === undefined) throw new Error("消息没有加载出来")
       setCriticLoadOf(criticID, undefined)
     } catch (err) {
       console.warn("[octo:critic] restore-sync-failed", { criticID, err: String(err) })
@@ -2041,10 +2093,10 @@ const sessionMessagesLoaded = createMemo(() => {
   const fixStateOf = (id: string): CriticFixState =>
     deriveFixState({
       sessionID: id,
-      load: criticLoad()[id],
+      load: criticLoadOf(id),
       status: sync.data.session_status[id]?.type,
       starting: criticStarting().has(id),
-      startError: criticStartErrors()[id],
+      startError: criticStartErrors()[id] ?? fixRecords()[id]?.startError,
       meta: fixMetaOf(id),
       decision: fixRecords()[id]?.decision,
       files: fixFiles()[id],
@@ -2071,7 +2123,7 @@ const sessionMessagesLoaded = createMemo(() => {
     }
   }
 
-  // 修改结束(或恢复的记录加载完)后读一次修改稿与原页面,用来判断「待选择 / 未改动 / 已处理」。
+  // 修改结束(或恢复的记录加载完)后读一次修改稿与原页面,用来判断「待采用 / 未改动 / 已处理」。
   // 运行中清掉旧结果:刚刷新时运行状态还没同步到,可能已经按「空闲」读过一次
   createEffect(() => {
     for (const id of fixSessionIDs()) {
@@ -2084,6 +2136,33 @@ const sessionMessagesLoaded = createMemo(() => {
       void refreshFixFiles(id)
     }
   })
+
+  /** 本对话里的修改(知道改的是哪个页面的) */
+  const fixEntries = createMemo(() =>
+    fixSessionIDs().flatMap((id) => {
+      const meta = fixMetaOf(id)
+      return meta ? [{ id, meta, state: fixStateOf(id) }] : []
+    }),
+  )
+  const isSameFixPage = (a: string, b: string) => normalizeFixPath(a) === normalizeFixPath(b)
+  /** 本对话的修改记录还没查回来。列表已查到、但记录还在加载且本地也没有元数据的,还不知道改的是哪个页面;
+   *  加载失败的不拦 */
+  const fixRestoring = () =>
+    criticRestoring() || fixSessionIDs().some((id) => criticLoadOf(id) === "loading" && !fixMetaOf(id))
+  /** 每个修改处于什么状态;变化时要重新答复已打开的报告 */
+  const fixStages = createMemo(() =>
+    fixRestoring() ? "restoring" : fixEntries().map((e) => `${e.id}:${e.state.kind}`).join("\n"),
+  )
+  createEffect(() => {
+    const entries = fixEntries()
+    const locks: Record<string, "modifying" | "pending"> = {}
+    for (const { meta } of entries) {
+      const lock = fixLockOfPage(meta.source, entries)
+      if (lock) locks[normalizeFixPath(meta.source)] = lock
+    }
+    setCriticPageLocks(locks)
+  })
+  onCleanup(() => setCriticPageLocks({}))
 
   /** 正在进行的评审的输出目录 */
   const reviewingDirs = createMemo(() =>
@@ -2122,7 +2201,19 @@ const sessionMessagesLoaded = createMemo(() => {
       return { ok: false, reason: "no-source", message: FIX_MESSAGE.noSource }
     })
     if (seq !== host.seq) return
-    const answer = support.ok ? { features: ["fix"] } : { features: [], message: support.message }
+    // 还不知道这个页面有没有没处理完的修改:先不答复,避免先出现勾选再收起。查完后 fixStages 变化,会再答复
+    const loading = (source: string) =>
+      fixEntries().some((e) => e.state.kind === "loading" && isSameFixPage(e.meta.source, source))
+    if (support.ok && (fixRestoring() || loading(support.source))) {
+      host.last = ""
+      return
+    }
+    const lock = support.ok ? fixLockOfReport(host.report, support.source, fixEntries()) : undefined
+    const answer = !support.ok
+      ? { features: [], message: support.message }
+      : lock
+        ? { features: [], lock, message: FIX_LOCK_MESSAGE[lock] }
+        : { features: ["fix"] }
     const text = JSON.stringify(answer)
     if (!force && text === host.last) return
     host.last = text
@@ -2131,23 +2222,19 @@ const sessionMessagesLoaded = createMemo(() => {
   }
 
   let criticHelloTimer: ReturnType<typeof setTimeout> | undefined
-  createEffect(
-    on(
-      [reviewingDirs, () => filesRefreshKey()],
-      () => {
-        if (criticReports.size === 0) return
-        clearTimeout(criticHelloTimer)
-        criticHelloTimer = setTimeout(() => {
-          const open = new Set(tabStore.tabs().map((t) => t.id))
-          for (const [id, host] of criticReports) {
-            if (open.has(id)) void answerCriticHello(host, false)
-            else criticReports.delete(id)
-          }
-        }, 300)
-      },
-      { defer: true },
-    ),
-  )
+  /** 条件变了:重新答复已打开的报告(答复没变的不发) */
+  function refreshCriticReports() {
+    if (criticReports.size === 0) return
+    clearTimeout(criticHelloTimer)
+    criticHelloTimer = setTimeout(() => {
+      const open = new Set(tabStore.tabs().map((t) => t.id))
+      for (const [id, host] of criticReports) {
+        if (open.has(id)) void answerCriticHello(host, false)
+        else criticReports.delete(id)
+      }
+    }, 300)
+  }
+  createEffect(on([reviewingDirs, () => filesRefreshKey(), fixStages], refreshCriticReports, { defer: true }))
   onCleanup(() => clearTimeout(criticHelloTimer))
 
   function handleCriticMessage(tab: ResultTab, data: Record<string, unknown>, reply: (message: unknown) => void) {
@@ -2159,11 +2246,82 @@ const sessionMessagesLoaded = createMemo(() => {
       void answerCriticHello(host, true)
       return
     }
+    if (data.type === "od:critic-fix-focus") {
+      void focusFixCard(report)
+      return
+    }
+    if (data.type === "od:critic-re-review") {
+      void reviewReportSource(report)
+      return
+    }
     void criticFixer.request({
       report,
       data,
-      reply: (ack) => reply({ type: "od:critic-fix-ack", version: 1, requestId: data.requestId, ...ack }),
+      reply: (ack) => {
+        reply({ type: "od:critic-fix-ack", version: 1, requestId: data.requestId, ...ack })
+        // 报告收到 started 或 lock 会自己收起勾选。修改很快失败时,前后两次答复都是「可以修改」,会被当成没变而不发,
+        // 报告就一直停在「正在修改」:清掉上次的答复,保证再发一次
+        if (ack.status !== "started" && !ack.lock) return
+        for (const host of criticReports.values()) if (host.report === report) host.last = ""
+        refreshCriticReports()
+      },
     })
+  }
+
+  async function sourceOfReport(report: string) {
+    const place = placeOfReport(report)
+    const stat = getDesktopApi()?.statFile
+    if (!place || !stat) return undefined
+    return (await findReportSource(place, async (filePath) => !!(await stat(filePath))))?.source
+  }
+
+  /** 报告提示条上的「重新评审」 */
+  async function reviewReportSource(report: string) {
+    if (effectiveBusy()) {
+      showOctoToast({ title: "当前对话正在回复，请完成后再评审" })
+      return
+    }
+    const source = await sourceOfReport(report)
+    if (source) void criticLauncher.launch(source)
+    else showOctoToast({ title: "评审发起失败", description: "找不到被评审的原页面", variant: "error" })
+  }
+
+  const [highlightedFix, setHighlightedFix] = createSignal<string>()
+  let highlightTimer: ReturnType<typeof setTimeout> | undefined
+  onCleanup(() => clearTimeout(highlightTimer))
+
+  /** 报告提示条上的「去处理」「查看进度」:滚动到这个页面的修改卡片 */
+  async function focusFixCard(report: string) {
+    const source = await sourceOfReport(report)
+    const entry = fixEntries().findLast(
+      (e) =>
+        !!source &&
+        isSameFixPage(e.meta.source, source) &&
+        (e.state.kind === "running" || e.state.kind === "pending"),
+    )
+    if (!entry) {
+      showOctoToast({ title: "没有找到需要处理的修改" })
+      refreshCriticReports()
+      return
+    }
+    octoInfo("[octo:critic-fix] focus", { id: entry.id, state: entry.state.kind })
+    layout.focusMode.set(false)
+    const index = [...criticSlots()].find(([, ids]) => ids.includes(entry.id))?.[0] ?? -1
+    const message = userMessages()[index]
+    const row = message ? timelineRows().findIndex((r) => r.kind === "turn" && r.msg.id === message.id) : -1
+    autoScroll.release()
+    // 卡片所在的行可能还没渲染,渲染后高度还会变:先跳到这一行,再对准卡片,直到位置稳定
+    const selector = `[data-critic-fix-session="${entry.id}"]`
+    for (let i = 0; i < 6; i++) {
+      const card = chatViewportEl()?.querySelector<HTMLElement>(selector)
+      if (card) (card.querySelector("[data-critic-fix-decide]") ?? card).scrollIntoView({ block: "center" })
+      else if (row >= 0) timelineVirtualizer?.scrollToIndex(row, { align: "end", smooth: false })
+      await new Promise((resolve) => setTimeout(resolve, 80))
+    }
+    if (entry.state.kind !== "pending") return
+    setHighlightedFix(entry.id)
+    clearTimeout(highlightTimer)
+    highlightTimer = setTimeout(() => setHighlightedFix(undefined), 2000)
   }
 
   // 确认面板、覆盖确认打开期间切走对话:关掉面板(等同取消)
@@ -2196,21 +2354,27 @@ const sessionMessagesLoaded = createMemo(() => {
     modelKey: () => activeModelKey() ?? undefined,
     support: (report) =>
       criticFixSupport(report, [...criticReports.values()].some((h) => h.report === report && h.multiPage)),
-    entries: () =>
-      fixSessionIDs().flatMap((id) => {
-        const meta = fixMetaOf(id)
-        return meta ? [{ id, meta, state: fixStateOf(id) }] : []
-      }),
-    // 列表已查到、但记录还在加载且本地也没有元数据的,还不知道改的是哪个页面;加载失败的不拦
-    restoring: () =>
-      criticRestoring() || fixSessionIDs().some((id) => criticLoad()[id] === "loading" && !fixMetaOf(id)),
+    entries: fixEntries,
+    restoring: fixRestoring,
     runningSessions: async () => {
       // 报告等 3 秒没有回执会提示「未能连接 Octo」,查询要在那之前有结果
       const result = await sdk.client.session.status({}, { signal: AbortSignal.timeout(2000) })
       if (!result.data) throw new Error("查询会话状态失败")
       return new Set(Object.entries(result.data).flatMap(([id, status]) => (status.type === "idle" ? [] : [id])))
     },
-    confirmFix: (input) => askCriticFix((confirm) => <CriticFixConfirmDialog {...input} onConfirm={confirm} />),
+    confirmFix: async (input) => {
+      let items: CriticFixItem[] | undefined
+      const confirmed = await askCriticFix((confirm) => (
+        <CriticFixConfirmDialog
+          {...input}
+          onConfirm={(answered) => {
+            items = answered
+            confirm()
+          }}
+        />
+      ))
+      return confirmed ? items : undefined
+    },
     confirmAdopt: (kind, fileName) =>
       askCriticFix((confirm) => <CriticFixAdoptDialog kind={kind} fileName={fileName} onConfirm={confirm} />),
     mainBusy: () => effectiveBusy(),
@@ -2256,10 +2420,10 @@ const sessionMessagesLoaded = createMemo(() => {
       const result = await sdk.client.session.prompt(input)
       return (result as { error?: unknown } | undefined)?.error
     },
-    setStartError: (id, message) => setCriticStartErrors((prev) => ({ ...prev, [id]: message })),
+    setStartError: setFixStartError,
     hasStarted: (id) => criticMessages(id).some((m) => m.role === "assistant"),
     refresh: (id) => void refreshFixFiles(id),
-    errorMessage: sessionErrorMessage,
+    errorMessage: criticRawError,
     notify: (toast) => showOctoToast(toast),
     log: (event, data) => octoInfo(`[octo:critic-fix] ${event}`, data),
     warn: (event, data) => octoWarn(`[octo:critic-fix] ${event}`, data),
@@ -2279,7 +2443,8 @@ const sessionMessagesLoaded = createMemo(() => {
       state={fixStateOf(id)}
       status={sync.data.session_status[id] ?? { type: "idle" }}
       canAdopt={!effectiveBusy()}
-      canReview={!criticBusy() && !effectiveBusy()}
+      canReview={!criticBusy() && !effectiveBusy() && !criticPageLockMessage(fixMetaOf(id)?.source)}
+      highlight={highlightedFix() === id}
       onStop={() => stopCriticReview(id)}
       onRetryLoad={() => {
         const sid = params.id
@@ -2318,7 +2483,12 @@ const sessionMessagesLoaded = createMemo(() => {
           fileName={criticFileName(criticID)}
           state={criticStateOf(criticID)}
           status={sync.data.session_status[criticID] ?? { type: "idle" }}
-          canRerun={!criticBusy() && !!criticMetaOf(criticID)?.source}
+          canRerun={
+            !criticBusy() &&
+            !!criticMetaOf(criticID)?.source &&
+            !criticPageLockMessage(criticMetaOf(criticID)?.source)
+          }
+          rerunBlockedBy={criticPageLockMessage(criticMetaOf(criticID)?.source)}
           onStop={() => stopCriticReview(criticID)}
           onRetryLoad={() => {
             const sid = params.id

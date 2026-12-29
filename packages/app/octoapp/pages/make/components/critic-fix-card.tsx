@@ -2,6 +2,7 @@ import { Show, type JSX } from "solid-js"
 import type { SessionStatus } from "@opencode-ai/sdk/v2/client"
 import { InsightTurn, type OutputCard } from "./insight-turn"
 import type { CriticFixState } from "../utils/critic-fix"
+import { CriticReason } from "./critic-reason"
 
 // SPEC-DES-014 §4.5:主对话里的「DMG 修改」卡片。头部是状态与操作,下面复用 InsightTurn 渲染修改过程
 // 和 AI 的说明,与评审卡片(critic-review-card.tsx)一致。视觉后续由设计统一调整。
@@ -20,7 +21,7 @@ const BADGE: Record<CriticFixState["kind"], { text: string; bg: string; color: s
   handled: { text: "已处理", ...GREY },
   failed: { text: "未完成", ...GREY },
   unchanged: { text: "未改动", ...GREY },
-  pending: { text: "待选择", bg: "rgba(245,158,11,0.12)", color: "#b45309" },
+  pending: { text: "待采用", bg: "rgba(245,158,11,0.12)", color: "#b45309" },
 }
 
 export function CriticFixCard(props: {
@@ -34,6 +35,8 @@ export function CriticFixCard(props: {
   /** 主对话回复中不能采用(与切换历史版本一致) */
   canAdopt: boolean
   canReview: boolean
+  /** 从报告点「去处理」定位过来时短暂高亮底部按钮 */
+  highlight?: boolean
   onStop: () => void
   onRetryLoad: () => void
   onRetry: () => void
@@ -49,7 +52,7 @@ export function CriticFixCard(props: {
   const kind = () => props.state.kind
   const badge = () => BADGE[kind()]
   const recordReady = () => kind() !== "loading" && kind() !== "loadFailed"
-  const note = () => {
+  const note = (): JSX.Element => {
     const s = props.state
     switch (s.kind) {
       case "loading":
@@ -67,7 +70,12 @@ export function CriticFixCard(props: {
       case "handled":
         return "修改稿已处理。"
       case "failed":
-        return `${s.reason}。原页面未改动。`
+        return (
+          <>
+            <CriticReason text={s.reason} />
+            <div>原页面未改动。</div>
+          </>
+        )
       case "unchanged":
         return "没有改动页面，原因见下方说明。"
       case "pending":
@@ -188,21 +196,36 @@ export function CriticFixCard(props: {
           class="px-2.5 py-2 flex flex-wrap items-center gap-2"
           style={{ "border-top": "1px solid var(--octo-border-default)" }}
         >
-          <Link onClick={props.onViewBefore}>查看修改前</Link>
-          <Link onClick={props.onViewAfter}>查看修改后</Link>
+          <div class="flex items-center">
+            <Link onClick={props.onViewBefore}>查看修改前</Link>
+            <Link onClick={props.onViewAfter}>查看修改后</Link>
+          </div>
           <span class="flex-1" />
-          <button type="button" style={buttonStyle(false)} onClick={() => props.onDiscard()}>
-            保留修改前
-          </button>
-          <button
-            type="button"
-            style={buttonStyle(true, props.canAdopt)}
-            disabled={!props.canAdopt}
-            title={props.canAdopt ? undefined : "当前对话正在回复，请完成后再采用"}
-            onClick={() => props.onAdopt()}
+          {/* 二选一,左栏再窄也放在同一行 */}
+          <div
+            class="flex items-center gap-2 shrink-0"
+            data-critic-fix-decide=""
+            style={{
+              "white-space": "nowrap",
+              "border-radius": "10px",
+              outline: `2px solid ${props.highlight ? "#ea580c" : "transparent"}`,
+              "outline-offset": "4px",
+              transition: "outline-color 200ms ease",
+            }}
           >
-            采用修改后
-          </button>
+            <button type="button" style={buttonStyle(false)} onClick={() => props.onDiscard()}>
+              保留修改前
+            </button>
+            <button
+              type="button"
+              style={buttonStyle(true, props.canAdopt)}
+              disabled={!props.canAdopt}
+              title={props.canAdopt ? undefined : "当前对话正在回复，请完成后再采用"}
+              onClick={() => props.onAdopt()}
+            >
+              采用修改后
+            </button>
+          </div>
         </div>
       </Show>
     </div>

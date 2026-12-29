@@ -40,6 +40,8 @@ export type CriticLaunchDeps = {
   modelKey: () => CriticModelKey | undefined
   /** 本对话已有评审进行中(不含本次发起) */
   isBusy: () => boolean
+  /** 这个页面还有修改没处理完(正在修改、等用户决定是否采用)时,返回给用户看的原因(SPEC-DES-014 §10.5) */
+  blockedBy: (filePath: string) => string | undefined
   /** 在途标志:true 期间评审按钮 / 「重新评审」不可点 */
   setLaunching: (value: boolean) => void
   snapshot: (filePath: string) => Promise<CriticSnapshot>
@@ -83,6 +85,11 @@ export function createCriticLauncher(deps: CriticLaunchDeps) {
       deps.notify({ title: "当前对话已有评审在进行" })
       return { kind: "skipped", reason: "busy" }
     }
+    const blocked = deps.blockedBy(filePath)
+    if (blocked) {
+      deps.notify({ title: blocked })
+      return { kind: "skipped", reason: "busy" }
+    }
     const sid = deps.currentSessionID()
     const modelKey = deps.modelKey()
     if (!sid || !modelKey) {
@@ -118,7 +125,7 @@ export function createCriticLauncher(deps: CriticLaunchDeps) {
         criticID = await deps.createSession({ parentID: sid, agent: CRITIC_AGENT, title: criticSessionTitle(filePath) })
       } catch (err) {
         deps.warn("create-failed", { sessionID: sid, err: String(err) })
-        deps.notify({ title: "评审发起失败", description: deps.errorMessage(err, "请稍后重试"), variant: "error" })
+        deps.notify({ title: "评审发起失败", description: criticErrorText(deps.errorMessage(err, "请稍后重试")), variant: "error" })
         return { kind: "failed", stage: "create" }
       }
       const meta: CriticReviewMeta = { source: filePath, snapshot: snapshot.snapshotFile, skill: CRITIC_SKILL }
@@ -149,11 +156,12 @@ export function createCriticLauncher(deps: CriticLaunchDeps) {
         report: snapshot.reportDir,
       })
       const fail = (err: unknown) => {
-        const message = criticErrorText(deps.errorMessage(err, "评审未能开始"))
+        // 卡片显示报错原文;提示只放得下前半句
+        const message = deps.errorMessage(err, "评审未能开始")
         deps.warn("command-failed", { criticID, message })
         deps.setStartError(criticID, message)
         if (!deps.hasStarted(criticID)) {
-          deps.notify({ title: "评审未能开始", description: message, variant: "error" })
+          deps.notify({ title: "评审未能开始", description: criticErrorText(message), variant: "error" })
         }
       }
       // 命令请求在这一轮结束时才返回,不等待:评审与主对话并行

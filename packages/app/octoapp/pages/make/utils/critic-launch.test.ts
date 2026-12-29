@@ -31,7 +31,7 @@ function setup(overrides: Partial<CriticLaunchDeps> = {}) {
     starting: new Set<string>(),
     remembered: [] as string[],
     startErrors: {} as Record<string, string>,
-    toasts: [] as Array<{ title: string; description?: string }>,
+    toasts: [] as Array<{ title: string; description?: string; variant?: string }>,
     commands: [] as CriticCommandInput[],
     created: [] as Array<{ parentID: string; agent: string; title: string }>,
     started: new Set<string>(),
@@ -43,6 +43,7 @@ function setup(overrides: Partial<CriticLaunchDeps> = {}) {
     currentSessionID: () => state.current,
     modelKey: () => ({ providerID: "deepseek", modelID: "v4-pro" }),
     isBusy: () => false,
+    blockedBy: () => undefined,
     setLaunching: (v) => state.launching.push(v),
     snapshot: async () => SNAP,
     createSession: async (input) => {
@@ -158,6 +159,13 @@ describe("createCriticLauncher", () => {
     expect(state.created).toHaveLength(0)
   })
 
+  test("这个页面的上一次修改还没处理完 → 提示原因,不发起;其他页面照常", async () => {
+    const { state, launcher } = setup({ blockedBy: (p) => (p === "/p/page.html" ? "请先处理上一份修改稿" : undefined) })
+    expect(await launcher.launch("/p/page.html")).toEqual({ kind: "skipped", reason: "busy" })
+    expect(state.toasts).toEqual([{ title: "请先处理上一份修改稿" }])
+    expect(await launcher.launch("/p/other.html")).toMatchObject({ kind: "started" })
+  })
+
   test("会话或模型未就绪 → 提示,不发起", async () => {
     const { state, launcher } = setup({ modelKey: () => undefined })
     expect(await launcher.launch("/p/page.html")).toEqual({ kind: "skipped", reason: "not-ready" })
@@ -206,9 +214,11 @@ describe("createCriticLauncher", () => {
     await launcher.launch("/p/page.html")
     command.resolve('Command not found: "DMG预审". Available commands: init, review, compact')
     await flush()
-    // 去掉服务端附带的可用命令列表
-    expect(state.startErrors.critic_1).toBe('Command not found: "DMG预审".')
-    expect(state.toasts.map((t) => t.title)).toEqual(["评审未能开始"])
+    // 卡片用报错原文;提示里去掉服务端附带的可用命令列表
+    expect(state.startErrors.critic_1).toBe('Command not found: "DMG预审". Available commands: init, review, compact')
+    expect(state.toasts).toEqual([
+      { title: "评审未能开始", description: 'Command not found: "DMG预审".', variant: "error" },
+    ])
     expect(state.starting.has("critic_1")).toBe(false)
   })
 

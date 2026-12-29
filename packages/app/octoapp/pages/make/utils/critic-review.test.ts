@@ -10,6 +10,7 @@ import {
   criticBlocksLaunch,
   criticCommandArguments,
   criticLastSentence,
+  criticRawError,
   criticSessionTitle,
   criticSnapshotPaths,
   criticTurnMessageID,
@@ -19,7 +20,14 @@ import {
   readCriticMeta,
   selectCriticChildren,
 } from "./critic-review"
-import { criticSourceOf, rememberCriticSource } from "./critic-review-state"
+import {
+  criticPageLockMessage,
+  criticSourceOf,
+  criticStartErrorOf,
+  rememberCriticSource,
+  rememberCriticStartError,
+  setCriticPageLocks,
+} from "./critic-review-state"
 import { extractSubtypeFromFilename } from "./subtype-extractor"
 
 const NOW = new Date(2026, 11, 17, 9, 5, 7)
@@ -232,6 +240,37 @@ test("发起记录:按会话 id 存取,同 id 覆盖,只保留最近 200 条", (
   expect(criticSourceOf("c1", store)).toBeUndefined()
   expect(criticSourceOf("x204", store)).toEqual(meta(204))
   expect(criticSourceOf("missing", { getItem: () => "{bad json", setItem: () => {} })).toBeUndefined()
+})
+
+test("criticRawError 取报错原文:较长、带路径的也不丢", () => {
+  const long = `Command not found: "DMG预审". Available commands: ${"x, ".repeat(200)}/Users/a/b`
+  expect(criticRawError({ name: "UnknownError", data: { message: long } }, "评审未能开始")).toBe(long)
+  expect(criticRawError(new Error("socket hang up"), "评审未能开始")).toBe("socket hang up")
+  for (const err of [undefined, null, {}, "", { data: { message: " " } }])
+    expect(criticRawError(err, "评审未能开始")).toBe("评审未能开始")
+})
+
+test("发起失败的报错原文随发起记录保存;重新评审后不沿用", () => {
+  const data = new Map<string, string>()
+  const store = { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => void data.set(k, v) }
+  const meta = { source: "/p/1.html", snapshot: "/p/.critic-1-1.html", skill: "DMG预审" }
+  rememberCriticStartError("none", "x", store)
+  expect(criticStartErrorOf("none", store)).toBeUndefined()
+  rememberCriticSource("c1", meta, store)
+  rememberCriticStartError("c1", "原文\n第二行", store)
+  expect(criticStartErrorOf("c1", store)).toBe("原文\n第二行")
+  expect(criticSourceOf("c1", store)).toMatchObject(meta)
+  rememberCriticSource("c2", meta, store)
+  expect(criticStartErrorOf("c2", store)).toBeUndefined()
+})
+
+test("有修改没处理完的页面不能评审(含 Windows 路径),其他页面不受影响", () => {
+  setCriticPageLocks({ "C:/w/p.html": "pending", "/w/q.html": "modifying" })
+  expect(criticPageLockMessage("C:\\w\\p.html")).toBe("请先处理上一份修改稿")
+  expect(criticPageLockMessage("/w/q.html")).toBe("正在修改，完成后再评审")
+  expect(criticPageLockMessage("/w/other.html")).toBeUndefined()
+  expect(criticPageLockMessage(undefined)).toBeUndefined()
+  setCriticPageLocks({})
 })
 
 test("criticLastSentence 去掉 artifact 块与 markdown 前缀,超长截断", () => {

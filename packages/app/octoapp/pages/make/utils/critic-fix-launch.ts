@@ -11,10 +11,12 @@ import type { CriticModelKey } from "./critic-launch"
 import { criticErrorText, fileNameOf } from "./critic-review"
 import {
   CRITIC_FIX_AGENT,
+  FIX_LOCK_MESSAGE,
   FIX_MESSAGE,
   criticFixSessionTitle,
   fixDraftPath,
   fixIntro,
+  fixLockOfReport,
   fixPermission,
   isFixDraftPath,
   normalizePath,
@@ -22,6 +24,7 @@ import {
   type CriticFixAck,
   type CriticFixDecision,
   type CriticFixItem,
+  type CriticFixLock,
   type CriticFixMeta,
   type CriticFixRecord,
   type CriticFixState,
@@ -47,8 +50,12 @@ export type CriticFixDeps = {
   restoring: () => boolean
   /** 向服务端查询正在运行的会话;查不到时抛出 */
   runningSessions: () => Promise<ReadonlySet<string>>
-  /** 弹出确认面板;用任何方式离开都要返回 false */
-  confirmFix: (input: { fileName: string; items: CriticFixItem[]; sourceChanged: boolean }) => Promise<boolean>
+  /** 弹出确认面板,返回带上用户选择的条目;用任何方式离开都要返回 undefined */
+  confirmFix: (input: {
+    fileName: string
+    items: CriticFixItem[]
+    sourceChanged: boolean
+  }) => Promise<CriticFixItem[] | undefined>
   confirmAdopt: (kind: "changed" | "missing", fileName: string) => Promise<boolean>
   /** 主对话正在回复 */
   mainBusy: () => boolean
@@ -74,6 +81,7 @@ export type CriticFixDeps = {
   syncSession: (id: string) => Promise<void>
   /** 发消息;resolve 为接口返回的 error(无错为 undefined)。请求在这一轮结束时才返回 */
   runPrompt: (input: CriticFixPromptInput) => Promise<unknown>
+  /** 记录发起失败的报错原文,刷新后卡片仍能显示 */
   setStartError: (id: string, message: string) => void
   hasStarted: (id: string) => boolean
   /** 修改稿或原页面变了:重读文件、更新卡片 */
@@ -91,18 +99,17 @@ export function createCriticFixer(deps: CriticFixDeps) {
   /** 正在采用 / 放弃的修改,防止连点 */
   const deciding = new Set<string>()
 
-  function busyMessage(source: string): string | undefined {
+  /** 现在不能用这份报告修改这个页面的原因。报告上的勾选平时已按阶段收起,这里是兜底 */
+  function blockedBy(source: string, report: string): { message: string; lock?: CriticFixLock } | undefined {
     const key = normalizePath(source)
     const claim = claimed.get(key)
-    if (claim) return claim === "confirming" ? FIX_MESSAGE.confirming : FIX_MESSAGE.running
-    if (deps.restoring()) return FIX_MESSAGE.loading
-    for (const entry of deps.entries()) {
-      if (normalizePath(entry.meta.source) !== key) continue
-      if (entry.state.kind === "running") return FIX_MESSAGE.running
-      if (entry.state.kind === "pending") return FIX_MESSAGE.pending
-      if (entry.state.kind === "loading") return FIX_MESSAGE.loading
-    }
-    return undefined
+    if (claim) return { message: claim === "confirming" ? FIX_MESSAGE.confirming : FIX_MESSAGE.running }
+    if (deps.restoring()) return { message: FIX_MESSAGE.loading }
+    const entries = deps.entries()
+    const lock = fixLockOfReport(report, source, entries)
+    if (lock) return { message: FIX_LOCK_MESSAGE[lock], lock }
+    const loading = entries.some((e) => e.state.kind === "loading" && normalizePath(e.meta.source) === key)
+    return loading ? { message: FIX_MESSAGE.loading } : undefined
   }
 
   async function removeDraft(id: string, meta: CriticFixMeta) {
@@ -180,7 +187,7 @@ export function createCriticFixer(deps: CriticFixDeps) {
       deps.warn("create-failed", { sessionID: parentID, err: String(err) })
       // 刚拷贝、还没有任何会话用到它
       await deps.deleteFile(draft).catch(() => {})
-      return { ok: false, message: deps.errorMessage(err, "修改未能开始，请稍后重试") }
+      return { ok: false, message: criticErrorText(deps.errorMessage(err, "修改未能开始，请稍后重试")) }
     }
 
     await removeStaleDrafts(input.stale)
@@ -199,10 +206,12 @@ export function createCriticFixer(deps: CriticFixDeps) {
     deps.log("start", { sessionID: parentID, id, source, draft, items: items.map((i) => i.no) })
 
     const fail = (err: unknown) => {
-      const message = criticErrorText(deps.errorMessage(err, "修改未能开始"))
+      // 卡片显示报错原文;提示只放得下前半句
+      const message = deps.errorMessage(err, "修改未能开始")
       deps.warn("prompt-failed", { id, message })
       deps.setStartError(id, message)
-      if (!deps.hasStarted(id)) deps.notify({ title: "修改未能开始", description: message, variant: "error" })
+      if (deps.hasStarted(id)) return
+      deps.notify({ title: "修改未能开始", description: criticErrorText(message), variant: "error" })
     }
     // 请求在这一轮结束时才返回,不等待:修改与主对话并行。不传 tools —— 会整个替换会话权限(prompt.ts)
     void deps
@@ -211,7 +220,7 @@ export function createCriticFixer(deps: CriticFixDeps) {
         agent: CRITIC_FIX_AGENT,
         ...getModelRequest(modelKey),
         parts: [
-          { type: "text", text: fixIntro(draft) },
+          { type: "text", text: fixIntro(draft, items) },
           { type: "text", text: instructions, metadata: { criticFix: meta } },
         ],
       })
@@ -255,10 +264,10 @@ export function createCriticFixer(deps: CriticFixDeps) {
     }
     const { source } = support
     const key = normalizePath(source)
-    const busy = busyMessage(source)
-    if (busy) {
-      deps.log("rejected", { report: input.report, reason: "busy", message: busy })
-      input.reply({ status: "rejected", reason: "busy", message: busy })
+    const blocked = blockedBy(source, input.report)
+    if (blocked) {
+      deps.log("rejected", { report: input.report, reason: "busy", ...blocked })
+      input.reply({ status: "rejected", reason: "busy", ...blocked })
       return
     }
 
@@ -275,18 +284,18 @@ export function createCriticFixer(deps: CriticFixDeps) {
       const before = support.snapshot ? await deps.hashFile(support.snapshot).catch(() => null) : null
       const current = await deps.hashFile(source).catch(() => null)
       if (switched()) return
-      const confirmed = await deps.confirmFix({
+      const items = await deps.confirmFix({
         fileName: fileNameOf(source),
         items: req.items,
         sourceChanged: before !== null && current !== null && before !== current,
       })
       if (switched()) return
-      if (!confirmed) {
+      if (!items) {
         input.reply({ status: "cancelled" })
         return
       }
       claimed.set(key, "launching")
-      const { items, instructions } = req
+      const { instructions } = req
       const result = await launch({ source, report: input.report, items, instructions, stale })
       input.reply(result.ok ? { status: "started" } : { status: "rejected", reason: "failed", message: result.message })
     } catch (err) {
@@ -306,9 +315,9 @@ export function createCriticFixer(deps: CriticFixDeps) {
       return
     }
     const { source, report, items } = entry.meta
-    const busy = busyMessage(source)
-    if (busy) {
-      deps.notify({ title: "无法重新修改", description: busy })
+    const blocked = blockedBy(source, report)
+    if (blocked) {
+      deps.notify({ title: "无法重新修改", description: blocked.message })
       return
     }
     const key = normalizePath(source)
@@ -339,7 +348,7 @@ export function createCriticFixer(deps: CriticFixDeps) {
     try {
       const decision = await run(entry.meta)
       if (!decision) return
-      // 先记选择再删修改稿:删除失败只残留一个隐藏文件,不会让已采用的修改又变回「待选择」
+      // 先记选择再删修改稿:删除失败只残留一个隐藏文件,不会让已采用的修改又变回「待采用」
       deps.save(id, { meta: entry.meta, decision })
       deps.log(decision, { id, source: entry.meta.source, draft: entry.meta.draft })
       await removeDraft(id, entry.meta).catch((err) =>
@@ -347,7 +356,7 @@ export function createCriticFixer(deps: CriticFixDeps) {
       )
     } catch (err) {
       deps.warn("decide-failed", { id, err: String(err) })
-      deps.notify({ title, description: deps.errorMessage(err, "请稍后重试"), variant: "error" })
+      deps.notify({ title, description: criticErrorText(deps.errorMessage(err, "请稍后重试")), variant: "error" })
     } finally {
       deciding.delete(id)
       deps.refresh(id)

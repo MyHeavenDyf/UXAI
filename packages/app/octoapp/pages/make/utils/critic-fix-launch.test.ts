@@ -6,6 +6,7 @@
 import { describe, expect, test } from "bun:test"
 import { createCriticFixer, type CriticFixDeps, type CriticFixPromptInput } from "./critic-fix-launch"
 import {
+  answerFixItems,
   deriveFixState,
   type CriticFixAck,
   type CriticFixMeta,
@@ -38,6 +39,7 @@ function setup(overrides: Partial<CriticFixDeps> = {}) {
     records: {} as Record<string, CriticFixRecord>,
     states: {} as Record<string, CriticFixState>,
     toasts: [] as string[],
+    startErrors: {} as Record<string, string>,
     closed: [] as string[],
     events: [] as string[],
     started: new Set<string>(),
@@ -57,7 +59,7 @@ function setup(overrides: Partial<CriticFixDeps> = {}) {
       if (s.running instanceof Error) throw s.running
       return s.running
     },
-    confirmFix: () => s.confirm(),
+    confirmFix: async ({ items }) => ((await s.confirm()) ? items : undefined),
     confirmAdopt: (kind) => {
       s.adoptAsks.push(kind)
       return s.adoptAnswer()
@@ -91,7 +93,7 @@ function setup(overrides: Partial<CriticFixDeps> = {}) {
       s.prompts.push(input)
       return undefined
     },
-    setStartError: () => {},
+    setStartError: (id, message) => (s.startErrors[id] = message),
     hasStarted: (id) => s.started.has(id),
     refresh: () => {},
     errorMessage: (err, fallback) => (err instanceof Error ? err.message : fallback),
@@ -107,7 +109,7 @@ function setup(overrides: Partial<CriticFixDeps> = {}) {
     await fixer.request({ report: REPORT, data, reply: (a) => acks.push(a) })
     return acks
   }
-  /** 发起一次修改,AI 改完,进入待选择 */
+  /** 发起一次修改,AI 改完,进入待采用 */
   const toPending = async (content = "v2") => {
     await ask()
     const id = s.tracked.at(-1)!
@@ -152,9 +154,9 @@ describe("发起修改", () => {
     let asked = 0
     const { s, ask } = setup({
       support: async () => ({ ok: false, reason: "unsupported", message: "此类页面暂不支持" }),
-      confirmFix: async () => {
+      confirmFix: async ({ items }) => {
         asked++
-        return true
+        return items
       },
     })
     expect(await ask()).toEqual([{ status: "rejected", reason: "unsupported", message: "此类页面暂不支持" }])
@@ -162,7 +164,7 @@ describe("发起修改", () => {
     expect([asked, s.created.length]).toEqual([0, 0])
   })
 
-  test("同一页面:确认中、修改中、待选择都回 busy,各有说明", async () => {
+  test("同一页面:确认中、修改中、待采用都回 busy,各有说明", async () => {
     const { s, ask } = setup()
     let release!: (v: boolean) => void
     s.confirm = () => new Promise<boolean>((r) => (release = r))
@@ -180,7 +182,43 @@ describe("发起修改", () => {
       return acks[0]!.message
     })
     expect(new Set(messages).size).toBe(3)
+    expect([running[0]!.lock, pending[0]!.lock]).toEqual(["modifying", "pending"])
     expect(s.created).toHaveLength(1)
+  })
+
+  test("采用后:旧报告不能再改,之后重新评审的报告可以", async () => {
+    const { s, fixer, ask, toPending } = setup()
+    const { id } = await toPending()
+    s.states[id] = { kind: "adopted" }
+    expect(await ask()).toEqual([
+      { status: "rejected", reason: "busy", lock: "stale", message: FIX_MESSAGE.stale },
+    ])
+    const acks: CriticFixAck[] = []
+    const report = "/w/.critic/p-20261224-110000/report/r.html"
+    await fixer.request({ report, data: REQUEST, reply: (a) => acks.push(a) })
+    expect(acks.map((a) => a.status)).toEqual(["received", "started"])
+  })
+
+  test("用户选择的做法写进第一段说明,随元数据保存;重新修改沿用,不再问", async () => {
+    let asked = 0
+    const { s, fixer, ask } = setup({
+      confirmFix: async ({ items }) => {
+        asked++
+        return answerFixItems(items, () => ({ option: 1 }))
+      },
+    })
+    const choices = [{ question: "要不要确认？", options: ["弹窗确认", "可撤销"] }]
+    await ask({ ...REQUEST, items: [{ ...REQUEST.items[0], choices }] })
+    expect(s.prompts[0]!.parts[0]!.text).toContain("- 第 3 条（要不要确认？）：可撤销")
+    expect(s.prompts[0]!.parts[1]!.text).toBe("# 清单")
+    expect(s.records.fix1!.meta.items[0]).toEqual({
+      ...REQUEST.items[0]!,
+      answers: [{ question: "要不要确认？", answer: "可撤销" }],
+    })
+    s.states.fix1 = { kind: "failed", reason: "已中止" }
+    await fixer.retry("fix1")
+    expect(asked).toBe(1)
+    expect(s.prompts[1]!.parts[0]!.text).toContain("- 第 3 条（要不要确认？）：可撤销")
   })
 
   test("建会话失败 → rejected,刚拷贝的修改稿删掉", async () => {
@@ -194,6 +232,7 @@ describe("发起修改", () => {
     await ask()
     await new Promise((r) => setTimeout(r))
     expect(s.toasts).toEqual(["修改未能开始"])
+    expect(s.startErrors.fix1).toBe("Model not found")
     expect(s.records.fix1!.instructions).toBe("# 清单")
     expect(s.files.size).toBe(2)
   })
@@ -269,7 +308,7 @@ describe("采用", () => {
     }
   })
 
-  test("连点只执行一次;不是待选择时不执行", async () => {
+  test("连点只执行一次;不是待采用时不执行", async () => {
     const { s, fixer, toPending } = setup()
     const { id } = await toPending()
     await Promise.all([fixer.adopt(id), fixer.adopt(id), fixer.discard(id)])
@@ -291,7 +330,10 @@ test("放弃:只删修改稿,原页面不动", async () => {
 
 test("检查期间切走对话 → cancelled,不弹确认面板", async () => {
   let asked = 0
-  const confirmFix = async () => ++asked > 0
+  const confirmFix: CriticFixDeps["confirmFix"] = async ({ items }) => {
+    asked++
+    return items
+  }
   const a = setup({
     confirmFix,
     support: async () => {
