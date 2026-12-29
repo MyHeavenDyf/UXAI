@@ -22,7 +22,6 @@ import {
   collectRecoveryReplyText,
   isContinueRecoveryTurn,
   isHiddenCompactionTurn,
-  isTrivialAcknowledgement,
   selectLogicalUserMessages,
 } from "../utils/visible-message"
 import {
@@ -236,6 +235,14 @@ function formatBlockTime(secs: number): string {
 
 // ── Internal: WaitingPill ──────────────────────────────────
 
+type SubtaskArtifactOutput = {
+  identifier: string
+  title: string
+  content: string
+  type: OutputCardType
+  truncated?: boolean
+}
+
 type SubtaskInfo = {
   key: string
   callID: string
@@ -244,7 +251,7 @@ type SubtaskInfo = {
   childMessageID?: string
   status: TaskDisplayStatus
   textParts: string[]
-  artifactOutputs: Array<{ identifier: string; title: string; content: string }>
+  artifactOutputs: SubtaskArtifactOutput[]
   childMessages: Message[]
   childUserMessages: Message[]
   completedAt?: number
@@ -264,6 +271,23 @@ type SubtaskSpec = {
   completedAt?: number
 }
 
+function deriveStatusLabel(
+  parts: Array<{ type: string; text?: string }>,
+  deltaLog: DeltaLogEntry[],
+  sessionID: string,
+): string {
+  const toolParts = parts.filter((p) => p.type === "tool")
+  const hasText = parts.some((p) => p.type === "text")
+  const hasReasoning = deltaLog.some((e) => e.sessionID !== sessionID && e.field === "reasoning")
+  if (hasReasoning) return "深度思考中"
+  if (hasText) return "生成中"
+  if (toolParts.length === 0) return "思考中"
+  const lastTool = toolParts[toolParts.length - 1] as Record<string, unknown>
+  const state = lastTool.state as Record<string, unknown> | undefined
+  if (!state?.output) return "执行工具中"
+  return "生成中"
+}
+
 function WaitingPill(props: {
   parts: Array<{ type: string; text?: string }>
   partStore: Record<string, { type: string; text?: string }[]>
@@ -272,22 +296,12 @@ function WaitingPill(props: {
   deltaLog: DeltaLogEntry[]
   msgStore: Record<string, Message[]>
   subtasks: SubtaskInfo[]
+  showDetail?: boolean
 }): JSX.Element {
-  const statusLabel = createMemo(() => {
-    const parts = props.parts
-    const toolParts = parts.filter((p) => p.type === "tool")
-    const hasText = parts.some((p) => p.type === "text")
-    const hasReasoning = props.deltaLog.some(e => e.sessionID !== props.sessionID && e.field === "reasoning")
-    if (hasReasoning) return "深度思考中"
-    if (hasText) return "生成中"
-    if (toolParts.length === 0) return "思考中"
-    const lastTool = toolParts[toolParts.length - 1] as Record<string, unknown>
-    const state = lastTool.state as Record<string, unknown> | undefined
-    if (!state?.output) return "执行工具中"
-    return "生成中"
-  })
+  const statusLabel = createMemo(() => deriveStatusLabel(props.parts, props.deltaLog, props.sessionID))
 
   const accumulatedText = createMemo(() => {
+    if (props.showDetail === false) return { reasoning: "", artifact: "" }
     if (!props.messageID) return { reasoning: "", artifact: "" }
     
     let reasoningContent = ""
@@ -392,7 +406,7 @@ function WaitingPill(props: {
           {statusLabel()}…
         </span>
       </div>
-      <Show when={displayText().length > 0}>
+      <Show when={props.showDetail !== false && displayText().length > 0}>
         <div
           ref={(el) => { contentRef = el }}
           class="px-3 pb-2"
@@ -592,6 +606,10 @@ export function InsightTurn(props: {
   hideUserBubble?: boolean
   /** 作为任务卡片内嵌子轮次渲染：保留内容与交互，不重复渲染主回复操作区。 */
   embedded?: boolean
+  /** 顶层主会话启用「执行详情」折叠；默认 false，保护 critic 卡片等既有调用方。 */
+  collapsibleDetails?: boolean
+  /** 父任务卡传入的受控展开值，仅用于 embedded 子轮次。 */
+  detailsOpen?: boolean
   /** 主会话下的子任务子会话 id 集合:回退面板的产物清单要预告子任务落盘文件(仅主 turn 使用) */
   childSessionIDs?: string[]
   canRevert?: boolean
@@ -630,7 +648,13 @@ export function InsightTurn(props: {
 
   // Lifted expand state for subtasks (persists across re-renders)
   const [subtaskExpandState, setSubtaskExpandState] = createStore<Record<string, boolean>>({})
-  const [subtaskToggled, setSubtaskToggled] = createStore<Record<string, boolean>>({})
+  // 顶层主会话的过程详情开关；embedded 子轮次由父任务卡通过 detailsOpen 受控。
+  const [detailsExpanded, setDetailsExpanded] = createSignal(false)
+  const processOpen = createMemo(() => {
+    if (props.detailsOpen !== undefined) return props.detailsOpen
+    if (props.collapsibleDetails) return detailsExpanded()
+    return true
+  })
 
   const userText = createMemo(() => {
     const parts = partStore?.[props.messageID] ?? []
@@ -1018,6 +1042,11 @@ export function InsightTurn(props: {
     toolCalls().filter((c) => c.name !== "skill" && !/task/i.test(c.name))
   )
 
+  // 父轮次自身是否有可折叠的过程内容（思考、技能调用、非 task 工具）。
+  const hasParentProcess = createMemo(
+    () => reasoningTexts().length > 0 || skillToolCalls().length > 0 || otherToolCalls().length > 0,
+  )
+
   // 子任务产物去重键：identifier 
   // 纯 identifier 比较会把不同路径的无 id 卡全部碰撞成 "" 吞掉（只留第一条）
   function subtaskArtifactSeen(
@@ -1080,7 +1109,7 @@ export function InsightTurn(props: {
 
   function subtaskInfoOf(spec: SubtaskSpec): SubtaskInfo {
     const textParts: string[] = []
-    const artifactOutputs: Array<{ identifier: string; title: string; content: string }> = []
+    const artifactOutputs: SubtaskArtifactOutput[] = []
     const resultContent = taskResultOf(spec.output).content
 
     if (!spec.subSessionID) {
@@ -1088,12 +1117,12 @@ export function InsightTurn(props: {
       const parsed = parseAllArtifactsFromText(spec.output)
       for (const a of parsed) {
         if (!subtaskArtifactSeen(artifactOutputs, a.artifactIdentifier, a.content)) {
-          artifactOutputs.push({ identifier: a.artifactIdentifier ?? "", title: a.title, content: a.content })
+          artifactOutputs.push({ identifier: a.artifactIdentifier ?? "", title: a.title, content: a.content, type: a.type, truncated: a.truncated })
         }
       }
       if (artifactOutputs.length === 0
           && /<(?:div|section|style|nav|header|main|article|form|table|html)\b/i.test(spec.output)) {
-        artifactOutputs.push({ identifier: "degraded", title: "HTML 片段", content: spec.output })
+        artifactOutputs.push({ identifier: "degraded", title: "HTML 片段", content: spec.output, type: "html" })
       }
       if (resultContent.length > 0) textParts.push(resultContent)
       return {
@@ -1115,11 +1144,11 @@ export function InsightTurn(props: {
       const parsedArtifacts = parseAllArtifactsFromText(resultContent)
       for (const a of parsedArtifacts) {
         if (!subtaskArtifactSeen(artifactOutputs, a.artifactIdentifier, a.content)) {
-          artifactOutputs.push({ identifier: a.artifactIdentifier ?? "", title: a.title, content: a.content })
+          artifactOutputs.push({ identifier: a.artifactIdentifier ?? "", title: a.title, content: a.content, type: a.type, truncated: a.truncated })
         }
       }
       if (artifactOutputs.length === 0 && /<(?:div|section|style|nav|header|footer|main|article|form|table)\b/i.test(resultContent)) {
-        artifactOutputs.push({ identifier: "raw-fragment", title: "HTML 片段", content: resultContent })
+        artifactOutputs.push({ identifier: "raw-fragment", title: "HTML 片段", content: resultContent, type: "html" })
       }
       const proseOnly = resultContent.replace(/<artifact[\s\S]*?<\/artifact>/gi, "").trim()
       if (proseOnly.length > 0) textParts.push(proseOnly)
@@ -1166,7 +1195,7 @@ export function InsightTurn(props: {
             const extra = parseAllArtifactsFromText(spRaw.text)
             for (const a of extra) {
               if (!subtaskArtifactSeen(artifactOutputs, a.artifactIdentifier, a.content)) {
-                artifactOutputs.push({ identifier: a.artifactIdentifier ?? "", title: a.title, content: a.content })
+                artifactOutputs.push({ identifier: a.artifactIdentifier ?? "", title: a.title, content: a.content, type: a.type, truncated: a.truncated })
               }
             }
           }
@@ -1180,7 +1209,7 @@ export function InsightTurn(props: {
                 if (parsed.length > 0) {
                   for (const a of parsed) {
                     if (!subtaskArtifactSeen(artifactOutputs, a.artifactIdentifier, a.content)) {
-                      artifactOutputs.push({ identifier: a.artifactIdentifier ?? "", title: a.title, content: a.content })
+                      artifactOutputs.push({ identifier: a.artifactIdentifier ?? "", title: a.title, content: a.content, type: a.type, truncated: a.truncated })
                     }
                   }
                 } else if (/<html|<!doctype/i.test(content)) {
@@ -1191,6 +1220,7 @@ export function InsightTurn(props: {
                       identifier: id,
                       title: filePath.split(/[/\\]/).pop()?.replace(/\.html?$/i, "") ?? "HTML 片段",
                       content,
+                      type: "html",
                     })
                   }
                 }
@@ -1261,6 +1291,10 @@ export function InsightTurn(props: {
 
   const subtaskKeys = createMemo(() => subtasks().map((task) => task.key))
   const subtaskMap = createMemo(() => new Map(subtasks().map((task) => [task.key, task])))
+  const hasRunningSubtask = createMemo(() => subtasks().some((task) => task.status === "running"))
+  const showParentDetailsEntry = createMemo(
+    () => !!props.collapsibleDetails && !props.embedded && hasParentProcess(),
+  )
 
   // ── NEW: prose text (stripped of artifacts, using parser for partial-tag safety) ──
   const proseText = createMemo(() => {
@@ -1302,25 +1336,7 @@ export function InsightTurn(props: {
     return ""
   })
 
-  // 运行中默认展开；完成后默认折叠。父 Agent 没有有效最终总结时保持展开，保证子 Agent 成果
-  // 仍然可见；只有「已完成」等简单确认不视为有效总结；用户手动展开/收起后不再自动改动。
-  createEffect(() => {
-    const summaryText = proseText().trim()
-    const hasSummary = summaryText.length > 0 && !isTrivialAcknowledgement(summaryText)
-    for (const task of subtasks()) {
-      if (subtaskExpandState[task.key] === undefined) {
-        setSubtaskExpandState(task.key, task.status === "running" || !hasSummary)
-        continue
-      }
-      if (subtaskToggled[task.key] || task.status === "running") continue
-      if (!hasSummary && subtaskExpandState[task.key] === false) {
-        setSubtaskExpandState(task.key, true)
-      } else if (hasSummary && !props.active && subtaskExpandState[task.key]) {
-        // 生成中不自动收起，避免流式正文出现/消失时反复折叠；轮次结束后再收纳。
-        setSubtaskExpandState(task.key, false)
-      }
-    }
-  })
+  // 子任务展开状态只由用户手动切换，不再根据父总结或运行状态自动改写。
 
   // ── NEW: prose segments (split on <question-form> blocks) ──
   const proseSegments = createMemo(() => {
@@ -1452,6 +1468,14 @@ export function InsightTurn(props: {
       (t) => t.status === "running" && t.subSessionID && t.childMessages.length > 0,
     ),
   )
+
+  // 状态唯一化：embedded 子轮次不显示自己的 WaitingPill；启用折叠的主会话在
+  // 有运行中子任务或已有父轮次「执行详情」入口时也不再显示 WaitingPill。
+  const suppressTurnPill = createMemo(() => {
+    if (props.embedded) return true
+    if (props.collapsibleDetails) return hasRunningSubtask() || showParentDetailsEntry()
+    return childTurnActive()
+  })
 
   // ── NEW: produced files ──
   const producedFiles = createMemo(() => {
@@ -2098,8 +2122,37 @@ export function InsightTurn(props: {
       </Show>
 
       <Show when={!isCompactionTurn()}>
+      {/* 父轮次执行详情入口（仅顶层主会话启用折叠时） */}
+      <Show when={showParentDetailsEntry()}>
+        <div class="mx-3">
+          <button
+            type="button"
+            onClick={() => setDetailsExpanded((open) => !open)}
+            aria-expanded={detailsExpanded()}
+            class="w-full px-2.5 py-1.5 flex items-center gap-2 text-xs text-left"
+            style={{
+              "border-radius": "var(--octo-radius-md)",
+              background: "var(--octo-surface-page)",
+              border: "1px solid var(--octo-border-default)",
+            }}
+          >
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none"
+              style={{ transform: detailsExpanded() ? "rotate(90deg)" : "rotate(0deg)", transition: "transform 0.15s", color: "var(--octo-text-disabled)" }}>
+              <path d="M4 2l4 4-4 4" stroke="currentColor" stroke-width="1.5" fill="none" />
+            </svg>
+            <span class="flex-1 min-w-0 truncate" style={{ color: "var(--octo-text-primary)", "font-weight": 500 }}>执行详情</span>
+            <Show when={showGenerating() && !hasRunningSubtask()}>
+              <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium" style={{ background: "rgba(59,130,246,0.1)", color: "#3b82f6" }}>
+                <span class="w-1.5 h-1.5 rounded-full animate-pulse" style={{ background: "#3b82f6" }} />
+                {deriveStatusLabel(assistantParts(), props.deltaLog ?? [], props.sessionID)}
+              </span>
+            </Show>
+          </button>
+        </div>
+      </Show>
+
       {/* 思考过程 */}
-      <Show when={reasoningTexts().length > 0}>
+      <Show when={processOpen() && reasoningTexts().length > 0}>
         <Show when={showGenerating()} fallback={
           <div class="mx-3">
             <ReasoningCollapsed
@@ -2180,13 +2233,15 @@ export function InsightTurn(props: {
       <Show when={skillToolCalls().length > 0 || otherToolCalls().length > 0 || subtasks().length > 0}>
         <div style={{ display: "flex", "flex-direction": "column", gap: "8px" }}>
         {/* 技能调用（单独显示在最前面） */}
-        <Show when={skillToolCalls().length > 0}>
-          <ToolCallGroupCard calls={skillToolCalls()} />
-        </Show>
+        <Show when={processOpen()}>
+          <Show when={skillToolCalls().length > 0}>
+            <ToolCallGroupCard calls={skillToolCalls()} />
+          </Show>
 
-        {/* 其他工具调用 */}
-        <Show when={otherToolCalls().length > 0}>
-          <ToolCallGroupCard calls={otherToolCalls()} />
+          {/* 其他工具调用 */}
+          <Show when={otherToolCalls().length > 0}>
+            <ToolCallGroupCard calls={otherToolCalls()} />
+          </Show>
         </Show>
 
         {/* 子任务进度（Task tool 调用的子 agent 会话） */}
@@ -2197,10 +2252,17 @@ export function InsightTurn(props: {
               <Show when={task()} fallback={null}>
                 {(currentTask) => {
                   const t = currentTask
-                  const expanded = () => subtaskExpandState[key] ?? t().status === "running"
+                  const expanded = () => subtaskExpandState[key] ?? false
                   const hasChildTurns = () => t().childUserMessages.length > 0
                   const hasContent = () => hasChildTurns() || t().textParts.length > 0 || t().artifactOutputs.length > 0
-                  const showExpandable = hasContent
+                  const hasProcess = createMemo(() => {
+                    if (!hasChildTurns()) return false
+                    const messages = t().childMessages
+                    if (messages.length === 0) return true
+                    return messages.some((msg) =>
+                      (partStore?.[msg.id] ?? []).some((part) => part.type === "reasoning" || part.type === "tool"),
+                    )
+                  })
                   const childStatus = () => data.store.session_status[t().subSessionID] ?? { type: "idle" as const }
                   const childActive = () => {
                     const status = childStatus()
@@ -2212,13 +2274,13 @@ export function InsightTurn(props: {
                       <button
                         type="button"
                         onClick={() => {
-                          setSubtaskToggled(key, true)
-                          setSubtaskExpandState(key, !expanded())
+                          if (hasProcess()) setSubtaskExpandState(key, !expanded())
                         }}
+                        aria-expanded={hasProcess() ? expanded() : undefined}
                         class="w-full px-2.5 py-1.5 flex items-center gap-2 text-xs text-left"
                         style={{ background: "transparent" }}
                       >
-                        <Show when={showExpandable()}>
+                        <Show when={hasProcess()}>
                           <svg width="12" height="12" viewBox="0 0 12 12" fill="none"
                             style={{ transform: expanded() ? "rotate(90deg)" : "rotate(0deg)", transition: "transform 0.15s", color: "var(--octo-text-disabled)" }}>
                             <path d="M4 2l4 4-4 4" stroke="currentColor" stroke-width="1.5" fill="none" />
@@ -2227,7 +2289,7 @@ export function InsightTurn(props: {
                         <svg width="14" height="14" viewBox="0 0 14 14" fill="none" style={{ color: "var(--octo-brand, #3b82f6)" }}>
                           <path d="M2 3h10M2 7h10M2 11h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
                         </svg>
-                        <span class="truncate flex-1 min-w-0" style={{ color: "var(--octo-text-primary)", "font-weight": 500 }}>{t().taskDescription}</span>
+                        <span class="truncate flex-1 min-w-0" title={t().taskDescription} style={{ color: "var(--octo-text-primary)", "font-weight": 500 }}>{t().taskDescription}</span>
                         <Show when={t().status === "running"}>
                           <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium" style={{ background: "rgba(59,130,246,0.1)", color: "#3b82f6" }}>
                             <span class="w-1.5 h-1.5 rounded-full animate-pulse" style={{ background: "#3b82f6" }} />
@@ -2265,12 +2327,11 @@ export function InsightTurn(props: {
                           </span>
                         </Show>
                       </button>
-                      {/* Expandable content: 折叠时保持挂载，产物自动保存/归档与 question 表单交互不被卸载 */}
-                      <Show when={showExpandable()}>
+                      {/* 折叠时保持子轮次挂载；成果始终渲染，只有过程受 expanded 控制 */}
+                      <Show when={hasContent()}>
                         <div
                           style={{
                             "border-top": "1px solid var(--octo-border-default)",
-                            display: expanded() ? "block" : "none",
                           }}
                         >
                           {/* 子会话按真实 task 调用切分后内联展示：完整正文、思考、工具、产物与交互都留在卡片内 */}
@@ -2285,6 +2346,7 @@ export function InsightTurn(props: {
                                   mainSessionID={props.mainSessionID}
                                   hideUserBubble
                                   embedded
+                                  detailsOpen={expanded()}
                                   onOpenResult={props.onOpenResult}
                                   onOpenLocalFile={props.onOpenLocalFile}
                                   onOpenAttachment={props.onOpenAttachment}
@@ -2326,9 +2388,10 @@ export function InsightTurn(props: {
                                     const outputCard: OutputCard = {
                                       id: "subtask-" + t().subSessionID + "-" + artifact.identifier,
                                       title: artifact.title,
-                                      type: "html",
+                                      type: artifact.type,
                                       content: artifact.content,
                                       artifactIdentifier: artifact.identifier || undefined,
+                                      truncated: artifact.truncated,
                                       createdAt: new Date(t().completedAt ?? Date.now()),
                                     }
                                     return (
@@ -2342,7 +2405,7 @@ export function InsightTurn(props: {
                                       >
                                         <div class="flex" style={{ gap: "12px" }}>
                                           <span class="flex-shrink-0 flex items-center">
-                                            <img src={cardTypeIconSrc("html")} width={28} height={28} alt="" />
+                                            <img src={cardTypeIconSrc(artifact.type)} width={28} height={28} alt="" />
                                           </span>
                                           <div class="flex flex-col min-w-0 flex-1">
                                             <span class="font-medium truncate" style={{ "font-size": "12px", "line-height": "22px", color: "rgb(25,25,25)" }}>{artifact.title}</span>
@@ -2369,7 +2432,7 @@ export function InsightTurn(props: {
         </For>
 
       {/* 文件操作摘要（生成完成后） */}
-      <Show when={!showGenerating() && otherToolCalls().length > 0}>
+      <Show when={processOpen() && !showGenerating() && otherToolCalls().length > 0}>
         <div>
           <FileOpsSummary calls={otherToolCalls()} />
         </div>
@@ -2521,8 +2584,8 @@ export function InsightTurn(props: {
         </div>
       </Show>
 
-      {/* 生成中状态指示（子会话 turn 已内联渲染时隐藏，避免双「生成中」） */}
-      <Show when={showGenerating() && !childTurnActive()}>
+      {/* 生成中状态指示（embedded 子轮次、运行中子任务或已有父轮次入口时隐藏，避免重复） */}
+      <Show when={showGenerating() && !suppressTurnPill()}>
         <WaitingPill
           parts={assistantParts()}
           partStore={partStore}
@@ -2531,6 +2594,7 @@ export function InsightTurn(props: {
           deltaLog={props.deltaLog ?? []}
           msgStore={msgStore}
           subtasks={subtasks()}
+          showDetail={!props.collapsibleDetails}
         />
       </Show>
 

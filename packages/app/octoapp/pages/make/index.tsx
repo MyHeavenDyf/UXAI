@@ -8503,6 +8503,7 @@ onPreview={(url) => {
                                   mainSessionID={params.id}
                                   childSessionIDs={[...childSessionIDs()]}
                                   hideUserBubble={isHiddenTaskPromptMessage(msg, params.id)}
+                                  collapsibleDetails
                                   elapsedText={elapsedText()}
                                   blockTime={blockTime()}
                                   onAbort={halt}

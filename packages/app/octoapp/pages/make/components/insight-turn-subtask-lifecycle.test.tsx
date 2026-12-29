@@ -5,6 +5,7 @@ import { createComponent, createSignal } from "solid-js"
 import { render } from "solid-js/web"
 import { createStore } from "solid-js/store"
 import type { Message } from "@opencode-ai/sdk/v2"
+import type { OutputCard } from "./insight-turn"
 
 const transform = solid({ hot: false }).transform
 if (typeof transform !== "function") throw new Error("Solid transform is unavailable")
@@ -462,6 +463,8 @@ function mount(
     data?: TestData
     childSessionIDs?: string[]
     onChildSession?: (sessionID: string) => void
+    collapsibleDetails?: boolean
+    onOpenResult?: (card: OutputCard) => void
   } = {},
 ) {
   const [store, setStore] = createStore<TestData>(options.data ?? makeData(initialText, options.reasoning))
@@ -524,7 +527,8 @@ function mount(
                         active: false,
                         get mainSessionID() { return view().mainSessionID },
                         get childSessionIDs() { return view().childSessionIDs },
-                        onOpenResult: () => {},
+                        collapsibleDetails: options.collapsibleDetails,
+                        onOpenResult: options.onOpenResult ?? (() => {}),
                         onChildSession: options.onChildSession,
                       })
                     },
@@ -623,16 +627,24 @@ test("reasoning, code/table content, collapse and final render keep mounted node
     ).toBe(markdownRoot)
 
     const header = card!.querySelector<HTMLButtonElement>("button")!
+    expect(header.getAttribute("aria-expanded")).toBe("false")
+    expect(childTurn!.textContent ?? "").not.toContain("正在分析报告结构")
     header.click()
-    const expandable = Array.from(card!.children).find((el) => el.tagName === "DIV") as HTMLElement
-    expect(expandable.style.display).toBe("none")
-    mounted.setStore("part", childAssistantID, 0, "text", `${text}\n折叠期间继续输出`)
+    expect(header.getAttribute("aria-expanded")).toBe("true")
+    expect(childTurn!.textContent ?? "").toContain("正在分析报告结构")
+    mounted.setStore("part", childAssistantID, 0, "text", `${text}\n展开期间继续输出`)
     expect(mounted.container.querySelector("[data-subtask-key]")).toBe(card)
     expect(mounted.container.querySelector(`[data-turn-id="${childUserID}"]`)).toBe(childTurn)
-    expect(expandable.style.display).toBe("none")
+    expect(
+      mounted.container.querySelector(`[data-turn-id="${childUserID}"] [data-component='markdown']`),
+    ).toBe(markdownRoot)
 
     header.click()
-    expect(expandable.style.display).toBe("block")
+    expect(header.getAttribute("aria-expanded")).toBe("false")
+    expect(childTurn!.textContent ?? "").not.toContain("正在分析报告结构")
+    expect(
+      mounted.container.querySelector(`[data-turn-id="${childUserID}"] [data-component='markdown']`),
+    ).toBe(markdownRoot)
     mounted.setStore(
       "part",
       childAssistantID,
@@ -807,6 +819,77 @@ test("same task_id reused in another call keeps both cards and streaming stable"
     expect(mounted.mutations.cardsRemoved.size).toBe(0)
     expect(mounted.mutations.childTurnsRemoved.size).toBe(0)
     expect(mounted.mutations.markdownRemoved.size).toBe(0)
+  } finally {
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("collapsible parent details default closed and keep child results visible", async () => {
+  const data = makeData("子任务结果正文")
+  data.part[parentAssistantID] = [
+    ...data.part[parentAssistantID],
+    {
+      id: "prt_parent_reasoning",
+      messageID: parentAssistantID,
+      sessionID: parentSessionID,
+      type: "reasoning",
+      text: "父轮次思考内容",
+    },
+  ]
+  const mounted = mount("", { data, collapsibleDetails: true })
+  try {
+    await Bun.sleep(10)
+    const detailsButton = Array.from(mounted.container.querySelectorAll("button")).find((button) =>
+      button.textContent?.includes("执行详情"),
+    )
+    expect(detailsButton).toBeDefined()
+    expect(detailsButton!.getAttribute("aria-expanded")).toBe("false")
+    expect(mounted.container.textContent ?? "").not.toContain("思考过程")
+    expect(mounted.container.textContent ?? "").toContain("子任务结果正文")
+
+    detailsButton!.click()
+    expect(detailsButton!.getAttribute("aria-expanded")).toBe("true")
+    expect(mounted.container.textContent ?? "").toContain("思考过程")
+
+    detailsButton!.click()
+    expect(detailsButton!.getAttribute("aria-expanded")).toBe("false")
+    expect(mounted.container.textContent ?? "").not.toContain("思考过程")
+    expect(mounted.container.textContent ?? "").toContain("子任务结果正文")
+  } finally {
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("degraded task output keeps artifact type instead of forcing html", async () => {
+  const data = makeData("")
+  data.message[childSessionID] = []
+  const taskPart = data.part[parentAssistantID][0] as { state: Record<string, unknown> }
+  taskPart.state.status = "completed"
+  taskPart.state.output =
+    '<task_result>\n<artifact title="图标" type="svg"><svg viewBox="0 0 1 1"></svg></artifact>\n</task_result>'
+  taskPart.state.metadata = {
+    ...(taskPart.state.metadata as Record<string, unknown>),
+    taskStatus: "complete",
+  }
+  let opened: OutputCard | undefined
+  const mounted = mount("", {
+    data,
+    onOpenResult: (card) => {
+      opened = card
+    },
+  })
+  try {
+    await Bun.sleep(10)
+    const cardButton = Array.from(mounted.container.querySelectorAll("button")).find((button) =>
+      button.textContent?.includes("图标"),
+    )
+    expect(cardButton).toBeDefined()
+    cardButton!.click()
+    expect(opened?.type).toBe("svg")
   } finally {
     mounted.observer.disconnect()
     mounted.dispose()

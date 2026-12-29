@@ -451,7 +451,7 @@ test("collapsed child turn stays mounted so artifact auto-save and delivery effe
     for (let node = turns[1]?.parentElement; node && node !== mounted.container; node = node.parentElement) {
       if (node.style.display === "none") hidden = true
     }
-    expect(hidden).toBe(true)
+    expect(hidden).toBe(false)
   } finally {
     mounted.dispose()
     mounted.container.remove()
