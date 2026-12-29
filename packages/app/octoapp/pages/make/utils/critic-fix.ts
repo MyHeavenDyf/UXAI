@@ -11,6 +11,9 @@ export const CRITIC_FIX_AGENT = "octo_critic_fix"
  *  以 .critic- 开头,isCriticPath 能识别 */
 export const CRITIC_FIX_PREFIX = ".critic-fix-"
 
+/** 一个要用户选的做法;options 至少 2 个,第一个是默认做法 */
+export type CriticFixChoice = { question: string; options: string[] }
+
 export type CriticFixItem = {
   id: string
   /** 报告里的「第 N 条」 */
@@ -18,6 +21,10 @@ export type CriticFixItem = {
   severity: string
   group: string
   title: string
+  /** 有几种做法可选时才有(skill 1.3.0 起);确认后换成 answers,不随元数据保存 */
+  choices?: CriticFixChoice[]
+  /** 用户在确认面板里选定的做法 */
+  answers?: Array<{ question: string; answer: string }>
 }
 
 /** 写在修改指令那个文本 part 的 metadata.criticFix 上 */
@@ -69,6 +76,10 @@ export async function findReportSource(
   return undefined
 }
 
+/** 报告、修改稿的时间都取自文件名(同一格式,可以直接比较) */
+const stampOfReport = (report: string) => normalizePath(report).match(/\/\.critic\/[^/]+-(\d{8}-\d{6})\//)?.[1] ?? ""
+const stampOfDraft = (draft: string) => fileNameOf(draft).match(/^\.critic-fix-(\d{8}-\d{6})-/)?.[1] ?? ""
+
 /** 由快照路径推出这次评审的输出目录,用来把报告对应到评审会话 */
 export function outputDirOfSnapshot(snapshotPath: string): string | undefined {
   const m = normalizePath(snapshotPath).match(/^(.*\/)\.critic-(\d{8}-\d{6})-([^/]+)$/)
@@ -103,13 +114,28 @@ export function isFixablePage(subtype: string | undefined, files: readonly strin
 
 export type CriticFixReason = "busy" | "no-source" | "unsupported" | "failed"
 
+/** 同一页面的修改让这份报告暂时(或不再)能用:正在修改 / 等用户决定是否采用 / 已采用,报告对应的是旧页面 */
+export type CriticFixLock = "modifying" | "pending" | "stale"
+
 export type CriticFixAck = {
   status: "received" | "started" | "cancelled" | "rejected"
   reason?: CriticFixReason
+  lock?: CriticFixLock
   message?: string
 }
 
 export type CriticFixRequest = { requestId: string; items: CriticFixItem[]; instructions: string }
+
+/** 选项格式不对的只丢掉选项,不影响这一条的修改 */
+function parseChoices(raw: unknown): CriticFixChoice[] {
+  if (!Array.isArray(raw)) return []
+  return raw.flatMap((c: { question?: unknown; options?: unknown } | null) => {
+    const options = Array.isArray(c?.options)
+      ? c.options.filter((o): o is string => typeof o === "string" && !!o.trim())
+      : []
+    return options.length > 1 ? [{ question: String(c?.question ?? ""), options }] : []
+  })
+}
 
 /** 校验报告发来的 od:critic-fix;字段缺失或类型不对返回 undefined */
 export function parseFixRequest(data: unknown): CriticFixRequest | undefined {
@@ -120,7 +146,9 @@ export function parseFixRequest(data: unknown): CriticFixRequest | undefined {
   const items: CriticFixItem[] = []
   for (const raw of d.items as Array<Record<string, unknown> | null>) {
     if (!raw || typeof raw.title !== "string") return undefined
+    const choices = parseChoices(raw.choices)
     items.push({
+      ...(choices.length > 0 ? { choices } : {}),
       id: String(raw.id ?? ""),
       no: Number(raw.no) || 0,
       severity: String(raw.severity ?? ""),
@@ -142,18 +170,50 @@ export const FIX_MESSAGE = {
   unsupported: "此类页面暂不支持在 Octo 里修改",
   reviewing: "评审完成后可以在这里选择问题修改",
   running: "这个页面正在修改，完成后再试",
-  pending: "这个页面有一份修改待选择，请先在对话中处理",
+  pending: "上一次修改已完成，请先在左侧对话中确认是否采用",
+  stale: "页面已更新，请重新评审",
   confirming: "请先在 Octo 中处理已打开的修改确认",
   loading: "修改记录正在加载，请稍后再试",
   unknown: "暂时无法确认上一次修改是否已结束，请稍后再试",
 } as const
 
-// ── 确认面板 ───────────────────────────────────────────────────────────────
+// ── 一轮一轮改(SPEC-DES-014 §10):上一次修改没处理完不能开始下一次;采用后旧报告不能再用 ──────────
 
-const GROUPS: Array<{ key: string; label: string; note?: string }> = [
-  { key: "direct", label: "可直接改" },
-  { key: "mock", label: "用示例数据补", note: "上线前需替换为真实数据" },
-]
+type FixEntryLike = { meta: Pick<CriticFixMeta, "source" | "draft">; state: Pick<CriticFixState, "kind"> }
+
+/** 这个页面有没有正在进行、或等用户决定的修改 */
+export function fixLockOfPage(source: string, entries: readonly FixEntryLike[]): "modifying" | "pending" | undefined {
+  const key = normalizePath(source)
+  const kinds = entries.filter((e) => normalizePath(e.meta.source) === key).map((e) => e.state.kind)
+  if (kinds.includes("running")) return "modifying"
+  if (kinds.includes("pending")) return "pending"
+  return undefined
+}
+
+/** 这份报告现在处于哪个阶段;undefined 表示可以修改。采用过晚于它的修改,它对应的就是旧页面 */
+export function fixLockOfReport(
+  report: string,
+  source: string,
+  entries: readonly FixEntryLike[],
+): CriticFixLock | undefined {
+  const lock = fixLockOfPage(source, entries)
+  if (lock) return lock
+  const key = normalizePath(source)
+  const time = stampOfReport(report)
+  return entries.some(
+    (e) => e.state.kind === "adopted" && normalizePath(e.meta.source) === key && stampOfDraft(e.meta.draft) > time,
+  )
+    ? "stale"
+    : undefined
+}
+
+export const FIX_LOCK_MESSAGE: Record<CriticFixLock, string> = {
+  modifying: FIX_MESSAGE.running,
+  pending: FIX_MESSAGE.pending,
+  stale: FIX_MESSAGE.stale,
+}
+
+// ── 确认面板 ───────────────────────────────────────────────────────────────
 
 export function severityLabel(severity: string) {
   if (severity === "P1") return "严重问题"
@@ -161,13 +221,31 @@ export function severityLabel(severity: string) {
   return ""
 }
 
-/** 按分组列出条目;不认识的分组归到「其他」,不丢条目 */
+/** 要用户选做法的单独列在前面 */
 export function groupFixItems(items: readonly CriticFixItem[]) {
-  const known = new Set(GROUPS.map((g) => g.key))
   return [
-    ...GROUPS.map((g) => ({ ...g, items: items.filter((i) => i.group === g.key) })),
-    { key: "other", label: "其他", note: undefined, items: items.filter((i) => !known.has(i.group)) },
+    { key: "choose", label: "需要选择做法", items: items.filter((i) => i.choices?.length) },
+    { key: "plain", label: "直接修改", items: items.filter((i) => !i.choices?.length) },
   ].filter((g) => g.items.length > 0)
+}
+
+/** 用户的一次选择:选项下标,或「其他」里填的文字 */
+export type CriticFixPick = { option: number } | { other: string }
+
+/** 把选择落成文字。没有选过、或选了「其他」但没填的,按第一种做法 */
+export function answerFixItems(
+  items: readonly CriticFixItem[],
+  pick: (item: CriticFixItem, choice: number) => CriticFixPick | undefined,
+): CriticFixItem[] {
+  return items.map(({ choices, ...item }) => {
+    if (!choices?.length) return item
+    const answers = choices.map((choice, index) => {
+      const picked = pick({ ...item, choices }, index)
+      const answer = !picked ? "" : "other" in picked ? picked.other.trim() : (choice.options[picked.option] ?? "")
+      return { question: choice.question, answer: answer || choice.options[0]! }
+    })
+    return { ...item, answers }
+  })
 }
 
 // ── 修改会话 ───────────────────────────────────────────────────────────────
@@ -193,10 +271,14 @@ export function fixPermission(draft: string) {
   ]
 }
 
-export function fixIntro(draft: string) {
+export function fixIntro(draft: string, items: readonly CriticFixItem[]) {
+  const answers = items.flatMap((item) =>
+    (item.answers ?? []).map((a) => `- 第 ${item.no} 条${a.question ? `（${a.question}）` : ""}：${a.answer}`),
+  )
   return [
     `要修改的文件：${draft}`,
     "这是原页面的修改稿。只修改这一个文件，改完由用户对照后决定是否采用。",
+    ...(answers.length > 0 ? ["", "用户选择的做法（与下面的清单不一致时，以这里为准）：", ...answers, ""] : []),
     "下面是用户选中的修改指令清单：",
     "",
   ].join("\n")
@@ -295,6 +377,8 @@ export type CriticFixRecord = {
   decision?: CriticFixDecision
   /** 只在会话里还没有消息时保存(发送就失败时「重新修改」靠它),开始后去掉,避免占满 localStorage */
   instructions?: string
+  /** 发起失败的报错原文。会话里没有回复,刷新后只能从这里取 */
+  startError?: string
 }
 
 type RecordStore = Pick<Storage, "getItem" | "setItem">

@@ -254,7 +254,18 @@ export function criticTurnMessageID(messages: readonly MessageLike[]) {
 }
 
 /**
- * 发起失败的原因文本:去掉服务端附在后面的可用列表(prompt.ts command():
+ * 报错原文。不用通用的 sessionErrorMessage:它会把较长、或带路径 / 网址 / JSON 的报错整段丢掉(sanitizeErrorText),
+ * 只剩兜底文案 —— 「命令不存在」附带可用命令列表,必然超长,卡片就只显示「评审未能开始」。
+ */
+export function criticRawError(err: unknown, fallback: string) {
+  const data = (err as { data?: { message?: unknown } } | null | undefined)?.data
+  if (typeof data?.message === "string" && data.message.trim()) return data.message
+  if (err instanceof Error && err.message) return err.message
+  return typeof err === "string" && err.trim() ? err : fallback
+}
+
+/**
+ * 提示里用的原因文本:去掉服务端附在后面的可用列表(prompt.ts command():
  * `Command not found: "x". Available commands: …` / `Agent not found: "x". Available agents: …`),
  * 列表可能有上百项,卡片与提示只需要前半句。
  */

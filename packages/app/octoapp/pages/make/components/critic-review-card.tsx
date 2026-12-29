@@ -2,6 +2,7 @@ import { Show, type JSX } from "solid-js"
 import type { SessionStatus } from "@opencode-ai/sdk/v2/client"
 import { InsightTurn, type OutputCard } from "./insight-turn"
 import type { CriticState } from "../utils/critic-review"
+import { CriticReason } from "./critic-reason"
 
 // SPEC-DES-013 §3.6:主对话里的「DMG 预审」卡片。头部是评审状态与操作(停止 / 重新评审),
 // 下面复用 InsightTurn 渲染 critic 会话的这一轮(快检工具调用、深评子任务卡片、报告卡片),
@@ -25,6 +26,8 @@ export function CriticReviewCard(props: {
   status: SessionStatus
   /** 本对话没有其他评审在进行,且页面路径可用 */
   canRerun: boolean
+  /** 不能重新评审时给用户看的原因 */
+  rerunBlockedBy?: string
   onStop: () => void
   /** 评审记录加载失败时重新加载 */
   onRetryLoad: () => void
@@ -110,6 +113,7 @@ export function CriticReviewCard(props: {
               opacity: props.canRerun ? 1 : 0.4,
             }}
             disabled={!props.canRerun}
+            title={props.canRerun ? undefined : props.rerunBlockedBy}
             onClick={props.onRerun}
           >
             重新评审
@@ -127,7 +131,9 @@ export function CriticReviewCard(props: {
             "user-select": "text",
           }}
         >
-          {note()}
+          <Show when={props.state.kind === "failed"} fallback={note()}>
+            <CriticReason text={note()} />
+          </Show>
         </div>
       </Show>
       <Show when={recordReady() && props.messageID}>

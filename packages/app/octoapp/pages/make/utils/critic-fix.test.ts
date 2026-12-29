@@ -6,9 +6,12 @@
 import { describe, expect, test } from "bun:test"
 import { criticSnapshotPaths, isCriticPath } from "./critic-review"
 import {
+  answerFixItems,
   deriveFixState,
   findReportSource,
   fixDraftPath,
+  fixIntro,
+  fixLockOfReport,
   fixPermission,
   groupFixItems,
   isFixDraftPath,
@@ -19,7 +22,10 @@ import {
   readFixRecord,
   readFixRecords,
   saveFixRecord,
+  type CriticFixItem,
   type CriticFixMeta,
+  type CriticFixPick,
+  type CriticFixState,
 } from "./critic-fix"
 
 const NOW = new Date(2026, 11, 24, 10, 30, 5)
@@ -99,14 +105,65 @@ test("parseFixRequest 只接受字段完整的请求", () => {
   }
 })
 
-test("确认面板按分组列出,不认识的分组不丢", () => {
-  const item = (no: number, group: string) => ({ id: `i${no}`, no, severity: "P2", group, title: `t${no}` })
-  const groups = groupFixItems([item(1, "mock"), item(2, "direct"), item(3, "new")])
-  expect(groups.map((g) => [g.label, g.items.map((i) => i.no)])).toEqual([
-    ["可直接改", [2]],
-    ["用示例数据补", [1]],
-    ["其他", [3]],
+test("parseFixRequest 的做法选项:至少 2 个才算,格式不对的只丢选项", () => {
+  const parse = (choices: unknown) =>
+    parseFixRequest({ requestId: "r", instructions: "x", items: [{ id: "a", no: 1, title: "t", choices }] })?.items[0]
+      ?.choices
+  expect(parse([{ question: "q", options: ["a", "b"] }])).toEqual([{ question: "q", options: ["a", "b"] }])
+  expect(parse([{ question: "q", options: ["a", " ", 3] }, null, { options: ["a", "b"] }])).toEqual([
+    { question: "", options: ["a", "b"] },
   ])
+  for (const bad of [undefined, "x", [], [{ question: "q" }]]) expect(parse(bad)).toBeUndefined()
+})
+
+const item = (no: number, choices?: CriticFixItem["choices"]): CriticFixItem => ({
+  id: `i${no}`,
+  no,
+  severity: "P2",
+  group: "direct",
+  title: `t${no}`,
+  ...(choices ? { choices } : {}),
+})
+const CHOICES = [{ question: "怎么改？", options: ["甲", "乙", "丙"] }]
+
+test("确认面板把要选做法的单独列在前面;都没有选项时只有一组", () => {
+  const groups = groupFixItems([item(1), item(2, CHOICES), item(3)])
+  expect(groups.map((g) => [g.key, g.items.map((i) => i.no)])).toEqual([
+    ["choose", [2]],
+    ["plain", [1, 3]],
+  ])
+  expect(groupFixItems([item(1)]).map((g) => g.key)).toEqual(["plain"])
+})
+
+test("用户的选择:没选、「其他」没填按第一种;选项不随元数据保存", () => {
+  const answer = (pick: CriticFixPick | undefined) => answerFixItems([item(1, CHOICES)], () => pick)[0]!.answers![0]!.answer
+  expect([answer(undefined), answer({ option: 2 }), answer({ other: " 自定义 " }), answer({ other: "  " })]).toEqual([
+    "甲",
+    "丙",
+    "自定义",
+    "甲",
+  ])
+  expect(answerFixItems([item(1, CHOICES), item(2)], () => undefined)).toEqual([
+    { ...item(1), answers: [{ question: "怎么改？", answer: "甲" }] },
+    item(2),
+  ])
+  expect(fixIntro("/w/d.html", [item(2)])).not.toContain("用户选择的做法")
+})
+
+test("报告处于哪个阶段:只看同一个页面;采用过晚于这份报告的修改就不能再用", () => {
+  const entry = (kind: CriticFixState["kind"], source = META.source) => ({ meta: { ...META, source }, state: { kind } })
+  const lock = (entries: ReturnType<typeof entry>[], report = META.report) => fixLockOfReport(report, META.source, entries)
+  expect(lock([])).toBeUndefined()
+  expect(lock([entry("adopted"), entry("running")])).toBe("modifying")
+  expect(lock([entry("pending")])).toBe("pending")
+  expect(lock([entry("pending", "/w/other.html"), entry("adopted", "/w/other.html")])).toBeUndefined()
+  // 保留修改前、失败、没有改动:页面没变,报告接着用
+  for (const kind of ["discarded", "failed", "unchanged", "handled", "readonly"] as const)
+    expect(lock([entry(kind)])).toBeUndefined()
+  expect(lock([entry("adopted")])).toBe("stale")
+  expect(lock([entry("adopted")], "C:\\w\\.critic\\p-20261224-100000\\report\\r.html")).toBe("stale")
+  // 采用之后重新评审得到的新报告
+  expect(lock([entry("adopted")], "/w/.critic/p-20261224-110000/report/r.html")).toBeUndefined()
 })
 
 test("fixPermission 只放行修改稿这一个文件", () => {
@@ -137,7 +194,7 @@ describe("deriveFixState", () => {
   }
   const kind = (patch: Partial<Parameters<typeof deriveFixState>[0]>) => deriveFixState({ ...base, ...patch }).kind
 
-  test("正常结束:有变化待选择,没变化未改动", () => {
+  test("正常结束:有变化待采用,没变化未改动", () => {
     expect(kind({})).toBe("pending")
     expect(kind({ files: { draft: "old", source: "old" } })).toBe("unchanged")
     // 期间原页面又被改过,仍可选择(采用时再确认)

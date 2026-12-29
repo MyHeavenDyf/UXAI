@@ -52,6 +52,9 @@ import type { ResultTab } from "./tab-store"
 import "./inspect-panel.css"
 import "./manual-edit-panel.css"
 
+/** DMG 评审报告发来的消息(SPEC-DES-011 §4) */
+const CRITIC_MESSAGES = new Set(["od:critic-hello", "od:critic-fix", "od:critic-fix-focus", "od:critic-re-review"])
+
 // Helper: Extract artifact filename from absolute or relative path
 function getArtifactFilename(filePath: string | undefined): string {
   if (!filePath) return ''
@@ -213,7 +216,7 @@ export function HtmlRenderer(props: {
   registerIframePostMessage?: (fn: (data: unknown) => void) => void
   /** 注册一个获取当前 iframe 元素的 getter（用于坐标换算 / source 匹配） */
   iframeElementGetter?: (getter: () => HTMLIFrameElement | undefined) => void
-  /** DMG 评审报告发来的消息(od:critic-hello / od:critic-fix,SPEC-DES-014) */
+  /** DMG 评审报告发来的消息(CRITIC_MESSAGES,SPEC-DES-011 §4) */
   onCriticMessage?: (data: Record<string, unknown>) => void
   /** 当前 tab 的 subtype（用于调用 subtype handler 的归档钩子） */
   subtype?: string
@@ -1720,7 +1723,7 @@ onMount(() => {
     if (e.source !== iframe.contentWindow) return
     const d = e.data
     if (!d || typeof d !== "object") return
-    if (d.type === "od:critic-hello" || d.type === "od:critic-fix") {
+    if (CRITIC_MESSAGES.has(d.type)) {
       props.onCriticMessage?.(d)
       return
     }
