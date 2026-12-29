@@ -91,6 +91,14 @@
 - 合入演练(同批):merge-tree 对 `origin/dev`(41876dcf4)→ **72 个冲突文件,报警触发(阈值 45)**;`src/runtime` 桥接层 0 冲突,冲突集中于 app 壳层/服务端路由/i18n。用户裁决:暂不处理,留档。
 - manifest 守卫对陌生版本的反应已单独验证(正确拒绝 + 重签指引);CI 挂载结论:钉版本与 manifest 一致,`dsh-runtime` job 天然跑四件套,哈希可复现性待首个 CI run 验证(未推送,如实标注)。
 
+### 第八批(全量自审:两处 bug 修复)
+
+对 11 个提交的全部生产代码 diff(~300 行)做逐文件自审,结论:
+- **修复 1(资源泄漏,中等)**:Hono board SSE 的 `onTeamTaskEvents` 订阅存在中止竞态——`getRuntime` 冷启动可达数秒,SSE 在此期间断开则订阅落地后永不退订,死流闭包挂活 runtime 监听集、每个 `team/task` 事件触发无用 board 重读(直到 runtime 销毁)。补 `boardEventsAborted` 守卫(httpapi 侧本就有 `disposed` 守卫,双栈现已对称)。
+- **修复 2(UX,轻微)**:`NativePlanReview.answerOnce` 原在 `await` 前清空反馈草稿,应答失败会丢用户输入;改为成功后清空。
+- **排除的疑点**(查证后均安全):`getRuntime` 在 SSE 打开时可能拉起 DSH 进程——旧 2 秒轮询的 `statusBoardPlan → runtimeForSession → getRuntime` 本就同路径同副作用,非本分支引入;session dock 的 `onMount/measure/resize-observer` 在 plan-review 早返回渲染下全程空安全(`!root` 守卫、可选链、`filterNonNullable`);insight dock 早返回正确跳过其后的 onMount/onCleanup;`createResizeObserver` 过滤空元素;insight 的 fire-and-forget `onReply` 双击由服务端 deferred 语义兜底。
+- 验证:双包 typecheck exit 0;m16-t3 守卫 4 pass、boundary 四件套 12+2 pass、组件套件 5 pass。
+
 ## 3. 未完成项(如实标注)
 
 - T1:GUI 实机走查未做(桌面端真实点击验证 NativePlanReview)

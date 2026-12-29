@@ -37,8 +37,10 @@ export const NativePlanReview: Component<{
 
   const answerOnce = async (value: string) => {
     const trimmed = value.trim()
-    setFeedback("")
+    // The draft is cleared only after the answer resolves: a failed reply
+    // (mutation/network error) must not silently discard the user's feedback.
     await props.onAnswer([trimmed.length > 0 ? [trimmed] : []])
+    setFeedback("")
   }
 
   return (
