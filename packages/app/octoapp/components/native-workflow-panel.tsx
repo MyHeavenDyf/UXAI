@@ -215,6 +215,11 @@ export const NativeWorkflowPanel: Component<{
             <Show when={loading()}>
               <span style={subtle}>{language.t("native.workflow.loading")}</span>
             </Show>
+            <Show when={!loading() && error()}>
+              <span data-native-workflow-error style={{ ...subtle, color: "#C62828" }}>
+                {language.t("native.workflow.error")}
+              </span>
+            </Show>
             <span style={{ margin: "0 0 0 auto", color: "var(--octo-text-secondary, #777)", "flex-shrink": 0 }}>
               {expanded() ? language.t("native.workflow.collapse") : language.t("native.workflow.expand")}
             </span>

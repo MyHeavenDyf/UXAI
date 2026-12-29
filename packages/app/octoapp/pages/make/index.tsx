@@ -118,6 +118,7 @@ import { interpretSessionCommandResult, verifyCommandState, type SessionCommandO
 import { projectionUnit, useRuntimeComposition } from "@/utils/runtime-composition"
 import { clearForkBoundary as clearStoredForkBoundary, loadForkBoundary as loadStoredForkBoundary, saveForkBoundary as saveStoredForkBoundary } from "./utils/fork-boundary"
 import { directoryHeader, serverAuthHeaders } from "@/utils/headers"
+import { staleBusySessionIDs } from "@/utils/session-status-reconcile"
 import { AttachmentBar, type Attachment, type AttachmentStatus, type AttachmentSource } from "./components/attachment-bar"
 import { validateFile, validateFileForExternal, formatUploadsForPrompt, isImageFile, imageMimeFor, getExt } from "../insight/lib/upload"
 import { importFileToWorktree } from "../insight/utils/worktree-import"
@@ -2043,7 +2044,40 @@ const sessionMessagesLoaded = createMemo(() => {
   // ── 阻塞检测计时器 ────────────────────────────────────────────
   const [lastDeltaTime, setLastDeltaTime] = createSignal(Date.now())
   const [blockTime, setBlockTime] = createSignal(0)
- 
+
+  // The status event is the fast path; this snapshot check is the recovery
+  // path for when an idle event is lost or an optimistic busy write outlives
+  // its run. `/session/status` omits idle sessions, so an absent key is idle.
+  let sessionStatusProbeInFlight = false
+  const reconcileSessionStatus = async () => {
+    if (sessionStatusProbeInFlight) return
+    sessionStatusProbeInFlight = true
+    const local = { ...sync.data.session_status }
+    const deltaAtProbe = lastDeltaTime()
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 5_000)
+    try {
+      const result = await sdk.client.session.status({ directory: sdk.directory }, { signal: controller.signal })
+      // A new delta means a new attempt started while the snapshot was in
+      // flight; the old snapshot must not clear its busy state.
+      if (lastDeltaTime() !== deltaAtProbe) return
+      const server = result.data ?? {}
+      let cleared = false
+      for (const sessionID of staleBusySessionIDs({ local, server })) {
+        sync.set("session_status", sessionID, { type: "idle" })
+        cleared = true
+      }
+      if (!cleared) return
+      setLastDeltaTime(Date.now())
+      setBlockTime(0)
+    } catch {
+      // A failed probe leaves the existing state alone; the next tick retries.
+    } finally {
+      clearTimeout(timeout)
+      sessionStatusProbeInFlight = false
+    }
+  }
+
   const TOOL_STALE_MS = 300_000
   const [toolStale, setToolStale] = createSignal(false)
   let lastToolActivityAt = Date.now()
@@ -2052,6 +2086,7 @@ const sessionMessagesLoaded = createMemo(() => {
     const hasQuestion = sessionQuestionRequest(sync.data.session, sync.data.question, params.id)
     if (effectiveBusy() && !hasQuestion) {
       setLastDeltaTime(Date.now())
+      let lastStatusProbeAt = 0
       blockTimer = setInterval(() => {
         const childActive = [...childSessionIDs()].some((id) => sync.data.session_status[id]?.type === "busy")
         if (hasRunningTool() && (childActive || Date.now() - lastToolActivityAt <= TOOL_STALE_MS)) {
@@ -2062,6 +2097,10 @@ const sessionMessagesLoaded = createMemo(() => {
         setToolStale(hasRunningTool())
         const blockedMs = Date.now() - lastDeltaTime()
         setBlockTime(blockedMs > 3000 ? Math.floor(blockedMs / 1000) : 0)
+        if (blockedMs >= 30_000 && Date.now() - lastStatusProbeAt >= 15_000) {
+          lastStatusProbeAt = Date.now()
+          void reconcileSessionStatus()
+        }
       }, 1000)
     } else {
       if (blockTimer) { clearInterval(blockTimer); blockTimer = undefined }
