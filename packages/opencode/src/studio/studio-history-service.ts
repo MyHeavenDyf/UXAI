@@ -472,13 +472,33 @@ export function materializeStudioGeneration(directory: string, generationID: str
 }
 
 // 单条媒体的缩略图状态回写：避免为一张图重算并 upsert 整条 generation（O(images²)）。
+// 图层分离的首图在「我的资产」里显示的是上传原图：结果图（底图）的缩略图不能写回这一行，
+// 否则列表会重新显示底图。会话气泡里的底图缩略图读的是生成记录，不受影响
 export function updateStudioHistoryThumbnail(
   directory: string,
   generationID: string,
   mediaIndex: number,
   input: { thumbnailUrl?: string | null; thumbnailStatus: string; preserveUrl?: boolean },
 ) {
-  Database.use((db) =>
+  Database.use((db) => {
+    const row = db
+      .select({
+        url: StudioHistoryTable.url,
+        capability: StudioHistoryTable.capability,
+        request: StudioGenerationTable.request,
+      })
+      .from(StudioHistoryTable)
+      .innerJoin(StudioGenerationTable, and(
+        eq(StudioGenerationTable.id, StudioHistoryTable.generation_id),
+        eq(StudioGenerationTable.directory, StudioHistoryTable.directory),
+      ))
+      .where(and(
+        eq(StudioHistoryTable.directory, directory),
+        eq(StudioHistoryTable.generation_id, generationID),
+        eq(StudioHistoryTable.media_index, mediaIndex),
+      ))
+      .get()
+    if (row?.capability === "image.layer-separation" && row.url === layerSeparationOriginalImage(row.request?.input)) return
     db
       .update(StudioHistoryTable)
       .set({
@@ -491,8 +511,8 @@ export function updateStudioHistoryThumbnail(
         eq(StudioHistoryTable.generation_id, generationID),
         eq(StudioHistoryTable.media_index, mediaIndex),
       ))
-      .run(),
-  )
+      .run()
+  })
 }
 
 // 终端失败的缩略图回写为 failed，避免历史列表长期停留在 pending。
@@ -622,6 +642,8 @@ export function backfillStudioHistory(directory: string) {
     const rows = db
       .select({
         id: StudioHistoryTable.id,
+        session_id: StudioHistoryTable.session_id,
+        created_at: StudioHistoryTable.created_at,
         kind: StudioHistoryTable.kind,
         media_index: StudioHistoryTable.media_index,
         capability: StudioHistoryTable.capability,
@@ -669,16 +691,16 @@ export function backfillStudioHistory(directory: string) {
       const resolution = row.kind === "video"
         ? (videoResolution(row.request?.input, row.result?.videoQualityMode) ?? null)
         : row.resolution
-      // 存量图层分离记录曾在「我的资产」里显示拆出的底图：修复为发送前上传的原图，
-      // 并把缩略图直接指向原图（已就绪），避免沿用的底图缩略图继续显示。
-      const original = row.capability === "image.layer-separation" && row.media_index === 0
-        ? layerSeparationOriginalImage(row.request?.input)
+      // 图层分离的首图在「我的资产」里显示发送前上传的原图，而不是拆出的底图。与首次物化走同一套取图规则：
+      // 原图可用时历史行改为原图（不挂结果图的缩略图，直接显示原图），存量记录显示的底图和底图缩略图被替换；
+      // 已经改为原图但原图文件后来不存在时，回退到结果图和它的缩略图状态
+      const media = row.capability === "image.layer-separation" && row.media_index === 0
+        ? extractMediaFromResult(row.result ?? undefined, row.session_id, row.created_at, row.request?.input)[0]
         : undefined
-      const mediaChanged = original !== undefined && (
-        row.url !== original ||
-        row.thumbnail_url !== null ||
-        row.thumbnail_status !== "ready"
-      )
+      const original = media ? layerSeparationOriginalImage(row.request?.input) : undefined
+      const mediaChanged = media !== undefined && (original !== undefined
+        ? row.url !== original || row.thumbnail_url !== null || row.thumbnail_status !== "ready"
+        : row.url !== media.url)
       const textChanged = (Object.keys(columns) as (keyof typeof columns)[]).some((key) => columns[key] !== row[key])
       return !textChanged && resolution === row.resolution && !mediaChanged
         ? []
@@ -687,8 +709,8 @@ export function backfillStudioHistory(directory: string) {
             set: {
               resolution,
               ...columns,
-              ...(mediaChanged && original !== undefined
-                ? { url: original, thumbnail_url: null, thumbnail_status: "ready" }
+              ...(mediaChanged && media
+                ? { url: media.url, thumbnail_url: media.thumbnailUrl ?? null, thumbnail_status: media.thumbnailStatus ?? "pending" }
                 : {}),
             },
           }]

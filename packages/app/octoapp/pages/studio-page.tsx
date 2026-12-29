@@ -5465,7 +5465,11 @@ function StudioPageContent() {
         }
       }),
     )
-    return images.filter((item): item is DoodleInitialImage => Boolean(item))
+    const loaded = images.filter((item): item is DoodleInitialImage => Boolean(item))
+    // 有图层读取失败（地址失效或网络错误）：这些图层不会进入涂鸦编辑，提示用户
+    const failed = layers.length - loaded.length
+    if (failed > 0) showFloatingNotice("info", `有 ${failed} 个图层加载失败，未放入涂鸦编辑`)
+    return loaded
   }
 
   // 图片详情里的入口：详情里显示的是生成结果的图片地址，弹框要在这张图上绘制并导出，所以先把图片读成数据，

@@ -783,6 +783,81 @@ test("layer separation layers show in the doodle dialog as uploaded image elemen
   }
 })
 
+// 打开弹框时预先放入的图层还在加载时，导出的图片会缺少这些图层：发送要等它们加载完成
+test("the doodle editor waits for preset images to load before sending", async () => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "Image")!
+  const layers: Array<() => void> = []
+  const track = spyOn(tracker, "interaction").mockImplementation(() => {})
+  Object.defineProperty(globalThis, "Image", {
+    configurable: true,
+    value: class extends descriptor.value {
+      get width() {
+        return 300
+      }
+      get height() {
+        return 200
+      }
+      set src(value: string) {
+        // 底图立即加载完成；预先放入的图层等测试触发加载完成
+        if (value === "data:image/png;base64,LAYER") {
+          layers.push(() => this.dispatchEvent(new Event("load")))
+          return
+        }
+        queueMicrotask(() => this.dispatchEvent(new Event("load")))
+      }
+    },
+  })
+  try {
+    await createRoot(async (dispose) => {
+      const container = document.createElement("div")
+      document.body.append(container)
+      const getContext = HTMLCanvasElement.prototype.getContext
+      const canvasContext = spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (this: HTMLCanvasElement, type: string, options?: unknown) {
+        const context = getContext.call(this, type, options) as CanvasRenderingContext2D
+        for (const name of ["setLineDash", "roundRect", "strokeRect", "fillRect"]) if (!(name in context)) Object.assign(context, { [name]: () => {} })
+        return context
+      } as typeof getContext)
+      const requests: DoodleSendRequest[] = []
+      const unmount = render(() => createComponent(StudioDoodleEditDialog, {
+        image: { id: "base", name: "base.png", mime: "image/png", dataUrl: "data:image/png;base64,BASE" },
+        initialImages: [{ src: "data:image/png;base64,LAYER", left: 10, top: 20, width: 30, height: 40 }],
+        onClose: () => {},
+        onSend: (request) => {
+          requests.push(request)
+        },
+      }), container)
+      try {
+        const canvas = container.querySelector<HTMLCanvasElement>("canvas")!
+        canvas.setPointerCapture = () => {}
+        canvas.getBoundingClientRect = () => ({ left: 100, top: 100, width: 768, height: 500 }) as DOMRect
+        await Bun.sleep(40)
+        const prompt = container.querySelector<HTMLElement>(".studio-doodle-edit-prompt[contenteditable]")!
+        const sendButton = container.querySelector<HTMLButtonElement>("button.studio-doodle-edit-prompt-send")!
+        prompt.appendChild(document.createTextNode("换成红色"))
+        prompt.dispatchEvent(new Event("input", { bubbles: true }))
+        // 图层还在加载：回车发送不生效并提示，发送按钮不可点
+        prompt.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }))
+        expect([requests.length, sendButton.disabled, container.querySelector(".studio-doodle-edit-notice")?.textContent])
+          .toEqual([0, true, "图片加载中，请稍后再发送"])
+        // 图层加载完成：可以发送
+        layers[0]!()
+        await Bun.sleep(20)
+        expect(sendButton.disabled).toBe(false)
+        sendButton.click()
+        expect(requests).toHaveLength(1)
+      } finally {
+        canvasContext.mockRestore()
+        unmount()
+        container.remove()
+        dispose()
+      }
+    })
+  } finally {
+    Object.defineProperty(globalThis, "Image", descriptor)
+    track.mockRestore()
+  }
+})
+
 test("the doodle brush draws a stroke that can be undone and redone", async () => {
   await createRoot(async (dispose) => {
     const container = document.createElement("div")

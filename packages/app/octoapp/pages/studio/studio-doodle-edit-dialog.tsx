@@ -598,6 +598,9 @@ export function StudioDoodleEditDialog(props: {
   const [editor, setEditor] = createStore({
     tool: "" as "" | DoodleTool,
     elements: [] as DoodleElement[],
+    // 画布上还没加载完的图片元素（打开弹框时预先放入的图层、重新编辑恢复的图片）的数量：
+    // 加载完成前导出的图片会缺少它们，发送要等它们加载完
+    loadingImages: 0,
     past: [] as DoodleSnapshot[],
     future: [] as DoodleSnapshot[],
     selected: [] as string[],
@@ -800,17 +803,26 @@ export function StudioDoodleEditDialog(props: {
     source.src = props.image.dataUrl
   })
 
-  // 上传到画布上的图片（包括打开时预先放入的图层）要重新加载后才能绘制（绘制时用的图片缓存只在上传时填充）：加载完成后重画画布
+  // 上传到画布上的图片（包括打开时预先放入的图层）要重新加载后才能绘制（绘制时用的图片缓存只在上传时填充）：加载完成后重画画布。
+  // 加载中的图片数量记在 editor.loadingImages 里：全部加载完成（成功或失败）之前不能发送
   function loadImageElements(elements: readonly DoodleElement[]) {
-    elements.forEach((element) => {
+    const pending = elements.filter((element) => element.type === "image" && !uploadedImages.has(element.src))
+    if (pending.length === 0) return
+    setEditor("loadingImages", (count) => count + pending.length)
+    const loaded = () => setEditor("loadingImages", (count) => count - 1)
+    pending.forEach((element) => {
       if (element.type !== "image") return
       const image = new Image()
       image.onload = () => {
         uploadedImages.set(element.src, image)
+        loaded()
         baseDirty = true
         draw()
       }
-      image.onerror = () => console.warn("[StudioDoodleEditDialog] image element failed to load", element.src.slice(0, 64))
+      image.onerror = () => {
+        console.warn("[StudioDoodleEditDialog] image element failed to load", element.src.slice(0, 64))
+        loaded()
+      }
       image.src = element.src
     })
   }
@@ -1821,6 +1833,11 @@ export function StudioDoodleEditDialog(props: {
   // trigger 是发送的方式：button 是点击发送按钮，enter 是在输入框里按回车（埋点用）
   function send(trigger: "button" | "enter") {
     if (props.busy || sent) return
+    // 画布上的图片（图层分离拆出的图层）还没加载完：现在导出的图片会缺少它们，提示稍后再发送
+    if (editor.loadingImages > 0) {
+      showNotice("图片加载中，请稍后再发送")
+      return
+    }
     // 正在输入文字时点击发送：先结束文字编辑，这样正在输入的文字也会出现在导出的图片里
     if (editor.editingTextId) commitText(textAreaRef?.value ?? "")
     const prompt = promptText().trim()
@@ -2489,8 +2506,8 @@ export function StudioDoodleEditDialog(props: {
                 type="button"
                 class="studio-composer-send studio-doodle-edit-prompt-send"
                 aria-label="发送"
-                title={props.busy ? "当前任务生成中，请等待完成或取消后再发送" : "发送"}
-                disabled={props.busy}
+                title={props.busy ? "当前任务生成中，请等待完成或取消后再发送" : editor.loadingImages > 0 ? "图片加载中，请稍后再发送" : "发送"}
+                disabled={props.busy || editor.loadingImages > 0}
                 onClick={() => send("button")}
               />
             </div>
