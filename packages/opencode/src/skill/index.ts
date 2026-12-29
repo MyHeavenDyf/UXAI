@@ -87,7 +87,7 @@ export interface Interface {
   readonly get: (name: string) => Effect.Effect<Info | undefined>
   readonly getMany: (names: string[]) => Effect.Effect<Info[]>
   readonly all: () => Effect.Effect<Info[]>
-  readonly files: (info: Info, options?: { signal?: AbortSignal }) => Effect.Effect<string[]>
+  readonly files: (info: Info, options?: { signal?: AbortSignal; limit?: number }) => Effect.Effect<string[]>
   readonly dirs: () => Effect.Effect<string[]>
   readonly available: (agent?: Agent.Info) => Effect.Effect<Info[]>
   readonly refresh: () => Effect.Effect<void>
@@ -409,11 +409,18 @@ export const layer = Layer.effect(
       return Object.values(s.skills)
     })
 
-    const files = Effect.fn("Skill.files")(function* (info: Info, options?: { signal?: AbortSignal }) {
+    /** Sample up to `limit` supporting files (SKILL.md excluded) from the
+     *  skill directory. The list is an existence hint for the model — "these
+     *  resources exist here" — never a read instruction; formatLoaded's
+     *  guidance says to read them only when the task needs them. Sampling
+     *  caps the hint so a stuffed skill directory cannot balloon the
+     *  injected prompt. */
+    const files = Effect.fn("Skill.files")(function* (info: Info, options?: { signal?: AbortSignal; limit?: number }) {
       const dir = path.dirname(info.location)
       const result = yield* rg.files({ cwd: dir, follow: false, hidden: true, signal: options?.signal }).pipe(
         Stream.filter((file: string) => path.basename(file) !== "SKILL.md"),
         Stream.map((file: string) => path.resolve(dir, file)),
+        Stream.take(options?.limit ?? 10),
         Stream.runCollect,
         Effect.orDie,
       )
@@ -475,7 +482,7 @@ export const defaultLayer = layer.pipe(
   Layer.provide(Ripgrep.defaultLayer),
 )
 
-export function formatLoaded(info: Info, files: string[]) {
+export function formatLoaded(info: Info, files: string[] = []) {
   const dir = path.dirname(info.location)
   return [
     `# Skill: ${info.name}`,
@@ -483,8 +490,12 @@ export function formatLoaded(info: Info, files: string[]) {
     info.content.trim(),
     "",
     `Skill directory (absolute path): ${dir}`,
-    "All listed paths are native absolute filesystem paths. Use them directly as read tool filePath values.",
-    "Do not use relative paths or file:// URLs as read tool filePath values.",
+    // 文件清单是采样而非全量,也不指示直接读取——全量列出+directly-as-read 会
+    // 让模型把 skill 目录的辅助文件整个读进上下文(分发环境 skill 目录带资源
+    // 时尤甚)。模型按需读取:任务需要什么就读什么;引用不全时 glob 目录发现。
+    "Supporting files (scripts, references, templates) may exist in the skill directory.",
+    "The file list below is sampled and may be incomplete. Read a file only when the task needs it: resolve paths mentioned in the skill content against this directory and pass the absolute path to the read tool (never relative paths or file:// URLs).",
+    "Use glob on this directory when a needed file is not listed or a referenced path is incomplete.",
     "",
     "<skill_files>",
     ...files.map((file) => `<file>${file}</file>`),
