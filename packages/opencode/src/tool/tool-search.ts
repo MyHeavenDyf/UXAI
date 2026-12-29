@@ -58,12 +58,44 @@ export function formatAnnouncement(names: string[]): string {
 // 降级为直传(不 defer、不建元工具),避免直传工具与元工具同名产生歧义。
 export const RESERVED_METATOOL_NAMES = new Set(["search_tools", "execute_tool"])
 
-// flag on 时保持直传的内置工具:只保留交互协议层 —— 错误自纠(invalid)、用户应答
-// (question)、子代理派发(task,路由架构的脊柱,其描述还携带 describeTask 动态
-// 候选清单)、规划确认(plan_exit)、skill 加载(skill,404B 极小且是 skill 流程的
-// 入口协议)。其余内置工具与全部 MCP 工具一律进 defer 桶,渐进式披露全局生效,
-// 不再依赖 per-agent defer 列表。
-export const CORE_DIRECT_TOOLS = new Set(["invalid", "question", "task", "plan_exit", "skill"])
+// flag on 时保持直传的内置工具,分三层:
+// 1. 交互协议层 —— 错误自纠(invalid)、用户应答(question)、子代理派发(task,
+//    路由架构的脊柱,其描述还携带 describeTask 动态候选清单)、规划确认(plan_exit)、
+//    skill 加载(skill,404B 极小且是 skill 流程的入口协议)。
+// 2. 基础工作工具(2026-12-26 回归直传)—— bash/read/write/edit/apply_patch/glob/
+//    grep/lsp/webfetch/websearch。全局 defer 实测两步链路(search→execute 信封)
+//    是工具调用失败的主要来源:参数嵌套错位静默变空参、模型从历史学错形态后
+//    裸传内层参数、select 拼写偏差引发重搜循环。高频基础工具回归直传消除该失败面,
+//    固定成本约 15KB 描述文本(≈4.5K token)+ schema,换取调用可靠性。
+//    todowrite(8.8KB,全库最大单工具)仍留 defer 桶:低频长描述,继续按需支付。
+// 3. insight 专属工具(2026-12-26 直传)—— knowledge_search/insight_report_search/
+//    get_session_identity/extract_document。可见性本身由 registry(agent=octo_insight)
+//    与 permission(defaults deny,insight 链显式 allow)限定,进本集合只对 insight
+//    会话生效,等效于 insight 专属直传;其 MCP(uxr-tool)另经 BUILTIN_DIRECT_MCP
+//    直传(config/builtin-mcp.ts),chip turn 的 buildToolGate 仍按 turn 关闭业务工具。
+// defer 桶只留业务/长尾内置工具(schedule_*、生图、todowrite)与全部用户 MCP 工具,
+// 渐进式披露对长尾继续生效,不依赖 per-agent defer 列表。
+export const CORE_DIRECT_TOOLS = new Set([
+  "invalid",
+  "question",
+  "task",
+  "plan_exit",
+  "skill",
+  "bash",
+  "read",
+  "write",
+  "edit",
+  "apply_patch",
+  "glob",
+  "grep",
+  "lsp",
+  "webfetch",
+  "websearch",
+  "knowledge_search",
+  "insight_report_search",
+  "get_session_identity",
+  "extract_document",
+])
 
 // 单次 search 结果的总字符预算(约 6K token)。search 结果持久留在 message history
 // 且每轮重放,不设上限时大 MCP 工具集下一次查询可注入几十 KB——恰好制造渐进式披露

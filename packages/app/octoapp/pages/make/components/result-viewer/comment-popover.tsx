@@ -32,6 +32,26 @@ export interface FileComment {
   commenterName?: string
   commenterAccount?: string
   commenterAvatar?: string
+  /** 线程消息（画布直接编辑改版）；存量单条 note 由后端 load 平移为 msgs[0] */
+  msgs?: CommentMsg[]
+  resolved?: boolean
+  resolvedAt?: number
+  resolvedBy?: string
+  /** 模块名（全部评论分组用） */
+  section?: string
+}
+
+/** 线程消息（画布直接编辑评论线程） */
+export interface CommentMsg {
+  id: string
+  who: string
+  text: string
+  /** 是否 @Octo（发表即发送给模型） */
+  at?: boolean
+  t: number
+  /** 'sent' = 已发送给 Octo */
+  state?: string
+  edited?: boolean
 }
 
 export interface CommentPopoverTarget {
@@ -62,7 +82,9 @@ export function CommentPopover(props: {
   externalClickSignal?: number
   allComments?: FileComment[]
   readOnly?: boolean
-  onSave: (note: string, attachments: CommentAttachment[], pendingFiles: File[]) => void
+  onSave: (note: string, attachments: CommentAttachment[], pendingFiles: File[], opts?: { sendToOcto?: boolean }) => void
+  onReply?: (text: string, sendToOcto: boolean) => void
+  onResolve?: (resolved: boolean) => void
   onDelete?: () => void
   onClose: () => void
   onUploadAttachment?: (file: File) => void
@@ -76,6 +98,9 @@ export function CommentPopover(props: {
   const [pendingFiles, setPendingFiles] = createSignal<File[]>([])
   const [isEditing, setIsEditing] = createSignal(false)
   const [originalNote, setOriginalNote] = createSignal("")
+  const [sendToOcto, setSendToOcto] = createSignal(false)
+  const [replyText, setReplyText] = createSignal("")
+  const [replyToOcto, setReplyToOcto] = createSignal(false)
   
   // 当 comment 变化时，重置所有状态
   createEffect(() => {
@@ -211,8 +236,16 @@ export function CommentPopover(props: {
   const handleSend = (e: MouseEvent) => {
     e.stopPropagation()
     if (!hasContent()) return
-    props.onSave(note(), attachments(), pendingFiles())
+    props.onSave(note(), attachments(), pendingFiles(), { sendToOcto: sendToOcto() })
     props.onClose()
+  }
+
+  const handleReply = () => {
+    const t = replyText().trim()
+    if (!t) return
+    props.onReply?.(t, replyToOcto())
+    setReplyText("")
+    setReplyToOcto(false)
   }
 
   const handleDelete = (e: MouseEvent) => {
@@ -360,6 +393,32 @@ export function CommentPopover(props: {
             </Show>
           </Show>
 
+          {/* 线程消息（画布直接编辑改版： msgs 列表 + 回复 + ✓ 解决） */}
+          <Show when={(props.comment?.msgs?.length ?? 0) > 1}>
+            <div class="comment-thread-list">
+              <For each={props.comment!.msgs!.slice(1)}>
+                {(m) => (
+                  <div class="comment-thread-item">
+                    <div class="comment-thread-item-head">
+                      <span class="comment-thread-item-who" classList={{ octo: m.who === "Octo" }}>{m.who === "Octo" ? "✦ Octo" : m.who}</span>
+                      <Show when={m.at}>
+                        <span class="comment-thread-at">@Octo</span>
+                      </Show>
+                      <Show when={m.state === "sent"}>
+                        <span class="comment-thread-state">已发送给 Octo</span>
+                      </Show>
+                      <span class="comment-thread-item-t">{formatCommentTime(m.t)}</span>
+                    </div>
+                    <div class="comment-thread-item-text">{m.text}</div>
+                  </div>
+                )}
+              </For>
+            </div>
+          </Show>
+          <Show when={props.comment?.resolved}>
+            <div class="comment-thread-resolved">✓ 已解决{props.comment!.resolvedBy ? ` · ${props.comment!.resolvedBy}` : ""}{props.comment!.resolvedAt ? ` · ${formatCommentTime(props.comment!.resolvedAt)}` : ""}</div>
+          </Show>
+
           <Show when={isEditing()}>
             <div class="comment-input-field comment-input-field-with-content comment-edit-container">
               <textarea
@@ -450,6 +509,54 @@ export function CommentPopover(props: {
             </div>
           </div>
         </Show>
+
+        {/* 回复框 + 解决按钮（画布直接编辑改版） */}
+        <div class="comment-reply-field">
+          <textarea
+            class="comment-reply-text"
+            value={replyText()}
+            onInput={(e) => setReplyText(e.currentTarget.value)}
+            placeholder={props.comment?.resolved ? "回复以重新打开…" : "回复，输入 @Octo 让 Octo 处理"}
+            rows={1}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.isComposing) {
+                e.preventDefault()
+                handleReply()
+              }
+              e.stopPropagation()
+            }}
+          />
+          <div class="comment-reply-actions">
+            <label class="comment-reply-octo" onclick={(e) => e.stopPropagation()}>
+              <input
+                type="checkbox"
+                checked={replyToOcto()}
+                onChange={(e) => setReplyToOcto(e.currentTarget.checked)}
+                onInput={(e) => {
+                  const v = e.currentTarget.value
+                  // 输入 @octo 触发勾选（简单匹配尾部 token）
+                  if (/@octo\s*$/i.test(v)) setReplyToOcto(true)
+                }}
+              />
+              发送给 Octo
+            </label>
+            <button type="button" class="comment-reply-send" disabled={!replyText().trim()} onClick={handleReply}>
+              {props.comment?.resolved ? "回复并重新打开" : "回复"}
+            </button>
+            <button
+              type="button"
+              class="comment-resolve-btn"
+              classList={{ done: !!props.comment?.resolved }}
+              title={props.comment?.resolved ? "已解决，点击重新打开" : "标记为已解决"}
+              onClick={(e) => {
+                e.stopPropagation()
+                props.onResolve?.(!props.comment?.resolved)
+              }}
+            >
+              ✓
+            </button>
+          </div>
+        </div>
       </Show>
 
       <Show when={!props.readOnly}>
@@ -528,6 +635,14 @@ export function CommentPopover(props: {
                 onChange={handleFileInput}
                 style={{ display: "none" }}
               />
+            </label>
+            <label class="comment-new-octo" onclick={(e) => e.stopPropagation()} title="勾选后点发表即发送给 Octo，回复会写回这条评论">
+              <input
+                type="checkbox"
+                checked={sendToOcto()}
+                onChange={(e) => setSendToOcto(e.currentTarget.checked)}
+              />
+              发送给 Octo
             </label>
             <button
               class="comment-input-icon-btn comment-input-send-btn"

@@ -459,9 +459,11 @@ export type SessionStatus =
       attempt: number
       message: string
       next: number
+      recovery?: "backoff" | "continuing" | "pending" | "unknown"
     }
   | {
       type: "busy"
+      recovery?: "backoff" | "continuing" | "pending" | "unknown"
     }
 
 export type EventSessionStatus = {

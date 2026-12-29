@@ -1,5 +1,5 @@
 import type { JSX } from "solid-js"
-import { Show, For, createSignal, createEffect, onCleanup, createMemo, on } from "solid-js"
+import { Show, For, createSignal, createEffect, onCleanup, createMemo, on, onMount } from "solid-js"
 import { Portal } from "solid-js/web"
 import type { ResultTab } from "./tab-store"
 import type { ViewportPreset, PaletteId } from "./html-renderer"
@@ -40,6 +40,7 @@ import type { ActionBarButton, SubtypeHandlerContext, ButtonPosition } from "../
 import { usePixsoTransport, type UploadZipOptions, type PixsoAction } from "@/utils/useZipTransport"
 import type { VersionEntry } from "../../utils/history-store"
 import { HistoryPanel } from "./history-panel"
+import { CanvasVersionPanel } from "./canvas-version-panel"
 import { DialogShareArtifact } from "./dialog-share-artifact"
 import shareSvg from "../../icons/share.svg"
 import { buildShareZip, uploadShareZip, buildShareLink, shareFileName, acquirePageArtifactZip } from "../../utils/share-utils"
@@ -289,6 +290,13 @@ const MODE_OPTIONS: { value: "preview" | "edit"; label: string; icon: JSX.Elemen
   { value: "edit", label: "源码", icon: <IconActionEdit size={13} /> },
 ]
 
+/** 画布直接编辑（canvasEditing）的视图下拉：编辑视图（默认）/ 交互预览 / 显示源码（Q1 确认保留） */
+const VIEW_OPTIONS: { value: "edit" | "play" | "source"; label: string; icon: JSX.Element }[] = [
+  { value: "edit", label: "编辑视图", icon: <IconActionPreview size={13} /> },
+  { value: "play", label: "交互预览", icon: <IconActionPreview size={13} /> },
+  { value: "source", label: "显示源码", icon: <IconActionEdit size={13} /> },
+]
+
 function CanvasEditDropdown(props: {
   tab: ResultTab
   sessionId?: string
@@ -429,6 +437,9 @@ function CanvasEditDropdown(props: {
   )
 }
 
+/** 「可用性检查」调用的技能名:须与技能 SKILL.md 的 name 或技能文件夹名逐字一致,否则不会命中技能命令 */
+const USABILITY_SKILL = "任务驱动可用性检查"
+
 function AssessmentDropdown(props: { tab: ResultTab; skillConfig?: SkillConfig; disabled?: boolean; onActivate?: () => void }): JSX.Element {
   // 主对话回复中(props.disabled)沿用原规则整个按钮不可点。DMG 评审进行中只禁用「DMG预审」这一项
   // (SPEC-DES-013:同一个对话一次只评一个页面),按钮与「规范遵从性评估」等其他项照常可用
@@ -532,7 +543,7 @@ function AssessmentDropdown(props: { tab: ResultTab; skillConfig?: SkillConfig; 
     ))
   }
 
-  /** 以 @ 技能方式发送评估请求（二级 presetSkills 项；DMG预审 已改走 startDmgReview）*/
+  /** 以 @ 技能方式发送评估请求（二级 presetSkills 项与一级「可用性检查」共用；DMG预审 已改走 startDmgReview）*/
   const sendAssessment = async (skillName: string) => {
     const fileKey = props.tab.filePath ?? ""
     const filePath = fileKey.replace(/\\/g, "/")
@@ -611,6 +622,13 @@ function AssessmentDropdown(props: { tab: ResultTab; skillConfig?: SkillConfig; 
                 </Show>
                 <button type="button" class="octo-assessment-item" disabled>
                   <span class="octo-assessment-item-text">美学评估</span>
+                </button>
+                <button
+                  type="button"
+                  class={`octo-assessment-item${selectedSkill() === USABILITY_SKILL ? " octo-assessment-item--selected" : ""}`}
+                  onClick={() => handleSkillClick({ label: USABILITY_SKILL })}
+                >
+                  <span class="octo-assessment-item-text">可用性检查</span>
                 </button>
                 <Show when={expanded()}>
                   <div class="octo-assessment-secondary">
@@ -726,9 +744,24 @@ function Dropdown(props: {
 export function ActionBar(props: {
     tab: ResultTab
     mode?: "preview" | "edit"
+    /** 画布直接编辑：编辑视图（默认）/ 交互预览；仅 canvasEditing 启用的 subtype 传入 */
+    interactionMode?: "edit" | "play"
+    onInteractionModeChange?: () => void
+    /** 撤销/重做（画布直接编辑；getter 需读响应式 tick） */
+    canUndo?: () => boolean
+    canRedo?: () => boolean
+    onUndo?: () => void
+    onRedo?: () => void
+    /** 未存为版本的手动修改步数（保存状态指示） */
+    dirtyCount?: () => number
+    /** 「保存」按钮：手动保存版本（Cmd+S 同款）；name = 版本名（命名保存，可选） */
+    onManualSave?: (name?: string) => void
+    /** 关键节点前先保存（docs/07 二.4）：分享/下载入口调用 */
+    onPreSave?: () => Promise<unknown>
+    /** 画布直接编辑：评论统计（全部评论 ▾ 的徽标/菜单文案/图钉开关态数据源） */
+    commentStats?: () => { total: number; unresolved: number; unread: number; allOpen: boolean; pinsHidden: boolean } | null
     viewport?: ViewportPreset
     palette?: PaletteId | null
-    inspecting?: boolean
     editing?: boolean
     modelEditing?: boolean
     scene3dEditing?: boolean
@@ -749,7 +782,6 @@ export function ActionBar(props: {
     onModeChange?: () => void
     onViewportChange?: (vp: ViewportPreset) => void
     onPaletteChange?: (palette: PaletteId | null) => void
-    onInspectToggle?: () => void
     onEditToggle?: () => void
     onModelEditToggle?: () => void
     onScene3dEditToggle?: () => void
@@ -780,6 +812,7 @@ export function ActionBar(props: {
 
   async function handleDownload(option?: string) {
     tracker.interaction({ module: "design", name: "download-file", extend: JSON.stringify({ type: props.tab.type, option: option ?? null }) })
+    await props.onPreSave?.()
 
     const handler = getSubtypeHandler(props.tab.subtype)
     const m = local.model.current()
@@ -854,16 +887,38 @@ export function ActionBar(props: {
   const config = createMemo(() => getSubtypeConfig(props.tab.subtype))
 
   let historyBtnRef: HTMLButtonElement | undefined
+  let historyBtnLeftRef: HTMLButtonElement | undefined
   /** 历史面板开关：局部状态（同分辨率 Dropdown 模式）——随 ActionBar 卸载自动销毁，
    *  切 tab/会话不会残留节点，也无需页面级重置 */
   const [historyOpen, setHistoryOpen] = createSignal(false)
   const [historyAnchor, setHistoryAnchor] = createSignal<{ top: number; bottom: number; left: number; right: number } | null>(null)
+  // 画布直接编辑改版：响应式收纳（宽度不足时只显图标、保存状态缩圆点；永不换行/横滚）
+  let actionBarRef: HTMLDivElement | undefined
+  const [compact, setCompact] = createSignal(false)
+  const fitCompact = () => {
+    const el = actionBarRef
+    if (!el) return
+    const need = el.scrollWidth > el.clientWidth + 1
+    if (need !== compact()) setCompact(need)
+  }
+  onMount(() => {
+    const el = actionBarRef
+    if (!el) return
+    fitCompact()
+    const ro = new ResizeObserver(fitCompact)
+    ro.observe(el)
+    onCleanup(() => ro.disconnect())
+  })
   // 切到源码模式或进入局部修改时收起面板
   createEffect(on(() => props.mode, (m) => {
     if (m === "edit") setHistoryOpen(false)
   }, { defer: true }))
   createEffect(() => {
     if (props.editing) setHistoryOpen(false)
+  })
+  // 画布直接编辑：切到交互预览时收起面板
+  createEffect(() => {
+    if (props.interactionMode === "play") setHistoryOpen(false)
   })
 
   /** 统一判断：feature 是否在当前模式下可见（editOnly 的 feature 只在预览模式显示） */
@@ -898,6 +953,44 @@ export function ActionBar(props: {
   const currentMode = () => props.mode ?? "preview"
   const currentViewport = () => props.viewport ?? "desktop"
 
+  // ── 画布直接编辑（canvasEditing）的视图状态 ─────────────────────────────
+  const isCanvasEditing = () =>
+    isFeatureEnabled(config().features.canvasEditing ?? false) &&
+    props.interactionMode !== undefined &&
+    !!props.onInteractionModeChange
+  /** 视图下拉当前值：源码 > 交互预览 > 编辑视图 */
+  const viewValue = (): "edit" | "play" | "source" => {
+    if (currentMode() === "edit") return "source"
+    return props.interactionMode === "play" ? "play" : "edit"
+  }
+  const handleViewChange = (v: string) => {
+    if (v === "source") {
+      if (currentMode() !== "edit") props.onModeChange?.()
+      return
+    }
+    // 编辑视图 / 交互预览：先退出源码模式，再按需翻转 interactionMode
+    if (currentMode() === "edit") props.onModeChange?.()
+    const wantPlay = v === "play"
+    const isPlay = props.interactionMode === "play"
+    if (wantPlay !== isPlay) props.onInteractionModeChange?.()
+  }
+
+  // ── 评论 ▾ 分体按钮（M1.2.7）：数据源 commentStats，动作走 window 事件（html-renderer 持有评论状态）──
+  const [commentMenuOpen, setCommentMenuOpen] = createSignal(false)
+  const commentStats = () => props.commentStats?.() ?? null
+  const allCommentsOpen = () => !!commentStats()?.allOpen
+  const commentCount = () => commentStats()?.total ?? 0
+  const unresolvedCommentCount = () => commentStats()?.unresolved ?? 0
+  const pinsHidden = () => !!commentStats()?.pinsHidden
+  createEffect(() => {
+    if (props.interactionMode === "play") setCommentMenuOpen(false)
+  })
+  // 全部评论打开时收起历史面板（M1.2.5 同款互斥）
+  createEffect(() => {
+    if (allCommentsOpen()) setHistoryOpen(false)
+  })
+  createEffect(on(() => props.tab.id, () => setCommentMenuOpen(false)))
+
   // ── 分享 ────────────────────────────
   const shareLoggedIn = () => !!localStorage.getItem("uiplusToken")
   const showShare = () => featureVisible(config().features.share ?? false) && !!props.tab.filePath
@@ -908,6 +1001,7 @@ export function ActionBar(props: {
 
   const handleShareToggle = () => {
     if (!shareLoggedIn()) return
+    void props.onPreSave?.()
     const opening = !shareOpen()
     if (opening && shareBtnRef) {
       const r = shareBtnRef.getBoundingClientRect()
@@ -1047,7 +1141,7 @@ export function ActionBar(props: {
 
   return (
     <>
-    <div class="octo-action-bar">
+    <div class="octo-action-bar" ref={actionBarRef} data-canvas-compact={isCanvasEditing() && compact() ? "true" : undefined}>
       <div class="octo-action-bar-left">
         {renderButtonsAtPosition('start')}
         {showRefreshButton() && props.onRefresh && (
@@ -1064,11 +1158,24 @@ export function ActionBar(props: {
         {canToggleMode() && props.onModeChange && (
           <>
             <div class="shrink-0" style={{ width: "1px", height: "10px", "border-radius": "9px", background: "#c9c9c9", margin: "0 8px" }} />
-            <Dropdown
-              options={MODE_OPTIONS}
-              value={currentMode()}
-              onChange={() => props.onModeChange!()}
-            />
+            <Show
+              when={isCanvasEditing()}
+              fallback={
+                <Dropdown
+                  options={MODE_OPTIONS}
+                  value={currentMode()}
+                  onChange={() => props.onModeChange!()}
+                />
+              }
+            >
+              <div style={{ display: "inline-flex" }} title="编辑视图：点选即可直接修改；交互预览：像用户一样点击页面，不可修改（P）">
+                <Dropdown
+                  options={VIEW_OPTIONS}
+                  value={viewValue()}
+                  onChange={(v) => handleViewChange(v)}
+                />
+              </div>
+            </Show>
           </>
         )}
         {showViewport() && props.onViewportChange && (
@@ -1079,6 +1186,76 @@ export function ActionBar(props: {
               value={currentViewport()}
               onChange={(v) => props.onViewportChange!(v as ViewportPreset)}
             />
+          </>
+        )}
+        {isCanvasEditing() && (
+          <>
+            {/* 撤销 · 重做 */}
+            <div class="shrink-0" style={{ width: "1px", height: "10px", "border-radius": "9px", background: "#c9c9c9", margin: "0 8px" }} />
+            <Tooltip placement="top" value="撤销 Cmd+Z">
+              <button type="button" class="octo-action-btn" disabled={!props.canUndo?.()} onClick={() => props.onUndo?.()}>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M9 14L4 9l5-5" />
+                  <path d="M4 9h10a6 6 0 010 12h-3" />
+                </svg>
+              </button>
+            </Tooltip>
+            <Tooltip placement="top" value="重做 Shift+Cmd+Z">
+              <button type="button" class="octo-action-btn" disabled={!props.canRedo?.()} onClick={() => props.onRedo?.()}>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M15 14l5-5-5-5" />
+                  <path d="M20 9H10a6 6 0 000 12h3" />
+                </svg>
+              </button>
+            </Tooltip>
+            {/* 保存状态 · 保存 */}
+            <div class="shrink-0" style={{ width: "1px", height: "10px", "border-radius": "9px", background: "#c9c9c9", margin: "0 8px" }} />
+            <span
+              class="octo-canvas-save-state"
+              data-dirty={(props.dirtyCount?.() ?? 0) > 0}
+              title={(props.dirtyCount?.() ?? 0) > 0
+                ? `${props.dirtyCount!()} 处未保存 · 停止编辑 2 分钟或连续编辑 15 分钟后自动生成版本；Cmd+S 手动保存`
+                : "没有未保存的修改"}
+            >
+              {(props.dirtyCount?.() ?? 0) > 0 ? `${props.dirtyCount!()} 处未保存` : "已保存"}
+            </span>
+            {props.onManualSave && (
+              <Tooltip placement="top" value="保存为新版本 Cmd+S">
+                <button type="button" class="octo-action-btn" onClick={() => props.onManualSave?.()}>
+                  <span>保存</span>
+                </button>
+              </Tooltip>
+            )}
+            {/* 历史（canvasEditing 挪到左侧与保存放一起） */}
+            {showHistory() && props.onHistoryToggle && (
+              <>
+                <div class="shrink-0 octo-canvas-hsep" style={{ width: "1px", height: "10px", "border-radius": "9px", background: "#c9c9c9", margin: "0 8px" }} />
+                <Tooltip placement="top" value="版本历史">
+                  <button
+                    ref={historyBtnLeftRef}
+                    type="button"
+                    class="octo-action-btn"
+                    classList={{ "octo-viewport-btn-active": historyOpen(), "octo-action-btn-disabled": !!props.disabled }}
+                    disabled={!!props.disabled}
+                    onClick={() => {
+                      const opening = !historyOpen()
+                      if (historyBtnLeftRef && opening) {
+                        const r = historyBtnLeftRef.getBoundingClientRect()
+                        setHistoryAnchor({ top: r.top, bottom: r.bottom, left: r.left, right: r.right })
+                        props.onHistoryToggle?.()
+                      }
+                      setHistoryOpen(opening)
+                    }}
+                  >
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                      <circle cx="8" cy="8" r="6" />
+                      <path d="M8 5v3l2 2" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                    <span>历史</span>
+                  </button>
+                </Tooltip>
+              </>
+            )}
           </>
         )}
       </div>
@@ -1191,6 +1368,22 @@ export function ActionBar(props: {
             </Show>
           </Show>
           {renderButtonsAtPosition('after-download')}
+          {/* 分享（M1.2.6：挪到「下载」后；阶段二再加「到在线设计」） */}
+          {showShare() && (
+            <Tooltip placement="top" value="分享">
+              <button
+                ref={shareBtnRef}
+                type="button"
+                class="octo-action-btn"
+                classList={{ "octo-viewport-btn-active": shareOpen(), "octo-action-btn-disabled": !shareLoggedIn() || !!props.disabled }}
+                disabled={!shareLoggedIn() || !!props.disabled}
+                onClick={handleShareToggle}
+              >
+                <img src={shareSvg} width="14" height="14" alt="" style={{ "flex-shrink": "0" }} />
+                <span>分享</span>
+              </button>
+            </Tooltip>
+          )}
         </div>
 
         {/* Fixed buttons - always stay as text */}
@@ -1229,36 +1422,69 @@ export function ActionBar(props: {
             </div>
           )}
           {renderButtonsAtPosition('before-comment')}
-          {showComment() && props.onCommentToggle && (
-            <Tooltip placement="top" value="标注">
+          {/* 评论入口：canvasEditing = 评论 ▾（全部评论 / 隐藏图钉）；旧链路保留标注模式 */}
+          <Show
+            when={isCanvasEditing() && showComment()}
+            fallback={
+              showComment() && props.onCommentToggle && (
+                <Tooltip placement="top" value="标注">
+                  <button
+                    type="button"
+                    class="octo-action-btn"
+                    classList={{ "octo-viewport-btn-active": !!props.commenting }}
+                    onClick={props.onCommentToggle}
+                  >
+                    <svg viewBox="0 0 20 20" width="16" height="16" fill="none" xmlns="http://www.w3.org/2000/svg">
+                      <path d="M2 18L2 10C2 5.58172 5.58172 2 10 2C14.4183 2 18 5.58172 18 10C18 14.4183 14.4183 18 10 18L2 18Z" fill-rule="evenodd" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.25" />
+                    </svg>
+                    <span>标注</span>
+                  </button>
+                </Tooltip>
+              )
+            }
+          >
+            <div class="octo-cmt-group" style={{ position: "relative", display: "inline-flex", "align-items": "center", gap: "1px" }}>
+              <Tooltip placement="top" value="全部评论">
+                <button
+                  type="button"
+                  class="octo-action-btn"
+                  classList={{ "octo-viewport-btn-active": allCommentsOpen() }}
+                  style={{ width: "32px", padding: "0", "justify-content": "center" }}
+                  onClick={() => window.dispatchEvent(new CustomEvent("octo:toggle-all-comments"))}
+                >
+                  <svg viewBox="0 0 20 20" width="16" height="16" fill="none" xmlns="http://www.w3.org/2000/svg">
+                    <path d="M2 18L2 10C2 5.58172 5.58172 2 10 2C14.4183 2 18 5.58172 18 10C18 14.4183 14.4183 18 10 18L2 18Z" fill-rule="evenodd" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.25" />
+                  </svg>
+                  <Show when={unresolvedCommentCount() > 0}>
+                    <span style={{ position: "absolute", right: "3px", top: "5px", width: "6px", height: "6px", "border-radius": "50%", background: "#2F6BFF", border: "1px solid #fff" }} />
+                  </Show>
+                </button>
+              </Tooltip>
               <button
                 type="button"
                 class="octo-action-btn"
-                classList={{ "octo-viewport-btn-active": !!props.commenting }}
-                onClick={props.onCommentToggle}
+                style={{ width: "18px", height: "32px", padding: "0", "font-size": "10px", "line-height": "1", color: "#8a90a0", "justify-content": "center" }}
+                aria-haspopup="menu"
+                title="评论选项"
+                onClick={() => setCommentMenuOpen(!commentMenuOpen())}
               >
-                <svg viewBox="0 0 20 20" width="16" height="16" fill="none" xmlns="http://www.w3.org/2000/svg">
-                  <path d="M2 18L2 10C2 5.58172 5.58172 2 10 2C14.4183 2 18 5.58172 18 10C18 14.4183 14.4183 18 10 18L2 18Z" fill-rule="evenodd" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.25" />
+                <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" style={{ display: "block" }}>
+                  <path d="M2.5 3.8L5 6.3l2.5-2.5" stroke="currentColor" stroke-width="1.4" fill="none" stroke-linecap="round" stroke-linejoin="round" />
                 </svg>
-                <span>标注</span>
               </button>
-            </Tooltip>
-          )}
-          {showShare() && (
-            <Tooltip placement="top" value="分享">
-              <button
-                ref={shareBtnRef}
-                type="button"
-                class="octo-action-btn"
-                classList={{ "octo-viewport-btn-active": shareOpen(), "octo-action-btn-disabled": !shareLoggedIn() || !!props.disabled }}
-                disabled={!shareLoggedIn() || !!props.disabled}
-                onClick={handleShareToggle}
-              >
-                <img src={shareSvg} width="14" height="14" alt="" style={{ "flex-shrink": "0" }} />
-                <span>分享</span>
-              </button>
-            </Tooltip>
-          )}
+              <Show when={commentMenuOpen()}>
+                <div style={{ position: "absolute", right: "0", top: "38px", display: "flex", "flex-direction": "column", "min-width": "210px", padding: "6px", "z-index": "30", background: "#fff", "border-radius": "10px", "box-shadow": "0 4px 18px rgba(20,30,60,.16)" }}>
+                  <button type="button" style={{ border: 0, background: "none", "text-align": "left", padding: "9px 12px", "border-radius": "8px", "font-size": "13px", color: "#1A1D26", cursor: "pointer", display: "flex", "justify-content": "space-between", gap: "16px" }} onClick={() => { setCommentMenuOpen(false); window.dispatchEvent(new CustomEvent("octo:toggle-all-comments")) }}>
+                    <span>显示全部评论</span>
+                    <span style={{ color: "#8a90a0" }}>{commentCount() || ""}</span>
+                  </button>
+                  <button type="button" style={{ border: 0, background: "none", "text-align": "left", padding: "9px 12px", "border-radius": "8px", "font-size": "13px", color: "#1A1D26", cursor: "pointer" }} onClick={() => { setCommentMenuOpen(false); window.dispatchEvent(new CustomEvent("octo:toggle-comment-pins")) }}>
+                    {pinsHidden() ? "显示评论图钉" : "隐藏评论图钉"}
+                  </button>
+                </div>
+              </Show>
+            </div>
+          </Show>
           {showArchive() && props.onArchiveToggle && (
             <Tooltip placement="top" value="归档">
               <button
@@ -1272,7 +1498,7 @@ export function ActionBar(props: {
             </Tooltip>
           )}
           {renderButtonsAtPosition('before-history')}
-          {showHistory() && props.onHistoryToggle && (
+          {showHistory() && props.onHistoryToggle && !isCanvasEditing() && (
             <Tooltip placement="top" value="历史版本">
               <button
                 ref={historyBtnRef}
@@ -1331,15 +1557,31 @@ export function ActionBar(props: {
         </div>
       </div>
     </div>
-    <Show when={historyOpen() && historyAnchor() && historyBtnRef && showHistory()}>
-      <HistoryPanel
-        anchorRect={historyAnchor()!}
-        entries={props.historyEntries ?? []}
-        currentId={props.currentVersionId ?? null}
-        onSwitch={props.onHistorySwitch!}
-        onClose={() => setHistoryOpen(false)}
-        ignoreRef={() => historyBtnRef}
-      />
+    <Show when={historyOpen() && historyAnchor() && (isCanvasEditing() ? historyBtnLeftRef : historyBtnRef) && showHistory()}>
+      <Show
+        when={isCanvasEditing()}
+        fallback={
+          <HistoryPanel
+            anchorRect={historyAnchor()!}
+            entries={props.historyEntries ?? []}
+            currentId={props.currentVersionId ?? null}
+            onSwitch={props.onHistorySwitch!}
+            onClose={() => setHistoryOpen(false)}
+            ignoreRef={() => (isCanvasEditing() ? historyBtnLeftRef : historyBtnRef)}
+          />
+        }
+      >
+        <CanvasVersionPanel
+          anchorRect={historyAnchor()!}
+          entries={props.historyEntries ?? []}
+          currentId={props.currentVersionId ?? null}
+          dirtyCount={() => props.dirtyCount?.() ?? 0}
+          onSwitch={props.onHistorySwitch!}
+          onManualSave={(name) => props.onManualSave?.(name)}
+          onClose={() => setHistoryOpen(false)}
+          ignoreRef={() => historyBtnLeftRef}
+        />
+      </Show>
     </Show>
     <Show when={shareOpen() && shareAnchor()}>
       <DialogShareArtifact

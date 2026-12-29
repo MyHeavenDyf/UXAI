@@ -1,5 +1,6 @@
 import { createMemo, createSignal, createEffect, on, onCleanup, Show, Switch, Match, For, untrack } from "solid-js"
 import type { JSX } from "solid-js"
+import { createStore } from "solid-js/store"
 import { Markdown } from "@opencode-ai/ui/markdown"
 import { showOctoToast } from "../octo-toast"
 import type { ResultTab } from "./tab-store"
@@ -34,9 +35,12 @@ import type { OutputCard } from "../insight-turn"
 import { tracker } from "@/utils/tracker"
 import { usePixsoTransport } from "@/utils/useZipTransport"
 import { getDesktopApi } from "../../lib/electron-api"
+import { isCriticPath } from "../../utils/critic-review"
+import { criticReviewBusy } from "../../utils/critic-review-state"
 import { useFeatureMutex } from "../../utils/use-feature-mutex"
 import { pauseAssessment } from "../../utils/assessment-state"
 import { getSubtypeHandler } from "../../utils/subtype-registry"
+import { isCanvasEditingEnabled } from "../../utils/subtype-config"
 import type { LocalEditSavePayload } from "../../subtype-handlers/types"
 import { sendTextToAgent } from "../../utils/agent-events"
 import type { ModelEditElement, ModelEditConfig } from "../model-edit-items/types"
@@ -84,7 +88,18 @@ export function ResultViewer(props: {
   activeId: string | null
   onActivate: (id: string) => void
   onClose: (id: string) => void
-  onContentChange?: (id: string, content: string) => Promise<void>
+  onContentChange?: (id: string, content: string, op?: { label: string; before: string; after: string }) => Promise<void>
+  /** 画布直接编辑：撤销 / 重做（active tab） */
+  onCanvasUndo?: () => void
+  onCanvasRedo?: () => void
+  onCanvasManualSave?: () => void
+  canUndo?: () => boolean
+  canRedo?: () => boolean
+  canvasDirtyCount?: () => number
+  /** 关键节点前先保存（分享/下载/归档前 preSave，docs/07 二.4） */
+  onPreCanvasSave?: () => Promise<unknown>
+  /** 画布直接编辑：评论统计（ActionBar 评论 ▾ 数据源；HtmlRenderer 上抛） */
+  onCanvasCommentStats?: (stats: { total: number; unresolved: number; unread: number; allOpen: boolean; pinsHidden: boolean } | null) => void
   sessionId?: string
   onOpenArtifact?: (card: OutputCard) => void
   viewMode: "tabs" | "files" | "plan"
@@ -143,6 +158,8 @@ export function ResultViewer(props: {
   onUpdateMentionPath?: (id: string, path: string) => void
   onFilesTabOpen?: () => void
   onAssetConfirm?: (args: import("../model-edit-items/types").AssetConfirmArgs) => string | Promise<string>
+  /** DMG 评审报告发来的消息(SPEC-DES-014);reply 把回执发回同一个 iframe */
+  onCriticMessage?: (tab: ResultTab, data: Record<string, unknown>, reply: (message: unknown) => void) => void
 }): JSX.Element {
   const globalSDK = useGlobalSDK()
   // 代码工作区:文件面板不依赖 session 挂载、标注/serve 走项目级 (传给 HtmlRenderer 与 subtype ctx)
@@ -181,14 +198,34 @@ export function ResultViewer(props: {
   const [viewport, setViewport] = createSignal<ViewportPreset>("desktop")
   const [palette, setPalette] = createSignal<PaletteId | null>(null)
   const featureMutex = useFeatureMutex()
+  // ── 画布直接编辑状态（canvasEditing subtype 专用；未启用的 subtype 不消费）──────────
+  // interactionMode: 编辑视图（默认）/ 交互预览（P）；bottomTool: 底部工具 V/H/C；
+  // zoom: 0.25–2；selection: 当前选中（画布干净 = null）。
+  // interactionMode 与 zoom 是用户偏好（跨 tab 保留）；selection/bottomTool 切 tab 重置。
+  const [canvasState, setCanvasState] = createStore<{
+    interactionMode: "edit" | "play"
+    bottomTool: "select" | "hand" | "comment"
+    zoom: number
+    selection: ModelEditElement | null
+  }>({
+    interactionMode: "edit",
+    bottomTool: "select",
+    zoom: 1,
+    selection: null,
+  })
+  const [canvasCommentStats, setCanvasCommentStats] = createSignal<{ total: number; unresolved: number; unread: number; allOpen: boolean; pinsHidden: boolean } | null>(null)
+  /** 当前激活 tab 是否启用画布直接编辑（阶段一仅 _default） */
+  const canvasEditing = createMemo(() => isCanvasEditingEnabled(activeTab()?.subtype))
+  const toggleInteractionMode = () => setCanvasState("interactionMode", canvasState.interactionMode === "edit" ? "play" : "edit")
   createEffect(on(() => props.activeId, () => {
     disposeAllPrototypeSessions()
     featureMutex.disableAll()
+    setCanvasState({ bottomTool: "select", selection: null })
   }, { defer: true }))
   // ActionBar 切换到其它功能(局部修改/框选编辑/标注/归档等):暂停待修改评估。
   createEffect(() => {
     const s = featureMutex.state
-    if (s.editing || s.modelEditing || s.scene3dEditing || s.drawing || s.commenting || s.archiving || s.inspecting || s.assetPicking) {
+    if (s.editing || s.modelEditing || s.scene3dEditing || s.drawing || s.commenting || s.archiving || s.assetPicking) {
       untrack(() => pauseAssessment())
     }
   })
@@ -200,6 +237,35 @@ export function ResultViewer(props: {
   const iframePostMessages: Record<string, (data: unknown) => void> = {}
   const iframeElementGetters: Record<string, () => HTMLIFrameElement | undefined> = {}
   const combinedRefreshKey = createMemo(() => refreshKey() + (props.filesRefreshKey ?? 0))
+
+  // ── 评审报告、修改稿等 .critic 文件只在自身内容变化时重新加载(SPEC-DES-014 §4.1)──
+  // 其他 tab 任何文件一改就全部重载(combinedRefreshKey);报告跟着重载的话,用户在报告里的勾选会全部丢失。
+  // 报告由 skill 脚本经 bash 覆盖时没有文件事件,所以在切换 tab、其他文件变化、评审开始 / 结束时比对
+  // 修改时间和大小。
+  const [criticFileKeys, setCriticFileKeys] = createSignal<Record<string, number>>({})
+  const criticFileStamps = new Map<string, string>()
+  const bumpCriticFile = (id: string) => setCriticFileKeys((prev) => ({ ...prev, [id]: (prev[id] ?? 0) + 1 }))
+  const refreshKeyOf = (tab: ResultTab) =>
+    isCriticPath(tab.filePath) ? (criticFileKeys()[tab.id] ?? 0) : combinedRefreshKey()
+  createEffect(
+    on([() => props.activeId, combinedRefreshKey, criticReviewBusy, () => props.tabs.length], () => {
+      const statFile = getDesktopApi()?.statFile
+      if (!statFile) return
+      for (const tab of props.tabs) {
+        if (tab.type !== "html" || !tab.filePath || !isCriticPath(tab.filePath)) continue
+        const { id, filePath } = tab
+        void statFile(filePath)
+          .then((stat) => {
+            if (!stat) return
+            const stamp = `${stat.mtimeMs}:${stat.size}`
+            const known = criticFileStamps.get(filePath)
+            criticFileStamps.set(filePath, stamp)
+            if (known !== undefined && known !== stamp) bumpCriticFile(id)
+          })
+          .catch(() => {})
+      }
+    }),
+  )
 
   // ★ LRU 驱逐:最多同时挂载 N 个 HTML tab 的 iframe,超出则卸载最久未访问的。
   //   被驱逐的 tab 仍在标签栏(display:none),切回时 iframe 重新挂载,内容从 tab.content 还原。
@@ -309,6 +375,8 @@ export function ResultViewer(props: {
   const handleArchiveToggle = async () => {
     const ctx = buildSubtypeCtx()
     if (!ctx) return
+    // 归档前先保存手动修改（docs/07 二.4，canvasEditing tab）
+    await props.onPreCanvasSave?.()
     const handler = getSubtypeHandler(ctx.tab.subtype)
     if (handler?.handleArchive) {
       const handled = await handler.handleArchive(ctx)
@@ -473,7 +541,11 @@ export function ResultViewer(props: {
 
   const handleRefresh = () => {
     tracker.interaction({ module: "design", name: "refresh-preview" })
-    setRefreshKey((prev) => prev + 1)
+    const tab = activeTab()
+    // 刷新别的页面时不带上后台的评审报告(会丢勾选);激活的就是报告时只刷新它自己。
+    // .critic 下的图片、文本等不走单独的刷新计数
+    if (tab?.type === "html" && isCriticPath(tab.filePath)) bumpCriticFile(tab.id)
+    else setRefreshKey((prev) => prev + 1)
   }
 
   const handleFocusModeToggle = () => {
@@ -768,6 +840,16 @@ const applyInspectOverrides = async (tabId: string, overrides: Array<{ elementId
 <ActionBar
                     tab={tab}
                     mode={canToggle ? htmlMode() : undefined}
+                    interactionMode={isCanvasEditingEnabled(tab.subtype) && htmlMode() === "preview" ? canvasState.interactionMode : undefined}
+                    onInteractionModeChange={isCanvasEditingEnabled(tab.subtype) && htmlMode() === "preview" ? toggleInteractionMode : undefined}
+                    canUndo={isCanvasEditingEnabled(tab.subtype) ? props.canUndo : undefined}
+                    canRedo={isCanvasEditingEnabled(tab.subtype) ? props.canRedo : undefined}
+                    onUndo={isCanvasEditingEnabled(tab.subtype) ? props.onCanvasUndo : undefined}
+                    onRedo={isCanvasEditingEnabled(tab.subtype) ? props.onCanvasRedo : undefined}
+                    dirtyCount={isCanvasEditingEnabled(tab.subtype) ? props.canvasDirtyCount : undefined}
+                    onManualSave={isCanvasEditingEnabled(tab.subtype) ? props.onCanvasManualSave : undefined}
+                    onPreSave={isCanvasEditingEnabled(tab.subtype) ? props.onPreCanvasSave : undefined}
+                    commentStats={isCanvasEditingEnabled(tab.subtype) && isActive() ? () => canvasCommentStats() : undefined}
                     onModeChange={canToggle ? () => toggleHtmlMode(tabId) : undefined}
                     viewport={viewport()}
                     onViewportChange={handleViewportChange}
@@ -840,9 +922,12 @@ archiving={featureMutex.state.archiving}
 <HtmlRenderer
                             content={tab.content}
                             mode={htmlMode()}
+                            canvasEditing={isCanvasEditingEnabled(tab.subtype) && htmlMode() === "preview"}
+                            interactionMode={isCanvasEditingEnabled(tab.subtype) && htmlMode() === "preview" ? canvasState.interactionMode : undefined}
+                            onSelectionChange={isCanvasEditingEnabled(tab.subtype) && htmlMode() === "preview" ? (t) => setCanvasState("selection", t) : undefined}
                             viewport={viewport()}
                             palette={palette()}
-                            inspecting={isActive() && featureMutex.state.inspecting}
+                            inspecting={false}
                             editing={isActive() && featureMutex.state.editing && !getSubtypeHandler(tab.subtype)?.handleLocalEdit}
                             modelEditing={isActive() && featureMutex.state.modelEditing}
                             modelEditConfig={getSubtypeHandler(tab.subtype)?.modelEditConfig}
@@ -860,8 +945,14 @@ archiving={featureMutex.state.archiving}
                             inspectPanel={true}
                             onInspectTarget={setInspectTarget}
                             onSaveOverrides={(overrides) => applyInspectOverrides(tabId, overrides)}
-                            onContentChange={async (content) => { await props.onContentChange?.(tabId, content) }}
-                            refreshKey={combinedRefreshKey()}
+                            onContentChange={async (content, op) => { await props.onContentChange?.(tabId, content, op) }}
+                            onCanvasUndo={props.onCanvasUndo}
+                            onCanvasRedo={props.onCanvasRedo}
+                            onCanvasManualSave={props.onCanvasManualSave}
+                            canvasDirtyCount={props.canvasDirtyCount}
+                            tabActive={isActive()}
+                            onCanvasCommentStats={(s) => { setCanvasCommentStats(s); props.onCanvasCommentStats?.(s) }}
+                            refreshKey={refreshKeyOf(tab)}
                             filePath={tab.filePath}
                             commentFilePath={tab.commentFilePath}
                             sessionId={tab.sessionId ?? props.sessionId}
@@ -879,6 +970,7 @@ archiving={featureMutex.state.archiving}
                               observedUrlsGetter={(g) => { if (g) observedUrlsGetters[tabId] = g }}
                               registerIframePostMessage={(fn) => { if (fn) iframePostMessages[tabId] = fn }}
                               iframeElementGetter={(g) => { if (g) iframeElementGetters[tabId] = g }}
+                              onCriticMessage={(data) => props.onCriticMessage?.(tab, data, (message) => iframePostMessages[tabId]?.(message))}
                               subtype={tab.subtype}
                               tabId={tab.id}
                               disabled={props.disabled}

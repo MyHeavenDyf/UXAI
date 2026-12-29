@@ -3,11 +3,22 @@ import { getDesktopApi } from "../lib/electron-api"
 
 export type HistoryActor = "init" | "user" | "agent"
 
+/** 版本来源细分（画布直接编辑，docs/07 二；存于版本文件夹 __manifest.json） */
+export type VersionSrc = "auto" | "pre" | "manual" | "octo" | "fix" | "restore"
+
 export interface VersionEntry {
   id: string
   folderPath: string
   timestamp: number
   actor: HistoryActor
+  /** 来源（canvasEditing 版本有：auto 自动 / pre 发送前 / manual 手动 / restore 回到旧版本） */
+  src?: VersionSrc
+  /** 版本名（命名版本） */
+  name?: string
+  /** 命名版本（永久保留，prune 豁免） */
+  named?: boolean
+  /** 修改摘要（op labels） */
+  items?: string[]
 }
 
 export interface VersionFile {
@@ -251,7 +262,7 @@ export function createHistoryStore() {
         versionMap.set(firstSeg, parsed)
       }
     }
-    return Array.from(versionMap.entries())
+    const base = Array.from(versionMap.entries())
       .map(([id, parsed]) => ({
         id,
         folderPath: historyDir + sep + id,
@@ -259,6 +270,25 @@ export function createHistoryStore() {
         actor: parsed.actor,
       }))
       .sort((a, b) => b.timestamp - a.timestamp)
+    // manifest 元数据（src/name/named/items）best-effort 并行读取；缺失时面板按 actor 推导来源
+    return Promise.all(
+      base.map(async (entry): Promise<VersionEntry> => {
+        try {
+          const buf = await api?.readFileBuffer?.(entry.folderPath + sep + VERSION_MANIFEST_FILE)
+          if (!buf) return entry
+          const m = JSON.parse(new TextDecoder().decode(buf)) as Partial<VersionEntry>
+          return {
+            ...entry,
+            src: typeof m.src === "string" ? (m.src as VersionSrc) : undefined,
+            name: typeof m.name === "string" ? m.name : undefined,
+            named: m.named === true,
+            items: Array.isArray(m.items) ? m.items : undefined,
+          }
+        } catch {
+          return entry
+        }
+      }),
+    )
   }
 
   async function removeVersionsAfter(tab: Pick<ResultTab, "filePath">, cutoffMs: number): Promise<number> {

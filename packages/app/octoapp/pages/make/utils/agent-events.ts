@@ -2,16 +2,26 @@ import type { MentionAttrs } from '../components/prosemirror-editor/schema'
 
 export const SEND_TEXT_EVENT = 'octo:send-text'
 
+/** 问 Octo 的元素上下文（画布直接编辑 §M8） */
+export type AskElementRef = {
+  name: string
+  selector: string
+  dataOdId: string
+  filePath?: string
+}
+
 export interface SendTextEventDetail {
   text: string
   source?: string
   mentions?: MentionAttrs[]
+  /** 针对选中元素（source='ask-octo'/'comment-octo'）；页面侧拼 prompt 上下文 */
+  elementRef?: AskElementRef
   ack?: (result: { ok: boolean; message?: string }) => void
 }
 
 export function sendTextToAgent(
   text: string,
-  opts?: { source?: string; timeoutMs?: number; mentions?: MentionAttrs[] }
+  opts?: { source?: string; timeoutMs?: number; mentions?: MentionAttrs[]; elementRef?: AskElementRef }
 ): Promise<{ ok: boolean; message?: string }> {
   return new Promise((resolve) => {
     let settled = false
@@ -29,6 +39,7 @@ export function sendTextToAgent(
       text,
       source: opts?.source,
       mentions: opts?.mentions,
+      elementRef: opts?.elementRef,
       ack: (r) => {
         window.clearTimeout(timer)
         finish(r)

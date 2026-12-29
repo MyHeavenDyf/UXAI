@@ -278,6 +278,551 @@
   align-items: start;
 }
 
+/* 画布下方的底部区域（图层编辑复用弹框时替换涂鸦的输入行），默认占位高度 44px，供图层编辑放置新内容 */
+.studio-doodle-edit-footer {
+  box-sizing: border-box;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  height: 44px;
+}
+
+/* 图层编辑底部：左侧文字工具，右侧下载按钮 */
+.studio-layer-edit-footer-left {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+
+.studio-layer-edit-history {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.studio-layer-edit-history-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+}
+
+.studio-layer-edit-history-button:hover:not(:disabled) {
+  background: rgba(25, 25, 25, 0.05);
+}
+
+.studio-layer-edit-history-button:disabled {
+  opacity: 0.3;
+}
+
+.studio-layer-edit-history-icon {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+
+.studio-layer-edit-download-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 10px;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 22px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.studio-layer-edit-download-trigger:disabled,
+.studio-layer-edit-download-option:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.studio-layer-edit-color-popover {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  box-sizing: border-box;
+  padding: 8px;
+  border: 0.5px solid #ebebf5;
+  border-radius: 12px;
+  background: #ffffff;
+  box-shadow: 0 2px 6px 0 rgba(0, 0, 0, 0.05), 0 8px 20px 0 rgba(0, 0, 0, 0.08);
+}
+
+.studio-layer-edit-color-popover .studio-doodle-edit-brush-colors {
+  margin-left: 0;
+}
+
+.studio-layer-edit-footer-right {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  margin-left: auto;
+}
+
+.studio-layer-edit-download-trigger {
+  width: 76px;
+  height: 28px;
+  padding: 0;
+  border-radius: 14px;
+  background: #0a59f7;
+  color: #ffffff;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.studio-layer-edit-download-trigger:hover:not(:disabled) {
+  background: #0049d6;
+}
+
+.studio-layer-edit-download-caret {
+  flex-shrink: 0;
+  width: 8px;
+  height: 5px;
+}
+
+.studio-layer-edit-download-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  width: 100px;
+  padding: 4px;
+  border: 0.5px solid #ebebf5;
+  border-radius: 10px;
+  background: #ffffff;
+  box-shadow: 0 2px 6px 0 rgba(0, 0, 0, 0.05), 0 8px 20px 0 rgba(0, 0, 0, 0.08);
+}
+
+.studio-layer-edit-download-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #191919;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 22px;
+  white-space: nowrap;
+  cursor: pointer;
+  text-align: left;
+}
+
+.studio-layer-edit-download-option:hover:not(:disabled) {
+  background: rgba(25, 25, 25, 0.05);
+}
+
+.studio-layer-edit-download-option.is-selected {
+  color: #0a59f7;
+  background: rgba(10, 89, 247, 0.08);
+  font-weight: 500;
+}
+
+.studio-layer-edit-download-option.is-selected:hover:not(:disabled) {
+  background: rgba(10, 89, 247, 0.12);
+}
+
+.studio-layer-edit-download-check {
+  flex-shrink: 0;
+  color: #0a59f7;
+}
+
+/* 图层编辑弹框内的下载提示：位于遮罩与弹框之上，避免成功提示被遮罩层遮挡 */
+.studio-layer-edit-toast {
+  position: fixed;
+  top: 60px;
+  left: 50%;
+  z-index: 1;
+  display: flex;
+  justify-content: center;
+  width: min(714px, calc(100vw - 32px));
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.studio-layer-edit-toast .floating-notice {
+  pointer-events: none;
+}
+
+/* 图层编辑画布上的文字层：不拦截画布空白处的点击，点击交给下方图层拖动或在空白处新建文字 */
+.studio-layer-edit-text-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.studio-layer-edit-text-item {
+  position: absolute;
+  z-index: 1;
+  box-sizing: border-box;
+  color: #ee3f38;
+  font-family: sans-serif;
+  line-height: 1.25;
+  white-space: pre;
+  cursor: move;
+  pointer-events: auto;
+  user-select: none;
+  touch-action: none;
+}
+
+.studio-layer-edit-text-item.is-selected {
+  outline: 1px solid #0a59f7;
+  outline-offset: 3px;
+}
+
+.studio-layer-edit-text-content {
+  display: block;
+}
+
+.studio-layer-edit-text-input {
+  position: absolute;
+  z-index: 1;
+  box-sizing: border-box;
+  min-width: 104px;
+  min-height: 30px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  resize: none;
+  overflow: hidden;
+  font-family: sans-serif;
+  line-height: 1.25;
+  field-sizing: content;
+  pointer-events: auto;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+
+.studio-layer-edit-text-input::placeholder {
+  color: currentColor;
+  opacity: 1;
+}
+
+/* 底栏左侧直接平铺的富文本工具栏：参考方舟画板的文字工具，提供字号、颜色/透明度、对齐、行高、加粗/倾斜/下划线、撤销/重做/重置/删除 */
+.studio-layer-edit-text-toolbar {
+  position: relative;
+  z-index: 5;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 2px;
+  max-width: 100%;
+  height: 36px;
+  padding: 0;
+  white-space: nowrap;
+}
+
+/* 选中的是非文本画布元素（图层）时，文字编辑设置项整体置灰且不可操作 */
+.studio-layer-edit-text-toolbar.is-disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.studio-layer-edit-text-toolbar.is-disabled .studio-layer-edit-style-button,
+.studio-layer-edit-text-toolbar.is-disabled .studio-layer-edit-style-font-size {
+  opacity: 1;
+  cursor: not-allowed;
+}
+
+.studio-layer-edit-text-toolbar.is-disabled .studio-layer-edit-style-font-size input {
+  cursor: not-allowed;
+}
+
+.studio-layer-edit-style-control {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.studio-layer-edit-style-font-size {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  box-sizing: border-box;
+  height: 28px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: rgba(25, 25, 25, 0.05);
+  color: #666666;
+  font-size: 11px;
+  line-height: 18px;
+}
+
+.studio-layer-edit-style-font-size input {
+  width: 32px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #191919;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 24px;
+  text-align: center;
+  outline: none;
+  -moz-appearance: textfield;
+}
+
+.studio-layer-edit-style-font-size input::-webkit-outer-spin-button,
+.studio-layer-edit-style-font-size input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.studio-layer-edit-style-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #3f3f51;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.studio-layer-edit-style-button svg {
+  display: block;
+}
+
+.studio-layer-edit-style-button:hover:not(:disabled) {
+  background: rgba(25, 25, 25, 0.06);
+  color: #191919;
+}
+
+.studio-layer-edit-style-button.is-active,
+.studio-layer-edit-style-button[aria-expanded="true"] {
+  background: rgba(10, 89, 247, 0.1);
+  color: #0a59f7;
+}
+
+.studio-layer-edit-style-button:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.studio-layer-edit-style-button:focus-visible,
+.studio-layer-edit-style-font-size:focus-within {
+  outline: 2px solid #0a59f7;
+  outline-offset: 1px;
+}
+
+.studio-layer-edit-style-letter span {
+  font-family: Arial, sans-serif;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.studio-layer-edit-style-color-button {
+  width: 28px;
+}
+
+.studio-layer-edit-style-swatch {
+  box-sizing: border-box;
+  width: 16px;
+  height: 16px;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.55);
+}
+
+.studio-layer-edit-style-divider {
+  flex-shrink: 0;
+  width: 1px;
+  height: 16px;
+  margin: 0 4px;
+  background: #ebebf5;
+}
+
+.studio-layer-edit-style-popover {
+  top: auto;
+  bottom: calc(100% + 8px);
+  left: 0;
+  width: 208px;
+  z-index: 10;
+}
+
+.studio-layer-edit-text-color-extra {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 192px;
+  margin-top: 8px;
+}
+
+.studio-layer-edit-color-native {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid #ebebf5;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.studio-layer-edit-color-native::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+
+.studio-layer-edit-color-native::-webkit-color-swatch {
+  border: 0;
+  border-radius: 50%;
+}
+
+.studio-layer-edit-opacity-label {
+  flex-shrink: 0;
+  color: #666666;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.studio-layer-edit-opacity-range {
+  flex: 1;
+  min-width: 0;
+  height: 16px;
+  margin: 0;
+  accent-color: #0a59f7;
+  cursor: pointer;
+}
+
+.studio-layer-edit-opacity-value {
+  flex-shrink: 0;
+  width: 30px;
+  color: #191919;
+  font-size: 12px;
+  line-height: 18px;
+  text-align: right;
+}
+
+.studio-layer-edit-line-height-trigger {
+  width: auto;
+  min-width: 44px;
+  gap: 2px;
+  padding: 0 5px;
+}
+
+.studio-layer-edit-line-height-value {
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.studio-layer-edit-line-height-menu {
+  position: absolute;
+  top: auto;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  z-index: 10;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  width: 80px;
+  padding: 4px;
+  border: 0.5px solid #ebebf5;
+  border-radius: 10px;
+  background: #ffffff;
+  box-shadow:
+    0 2px 6px 0 rgba(0, 0, 0, 0.05),
+    0 8px 20px 0 rgba(0, 0, 0, 0.08);
+  transform: translateX(-50%);
+}
+
+.studio-layer-edit-line-height-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #191919;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.studio-layer-edit-line-height-option:hover {
+  background: rgba(25, 25, 25, 0.05);
+}
+
+.studio-layer-edit-line-height-option.is-selected {
+  background: rgba(10, 89, 247, 0.08);
+  color: #0a59f7;
+  font-weight: 500;
+}
+
+/* 图层编辑弹框的画布区域：展示可拖动的图层分离拼装，尺寸与涂鸦编辑画布区域一致 */
+.studio-layer-edit-stage {
+  position: relative;
+  box-sizing: border-box;
+  width: 100%;
+  height: 500px;
+  max-height: calc(100vh - 220px);
+  border-radius: 12px;
+  background: #f3f3f3;
+  overflow: hidden;
+}
+
+.studio-layer-edit-zoom-layer {
+  width: 100%;
+  height: 100%;
+  transform-origin: center center;
+}
+
+
+.studio-layer-edit-fallback-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
 /* 输入框和它的占位提示所在的一层：占位提示以它为基准定位，宽度不会超过输入框 */
 .studio-doodle-edit-prompt-field {
   position: relative;
@@ -1246,4 +1791,10 @@ button.studio-doodle-edit-nav-item {
 .studio-doodle-edit-confirm-button:focus-visible {
   outline: 2px solid #0a59f7;
   outline-offset: 2px;
+}
+
+/* 图层编辑弹框内统一使用系统默认鼠标样式（包括可拖动图层与按钮） */
+.studio-doodle-edit-dialog,
+.studio-doodle-edit-dialog * {
+  cursor: default !important;
 }

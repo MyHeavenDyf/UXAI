@@ -15,6 +15,10 @@ export type ModelEditElement = {
   outerHTML: string
   rect: { x: number; y: number; width: number; height: number }
   text: string
+  /** 语义名（画布直接编辑 bridge 提供：data-name > aria-label > alt > 文本截断 > 标签兜底） */
+  label?: string
+  /** 语义路径（祖先链 label，A · B · C） */
+  path?: string
   selector: string
   htmlHint: string
   isLayoutContainer: boolean

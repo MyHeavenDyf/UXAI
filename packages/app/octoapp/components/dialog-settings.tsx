@@ -9,8 +9,6 @@ import { SettingsProviders } from "./settings-providers"
 import { SettingsModels } from "./settings-models"
 import { SettingsMcp } from "./settings-mcp"
 import { SettingsMemory } from "./settings-memory"
-// jk-j60099994-replace-with-dyf-bridge-settings-import-start
-// jk-j60099994-replace-with-dyf-bridge-settings-import-end
 // ── Dialog drag-to-move support ──
 // The settings dialog is a centered modal portaled to document.body. There is no
 // built-in move logic, so we translate the [data-slot="dialog-container"] box by
@@ -195,7 +193,6 @@ export const DialogSettings: Component<{ initialTab?: string }> = (props) => {
             transform: translateX(20px) !important;
             border: none !important;
           }
-          // jk-j60099994-replace-with-dyf-bridge-settings-css-start
           [data-settings-models],
           [data-settings-mcp],
           [data-settings-memory] {
@@ -214,7 +211,6 @@ export const DialogSettings: Component<{ initialTab?: string }> = (props) => {
             background: rgba(0, 0, 0, 0.24);
             border-radius: 999px;
           }
-          // jk-j60099994-replace-with-dyf-bridge-settings-css-end
         `}</style>
         {/* Draggable title bar — press and drag to move the dialog */}
         <div
@@ -365,8 +361,6 @@ export const DialogSettings: Component<{ initialTab?: string }> = (props) => {
                   {language.t("settings.memory.title")}
                 </TabsTrigger>
               </Show>
-              {/* jk-j60099994-replace-with-dyf-bridge-settings-tab-start*/}
-              {/* jk-j60099994-replace-with-dyf-bridge-settings-tab-end*/}
             </div>
             <div
               style={{
@@ -410,8 +404,6 @@ export const DialogSettings: Component<{ initialTab?: string }> = (props) => {
               <SettingsMemory />
             </TabsContent>
           </Show>
-          {/* jk-j60099994-replace-with-dyf-bridge-settings-content-start*/}
-          {/* jk-j60099994-replace-with-dyf-bridge-settings-content-end*/}
         </TabsRoot>
       </div>
     </Dialog>

@@ -1,9 +1,10 @@
 import { createHistoryStore, fnv1aHash, type VersionEntry, type HistoryActor, resolveRelativePath } from "../utils/history-store"
 import { getSubtypeHandler } from "../utils/subtype-registry"
-import { getSubtypeConfig } from "../utils/subtype-config"
+import { getSubtypeConfig, isCanvasEditingEnabled } from "../utils/subtype-config"
 import type { HistoryTriggerEvent, SubtypeHandlerContext } from "./types"
 import type { ResultTab } from "../components/result-viewer/tab-store"
 import { getDesktopApi } from "../lib/electron-api"
+import { isCriticPath } from "../utils/critic-review"
 import { showOctoToast } from "../components/octo-toast"
 import { tracker } from "@/utils/tracker"
 
@@ -18,6 +19,8 @@ export interface HistoryControllerCallbacks {
    *  'turn' 模式在此期间只 coalesce 不记录，避免模型轮内多次写文件产生多条中间态版本，
    *  只在操作结束时记一条最终态 */
   isUserActionPending?: () => boolean
+  /** 画布直接编辑：agent 内容写入 tab 时上抛 before/after（editSession.markModelTurn 用） */
+  onAgentContentApplied?: (tabId: string, filePath: string, before: string, after: string) => void
 }
 
 export function removePersistedCurrentBySession(projectDir: string, sessionId: string): void {
@@ -96,6 +99,8 @@ export function createHistoryController(callbacks: HistoryControllerCallbacks) {
     if (!tab.filePath) return false
     // fastui:// 是预览卡片的产物身份,不是磁盘文件(SPEC-DES-004)
     if (tab.filePath.startsWith("http") || tab.filePath.startsWith("fastui://")) return false
+    // 评审报告、快照、修改稿不是用户的产物,打开查看时不留历史版本(SPEC-DES-014 §4.4)
+    if (isCriticPath(tab.filePath)) return false
     return true
   }
 
@@ -113,12 +118,12 @@ export function createHistoryController(callbacks: HistoryControllerCallbacks) {
     } catch {}
   }
 
-  async function trigger(tab: ResultTab, event: HistoryTriggerEvent, actor: HistoryActor): Promise<void> {
-    if (!isEligible(tab)) return
+  async function trigger(tab: ResultTab, event: HistoryTriggerEvent, actor: HistoryActor): Promise<VersionEntry | null> {
+    if (!isEligible(tab)) return null
     const handler = getSubtypeHandler(tab.subtype)
     const ctx = buildCtx(tab)
     const files = await handler?.onHistoryTrigger?.(event, ctx)
-    if (!files || files.length === 0) return
+    if (!files || files.length === 0) return null
 
     if (event.type === "open") {
       // init 条件：该文件无任何历史（不要求 tab 首次打开）。
@@ -134,7 +139,7 @@ export function createHistoryController(callbacks: HistoryControllerCallbacks) {
         if (await currentMatchesVersion(tab, files, compareEntry.id)) {
           callbacks.setCurrentVersionId(() => compareEntry.id)
           setPersistedCurrentId(tab.filePath!, compareEntry.id)
-          return
+          return null
         }
         const entry = await historyStore.recordVersion(tab, "agent", files, getSubtypeConfig(tab.subtype).history?.maxVersions)
         if (entry) {
@@ -150,7 +155,7 @@ export function createHistoryController(callbacks: HistoryControllerCallbacks) {
         } else {
           callbacks.setCurrentVersionId(() => compareEntry.id)
         }
-        return
+        return null
       }
     }
 
@@ -170,7 +175,7 @@ export function createHistoryController(callbacks: HistoryControllerCallbacks) {
         }
         if (currentHash && hashes.join("|") === currentHash) {
           callbacks.setCurrentVersionId(() => newest.id)
-          return
+          return newest
         }
       }
     }
@@ -189,6 +194,12 @@ export function createHistoryController(callbacks: HistoryControllerCallbacks) {
       }
       setPersistedCurrentId(tab.filePath!, entry.id)
     }
+    return entry
+  }
+
+  /** 画布直接编辑的 tab（仅这类走新版本语义；其它 subtype 走旧指针语义） */
+  function isCanvasEditingTab(tab: ResultTab): boolean {
+    return isCanvasEditingEnabled(tab.subtype) && isEligible(tab)
   }
 
   async function switchVersion(entry: VersionEntry, tab: ResultTab): Promise<void> {
@@ -203,6 +214,18 @@ export function createHistoryController(callbacks: HistoryControllerCallbacks) {
     try {
       if (handler?.applyVersionFiles) {
         await handler.applyVersionFiles(ctx, files)
+      }
+      // 画布直接编辑（docs/07 三.3）：回到某版本 = 新建一条「回到旧版本」版本，不删除之后的版本。
+      // 旧语义（仅移动 current 指针 + localStorage 持久化）仅保留给非 canvasEditing 的旧链路。
+      if (isCanvasEditingTab(tab)) {
+        // 恢复后的文件内容回写 tab（applyVersionFiles 已写源文件）
+        const api = getDesktopApi()
+        const buf = await api?.readFileBuffer?.(tab.filePath!)
+        if (buf) callbacks.updateTabContent(tab.id, new TextDecoder().decode(buf))
+        // 记录 restore 版本（recordUserVersion 自带同 hash 守卫 + manifest 元数据）
+        await recordUserVersion(tab, { src: "restore", label: "回到旧版本", items: [] })
+        callbacks.setFilesRefreshKey((k) => k + 1)
+        return
       }
       callbacks.setCurrentVersionId(() => entry.id)
       setPersistedCurrentId(tab.filePath!, entry.id)
@@ -275,16 +298,17 @@ export function createHistoryController(callbacks: HistoryControllerCallbacks) {
     await historyStore.recordVersion(tab, "init", files.length > 0 ? files : ["."])
   }
 
-  async function recordAgentIfNeeded(tab: ResultTab): Promise<void> {
-    if (!isEligible(tab)) return
+  /** 返回当前内容是否已在历史版本里(刚记下,或最新版本就是它) */
+  async function recordAgentIfNeeded(tab: ResultTab): Promise<boolean> {
+    if (!isEligible(tab)) return false
     const files = await getTabFiles(tab)
-    if (files.length === 0) return
+    if (files.length === 0) return false
     const hashes: string[] = []
     for (const rel of files) {
       const h = await getFileHash(resolveRelativePath(rel, tab.filePath!))
       if (h) hashes.push(h)
     }
-    if (hashes.length === 0) return
+    if (hashes.length === 0) return false
     const currentHash = hashes.join("|")
     const existing = await historyStore.listVersions(tab)
     const newest = existing[0]
@@ -295,9 +319,43 @@ export function createHistoryController(callbacks: HistoryControllerCallbacks) {
         const h = await getFileHash(vf.filePath)
         if (h) versionHashes.push(h)
       }
-      if (versionHashes.length > 0 && versionHashes.join("|") === currentHash) return
+      if (versionHashes.length > 0 && versionHashes.join("|") === currentHash) return true
     }
-    await historyStore.recordVersion(tab, "agent", files)
+    return !!(await historyStore.recordVersion(tab, "agent", files))
+  }
+
+  /** 页面类型登记的关联文件(历史版本的记录范围);没有历史版本功能的类型返回 null */
+  async function relatedFiles(tab: ResultTab): Promise<string[] | null> {
+    const handler = getSubtypeHandler(tab.subtype)
+    return (await handler?.onHistoryTrigger?.({ type: "open", isNew: false }, buildCtx(tab))) ?? null
+  }
+
+  /** 用外部内容替换页面文件(采用 DMG 修改稿,SPEC-DES-014 §4.6):write 前后各记一版,内容没变的不重复记。
+   *  前端写文件没有 file.edited 事件,历史列表与变更基线在这里自己推进。
+   *  修改前的内容没能存进历史版本时不写:写了就找不回来。文件已不存在则没有可记的,直接写 */
+  async function replaceContent(tab: ResultTab, write: () => Promise<void>): Promise<void> {
+    if (await getDesktopApi()?.readFileBuffer?.(tab.filePath!, true)) {
+      await recordInitIfNeeded(tab)
+      if (!(await recordAgentIfNeeded(tab))) {
+        throw new Error("修改前的内容未能存入历史记录，原页面没有改动，请稍后重试")
+      }
+    }
+    beginWrite(tab.id)
+    try {
+      await write()
+      await recordInitIfNeeded(tab)
+      await recordAgentIfNeeded(tab)
+      await syncFileHash(tab)
+      const list = await historyStore.listVersions(tab)
+      if (list[0]) setPersistedCurrentId(tab.filePath!, list[0].id)
+      if (callbacks.isActiveTab(tab.id)) {
+        listGeneration++
+        callbacks.setVersionList(() => list)
+        callbacks.setCurrentVersionId(() => list[0]?.id ?? null)
+      }
+    } finally {
+      endWrite(tab.id)
+    }
   }
 
   async function onUserEdit(tab: ResultTab): Promise<void> {
@@ -310,6 +368,41 @@ export function createHistoryController(callbacks: HistoryControllerCallbacks) {
     if (hash) {
       lastFileHash.set(tab.filePath!, hash)
     }
+  }
+
+  /** 画布直接编辑的版本入口（docs/07：手动修改延迟合并成版本；auto/pre/manual/restore 来源）。
+   *  与 onUserEdit 的区别：返回是否实际创建（供 editSession 清 dirty），并接受来源元数据；
+   *  元数据（name/named/src/items）写入版本文件夹的 __manifest.json（version-panel 展示用）。 */
+  async function recordUserVersion(
+    tab: ResultTab,
+    meta: { src: "auto" | "pre" | "manual" | "restore"; label: string; items: string[]; name?: string }
+  ): Promise<boolean> {
+    if (!isEligible(tab)) return false
+    const hash = await getTabFileSetHash(tab)
+    if (hash && hash === lastFileHash.get(tab.filePath!)) return false
+    const entry = await trigger(tab, { type: "edit" }, "user")
+    if (hash) {
+      lastFileHash.set(tab.filePath!, hash)
+    }
+    // 元数据写入版本文件夹 __manifest.json（best-effort；读侧缺省回退 actor 推导）
+    if (entry) {
+      try {
+        const api = getDesktopApi()
+        const manifestPath = [entry.folderPath, "__manifest.json"].join("/")
+        let manifest: Record<string, unknown> = {}
+        try {
+          const buf = await api?.readFileBuffer?.(manifestPath)
+          if (buf) manifest = JSON.parse(new TextDecoder().decode(buf)) as Record<string, unknown>
+        } catch { /* 无旧 manifest 时新建 */ }
+        const rels = Array.isArray(manifest.rels) ? (manifest.rels as string[]) : []
+        const next = { ...manifest, rels, src: meta.src, name: meta.name ?? meta.label, items: meta.items.slice(-10), named: meta.src === "manual" && !!meta.name }
+        const encoded = new TextEncoder().encode(JSON.stringify(next, null, 2))
+        await api?.writeFileBuffer?.(manifestPath, encoded.buffer.slice(encoded.byteOffset, encoded.byteOffset + encoded.byteLength) as ArrayBuffer)
+      } catch (err) {
+        console.warn("[history] recordUserVersion manifest write failed", err)
+      }
+    }
+    return !!entry
   }
 
   /** 仅刷新 tab 关联文件的合并 hash 基线，不记录版本。
@@ -463,6 +556,8 @@ export function createHistoryController(callbacks: HistoryControllerCallbacks) {
           if (!fileContent) continue
           if (fileContent !== tab.content) {
             callbacks.updateTabContent(tab.id, fileContent)
+            // 画布直接编辑：模型一轮 = 一个 EditOp（Cmd+Z 一步撤回整轮，docs/07 四.2）
+            callbacks.onAgentContentApplied?.(tab.id, tab.filePath!, tab.content, fileContent)
           }
           await trigger(tab, { type: "agent-file-edit" }, "agent")
           callbacks.setFilesRefreshKey((k) => k + 1)
@@ -494,6 +589,36 @@ export function createHistoryController(callbacks: HistoryControllerCallbacks) {
     }
   }
 
+  /** 命名最新版本（docs/07 二.3：无新修改时给当前版本命名；命名版本永久保留 prune 豁免） */
+  async function nameLatestVersion(tab: ResultTab, name: string): Promise<boolean> {
+    if (!isEligible(tab)) return false
+    const list = await historyStore.listVersions(tab)
+    const latest = list[0]
+    if (!latest) return false
+    try {
+      const api = getDesktopApi()
+      const manifestPath = [latest.folderPath, "__manifest.json"].join("/")
+      let manifest: Record<string, unknown> = {}
+      try {
+        const buf = await api?.readFileBuffer?.(manifestPath)
+        if (buf) manifest = JSON.parse(new TextDecoder().decode(buf)) as Record<string, unknown>
+      } catch { /* 无旧 manifest 时新建 */ }
+      const next = { ...manifest, name, named: true }
+      const encoded = new TextEncoder().encode(JSON.stringify(next, null, 2))
+      await api?.writeFileBuffer?.(manifestPath, encoded.buffer.slice(encoded.byteOffset, encoded.byteOffset + encoded.byteLength) as ArrayBuffer)
+    } catch (err) {
+      console.warn("[history] nameLatestVersion failed", err)
+      return false
+    }
+    // 重拉列表让面板立刻显示 ★ 与命名
+    listGeneration++
+    if (callbacks.isActiveTab(tab.id)) {
+      const fresh = await historyStore.listVersions(tab)
+      callbacks.setVersionList(() => fresh)
+    }
+    return true
+  }
+
   /** 当前磁盘内容是否与版本内容一致：按版本文件夹内实际存在的文件逐个比对 hash。
    *  版本未包含的文件（记录后才新增的）不参与——switchVersion 本就不会删除它们，
    *  交集匹配才能在「切到旧版本后文件集有漂移」时仍正确识别当前所在版本 */
@@ -522,7 +647,11 @@ export function createHistoryController(callbacks: HistoryControllerCallbacks) {
     restoreFilesBefore,
     recordInitIfNeeded,
     recordAgentIfNeeded,
+    relatedFiles,
+    replaceContent,
     onUserEdit,
+    recordUserVersion,
+    nameLatestVersion,
     syncFileHash,
     onTabOpen,
     onFileRefresh,

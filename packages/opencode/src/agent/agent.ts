@@ -19,6 +19,7 @@ import PROMPT_OCTO_MAKE from "./prompt/octo_make.txt"
 import PROMPT_OCTO_DESIGN from "./prompt/octo_design.txt"
 import PROMPT_CRITIC_BATCH from "./prompt/critic_batch.txt"
 import PROMPT_OCTO_CRITIC from "./prompt/octo_critic.txt"
+import PROMPT_OCTO_CRITIC_FIX from "./prompt/octo_critic_fix.txt"
 import PROMPT_OCTO_CODE from "./prompt/octo_code.txt"
 import PROMPT_OCTO_STUDIO from "./prompt/octo_studio.txt"
 import PROMPT_OCTO_PATTERN_INTENT from "./prompt/octo_pattern_intent.txt"
@@ -142,8 +143,15 @@ export const layer = Layer.effect(
           // plan 同理:上游 plan agent 是 CLI 主会话模式,mode 改 "all" 接入 octo_make 路由后,
           // 只允许路由显式 allow,不进其他 agent 的候选清单。
           // critic_batch 同理(SPEC-DES-012/013):只给 octo_critic 派 DMG 深评批次,不进 general 等的候选。
-          // octo_critic(SPEC-DES-013)是 primary,本就不进候选清单;这里再挡住模型按名字直接派它。
-          task: { insight_reader: "deny", plan: "deny", critic_batch: "deny", octo_critic: "deny" },
+          // octo_critic(SPEC-DES-013)、octo_critic_fix(SPEC-DES-014)是 primary,本就不进候选清单;
+          // 这里再挡住模型按名字直接派它们。
+          task: {
+            insight_reader: "deny",
+            plan: "deny",
+            critic_batch: "deny",
+            octo_critic: "deny",
+            octo_critic_fix: "deny",
+          },
           external_directory: {
             "*": "ask",
             ...Object.fromEntries(whitelistedDirs.map((dir) => [dir, "allow"])),
@@ -460,7 +468,7 @@ export const layer = Layer.effect(
               Permission.fromConfig({
                 // 黑名单写法(同 insight_reader):只关不该用的,其余沿用 defaults。不用 "*": "deny" 白名单——
                 // llm.ts resolveTools 按权限过滤全部工具名,白名单会连带关掉基础设施工具:工具渐进式披露
-                // (OCTO_TOOL_SEARCH,内网开启)的 search_tools/execute_tool(read/write 只能经它们调用)、
+                // (OCTO_TOOL_SEARCH,内网开启)的 search_tools/execute_tool(业务/MCP 工具经它们调用)、
                 // 调错工具时兜底纠错的 invalid,以及 external_directory。
                 //
                 // write/edit/apply_patch 共用 "edit" 权限键;pattern 是相对 worktree 的路径
@@ -527,6 +535,43 @@ export const layer = Layer.effect(
                 jimeng_image_generate: "deny",
                 internel_image_generate: "deny",
                 // skill 不能 deny:session.command 注入 skill 模板前会检查 skill 权限(prompt.ts command)
+              }),
+              user,
+            ),
+            options: {},
+            mode: "primary",
+            native: false,
+            hidden: true,
+          },
+          // SPEC-DES-014:在修改稿上按评审报告的修改指令改页面。make 页为它建独立子会话(同 octo_critic),
+          // 与主对话并行。会话创建时带 permission,把 edit 收窄到这一次的修改稿;这里的规则是会话没带
+          // permission 时的兜底:只能写修改稿(.critic-fix-<时间>-<原文件名>),写不了原页面。
+          octo_critic_fix: {
+            name: "octo_critic_fix",
+            description: "DMG 评审意见修改代理。在页面的修改稿上按修改指令逐条修改，不动原页面。",
+            prompt: PROMPT_OCTO_CRITIC_FIX,
+            permission: Permission.merge(
+              defaults,
+              Permission.fromConfig({
+                // 黑名单写法(同 critic_batch,原因见那里);pattern 口径同 critic_batch(相对 worktree,* 跨 /)
+                edit: {
+                  "*": "deny",
+                  "*/.critic-fix-*": "allow",
+                  ".critic-fix-*": "allow",
+                },
+                bash: "deny",
+                task: "deny",
+                skill: "deny",
+                // 并行时没人盯着回答;doom_loop 的询问会锁住主对话输入框(同 octo_critic)
+                question: "deny",
+                doom_loop: "deny",
+                todowrite: "deny",
+                webfetch: "deny",
+                websearch: "deny",
+                lsp: "deny",
+                plan_exit: "deny",
+                jimeng_image_generate: "deny",
+                internel_image_generate: "deny",
               }),
               user,
             ),

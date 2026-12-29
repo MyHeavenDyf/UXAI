@@ -2,6 +2,7 @@ export const MODEL_EDIT_BRIDGE_SCRIPT = `<script data-od-model-edit-bridge>(func
 
 function me_runBridge() {
   var me_enabled = false;
+  var me_canvasMode = false;
   var me_componentFlag = null;
   var me_htmlFlag = null;
   var me_includeDocumentSelector = false;
@@ -144,10 +145,42 @@ function me_runBridge() {
       if (el.nodeType !== 1) return;
       var tag = el.tagName ? el.tagName.toUpperCase() : '';
       if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'HEAD') return;
+      // bridge 注入的 overlay（评论/评估图钉）不是页面内容：不打 data-od-id，
+      // 否则 hover 轮廓纯 CSS（[data-od-id]:hover）会给图钉画边框
+      if (el.hasAttribute && (el.hasAttribute('data-od-comment-pin') || el.hasAttribute('data-od-assessment-pin'))) return;
       me_ensureAnnotatedId(el);
       for (var i = 0; i < el.children.length; i++) walk(el.children[i]);
     }
     walk(document.body);
+  }
+
+  // ── 语义名推导（hover 标签/工具条/撤销 toast 共用；优先级与渲染端 utils/element-label.ts 一致）──
+  var me_TAG_LABELS = { a: '链接', img: '图片', svg: '图标', button: '按钮', input: '输入框', select: '下拉框', h1: '标题', h2: '标题', h3: '标题', h4: '标题', h5: '标题', h6: '标题', p: '段落', span: '文本', li: '列表项', ul: '列表', ol: '列表', table: '表格', video: '视频', audio: '音频', canvas: '画布', form: '表单', nav: '导航', header: '页头', footer: '页脚', section: '区块', article: '文章', aside: '侧栏', label: '标签' };
+  function me_clipText(t, n) {
+    var clean = (t || '').replace(/\\s+/g, ' ').trim();
+    if (!clean) return '';
+    return clean.length > n ? clean.slice(0, n) + '…' : clean;
+  }
+  function me_semanticLabel(el, tag, allText) {
+    var named = el.getAttribute('data-name') || el.getAttribute('data-od-label') || el.getAttribute('aria-label') || el.getAttribute('title');
+    if (named && named.trim()) { var c = named.trim(); return c.length > 20 ? c.slice(0, 20) + '…' : c; }
+    var alt = el.getAttribute('alt');
+    if (alt && alt.trim()) { var a = alt.trim(); return a.length > 20 ? a.slice(0, 20) + '…' : a; }
+    var fromText = me_clipText(allText, 12);
+    if (fromText) return fromText;
+    if (me_TAG_LABELS[tag]) return me_TAG_LABELS[tag];
+    return tag ? '<' + tag + '>' : '元素';
+  }
+  function me_elementPath(el) {
+    var labels = [];
+    var cur = el;
+    while (cur && cur !== document.body && labels.length < 3) {
+      var t = cur.tagName ? cur.tagName.toLowerCase() : '';
+      if (t === 'script' || t === 'style') break;
+      labels.unshift(me_semanticLabel(cur, t, cur.textContent || ''));
+      cur = cur.parentElement;
+    }
+    return labels.join(' · ');
   }
 
   function me_buildTarget(el, selectionKind, componentType, htmlType) {
@@ -184,6 +217,8 @@ function me_runBridge() {
       dataOdId: id, tagName: tag, className: el.getAttribute('class') || '', attributes: attributes, styles: styles,
       outerHTML: el.outerHTML.slice(0, 500), rect: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
       text: (elementKind === 'mixed' ? directText : allText).trim().slice(0, 200), selector: me_buildSelector(el),
+      label: me_semanticLabel(el, tag, (elementKind === 'mixed' ? directText : allText)),
+      path: me_elementPath(el),
       htmlHint: el.outerHTML.slice(0, Math.min(200, el.outerHTML.indexOf('>') + 1)),
       isLayoutContainer: el.children.length > 0, elementKind: elementKind, selectionKind: selectionKind,
       componentType: componentType || undefined, htmlType: htmlType || undefined,
@@ -197,10 +232,138 @@ function me_runBridge() {
   }
   function me_setSelected(el) { me_clearSelected(); if (el) el.setAttribute('data-od-edit-selected', 'true'); }
 
-  function me_handleMouseDown(ev) { if (!me_enabled) return; ev.preventDefault(); }
+  // ── Bridge 注入的 overlay 元素（评论/评估图钉）不是页面内容——
+  //    点选/hover/双击一律跳过（不 preventDefault 不 stopPropagation，让图钉自身的监听正常执行）──
+  function me_isBridgeOverlay(el) {
+    if (!el || !el.closest) return false
+    return !!el.closest('[data-od-comment-pin],[data-od-assessment-pin]')
+  }
+
+  function me_handleMouseDown(ev) {
+    if (!me_enabled) return
+    if (me_isBridgeOverlay(ev.target)) return
+    ev.preventDefault()
+  }
+
+  // ── 双击原位改文字（画布直接编辑；逻辑移植自旧 edit bridge 的 makeEditable）──
+  var me_editingText = null;
+  function me_handleDblClick(ev) {
+    if (!me_enabled || me_editingText) return;
+    if (me_isBridgeOverlay(ev.target)) return;
+    ev.preventDefault(); ev.stopPropagation();
+    var el = ev.target;
+    var elTag = el && el.tagName ? el.tagName.toLowerCase() : '';
+    if (elTag === 'path' || elTag === 'circle' || elTag === 'rect' || elTag === 'g') {
+      var svgParent = el.closest ? el.closest('svg') : null;
+      if (svgParent) el = svgParent;
+    }
+    if (!el || !el.getAttribute) return;
+    var probe = me_buildTarget(el, 'native', null, null);
+    if (!probe) return;
+    if (probe.elementKind !== 'text' && probe.elementKind !== 'mixed' && probe.elementKind !== 'link') return;
+    me_setSelected(el);
+    me_makeEditable(el, probe.dataOdId);
+  }
+  function me_makeEditable(el, id) {
+    var before = el.textContent || '';
+    el.setAttribute('contenteditable', 'plaintext-only');
+    el.setAttribute('data-od-editing', 'true');
+    me_editingText = el;
+    try { el.focus(); } catch (e) {}
+    try {
+      var range = document.createRange();
+      range.selectNodeContents(el);
+      var sel = window.getSelection();
+      if (sel) { sel.removeAllRanges(); sel.addRange(range); }
+    } catch (e) {}
+    function finish(restored) {
+      if (me_editingText === el) me_editingText = null;
+      el.removeEventListener('blur', onBlur);
+      el.removeEventListener('keydown', onKey);
+      el.removeAttribute('contenteditable');
+      el.removeAttribute('data-od-editing');
+      if (restored) el.textContent = before;
+      var after = el.textContent || '';
+      if (!restored && after.trim() !== before.trim()) {
+        window.parent.postMessage({ type: 'od:me-text-commit', id: id, value: after, before: before }, '*');
+      }
+    }
+    function onBlur() { finish(false); }
+    function onKey(ke) {
+      ke.stopPropagation();
+      if (ke.key === 'Enter') { ke.preventDefault(); el.blur(); }
+      else if (ke.key === 'Escape') { ke.preventDefault(); finish(true); }
+    }
+    el.addEventListener('blur', onBlur);
+    el.addEventListener('keydown', onKey);
+  }
+
+  // ── hover 上报（语义名淡框；编辑文字/禁用时不上报）──
+  var me_hoverEl = null;
+  function me_handlePointerOver(ev) {
+    if (!me_enabled || me_editingText) return;
+    if (me_isBridgeOverlay(ev.target)) return;
+    var el = ev.target;
+    if (!el || !el.getAttribute) return;
+    if (el === me_hoverEl) return;
+    me_hoverEl = el;
+    var id = me_ensureAnnotatedId(el);
+    if (!id) return;
+    var r = el.getBoundingClientRect();
+    var off = me_getOffsetToTop();
+    var tag = el.tagName ? el.tagName.toLowerCase() : '';
+    window.parent.postMessage({
+      type: 'od:me-hover',
+      target: {
+        dataOdId: id,
+        label: me_semanticLabel(el, tag, el.textContent || ''),
+        rect: { x: r.left + off.x, y: r.top + off.y, width: r.width, height: r.height }
+      }
+    }, '*');
+  }
+  function me_handlePointerOut(ev) {
+    if (!me_enabled || !me_hoverEl) return;
+    var rt = ev.relatedTarget;
+    if (!rt || !(rt === me_hoverEl || (me_hoverEl.contains && me_hoverEl.contains(rt)))) {
+      me_hoverEl = null;
+      window.parent.postMessage({ type: 'od:me-hover', target: null }, '*');
+    }
+  }
+
+  // ── 键盘转发（Esc/Enter/Delete/Backspace/复制/移动，语义由父窗口决定）──
+  function me_handleKey(ev) {
+    if (!me_enabled || me_editingText) return;
+    var t = ev.target;
+    if (t && t !== document.body && t !== document.documentElement) {
+      if (t.isContentEditable) return;
+      var tag = t.tagName ? t.tagName.toLowerCase() : '';
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+    }
+    var mod = ev.metaKey || ev.ctrlKey;
+    var fwd = false;
+    if (ev.key === 'Escape' || ev.key === 'Enter' || ev.key === 'Delete' || ev.key === 'Backspace') fwd = true;
+    else if (mod && ev.key.toLowerCase() === 'd') fwd = true;
+    else if (ev.altKey && (ev.key === 'ArrowUp' || ev.key === 'ArrowDown')) fwd = true;
+    if (!fwd) return;
+    ev.preventDefault();
+    window.parent.postMessage({ type: 'od:me-key', key: ev.key, mod: mod, alt: ev.altKey, shift: ev.shiftKey }, '*');
+  }
+
+  // ── 滚轮转发（M11.2：跨 origin 的 iframe 内滚轮事件无法冒泡到父窗口——
+  //    mod+wheel 缩放、抓手工具平移由 bridge 转发；普通滚动不转发不拦截）──
+  var me_panMode = false;
+  function me_handleWheel(ev) {
+    if (!me_enabled || me_editingText) return;
+    var mod = ev.metaKey || ev.ctrlKey;
+    if (!mod && !me_panMode) return;
+    ev.preventDefault();
+    window.parent.postMessage({ type: 'od:me-wheel', deltaX: ev.deltaX, deltaY: ev.deltaY, ctrl: mod }, '*');
+  }
 
   function me_handleClick(ev) {
     if (!me_enabled) return;
+    // 图钉点击只走图钉自身的线程打开逻辑（不做选中、不拦截）
+    if (me_isBridgeOverlay(ev.target)) return;
     ev.preventDefault(); ev.stopPropagation();
     me_clearSelected();
     var el = ev.target;
@@ -222,6 +385,11 @@ function me_runBridge() {
     if (elTag && ['path','circle','rect','line','polyline','polygon','g','defs','use','text','tspan','linearGradient','radialGradient','stop','filter','mask','clippath','pattern','symbol','image','foreignobject','ellipse'].indexOf(elTag) >= 0) {
       var svgParent = el.closest('svg');
       if (svgParent) nativeEl = svgParent;
+    }
+    // 点空白处取消选中：目标是 body/html 或无 annotated 祖先 → 上报 null
+    if (nativeEl === document.body || nativeEl === document.documentElement || !nativeEl.closest('[data-od-id]')) {
+      window.parent.postMessage({ type: 'od:model-edit-selected', target: null }, '*');
+      return;
     }
     var nativeTarget = me_buildTarget(nativeEl, 'native', null, htmlType);
     if (nativeTarget) { me_setSelected(nativeEl); window.parent.postMessage({ type: 'od:model-edit-selected', target: nativeTarget }, '*'); }
@@ -307,15 +475,29 @@ function me_runBridge() {
   function me_applyMode(enabled) {
     me_enabled = enabled;
     document.documentElement.toggleAttribute('data-od-edit-mode', me_enabled);
+    // canvasEditing（画布直接编辑）：hover/选中轮廓由父窗口 SelectionOverlay 渲染，
+    // CSS 轮廓经 :not([data-od-canvas-mode]) 门控屏蔽，避免双层边框
+    document.documentElement.toggleAttribute('data-od-canvas-mode', me_enabled && me_canvasMode);
     if (me_enabled) {
       me_annotateRendered();
       document.body.addEventListener('mousedown', me_handleMouseDown, true);
       document.body.addEventListener('click', me_handleClick, true);
+      document.body.addEventListener('dblclick', me_handleDblClick, true);
+      document.body.addEventListener('pointerover', me_handlePointerOver, true);
+      document.body.addEventListener('pointerout', me_handlePointerOut, true);
+      document.addEventListener('keydown', me_handleKey, true);
+      document.addEventListener('wheel', me_handleWheel, { capture: true, passive: false });
       me_injectNestedIframes();
     } else {
       document.body.removeEventListener('mousedown', me_handleMouseDown, true);
       document.body.removeEventListener('click', me_handleClick, true);
+      document.body.removeEventListener('dblclick', me_handleDblClick, true);
+      document.body.removeEventListener('pointerover', me_handlePointerOver, true);
+      document.body.removeEventListener('pointerout', me_handlePointerOut, true);
+      document.removeEventListener('keydown', me_handleKey, true);
+      document.removeEventListener('wheel', me_handleWheel, { capture: true });
       me_clearSelected();
+      me_hoverEl = null;
       me_forwardToNestedIframes({ type: 'od:model-edit-mode', enabled: false });
     }
   }
@@ -325,7 +507,7 @@ function me_runBridge() {
     if (!d) return;
     // Relay messages from nested iframes to parent
     if (ev.source !== window.parent && ev.source !== window) {
-      if (d.type === 'od:model-edit-selected' || d.type === 'od:rect-update') {
+      if (d.type === 'od:model-edit-selected' || d.type === 'od:rect-update' || d.type === 'od:me-hover' || d.type === 'od:me-key' || d.type === 'od:me-text-commit' || d.type === 'od:element-created' || d.type === 'od:element-exists-result' || d.type === 'od:element-tree-result') {
         window.parent.postMessage(d, '*');
         return;
       }
@@ -333,8 +515,14 @@ function me_runBridge() {
     if (d.type === 'od:model-edit-mode') {
       me_componentFlag = d.componentFlag || null;
       me_htmlFlag = d.htmlFlag || null;
+      me_canvasMode = d.canvasMode === true;
       me_includeDocumentSelector = d.includeDocumentSelector === true;
       me_applyMode(d.enabled);
+      me_forwardToNestedIframes(d);
+      return;
+    }
+    if (d.type === 'od:pan-mode') {
+      me_panMode = d.enabled === true;
       me_forwardToNestedIframes(d);
       return;
     }
@@ -342,6 +530,119 @@ function me_runBridge() {
     if (d.type === 'od:edit-attr') {
       var attrEl = document.querySelector('[data-od-id="' + d.elementId + '"]');
       if (attrEl) attrEl.setAttribute(d.attr, d.value); else me_forwardToNestedIframes(d);
+      return;
+    }
+    // ── 选中导航（画布直接编辑：Esc 选父级 / Enter 选子元素 / 图层树选中）──
+    if (d.type === 'od:select-ancestor') {
+      var ancCur = document.querySelector('[data-od-id="' + d.elementId + '"]');
+      var ancEl = ancCur && ancCur.parentElement ? ancCur.parentElement.closest('[data-od-id]') : null;
+      if (!ancCur) { me_forwardToNestedIframes(d); return; }
+      if (!ancEl || ancEl === document.body || ancEl === document.documentElement) {
+        window.parent.postMessage({ type: 'od:model-edit-selected', target: null }, '*');
+        return;
+      }
+      var ancTarget = me_buildTarget(ancEl, 'native', null, null);
+      if (ancTarget) { me_setSelected(ancEl); window.parent.postMessage({ type: 'od:model-edit-selected', target: ancTarget }, '*'); }
+      return;
+    }
+    if (d.type === 'od:select-descendant') {
+      var descCur = document.querySelector('[data-od-id="' + d.elementId + '"]');
+      if (!descCur) { me_forwardToNestedIframes(d); return; }
+      var descEl = descCur.querySelector('[data-od-id]');
+      if (!descEl) return;
+      var descTarget = me_buildTarget(descEl, 'native', null, null);
+      if (descTarget) { me_setSelected(descEl); window.parent.postMessage({ type: 'od:model-edit-selected', target: descTarget }, '*'); }
+      return;
+    }
+    if (d.type === 'od:select-element') {
+      var selEl = document.querySelector('[data-od-id="' + d.elementId + '"]');
+      if (!selEl) { me_forwardToNestedIframes(d); return; }
+      var selTarget = me_buildTarget(selEl, 'native', null, null);
+      if (selTarget) { me_setSelected(selEl); window.parent.postMessage({ type: 'od:model-edit-selected', target: selTarget }, '*'); }
+      return;
+    }
+    // ── 结构操作（画布直接编辑）──
+    if (d.type === 'od:delete-element') {
+      var delEl = document.querySelector('[data-od-id="' + d.elementId + '"]');
+      if (delEl && delEl !== document.body && delEl !== document.documentElement) { delEl.remove(); me_dynTakeRecords(); }
+      else if (!delEl) me_forwardToNestedIframes(d);
+      return;
+    }
+    if (d.type === 'od:duplicate-element') {
+      var dupSrc = document.querySelector('[data-od-id="' + d.elementId + '"]');
+      if (dupSrc && dupSrc.parentNode && dupSrc !== document.body) {
+        var clone = dupSrc.cloneNode(true);
+        clone.removeAttribute('data-od-id');
+        var cloneInner = clone.querySelectorAll('[data-od-id]');
+        for (var ci = 0; ci < cloneInner.length; ci++) cloneInner[ci].removeAttribute('data-od-id');
+        dupSrc.parentNode.insertBefore(clone, dupSrc.nextSibling);
+        me_annotateRendered();
+        me_dynTakeRecords();
+        window.parent.postMessage({ type: 'od:element-created', elementId: clone.getAttribute('data-od-id') }, '*');
+      } else if (!dupSrc) me_forwardToNestedIframes(d);
+      return;
+    }
+    if (d.type === 'od:move-element') {
+      var mvEl = document.querySelector('[data-od-id="' + d.elementId + '"]');
+      if (mvEl && mvEl !== document.body) {
+        var sib = d.dir === 'up' ? mvEl.previousElementSibling : mvEl.nextElementSibling;
+        while (sib && !(sib.getAttribute && sib.getAttribute('data-od-id'))) {
+          sib = d.dir === 'up' ? sib.previousElementSibling : sib.nextElementSibling;
+        }
+        if (sib && sib.parentNode) {
+          if (d.dir === 'up') sib.parentNode.insertBefore(mvEl, sib);
+          else sib.parentNode.insertBefore(mvEl, sib.nextSibling);
+          me_dynTakeRecords();
+        }
+      } else if (!mvEl) me_forwardToNestedIframes(d);
+      return;
+    }
+    if (d.type === 'od:locate-element') {
+      var locEl = d.elementId ? document.querySelector('[data-od-id="' + d.elementId + '"]') : null;
+      if (!locEl && d.selector) { try { locEl = document.querySelector(d.selector); } catch (e) {} }
+      if (!locEl) { me_forwardToNestedIframes(d); return; }
+      var locRect = locEl.getBoundingClientRect();
+      if (locRect.top < 0 || locRect.left < 0 || locRect.bottom > window.innerHeight || locRect.right > window.innerWidth) {
+        try { locEl.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (e) { locEl.scrollIntoView(); }
+      }
+      // 1.4s 闪烁高亮（内联样式，自恢复）
+      var prevOutline = locEl.style.outline;
+      var prevOffset = locEl.style.outlineOffset;
+      locEl.style.outline = '2px solid #2F6BFF';
+      locEl.style.outlineOffset = '4px';
+      setTimeout(function() { locEl.style.outline = prevOutline; locEl.style.outlineOffset = prevOffset; }, 1400);
+      return;
+    }
+    if (d.type === 'od:element-exists') {
+      var exEl = d.elementId ? document.querySelector('[data-od-id="' + d.elementId + '"]') : null;
+      if (!exEl && d.selector) { try { exEl = document.querySelector(d.selector); } catch (e) {} }
+      if (exEl) {
+        window.parent.postMessage({ type: 'od:element-exists-result', elementId: d.elementId, exists: true }, '*');
+      } else {
+        var exNested = document.querySelectorAll('iframe[data-od-me-injected]');
+        if (exNested.length > 0) me_forwardToNestedIframes(d);
+        else window.parent.postMessage({ type: 'od:element-exists-result', elementId: d.elementId, exists: false }, '*');
+      }
+      return;
+    }
+    if (d.type === 'od:element-tree') {
+      var treeRoot = document.querySelector('[data-od-id="' + d.elementId + '"]');
+      if (!treeRoot) { me_forwardToNestedIframes(d); return; }
+      var treeAncestors = [];
+      var treeAnc = treeRoot.parentElement ? treeRoot.parentElement.closest('[data-od-id]') : null;
+      while (treeAnc && treeAnc !== document.body && treeAncestors.length < 8) {
+        treeAncestors.unshift({ dataOdId: treeAnc.getAttribute('data-od-id'), label: me_semanticLabel(treeAnc, treeAnc.tagName ? treeAnc.tagName.toLowerCase() : '', treeAnc.textContent || '') });
+        treeAnc = treeAnc.parentElement ? treeAnc.parentElement.closest('[data-od-id]') : null;
+      }
+      var treeChildren = [];
+      var treeAll = treeRoot.querySelectorAll('[data-od-id]');
+      for (var ti = 0; ti < treeAll.length && treeChildren.length < 20; ti++) {
+        var tc = treeAll[ti];
+        if (tc.parentElement && tc.parentElement.closest('[data-od-id]') === treeRoot) {
+          treeChildren.push({ dataOdId: tc.getAttribute('data-od-id'), label: me_semanticLabel(tc, tc.tagName ? tc.tagName.toLowerCase() : '', tc.textContent || '') });
+        }
+      }
+      window.parent.postMessage({ type: 'od:element-tree-result', elementId: d.elementId, ancestors: treeAncestors, children: treeChildren }, '*');
       return;
     }
     if (d.type === 'od:replace-element') {

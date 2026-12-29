@@ -21,6 +21,9 @@ export type SubtypeCapabilities = {
     scene3dEdit?: FeatureFlag
     /** 产物公开链接分享（createShare 上传 + 锚定弹出选项框）；未配置 = 隐藏（同 scene3dEdit 的 optional 模式） */
     share?: FeatureFlag
+    /** 画布直接编辑（默认可编辑的设计画布：选中/工具条/属性浮窗/撤销/版本，见 od-docs/update-plan/升级实施文档.md）
+     *  未配置 = 关闭。启用后 modelEdit 的旧「局部修改」入口由新画布编辑取代 */
+    canvasEditing?: FeatureFlag
   }
   history?: {
     files: string[]
@@ -187,7 +190,10 @@ export const SUBTYPE_CONFIG: Record<string, SubtypeCapabilities> = {
       modeToggle: true,
       viewport: true,
       localEdit: false,
-      modelEdit: { enabled: true, editOnly: true },
+      // 画布直接编辑改版（阶段一）：_default 的旧「局部修改」入口（modelEdit）下线，
+      // 由 canvasEditing（默认可编辑画布）取代；其余 subtype 的 modelEdit 原样保留
+      modelEdit: false,
+      canvasEditing: true,
       drawEdit: false,
       canvasEdit: { enabled: true, editOnly: true },
       comment: { enabled: true, editOnly: true },
@@ -259,7 +265,8 @@ export const SUBTYPE_CONFIG: Record<string, SubtypeCapabilities> = {
       viewport: true,
       localEdit: false,
       modelEdit: { enabled: true, editOnly: true },
-      drawEdit: { enabled: true, editOnly: true },
+      // 画布直接编辑改版（阶段一）：框选编辑（drawEdit）下线，节点编辑为阶段二
+      drawEdit: false,
       canvasEdit: { enabled: true, editOnly: true },
       comment: { enabled: true, editOnly: true },
       archive: { enabled: true, editOnly: true },
@@ -281,7 +288,8 @@ export const SUBTYPE_CONFIG: Record<string, SubtypeCapabilities> = {
       viewport: true,
       localEdit: false,
       modelEdit: { enabled: true, editOnly: true },
-      drawEdit: { enabled: true, editOnly: true },
+      // 画布直接编辑改版（阶段一）：框选编辑（drawEdit）下线，节点编辑为阶段二
+      drawEdit: false,
       canvasEdit: { enabled: true, editOnly: true },
       comment: { enabled: true, editOnly: true },
       archive: { enabled: true, editOnly: true },
@@ -341,4 +349,9 @@ export function isFeatureEditOnly(flag: FeatureFlag): boolean {
 export function getSubtypeConfig(subtype?: string): SubtypeCapabilities {
   if (!subtype) return SUBTYPE_CONFIG._default
   return SUBTYPE_CONFIG[subtype] ?? SUBTYPE_CONFIG._default
+}
+
+/** 画布直接编辑（默认可编辑的设计画布）是否启用；未配置 = 关闭 */
+export function isCanvasEditingEnabled(subtype?: string): boolean {
+  return isFeatureEnabled(getSubtypeConfig(subtype).features.canvasEditing ?? false)
 }

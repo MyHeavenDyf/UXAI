@@ -1,4 +1,4 @@
-import { createMemo, createSignal, createResource, createEffect, on, onMount, onCleanup, Show } from "solid-js"
+import { createMemo, createSignal, createResource, createEffect, on, onMount, onCleanup, Show, untrack } from "solid-js"
 import { createStore } from "solid-js/store"
 import type { JSX } from "solid-js"
 import { buildSrcdoc, annotateElementsWithIds } from "../../utils/srcdoc-builder"
@@ -28,6 +28,16 @@ import { createArchiveZip, capturePageScreenshot, transformCommentsForArchive, b
 import { createPrototypeArchiveZip } from "../../utils/archive-prototype"
 import { dirname, basename, joinPath } from "../../utils/references"
 import { hasExecutableScript, renderedDiffersFromSource } from "../../utils/is-static-html"
+import { attachCanvasKeymap } from "../../utils/canvas-keymap"
+import { sendTextToAgent } from "../../utils/agent-events"
+import { SelectionOverlay, type HoverTargetLite, type CanvasBox } from "./selection-overlay"
+import { ContextToolbar } from "./context-toolbar"
+import { PropsPanel } from "./props-panel"
+import { AskBar } from "./ask-bar"
+import { CanvasToolbar } from "./canvas-toolbar"
+import { ZoomControl } from "./zoom-control"
+import { OnboardingTip } from "./onboarding-tip"
+import { AllCommentsPanel } from "./all-comments-panel"
 import { isLocalPreviewUrl, parseFastuiPreview } from "../../utils/fastui-export"
 import { createFastuiPreviewController, type FastuiPreviewError, type FastuiPreviewState } from "../../utils/fastui-preview"
 import type { ManualEditTarget, ManualEditPatch, ManualEditStyles } from "../../edit-mode/source-patches"
@@ -171,6 +181,24 @@ function effectiveScale(
 export function HtmlRenderer(props: {
   content: string
   mode: "preview" | "edit"
+  /** 画布直接编辑启用（canvasEditing subtype）：bridge 默认启用选择、渲染编辑浮层 */
+  canvasEditing?: boolean
+  /** 画布直接编辑：编辑视图（默认）/ 交互预览（bridge 关闭选择、隐藏浮层） */
+  interactionMode?: "edit" | "play"
+  /** 画布直接编辑：切换 编辑视图/交互预览（P / 视图下拉） */
+  onInteractionModeChange?: () => void
+  /** 画布直接编辑：选中变化上抛（含 null=点空白取消）——ResultViewer 的 selection 状态源 */
+  onSelectionChange?: (target: ModelEditElement | null) => void
+  /** 画布直接编辑：撤销（删除 toast 的「撤销」按钮用） */
+  onCanvasUndo?: () => void
+  onCanvasRedo?: () => void
+  onCanvasManualSave?: () => void
+  /** 未保存修改计数（ask-bar 提示用） */
+  canvasDirtyCount?: () => number
+  /** 该 tab 是否激活（画布直接编辑的 window 事件与统计上抛仅激活 tab 响应） */
+  tabActive?: boolean
+  /** 画布直接编辑：评论统计上抛（ActionBar 评论 ▾ 的数据源） */
+  onCanvasCommentStats?: (stats: { total: number; unresolved: number; unread: number; allOpen: boolean; pinsHidden: boolean }) => void
   viewport?: ViewportPreset
   palette?: PaletteId | null
   inspecting?: boolean
@@ -194,7 +222,7 @@ export function HtmlRenderer(props: {
   inspectPanel?: boolean
   onInspectTarget?: (target: InspectTarget | null) => void
   onSaveOverrides?: (overrides: Array<{ elementId: string; prop: string; value: string }>) => void
-  onContentChange?: (content: string) => Promise<void>
+  onContentChange?: (content: string, op?: { label: string; before: string; after: string }) => Promise<void>
   refreshKey?: number
   filePath?: string
   commentFilePath?: string
@@ -213,6 +241,8 @@ export function HtmlRenderer(props: {
   registerIframePostMessage?: (fn: (data: unknown) => void) => void
   /** 注册一个获取当前 iframe 元素的 getter（用于坐标换算 / source 匹配） */
   iframeElementGetter?: (getter: () => HTMLIFrameElement | undefined) => void
+  /** DMG 评审报告发来的消息(od:critic-hello / od:critic-fix,SPEC-DES-014) */
+  onCriticMessage?: (data: Record<string, unknown>) => void
   /** 当前 tab 的 subtype（用于调用 subtype handler 的归档钩子） */
   subtype?: string
   /** 当前 tab 的 id（用于构造 SubtypeHandlerContext） */
@@ -305,6 +335,265 @@ export function HtmlRenderer(props: {
   // modelEdit 收起状态（panel=属性面板, area=修改选中区域弹窗）
   const [modelEditCollapsed, setModelEditCollapsed] = createStore({ panel: false, area: false })
 
+  // ── 画布直接编辑（canvasEditing）的 UI 状态 ─────────────────────────────────
+  const [hoverTarget, setHoverTarget] = createSignal<HoverTargetLite | null>(null)
+  const [trackedRect, setTrackedRect] = createSignal<{ x: number; y: number; width: number; height: number } | null>(null)
+  const [textEditing, setTextEditing] = createSignal(false)
+  const [propsPanelOpen, setPropsPanelOpen] = createSignal(false)
+  const [askBarOpen, setAskBarOpen] = createSignal(false)
+  const [canvasTool, setCanvasTool] = createSignal<"select" | "hand" | "comment">("select")
+  const [zoomLevel, setZoomLevel] = createSignal(1)
+  const [allCommentsOpen, setAllCommentsOpen] = createSignal(false)
+  const [pinsHidden, setPinsHidden] = createSignal(false)
+  const [unreadComments, setUnreadComments] = createSignal<Set<string>>(new Set())
+  let propsCommitTimer: ReturnType<typeof setTimeout> | null = null
+
+  // ── 坐标换算与缩放（M11.2）──────────────────────────────────────────────────
+  const canvasZoom = () => (props.canvasEditing ? zoomLevel() : 1)
+  const isZoomed = () => Math.abs(canvasZoom() - 1) > 0.001
+  const canvasViewportScale = () => {
+    const iframe = iframeRef
+    if (!iframe) return 1
+    const frame = iframe.closest(".octo-viewport-frame") ?? iframe
+    try {
+      const m = getComputedStyle(frame).transform.match(/matrix\(([^,]+)/)
+      return (m && Math.abs(parseFloat(m[1]))) || 1
+    } catch {
+      return 1
+    }
+  }
+  /** iframe 视口坐标 → 画布容器坐标（viewport scale / zoom / frame 偏移一并处理） */
+  const toCanvas = (r: { x: number; y: number; width: number; height: number }): CanvasBox => {
+    const iframe = iframeRef
+    const host = containerRef
+    if (!iframe || !host) return { left: 0, top: 0, width: 0, height: 0 }
+    const ir = iframe.getBoundingClientRect()
+    const cr = host.getBoundingClientRect()
+    const s = canvasViewportScale()
+    return { left: ir.left - cr.left + r.x * s, top: ir.top - cr.top + r.y * s, width: r.width * s, height: r.height * s }
+  }
+
+  // 选中元素的 rect 追踪（od:track-rect → od:rect-update）
+  createEffect(() => {
+    if (!props.canvasEditing) return
+    const iframe = iframeRef
+    if (!iframe) return
+    const id = modelEditTarget()?.dataOdId
+    if (id) iframe.contentWindow?.postMessage({ type: "od:track-rect", elementId: id }, "*")
+    else {
+      iframe.contentWindow?.postMessage({ type: "od:stop-track-rect" }, "*")
+      setTrackedRect(null)
+    }
+  })
+  createEffect(() => {
+    if (!props.canvasEditing) return
+    const iframe = iframeRef
+    if (!iframe) return
+    const onMsg = (e: MessageEvent) => {
+      if (e.source !== iframe.contentWindow) return
+      const d = e.data
+      if (d?.type === "od:rect-update" && d.elementId === modelEditTarget()?.dataOdId) {
+        setTrackedRect(d.rect)
+      }
+    }
+    window.addEventListener("message", onMsg)
+    onCleanup(() => window.removeEventListener("message", onMsg))
+  })
+
+  // 评论工具（底部 C）：直接驱动 comment bridge（不走 featureMutex 旧互斥态）。
+  // 注意：savedComments 必须 untrack——否则评论加载（信号变化）会重跑本 effect，
+  // 把旧「标注」按钮刚开启的评论模式用 enabled:false 覆盖掉（修复标注失效 bug）。
+  createEffect(() => {
+    if (!props.canvasEditing) return
+    const iframe = iframeRef
+    if (!iframe) return
+    const on = canvasTool() === "comment"
+    iframe.contentWindow?.postMessage({ type: "od:comment-mode", enabled: on }, "*")
+    if (on) {
+      untrack(() => {
+        iframe.contentWindow?.postMessage({ type: "od:comment-saved-pins", comments: pinsPayload() }, "*")
+      })
+    }
+  })
+
+  // ── 图钉可见性（M7.3，12/29 调整）：仅评论工具（C）激活时显示，其它模式隐藏 ──
+  createEffect(() => {
+    if (!props.canvasEditing) return
+    const iframe = iframeRef
+    if (!iframe) return
+    const visible = canvasTool() === "comment" && !pinsHidden() && props.interactionMode !== "play"
+    iframe.contentWindow?.postMessage({ type: "od:comment-pins-visible", visible }, "*")
+  })
+  /** 推给 bridge 的评论数据：附加未读标记（_unread 为客户端态，不入库） */
+  const pinsPayload = () => {
+    const unread = unreadComments()
+    if (unread.size === 0) return savedComments()
+    return savedComments().map((c) => (unread.has(c.id) ? { ...c, _unread: true } as FileComment : c))
+  }
+  /** 重推图钉（评论变化/未读变化后的统一出口） */
+  const pushPins = () => {
+    if (!props.canvasEditing) return
+    iframeRef?.contentWindow?.postMessage({ type: "od:comment-saved-pins", comments: pinsPayload() }, "*")
+  }
+  createEffect(() => {
+    if (!props.canvasEditing) return
+    untrack(() => {
+      // savedComments/unreadComments 变化即重推（读取在此建立依赖）
+      void savedComments().length
+      void unreadComments().size
+      pushPins()
+    })
+  })
+
+  // 打开全部评论 / 图钉开关（ActionBar 评论 ▾ 的 window 事件；仅激活 tab 响应）
+  createEffect(() => {
+    if (!props.canvasEditing) return
+    const onToggleAll = () => {
+      if (!props.tabActive) return
+      setAllCommentsOpen((v) => !v)
+    }
+    const onTogglePins = () => {
+      if (!props.tabActive) return
+      setPinsHidden((v) => !v)
+    }
+    window.addEventListener("octo:toggle-all-comments", onToggleAll)
+    window.addEventListener("octo:toggle-comment-pins", onTogglePins)
+    onCleanup(() => {
+      window.removeEventListener("octo:toggle-all-comments", onToggleAll)
+      window.removeEventListener("octo:toggle-comment-pins", onTogglePins)
+    })
+  })
+  // 全部评论与属性浮窗互斥（M7.6：开全部评论收属性浮窗）
+  createEffect(() => {
+    if (allCommentsOpen()) setPropsPanelOpen(false)
+  })
+  // 全部评论打开时批量检测评论目标元素是否已被删除（od:element-exists；free-pin（elementId 空）不检测）
+  const [goneCommentElementIds, setGoneCommentElementIds] = createSignal<Set<string>>(new Set())
+  createEffect(() => {
+    if (!props.canvasEditing || !allCommentsOpen()) return
+    const iframe = iframeRef
+    if (!iframe) return
+    const ids = untrack(() => savedComments()).map((c) => c.elementId).filter(Boolean)
+    if (ids.length === 0) return
+    const onMsg = (e: MessageEvent) => {
+      if (e.source !== iframe.contentWindow) return
+      const d = e.data
+      if (d?.type === "od:element-exists-result" && d.exists === false && d.elementId) {
+        setGoneCommentElementIds((prev) => new Set(prev).add(String(d.elementId)))
+      }
+    }
+    window.addEventListener("message", onMsg)
+    onCleanup(() => window.removeEventListener("message", onMsg))
+    for (const id of ids) iframe.contentWindow?.postMessage({ type: "od:element-exists", elementId: id }, "*")
+  })
+
+  // Octo 回复写回（M7.7）：make/index 在 session.idle 后派发 octo:comment-reply
+  createEffect(() => {
+    if (!props.canvasEditing) return
+    const onReply = (e: Event) => {
+      const d = (e as CustomEvent<{ commentId: string; commentFilePath: string; text: string }>).detail
+      if (!d?.commentId || !d.text) return
+      const target = savedComments().find((c) => c.id === d.commentId)
+      if (!target) return
+      const now = Date.now()
+      const updated: FileComment = {
+        ...target,
+        msgs: [...(target.msgs || []), { id: `m-${now}`, who: "Octo", text: d.text, t: now }],
+        updatedAt: now,
+      }
+      setSavedComments((prev) => prev.map((c) => (c.id === updated.id ? updated : c)))
+      if (editingComment()?.id === updated.id) setEditingComment(updated)
+      // 未读：线程当前未打开时标记
+      if (editingComment()?.id !== updated.id) setUnreadComments((prev) => new Set(prev).add(updated.id))
+      pushPins()
+    }
+    window.addEventListener("octo:comment-reply", onReply)
+    onCleanup(() => window.removeEventListener("octo:comment-reply", onReply))
+  })
+
+  // 评论统计上抛（ActionBar 评论 ▾ 数据源；仅激活 tab）
+  createEffect(() => {
+    if (!props.canvasEditing || !props.tabActive) return
+    const all = savedComments()
+    props.onCanvasCommentStats?.({
+      total: all.length,
+      unresolved: all.filter((c) => !c.resolved).length,
+      unread: unreadComments().size,
+      allOpen: allCommentsOpen(),
+      pinsHidden: pinsHidden(),
+    })
+  })
+
+  // mod+wheel 缩放
+  createEffect(() => {
+    if (!props.canvasEditing) return
+    const el = containerRef
+    if (!el) return
+    const onWheel = (e: WheelEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return
+      e.preventDefault()
+      const cur = zoomLevel()
+      const next = Math.max(0.25, Math.min(2, Math.round(cur * (1 - Math.sign(e.deltaY) * 0.08) * 100) / 100))
+      if (next !== cur) setZoomLevel(next)
+    }
+    el.addEventListener("wheel", onWheel, { passive: false })
+    onCleanup(() => el.removeEventListener("wheel", onWheel))
+  })
+
+  // 抓手工具：拖拽平移（滚动容器）+ pan-mode 推送（bridge 转发 iframe 内滚轮）
+  let canvasPan: { x: number; y: number; sl: number; st: number } | null = null
+  const onCanvasPointerDown = (e: PointerEvent) => {
+    if (!props.canvasEditing || canvasTool() !== "hand" || e.button !== 0) return
+    const el = containerRef
+    if (!el) return
+    if ((e.target as HTMLElement).closest("button, input, textarea, [contenteditable='true']")) return
+    canvasPan = { x: e.clientX, y: e.clientY, sl: el.scrollLeft, st: el.scrollTop }
+    e.preventDefault()
+  }
+  const onCanvasPointerMove = (e: PointerEvent) => {
+    if (!canvasPan) return
+    const el = containerRef
+    if (!el) return
+    el.scrollLeft = canvasPan.sl - (e.clientX - canvasPan.x)
+    el.scrollTop = canvasPan.st - (e.clientY - canvasPan.y)
+  }
+  const onCanvasPointerUp = () => {
+    canvasPan = null
+  }
+  // pan-mode 推送（抓手激活时 bridge 转发 iframe 内滚轮给父窗口）
+  createEffect(() => {
+    if (!props.canvasEditing) return
+    const iframe = iframeRef
+    if (!iframe) return
+    iframe.contentWindow?.postMessage({ type: "od:pan-mode", enabled: canvasTool() === "hand" }, "*")
+  })
+  createEffect(() => {
+    if (!props.canvasEditing) return
+    window.addEventListener("pointermove", onCanvasPointerMove)
+    window.addEventListener("pointerup", onCanvasPointerUp)
+    onCleanup(() => {
+      window.removeEventListener("pointermove", onCanvasPointerMove)
+      window.removeEventListener("pointerup", onCanvasPointerUp)
+    })
+  })
+
+  /** 属性浮窗编辑项变化：preview（复用 subtype 的 direct onChange）+ 防抖 commit */
+  const onPropsItemChange = (key: string, value: string, prev: string) => {
+    const target = modelEditTarget()
+    if (!target) return
+    // UI 状态缓存（效果隐藏等，与旧链路同款）
+    panelStateCache[target.selector] = { ...(panelStateCache[target.selector] ?? {}), [key]: value }
+    // 实时预览：复用 subtype 的 onChange（direct 模式 od:edit-preview-style）
+    const ctx = modelEditContext()
+    if (ctx) props.modelEditConfig?.onChange?.({ ...ctx, key, value, prev })
+    // 防抖 commit（连续控件拖动只落一次盘）
+    if (propsCommitTimer) clearTimeout(propsCommitTimer)
+    propsCommitTimer = setTimeout(() => {
+      propsCommitTimer = null
+      void commitContent(`${target.label || target.tagName} · ${key}`)
+    }, 700)
+  }
+
   createEffect(() => {
     if (!props.modelEditing || !modelEditTarget()) setModelEditCollapsed({ panel: false, area: false })
   })
@@ -369,14 +658,23 @@ export function HtmlRenderer(props: {
       const comments = savedComments()
       iframeRef.contentWindow?.postMessage({ type: "od:comment-saved-pins", comments }, "*")
     }
-    if (props.modelEditing) {
+    if (props.modelEditing || (props.canvasEditing && props.interactionMode !== "play" && canvasTool() === "select")) {
       const config = props.modelEditConfig
       iframeRef.contentWindow?.postMessage({
         type: "od:model-edit-mode",
         enabled: true,
+        canvasMode: props.canvasEditing === true,
         componentFlag: config?.componentFlag || null,
         htmlFlag: config?.htmlFlag || null,
       }, "*")
+    } else if (props.canvasEditing) {
+      // 交互预览 / 抓手 / 评论工具：禁用选择（hover 轮廓 CSS 与点击选中一并失效）
+      iframeRef.contentWindow?.postMessage({ type: "od:model-edit-mode", enabled: false }, "*")
+    }
+    // 画布直接编辑：重发图钉常显 + 图钉数据（iframe 重载后 bridge 是全新实例）
+    if (props.canvasEditing) {
+      iframeRef.contentWindow?.postMessage({ type: "od:comment-pins-visible", visible: canvasTool() === "comment" && !pinsHidden() && props.interactionMode !== "play" }, "*")
+      iframeRef.contentWindow?.postMessage({ type: "od:comment-saved-pins", comments: pinsPayload() }, "*")
     }
     if (props.palette) {
       iframeRef.contentWindow?.postMessage({ type: "od:palette", palette: props.palette }, "*")
@@ -947,7 +1245,8 @@ const requestAssetUpload = (target: ManualEditTarget, name: string) => {
 
 // Initialize floating position on first comment
 createEffect(() => {
-  if (props.commenting && commentTarget() && !commentPanelPosition()) {
+  // canvasEditing 下评论不经过旧互斥态（canvasTool 直驱 bridge），门控同步放开
+  if ((props.commenting || props.canvasEditing) && commentTarget() && !commentPanelPosition()) {
     const canvasWidth = iframeRef?.parentElement?.getBoundingClientRect()?.width || 800
     const panelWidth = 340
     const padding = 12
@@ -957,6 +1256,79 @@ createEffect(() => {
     })
   }
 })
+
+  /** 线程回复/解决：读-改-写已有评论（POST /comment/file 整条覆盖）后重载图钉 */
+  const updateCommentThread = async (base: FileComment, update: (c: FileComment) => FileComment) => {
+    if (!props.sdkUrl || !props.sdkDirectory) return
+    const updated = update({ ...base })
+    try {
+      const res = await fetch(`${props.sdkUrl}/comment/file`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...directoryHeader(props.sdkDirectory) },
+        body: JSON.stringify({ ...commentBodyFields(), commentFilePath: commentKeyFor(updated.filePath), comment: { ...updated, updatedAt: Date.now() } }),
+      })
+      if (!res.ok) throw new Error(`Update comment failed: ${res.status}`)
+      setSavedComments(prev => prev.map(c => c.id === updated.id ? updated : c))
+      if (editingComment()?.id === updated.id) setEditingComment(updated)
+      pushPins()
+    } catch (err) {
+      console.error('[Comment] Update thread failed:', err)
+      showOctoToast({ title: "评论更新失败", variant: "error" })
+    }
+  }
+  /** @Octo 发送后登记待写回（make/index 在 session.idle 后回填 Octo 回复，M7.7） */
+  const dispatchCommentSent = (commentId: string, filePath: string) => {
+    window.dispatchEvent(new CustomEvent("octo:comment-sent", { detail: { commentId, commentFilePath: commentKeyFor(filePath), sessionId: props.sessionId } }))
+  }
+  const handleCommentReply = (text: string, sendToOcto: boolean) => {
+    const now = Date.now()
+    const c = editingComment()
+    if (!c) return
+    void updateCommentThread(c, (cur) => ({
+      ...cur,
+      msgs: [...(cur.msgs || []), { id: `m-${now}`, who: getCommenterInfo().commenterName || "me", text, at: sendToOcto, t: now, state: sendToOcto ? "sent" : undefined }],
+      resolved: false,
+    })).then(() => {
+      if (sendToOcto) {
+        dispatchCommentSent(c.id, c.filePath)
+        void sendTextToAgent(
+          `[来自评论「${c.label}」 · 选择器: ${c.selector}]\\n${text}\\n（回复请写回评论线程）`,
+          { source: "comment-octo" },
+        )
+      }
+    })
+  }
+  const handleCommentResolve = (resolved: boolean) => {
+    const c = editingComment()
+    if (!c) return
+    void updateCommentThread(c, (cur) => ({
+      ...cur,
+      resolved,
+      resolvedAt: resolved ? Date.now() : undefined,
+      resolvedBy: resolved ? getCommenterInfo().commenterName : undefined,
+    }))
+  }
+  /** 全部评论浮窗的解决入口（不依赖线程是否打开） */
+  const resolveComment = (c: FileComment, resolved: boolean) => {
+    void updateCommentThread(c, (cur) => ({
+      ...cur,
+      resolved,
+      resolvedAt: resolved ? Date.now() : undefined,
+      resolvedBy: resolved ? getCommenterInfo().commenterName : undefined,
+    }))
+  }
+  // 打开线程时清除该评论的未读标记
+  createEffect(() => {
+    const c = editingComment()
+    if (!c) return
+    if (unreadComments().has(c.id)) {
+      setUnreadComments((prev) => {
+        const next = new Set(prev)
+        next.delete(c.id)
+        return next
+      })
+    }
+  })
 
 // Load comments when file path or session ID changes
 createEffect(() => {
@@ -979,11 +1351,11 @@ createEffect(() => {
         }
         throw new Error(`Load comments failed: ${res.status}`)
       }
-      
+
       const data = await res.json()
       const comments: FileComment[] = data.comments || []
       setSavedComments(comments)
-      
+
       iframeRef?.contentWindow?.postMessage(
         { type: "od:comment-saved-pins", comments },
         "*"
@@ -992,7 +1364,8 @@ createEffect(() => {
       console.error('[Comment] Load failed:', err)
     }
   }
-  
+
+
   loadComments()
 })
   
@@ -1100,6 +1473,54 @@ createEffect(() => {
         resolve("")
       }, 500)
     })
+  }
+
+  // ── 画布直接编辑：提交管线（结构操作/双击文字共用）────────────────────────
+  // DOM 变更落定后取全量快照 → 剥 bridge → 包回 markdown code block → 连同 EditOp 上抛。
+  // 父级（make/index）负责：写文件 + editSession.recordOp（撤销/自动保存）。
+  let pendingDuplicate: string | null = null
+  async function commitContent(label: string) {
+    if (!props.canvasEditing) return
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+    const after = await getIframeSnapshot()
+    if (!after) return
+    const clean = cleanBridgeContent(after)
+    const wrapped = wrapHtmlContent(clean, props.content)
+    await props.onContentChange?.(wrapped, { label, before: props.content, after: wrapped })
+  }
+
+  function cutText(t: string, n = 10) {
+    const s = (t ?? "").replace(/\s+/g, " ").trim()
+    return s.length > n ? s.slice(0, n) + "…" : s
+  }
+
+  /** 删除选中元素（bridge 已处理 DOM remove） */
+  function commitDeleteSelection() {
+    const target = modelEditTarget()
+    if (!target) return
+    iframeRef?.contentWindow?.postMessage({ type: "od:delete-element", elementId: target.dataOdId }, "*")
+    setModelEditTarget(null)
+    props.onSelectionChange?.(null)
+    void commitContent(`删除 ${target.label || target.tagName}`).then(() => {
+      showOctoToast({ title: `已删除「${target.label || target.tagName}」`, action: { label: "撤销", onClick: () => props.onCanvasUndo?.() } })
+    })
+  }
+
+  /** 复制选中元素（bridge 回报 od:element-created 后选中副本并提交） */
+  function commitDuplicateSelection() {
+    const target = modelEditTarget()
+    if (!target) return
+    const name = target.label || target.tagName
+    pendingDuplicate = name
+    iframeRef?.contentWindow?.postMessage({ type: "od:duplicate-element", elementId: target.dataOdId }, "*")
+  }
+
+  /** 上移/下移选中元素 */
+  function commitMoveSelection(dir: "up" | "down") {
+    const target = modelEditTarget()
+    if (!target) return
+    iframeRef?.contentWindow?.postMessage({ type: "od:move-element", elementId: target.dataOdId, dir }, "*")
+    void commitContent(`${target.label || target.tagName} ${dir === "up" ? "上移" : "下移"}`)
   }
   
   // Cancel pending changes (reset iframe to original)
@@ -1211,6 +1632,24 @@ createEffect(() => {
     }
     props.registerIframePostMessage?.((data) => iframeRef?.contentWindow?.postMessage(data, "*"))
     props.iframeElementGetter?.(() => iframeRef)
+  })
+
+  // 画布直接编辑：父级快捷键（iframe 焦点内的键由 bridge 转发 od:me-key 处理）
+  createEffect(() => {
+    if (!props.canvasEditing) return
+    const el = containerRef
+    if (!el) return
+    onCleanup(attachCanvasKeymap(
+      el,
+      {
+        onToggleInteractionMode: () => props.onInteractionModeChange?.(),
+        onUndo: () => props.onCanvasUndo?.(),
+        onRedo: () => props.onCanvasRedo?.(),
+        onManualSave: () => props.onCanvasManualSave?.(),
+        onEscape: () => props.onSelectionChange?.(null),
+      },
+      () => props.interactionMode !== "play" && !props.disabled,
+    ))
   })
 
   // refreshKey 变化时清空资源 URL 集合（旧数据来自上一次加载）
@@ -1639,7 +2078,8 @@ createEffect(() => {
 })
 createEffect(() => {
   const iframe = iframeRef
-  if (!iframe || !props.modelEditing) return
+  // 画布直接编辑（canvasEditing）常驻监听；旧链路仅在 modelEditing 态监听
+  if (!iframe || !(props.modelEditing || props.canvasEditing)) return
 
   const handleMessage = (e: MessageEvent) => {
     if (e.source !== iframe.contentWindow) return
@@ -1651,9 +2091,20 @@ createEffect(() => {
         if (mentionPanelOpen()) setCloseMentionTrigger(n => n + 1)
         return
       }
-      const target: ModelEditElement = d.target
+      const target: ModelEditElement | null = d.target ?? null
+      // 点空白处取消选中：清面板状态并上抛
+      if (!target) {
+        setModelEditTarget(null)
+        props.onSelectionChange?.(null)
+        return
+      }
       const config = props.modelEditConfig
-      if (!config) return
+      if (!config) {
+        // 无面板配置（canvasEditing 基础选择）：仅上抛选中
+        setModelEditTarget(target)
+        props.onSelectionChange?.(target)
+        return
+      }
 
       const styleConfig = config.selectionStyle?.(target)
       iframe.contentWindow?.postMessage({ type: 'od:selection-style', style: styleConfig ?? null }, '*')
@@ -1696,6 +2147,70 @@ createEffect(() => {
       setModelEditTarget(target)
       setModelEditPanelConfig(panelConfig)
       setModelEditPanelData(panelData)
+      props.onSelectionChange?.(target)
+      return
+    }
+
+    // 画布直接编辑：hover 上报（淡框 + 语义名标签数据源）；hover 到已选中的元素时不再画淡框
+    if (d.type === "od:me-hover" && props.canvasEditing) {
+      const t = d.target ?? null
+      setHoverTarget(t && t.dataOdId === modelEditTarget()?.dataOdId ? null : t)
+      return
+    }
+
+    // 画布直接编辑：iframe 内滚轮转发（mod+wheel 缩放 / 抓手平移——跨 origin 事件不冒泡，由 bridge 转发）
+    if (d.type === "od:me-wheel" && props.canvasEditing) {
+      if (d.ctrl) {
+        const cur = zoomLevel()
+        const next = Math.max(0.25, Math.min(2, Math.round(cur * (1 - Math.sign(d.deltaY) * 0.08) * 100) / 100))
+        if (next !== cur) setZoomLevel(next)
+      } else {
+        const el = containerRef
+        if (el) {
+          el.scrollLeft += (d.deltaX || 0) as number
+          el.scrollTop += (d.deltaY || 0) as number
+        }
+      }
+      return
+    }
+
+    // 画布直接编辑：键盘导航（Esc 选父级，根节点时上抛 null 由 ResultViewer 清选中；Enter 选第一个子元素；
+    // Delete 删除；mod+D 复制；Alt+↑↓ 移动）
+    if (d.type === "od:me-key" && props.canvasEditing) {
+      if (d.key === "Escape") {
+        const id = modelEditTarget()?.dataOdId
+        if (id) iframe.contentWindow?.postMessage({ type: "od:select-ancestor", elementId: id }, "*")
+        else props.onSelectionChange?.(null)
+      } else if (d.key === "Enter") {
+        const id = modelEditTarget()?.dataOdId
+        if (id) iframe.contentWindow?.postMessage({ type: "od:select-descendant", elementId: id }, "*")
+      } else if (d.key === "Delete" || d.key === "Backspace") {
+        if (modelEditTarget()) commitDeleteSelection()
+      } else if (d.key === "ArrowUp" && d.alt) {
+        commitMoveSelection("up")
+      } else if (d.key === "ArrowDown" && d.alt) {
+        commitMoveSelection("down")
+      } else if ((d.key === "d" || d.key === "D") && d.mod) {
+        commitDuplicateSelection()
+      }
+      return
+    }
+
+    // 画布直接编辑：双击原位改文字提交（DOM 已写入，快照落盘）
+    if (d.type === "od:me-text-commit" && props.canvasEditing) {
+      const t = modelEditTarget()
+      const name = t?.label ? `${t.label} · ` : ""
+      void commitContent(`${name}文字：${cutText(d.before)} → ${cutText(d.value)}`)
+      return
+    }
+
+    // 画布直接编辑：复制元素完成（bridge 回报副本 id）→ 提交并选中新副本
+    if (d.type === "od:element-created" && props.canvasEditing) {
+      const name = pendingDuplicate ?? "元素"
+      pendingDuplicate = null
+      void commitContent(`复制 ${name}`).then(() => {
+        if (d.elementId) iframe.contentWindow?.postMessage({ type: "od:select-element", elementId: d.elementId }, "*")
+      })
       return
     }
 
@@ -1718,6 +2233,10 @@ onMount(() => {
     if (e.source !== iframe.contentWindow) return
     const d = e.data
     if (!d || typeof d !== "object") return
+    if (d.type === "od:critic-hello" || d.type === "od:critic-fix") {
+      props.onCriticMessage?.(d)
+      return
+    }
     if (d.type === "od:page-dynamic") {
       // 动态：直接采信（粘性）。静态：二次验证（DOM vs 源码比对）后才采信
       if (d.dynamic === true) setPageDynamic(true)
@@ -1901,17 +2420,26 @@ createEffect(() => {
   createEffect(() => {
     if (iframeRef && props.mode === "preview") {
       const config = props.modelEditConfig
+      // 画布直接编辑（canvasEditing）：选择工具（V，默认）可编辑；交互预览（play）与
+      // 抓手（H）/评论（C）工具下禁用——hover 轮廓 CSS 与点击选中一并失效；
+      // 旧链路：仅在 modelEditing 态开启
+      const enabled = props.canvasEditing
+        ? props.interactionMode !== "play" && canvasTool() === "select"
+        : !!props.modelEditing
       iframeRef.contentWindow?.postMessage(
         {
           type: "od:model-edit-mode",
-          enabled: !!props.modelEditing,
+          enabled,
+          canvasMode: props.canvasEditing === true,
           componentFlag: config?.componentFlag || null,
           htmlFlag: config?.htmlFlag || null,
         },
         "*"
       )
-      if (!props.modelEditing) {
+      if (!enabled) {
         setModelEditTarget(null)
+        setHoverTarget(null)
+        setTrackedRect(null)
       }
     }
   })
@@ -2194,11 +2722,12 @@ createEffect(() => {
   }
 
   const viewportTransform = createMemo(() => {
-    if (!isResponsive()) return { scale: 1, offsetX: 0, offsetY: 0 }
+    if (!isResponsive()) return { scale: canvasZoom(), offsetX: 0, offsetY: 0 }
     const vp = props.viewport!
     const dims = VIEWPORT_DIMS[vp]
     const { w, h } = canvasSize()
-    const scale = effectiveScale(vp, w, h)
+    // 画布直接编辑的 zoom 折进 frame scale（overlay 坐标换算统一走 computed transform）
+    const scale = effectiveScale(vp, w, h) * canvasZoom()
     const pad = 24
     return {
       scale,
@@ -2226,13 +2755,11 @@ createEffect(() => {
   }
 
   const containerStyle = createMemo(() => {
-    if (!isResponsive()) return {}
-    const vp = props.viewport!
-    const dims = VIEWPORT_DIMS[vp]
+    if (!isResponsive() && !isZoomed()) return {}
     const t = viewportTransform()
+    const dims = isResponsive() ? VIEWPORT_DIMS[props.viewport!] : null
     return {
-      "--octo-vp-width": `${dims.width}px`,
-      "--octo-vp-height": `${dims.height}px`,
+      ...(dims ? { "--octo-vp-width": `${dims.width}px`, "--octo-vp-height": `${dims.height}px` } : {}),
       "--octo-vp-scale": t.scale,
       "--octo-vp-offset-x": `${t.offsetX}px`,
       "--octo-vp-offset-y": `${t.offsetY}px`,
@@ -2258,7 +2785,14 @@ return (
     <div
       ref={containerRef}
       class="h-full w-full"
-      style={{ overflow: "hidden", background: isResponsive() ? "var(--octo-shell-bg, #F3F6FB)" : "white", position: "relative", ...containerStyle(), cursor: (pendingModelEditClose() || pendingLocalEditClose()) ? 'wait' : undefined }}
+      style={{
+        overflow: isZoomed() && props.interactionMode !== "play" ? "auto" : "hidden",
+        background: isResponsive() ? "var(--octo-shell-bg, #F3F6FB)" : "white",
+        position: "relative",
+        ...containerStyle(),
+        cursor: canvasTool() === "hand" ? (canvasPan ? "grabbing" : "grab") : (pendingModelEditClose() || pendingLocalEditClose()) ? "wait" : undefined,
+      }}
+      onPointerDown={onCanvasPointerDown}
     >
       {/* fastui 预览:编译中 / 出错两种覆盖层(SPEC-DES-004 §3.6)。出页面之前一直盖着,不让用户看到白屏 */}
       <Show when={props.mode === "preview" && fastuiName() !== null && fastui().phase !== "ready"}>
@@ -2367,6 +2901,83 @@ return (
           sendDisabled={false}
           tabContext={props.tabTitle ? { title: props.tabTitle, filePath: props.filePath } : undefined}
         >
+          {/* ── 画布直接编辑：hover 淡框 + 选中框（浮层，坐标系同 iframe 视口） ── */}
+          <Show when={props.canvasEditing && props.interactionMode !== "play"}>
+            <SelectionOverlay
+              hover={hoverTarget}
+              selection={() => modelEditTarget()}
+              selectionRect={() => trackedRect()}
+              toCanvas={toCanvas}
+              editingText={() => textEditing()}
+            />
+            <ContextToolbar
+              selection={() => modelEditTarget()}
+              selectionRect={() => trackedRect()}
+              toCanvas={toCanvas}
+              containerWidth={() => containerRef?.clientWidth ?? 800}
+              postMessageToIframe={(data) => iframeRef?.contentWindow?.postMessage(data, "*")}
+              commit={commitContent}
+              onAsk={() => setAskBarOpen(true)}
+              onComment={() => setCanvasTool("comment")}
+              propsPanelOpen={() => propsPanelOpen()}
+              onTogglePropsPanel={() => setPropsPanelOpen(!propsPanelOpen())}
+              onDuplicate={commitDuplicateSelection}
+              onDelete={commitDeleteSelection}
+            />
+            <PropsPanel
+              element={() => modelEditTarget()}
+              config={() => modelEditPanelConfig()}
+              data={() => modelEditPanelData()}
+              title={() => modelEditPanelInfo() || modelEditPanelTitle()}
+              colors={() => props.modelEditConfig?.colors}
+              open={propsPanelOpen()}
+              onToggle={() => setPropsPanelOpen(false)}
+              onItemChange={onPropsItemChange}
+            />
+            <AskBar
+              open={askBarOpen()}
+              onClose={() => setAskBarOpen(false)}
+              selection={() => modelEditTarget()}
+              filePath={props.filePath}
+              disabled={props.disabled}
+              dirtyCount={() => props.canvasDirtyCount?.() ?? 0}
+              onSent={() => setAskBarOpen(false)}
+            />
+            <CanvasToolbar
+              tool={canvasTool}
+              onSetTool={(t) => setCanvasTool(t)}
+              onAsk={() => setAskBarOpen(true)}
+            />
+            <ZoomControl zoom={zoomLevel} onZoom={(z) => setZoomLevel(z)} />
+            <OnboardingTip />
+            <Show when={allCommentsOpen()}>
+              <AllCommentsPanel
+                comments={savedComments().map((c) => (c.elementId && goneCommentElementIds().has(c.elementId) ? ({ ...c, elementGone: true } as FileComment) : c))}
+                unread={() => unreadComments()}
+                onClose={() => setAllCommentsOpen(false)}
+                onLocate={(c) => {
+                  iframeRef?.contentWindow?.postMessage({ type: "od:locate-element", elementId: c.elementId || undefined, selector: c.selector }, "*")
+                }}
+                onOpenThread={(c) => {
+                  // 合成 CommentPopoverTarget 打开线程（与点图钉同款只读视图）
+                  setCommentTarget({
+                    elementId: c.elementId || null,
+                    tag: (c.htmlHint.match(/^<([a-zA-Z][\w-]*)/)?.[1] ?? "div"),
+                    selector: c.selector,
+                    contentSignature: c.contentSignature,
+                    nativeId: c.nativeId,
+                    label: c.label,
+                    text: c.text,
+                    position: c.position,
+                    htmlHint: c.htmlHint,
+                  })
+                  setEditingComment(c)
+                  setCommentReadOnly(true)
+                }}
+                onResolve={(c, resolved) => resolveComment(c, resolved)}
+              />
+            </Show>
+          </Show>
           {isResponsive() ? (
             <div
               class="octo-viewport-frame"
@@ -2411,7 +3022,10 @@ return (
                 {...(iframeSrc() === undefined ? { srcdoc: srcdoc() } : {})}
                 sandbox={iframeSandbox()}
                 class="w-full h-full border-0"
-                style={{ "min-height": "200px" }}
+                style={{
+                  "min-height": "200px",
+                  ...(isZoomed() ? { transform: `scale(${canvasZoom()})`, "transform-origin": "0 0" } : {}),
+                }}
                 onLoad={handleIframeLoad}
               />
             </div>
@@ -2800,7 +3414,7 @@ setEditingComment(comment)
                   }}
                 />
               </Show>
-<Show when={props.commenting && (commentTarget() || editingComment())}>
+<Show when={(props.commenting || props.canvasEditing) && (commentTarget() || editingComment())}>
 <CommentPopover
                     iframeBounds={(() => {
                       const vp = props.viewport ?? "desktop"
@@ -2843,18 +3457,31 @@ comment={editingComment()}
   readOnly={commentReadOnly()}
   onPrevPin={switchToPrevPin}
   onNextPin={switchToNextPin}
-onSave={(note, attachments, pendingFiles) => {
+  onReply={handleCommentReply}
+  onResolve={handleCommentResolve}
+onSave={(note, attachments, pendingFiles, opts) => {
                       const existing = editingComment()
                       const target = commentTarget()
-                     
+
                       const commenterInfo = existing ? {
                         commenterName: existing.commenterName,
                         commenterAccount: existing.commenterAccount,
                         commenterAvatar: existing.commenterAvatar,
                       } : getCommenterInfo()
 
+                      const sendToOcto = opts?.sendToOcto === true
+                      const now = Date.now()
+                      const firstMsg = {
+                        id: `m-${now}`,
+                        who: commenterInfo.commenterName || "me",
+                        text: note,
+                        at: sendToOcto,
+                        t: existing?.createdAt || now,
+                        state: sendToOcto ? "sent" : undefined,
+                      }
+
 const comment: FileComment = {
-                          id: existing?.id || `comment-${Date.now()}`,
+                          id: existing?.id || `comment-${now}`,
                           filePath: props.filePath || '',
                           elementId: existing?.elementId || target?.elementId || '',
                           selector: existing?.selector || target?.selector || '',
@@ -2866,12 +3493,26 @@ const comment: FileComment = {
                           htmlHint: existing?.htmlHint || target?.htmlHint || '',
                           note,
                           attachments,
-                          createdAt: existing?.createdAt || Date.now(),
-                          updatedAt: Date.now(),
+                          createdAt: existing?.createdAt || now,
+                          updatedAt: now,
                           commenterName: commenterInfo.commenterName,
                           commenterAccount: commenterInfo.commenterAccount,
                           commenterAvatar: commenterInfo.commenterAvatar,
+                          msgs: [firstMsg],
+                          resolved: false,
+                          section: existing?.section,
                         }
+
+                    // @Octo 发表即发送（12/22 决策：不经过「待发送/清空」确认）
+                    if (sendToOcto) {
+                      dispatchCommentSent(comment.id, comment.filePath)
+                      void sendTextToAgent(
+                        `[来自评论「${comment.label}」 · 选择器: ${comment.selector}${comment.filePath ? ` · 文件: ${comment.filePath}` : ''}]\n${note}\n（回复请写回评论线程）`,
+                        { source: "comment-octo" },
+                      ).then((r) => {
+                        if (!r.ok) showOctoToast({ title: "发送给 Octo 失败", description: r.message, variant: "error" })
+                      })
+                    }
                     
                     // Save to backend API
                     if (!props.sdkUrl || !props.sdkDirectory) {
@@ -2906,6 +3547,11 @@ body: JSON.stringify({
                               commenterName: comment.commenterName,
                               commenterAccount: comment.commenterAccount,
                               commenterAvatar: comment.commenterAvatar,
+                              msgs: comment.msgs || [],
+                              resolved: comment.resolved ?? false,
+                              resolvedAt: comment.resolvedAt,
+                              resolvedBy: comment.resolvedBy,
+                              section: comment.section,
                             }
                           })
                       })

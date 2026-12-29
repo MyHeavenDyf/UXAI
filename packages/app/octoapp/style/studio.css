@@ -40,13 +40,8 @@
   flex-direction: column;
   gap: 4px;
 }
-.studio-menu > button:nth-of-type(1) > span:first-child { background: url('/studio/imgCreate1.svg') center/contain no-repeat; }
-.studio-menu > button:nth-of-type(2) > span:first-child { background: url('/studio/imgCreate2.svg') center/contain no-repeat; }
-.studio-menu > button:nth-of-type(3) > span:first-child { background: url('/studio/imgCreate3.svg') center/contain no-repeat; }
-.studio-menu > button:nth-of-type(4) > span:first-child { background: url('/studio/imgCreate4.svg') center/contain no-repeat; }
-.studio-menu > button:nth-of-type(5) > span:first-child { background: url('/studio/imgCreate5.svg') center/contain no-repeat; }
-.studio-menu > button:nth-of-type(6) > span:first-child { background: url('/studio/imgCreate6.svg') center/contain no-repeat; }
-.studio-menu > button:nth-of-type(7) > span:first-child { background: url('/studio/imgCreate7.svg') center/contain no-repeat; }
+/* Capability menu icons are rendered with .studio-capability-icon-* classes in pages/studio/studio-02.css so
+   that adding/reordering capabilities does not shift the icon of existing options. */
 
 /* 4. Composer upload button (+ -> IconAdd.svg, 52x64) */
 .studio-composer .flex.gap-4 > :first-child {

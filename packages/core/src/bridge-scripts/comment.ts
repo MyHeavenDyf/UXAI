@@ -21,6 +21,11 @@ html[data-od-comment-mode] [data-od-comment-pin] {
   display: flex !important;
 }
 
+/* 画布直接编辑改版（M7.3）：图钉常显——与评论拾取模式解耦的独立开关 */
+html[data-od-comment-pins] [data-od-comment-pin] {
+  display: flex !important;
+}
+
 [data-od-comment-pin-active] {
   border: 1.5px solid #0a59f7 !important;
 }
@@ -28,6 +33,7 @@ html[data-od-comment-mode] [data-od-comment-pin] {
 
 export const COMMENT_BRIDGE_SCRIPT = `<script data-od-comment-bridge>(function(){
   let commentEnabled = false
+  let pinsVisible = false
   let hoveredElementId = null
   let savedPins = []
   let lastUpdateTime = 0
@@ -52,6 +58,8 @@ export const COMMENT_BRIDGE_SCRIPT = `<script data-od-comment-bridge>(function()
     function walk(el) {
       var tag = el.tagName
       if (SKIP_ANNOTATE_TAGS[tag]) return
+      // bridge 注入的 overlay（评论/评估图钉）不是页面内容：不打 data-od-id（hover 轮廓 CSS 不匹配）
+      if (el.hasAttribute && (el.hasAttribute('data-od-comment-pin') || el.hasAttribute('data-od-assessment-pin'))) return
       if (!el.hasAttribute('data-od-id')) {
         el.setAttribute('data-od-id', 'el-' + (annotationCounter++))
       }
@@ -94,6 +102,25 @@ export const COMMENT_BRIDGE_SCRIPT = `<script data-od-comment-bridge>(function()
         document.removeEventListener('keydown', blockEvent, true)
         document.removeEventListener('keyup', blockEvent, true)
         document.removeEventListener('dblclick', blockEvent, true)
+      }
+      // 图钉常显时位置循环不能被评论模式关闭误停（renderSavedPins 由常显或模式任一驱动）
+      if (pinsVisible) updatePinPositionsLoop()
+      return
+    }
+
+    // 画布直接编辑（M7.3）：图钉常显与评论拾取模式解耦——只开图钉不拦截点击
+    if (data.type === 'od:comment-pins-visible') {
+      pinsVisible = !!data.visible
+      document.documentElement.toggleAttribute('data-od-comment-pins', pinsVisible)
+      if (pinsVisible) {
+        annotateLiveDom()
+        window.parent.postMessage({ type: 'od:comment-request-pins' }, '*')
+        updatePinPositionsLoop()
+      } else if (!commentEnabled) {
+        if (animationFrameId) {
+          cancelAnimationFrame(animationFrameId)
+          animationFrameId = null
+        }
       }
       return
     }
@@ -543,24 +570,67 @@ export const COMMENT_BRIDGE_SCRIPT = `<script data-od-comment-bridge>(function()
         existingPin.style.display = 'flex'
         existingPin.style.left = pinLeft + 'px'
         existingPin.style.top = pinTop + 'px'
+        // 画布直接编辑改版：图钉状态实时刷新（紫=@Octo / 灰=已解决 / 绿=普通批注；未读蓝点）
+        var stateColor = comment.resolved ? '#98a2b3' : (comment.msgs && comment.msgs.some(function(m) { return m && m.at }) ? '#7b4dff' : '#0e9f6e')
+        var inner = existingPin.querySelector('[data-od-pin-fallback]')
+        if (inner) inner.style.background = stateColor
+        if (comment.resolved) {
+          existingPin.setAttribute('data-od-pin-resolved', 'true')
+          if (!existingPin.querySelector('[data-od-pin-check]')) {
+            var check = document.createElement('span')
+            check.setAttribute('data-od-pin-check', '1')
+            check.style.cssText = 'position:absolute;left:-4px;top:-4px;width:14px;height:14px;border-radius:50%;background:#2f6bff;border:2px solid #fff;color:#fff;font-size:9px;display:flex;align-items:center;justify-content:center;'
+            check.textContent = '✓'
+            existingPin.appendChild(check)
+          }
+        } else {
+          existingPin.removeAttribute('data-od-pin-resolved')
+          var oldCheck = existingPin.querySelector('[data-od-pin-check]')
+          if (oldCheck) oldCheck.remove()
+        }
+        // 未读蓝点（Octo 回复写回后出现；父窗口用 comment._unread 传入）
+        if (comment._unread) {
+          if (!existingPin.querySelector('[data-od-pin-unread]')) {
+            var dot = document.createElement('span')
+            dot.setAttribute('data-od-pin-unread', '1')
+            dot.style.cssText = 'position:absolute;right:-4px;top:-4px;width:10px;height:10px;border-radius:50%;background:#2f6bff;border:2px solid #fff;'
+            existingPin.appendChild(dot)
+          }
+        } else {
+          var oldDot = existingPin.querySelector('[data-od-pin-unread]')
+          if (oldDot) oldDot.remove()
+        }
       } else {
         var pin = document.createElement('div')
         pin.setAttribute('data-od-comment-pin', comment.id)
         if (showOverlap) {
           pin.setAttribute('data-od-comment-pin-overlap', 'true')
         }
-        
+
+        // 画布直接编辑改版：紫=@Octo / 灰=已解决 / 绿=普通批注
+        var pinColor = comment.resolved ? '#98a2b3' : (comment.msgs && comment.msgs.some(function(m) { return m && m.at }) ? '#7b4dff' : '#0e9f6e')
+
         pin.style.cssText = 'position:absolute;left:' + pinLeft + 'px;top:' + pinTop + 'px;width:40px;height:40px;background:#fff;border:none;border-radius:999px 999px 999px 0;display:flex;align-items:center;justify-content:center;cursor:pointer;z-index:2147483647;box-sizing:border-box;box-shadow:0 2px 8px rgba(0,0,0,0.15);'
-        
+
         if (comment.commenterAvatar) {
           pin.innerHTML = '<img src="' + comment.commenterAvatar + '" style="width:32px;height:32px;border-radius:50%;object-fit:cover;display:block;" />'
         } else {
           var fallback = document.createElement('div')
-          fallback.style.cssText = 'width:32px;height:32px;border-radius:50%;background:#0a59f7;display:flex;align-items:center;justify-content:center;color:#fff;font-size:14px;font-weight:600;'
-          fallback.textContent = (comment.commenterName || '用户').charAt(0)
+          fallback.setAttribute('data-od-pin-fallback', '1')
+          fallback.style.cssText = 'width:32px;height:32px;border-radius:50%;background:' + pinColor + ';display:flex;align-items:center;justify-content:center;color:#fff;font-size:12px;font-weight:600;position:relative;'
+          fallback.textContent = comment.resolved ? '✓' : ((comment.commenterName || '用户').charAt(0))
           pin.appendChild(fallback)
         }
-        
+        if (comment.resolved) {
+          pin.setAttribute('data-od-pin-resolved', 'true')
+        }
+        if (comment._unread) {
+          var dot = document.createElement('span')
+          dot.setAttribute('data-od-pin-unread', '1')
+          dot.style.cssText = 'position:absolute;right:-4px;top:-4px;width:10px;height:10px;border-radius:50%;background:#2f6bff;border:2px solid #fff;'
+          pin.appendChild(dot)
+        }
+
         pin.addEventListener('pointerenter', function(e) {
           e.stopPropagation()
           var rect = pin.getBoundingClientRect()
@@ -577,27 +647,27 @@ export const COMMENT_BRIDGE_SCRIPT = `<script data-od-comment-bridge>(function()
             showOverlap: showOverlap
           }, '*')
         })
-        
+
         pin.addEventListener('click', function(e) {
           e.stopPropagation()
-          
+
           var prevActive = document.querySelector('[data-od-comment-active]')
           if (prevActive) {
             prevActive.removeAttribute('data-od-comment-active')
           }
-          
+
           var prevActivePin = document.querySelector('[data-od-comment-pin-active]')
           if (prevActivePin) {
             prevActivePin.removeAttribute('data-od-comment-pin-active')
           }
-          
+
           var targetElement = findElementByStrategies(comment)
           if (targetElement) {
             targetElement.setAttribute('data-od-comment-active', 'true')
           }
-          
+
           pin.setAttribute('data-od-comment-pin-active', 'true')
-          
+
           var rect = pin.getBoundingClientRect()
           window.parent.postMessage({
             type: 'od:comment-pin-click',
@@ -610,7 +680,7 @@ export const COMMENT_BRIDGE_SCRIPT = `<script data-od-comment-bridge>(function()
             }
           }, '*')
         })
-        
+
         document.body.appendChild(pin)
       }
     })
@@ -629,7 +699,7 @@ export const COMMENT_BRIDGE_SCRIPT = `<script data-od-comment-bridge>(function()
     const now = Date.now()
     if (now - lastUpdateTime >= 60) {
       lastUpdateTime = now
-      if (commentEnabled && savedPins.length > 0) {
+      if ((commentEnabled || pinsVisible) && savedPins.length > 0) {
         renderSavedPins(savedPins)
       }
     }

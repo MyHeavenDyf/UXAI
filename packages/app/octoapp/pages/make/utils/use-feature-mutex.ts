@@ -7,7 +7,6 @@ export type FeatureState = {
   drawing: boolean
   commenting: boolean
   archiving: boolean
-  inspecting: boolean
   assetPicking: boolean
 }
 
@@ -19,7 +18,6 @@ export function useFeatureMutex(initialState?: Partial<FeatureState>) {
     drawing: false,
     commenting: false,
     archiving: false,
-    inspecting: false,
     assetPicking: false,
     ...initialState,
   })
@@ -32,7 +30,6 @@ export function useFeatureMutex(initialState?: Partial<FeatureState>) {
       drawing: feature === 'drawing',
       commenting: feature === 'commenting',
       archiving: feature === 'archiving',
-      inspecting: feature === 'inspecting',
       assetPicking: feature === 'assetPicking',
     })
   }
@@ -53,7 +50,6 @@ export function useFeatureMutex(initialState?: Partial<FeatureState>) {
       drawing: false,
       commenting: false,
       archiving: false,
-      inspecting: false,
       assetPicking: false,
     })
   }

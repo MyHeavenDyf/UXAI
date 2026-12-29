@@ -42,6 +42,25 @@ const FileComment = Schema.Struct({
   commenterAccount: Schema.optional(Schema.String),
   commenterName: Schema.optional(Schema.String),
   commenterAvatar: Schema.optional(Schema.String),
+  /** 线程消息（画布直接编辑改版）；存量单条 note 在 load 时平移为 msgs[0] */
+  msgs: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        who: Schema.String,
+        text: Schema.String,
+        at: Schema.optional(Schema.Boolean),
+        t: Schema.Number,
+        state: Schema.optional(Schema.String),
+        edited: Schema.optional(Schema.Boolean),
+      }),
+    ),
+  ),
+  resolved: Schema.optional(Schema.Boolean),
+  resolvedAt: Schema.optional(Schema.Number),
+  resolvedBy: Schema.optional(Schema.String),
+  /** 模块名（全部评论分组用） */
+  section: Schema.optional(Schema.String),
 })
 
 export type CommentAttachment = Schema.Schema.Type<typeof CommentAttachment>
@@ -113,9 +132,26 @@ const load = Effect.fn("Comment.load")(function* (sessionId: string, commentFile
       })
     })
   )
-  
-  log.debug("Loaded comments", { count: comments.length, path: commentsPath })
-  return comments
+
+  // 存量单条评论平移为线程（msgs[0]），向后兼容；写回 note = msgs[0].text 维持旧客户端可读
+  const migrated = comments.map((c) => {
+    if (c.msgs && c.msgs.length > 0) return c
+    return {
+      ...c,
+      msgs: [
+        {
+          id: `${c.id}-m0`,
+          who: c.commenterName || "me",
+          text: c.note || c.text,
+          at: false,
+          t: c.createdAt,
+        },
+      ],
+    } satisfies FileComment
+  })
+
+  log.debug("Loaded comments", { count: migrated.length, path: commentsPath })
+  return migrated
 })
 
 const save = Effect.fn("Comment.save")(function* (sessionId: string, commentFilePath: string, comment: FileComment, scope?: CommentScope) {

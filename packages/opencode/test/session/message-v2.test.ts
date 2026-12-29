@@ -925,6 +925,57 @@ describe("session.message-v2.toModelMessage", () => {
     ])
   })
 
+  test("drops interrupted pre-execution tool placeholders while keeping reasoning", async () => {
+    const userID = "m-user-placeholder"
+    const assistantID = "m-assistant-placeholder"
+    const incomplete = new MessageV2.StreamIncompleteError({
+      message: "Response stream ended without a finish reason.",
+    }).toObject() as MessageV2.Assistant["error"]
+
+    const input: MessageV2.WithParts[] = [
+      {
+        info: userInfo(userID),
+        parts: [{ ...basePart(userID, "u1"), type: "text", text: "run scheduled task" }] as MessageV2.Part[],
+      },
+      {
+        info: assistantInfo(assistantID, userID, incomplete),
+        parts: [
+          {
+            ...basePart(assistantID, "a1"),
+            type: "reasoning",
+            text: "thinking",
+            time: { start: 0 },
+          },
+          {
+            ...basePart(assistantID, "a2"),
+            type: "tool",
+            callID: "call-incomplete",
+            tool: "search_tools",
+            state: {
+              status: "error",
+              input: {},
+              raw: "",
+              error: "Tool execution aborted",
+              metadata: { interrupted: true },
+              time: { start: 0, end: 1 },
+            },
+          },
+        ] as MessageV2.Part[],
+      },
+    ]
+
+    expect(await MessageV2.toModelMessages(input, model)).toStrictEqual([
+      {
+        role: "user",
+        content: [{ type: "text", text: "run scheduled task" }],
+      },
+      {
+        role: "assistant",
+        content: [{ type: "reasoning", text: "thinking", providerOptions: undefined }],
+      },
+    ])
+  })
+
   test("replays local-interruption assistant text and completed tools while marking unknown tools", async () => {
     const userID = "m-user-local-interruption"
     const assistantID = "m-assistant-local-interruption"

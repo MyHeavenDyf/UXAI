@@ -45,4 +45,37 @@ describe("bridge 注入按 subtype 门控", () => {
     expect(getBridgeConfigForSubtype("unknown-xyz").injectEdit).toBe(true)
     expect(getBridgeConfigForSubtype(undefined).injectEdit).toBe(true)
   })
+
+  // ── 画布直接编辑改版（阶段一）的注入矩阵 ──────────────────────────────
+  // _default：modelEdit 关闭但 canvasEditing 开启 → model-edit bridge 仍注入
+  // （选中/工具条/属性浮窗复用它），EDIT_BRIDGE_STYLE 同样保留。
+
+  test("_default：modelEdit 已关但 canvasEditing 开启 → edit/modelEdit bridge 仍注入", () => {
+    const cfg = getBridgeConfigForSubtype("_default")
+    expect(cfg.injectEdit).toBe(true)
+    expect(cfg.injectEditStyle).toBe(true)
+    expect(cfg.injectModelEdit).toBe(true)
+    expect(cfg.injectComment).toBe(true)
+    expect(cfg.injectSnapshot).toBe(true) // archive 开启
+    expect(cfg.injectResourceCollector).toBe(true) // canvasEdit 开启
+  })
+
+  test("gts：旧 modelEdit 链路保留 → modelEdit bridge 注入", () => {
+    const cfg = getBridgeConfigForSubtype("gts")
+    expect(cfg.injectModelEdit).toBe(true)
+    expect(cfg.injectEdit).toBe(true)
+  })
+
+  test("demo/demoedit：drawEdit 已下线，archive 仍保住 snapshot 注入", () => {
+    for (const sub of ["demo", "demoedit"] as const) {
+      const cfg = getBridgeConfigForSubtype(sub)
+      expect(cfg.injectModelEdit).toBe(true) // 旧 modelEdit 链路保留
+      expect(cfg.injectSnapshot).toBe(true) // drawEdit 关闭后由 archive 兜底
+    }
+  })
+
+  test("shadcn/prototype：无 canvasEditing，不注入 modelEdit", () => {
+    expect(getBridgeConfigForSubtype("shadcn").injectModelEdit).toBe(false)
+    expect(getBridgeConfigForSubtype("prototype").injectModelEdit).toBe(false)
+  })
 })

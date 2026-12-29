@@ -726,3 +726,135 @@
 .comment-edit-container .comment-input-icons::before {
   display: none;
 }
+
+/* ── 画布直接编辑改版：线程 + @Octo + 解决（comment-thread UI）── */
+.comment-thread-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 12px 8px;
+  border-top: 1px dashed #eef0f4;
+}
+.comment-thread-item-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: #8a90a0;
+}
+.comment-thread-item-who {
+  font-weight: 700;
+  color: #3a3f4b;
+}
+.comment-thread-item-who.octo {
+  color: #7b4dff;
+}
+.comment-thread-at {
+  background: #f1ecff;
+  color: #7b4dff;
+  border-radius: 4px;
+  padding: 0 5px;
+  font-size: 10px;
+  line-height: 16px;
+}
+.comment-thread-state {
+  background: #f1ecff;
+  color: #6b3fe0;
+  border-radius: 4px;
+  padding: 0 5px;
+  font-size: 10px;
+  line-height: 16px;
+}
+.comment-thread-item-t {
+  margin-left: auto;
+}
+.comment-thread-item-text {
+  font-size: 12px;
+  color: #1a1d26;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.comment-thread-resolved {
+  margin: 0 12px 6px;
+  background: #e7f7f0;
+  color: #0e9f6e;
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 11px;
+}
+.comment-reply-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px 10px;
+}
+.comment-reply-text {
+  border: 1px solid #dde2ec;
+  border-radius: 8px;
+  resize: none;
+  font: inherit;
+  font-size: 12px;
+  padding: 6px 8px;
+  outline: none;
+  min-height: 40px;
+}
+.comment-reply-text:focus {
+  border-color: #2f6bff;
+}
+.comment-reply-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.comment-reply-octo {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: #5b6170;
+  cursor: pointer;
+  user-select: none;
+}
+.comment-reply-send {
+  margin-left: auto;
+  border: 0;
+  background: #2f6bff;
+  color: #fff;
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.comment-reply-send:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.comment-resolve-btn {
+  border: 0;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: none;
+  color: #aeb5c2;
+  font-size: 14px;
+  cursor: pointer;
+}
+.comment-resolve-btn:hover {
+  background: #e6edff;
+  color: #2f6bff;
+}
+.comment-resolve-btn.done {
+  color: #2f6bff;
+}
+.comment-new-octo {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: #5b6170;
+  cursor: pointer;
+  user-select: none;
+  margin-right: 2px;
+}

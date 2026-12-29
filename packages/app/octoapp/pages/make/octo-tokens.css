@@ -432,6 +432,32 @@
   width: 100%;
 }
 
+/* 画布直接编辑改版：顶栏收纳（宽度不足时只显图标、保存状态缩圆点、间距收紧；永不换行/横滚） */
+.octo-action-bar[data-canvas-compact="true"] {
+  gap: 6px 4px;
+}
+.octo-action-bar[data-canvas-compact="true"] .octo-action-btn > span {
+  display: none;
+}
+.octo-action-bar[data-canvas-compact="true"] .octo-canvas-save-state {
+  font-size: 0;
+  padding: 0 4px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  display: inline-block;
+}
+.octo-action-bar[data-canvas-compact="true"] .octo-action-btn {
+  padding-left: 6px;
+  padding-right: 6px;
+}
+.octo-action-bar[data-canvas-compact="true"] .octo-action-btn-archive,
+.octo-action-bar[data-canvas-compact="true"] .octo-action-btn-primary {
+  padding-left: 10px;
+  padding-right: 10px;
+}
+
 .octo-action-bar-left {
   display: flex;
   align-items: center;
@@ -449,6 +475,499 @@
   height: 14px;
   background: var(--octo-border-divider);
   margin-left: 8px;
+}
+
+/* 画布直接编辑：顶栏保存状态指示（N 处未保存 / 已保存） */
+.octo-canvas-save-state {
+  font-size: 12px;
+  color: var(--octo-text-tertiary, #8a90a0);
+  white-space: nowrap;
+  margin: 0 2px;
+}
+.octo-canvas-save-state[data-dirty="true"] {
+  color: #9a4d00;
+}
+
+/* 画布直接编辑：hover 淡框 + 语义名标签 + 选中框（selection-overlay.tsx） */
+.octo-selection-overlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 5;
+}
+.octo-sel-hover {
+  outline: 1.5px solid #6e95ff;
+  outline-offset: 0;
+  border-radius: 2px;
+}
+.octo-sel-hover-label {
+  position: absolute;
+  left: -1.5px;
+  font-size: 11px;
+  line-height: 18px;
+  padding: 1px 7px;
+  border-radius: 4px;
+  white-space: nowrap;
+  color: #fff;
+  background: #6e95ff;
+}
+.octo-sel-box {
+  outline: 2px solid #2f6bff;
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+.octo-sel-box-editing {
+  outline-style: dashed;
+}
+.octo-sel-box-tag {
+  position: absolute;
+  left: -1px;
+  top: -21px;
+  font-size: 11px;
+  line-height: 18px;
+  padding: 1px 7px;
+  border-radius: 4px;
+  white-space: nowrap;
+  color: #fff;
+  background: #2f6bff;
+}
+
+/* 画布直接编辑：上下文浮动工具条（context-toolbar.tsx） */
+.octo-ctx-toolbar {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  padding: 4px;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 4px 18px rgba(20, 30, 60, 0.16), 0 0 0 1px rgba(20, 30, 60, 0.05);
+  z-index: 6;
+}
+.octo-ctx-toolbar button {
+  height: 30px;
+  min-width: 30px;
+  border: 0;
+  background: none;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  color: #3a3f4b;
+  padding: 0 6px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.octo-ctx-toolbar button:hover {
+  background: var(--octo-shell-bg, #f2f4f8);
+}
+.octo-ctx-toolbar button.on {
+  background: #e6edff;
+  color: #2f6bff;
+}
+.octo-ctx-toolbar .dv {
+  width: 1px;
+  height: 18px;
+  background: #e6e8ee;
+  margin: 0 3px;
+}
+.octo-ctx-pop {
+  position: absolute;
+  background: #fff;
+  border-radius: 10px;
+  box-shadow: 0 4px 18px rgba(20, 30, 60, 0.16), 0 0 0 1px rgba(20, 30, 60, 0.05);
+  padding: 6px;
+  min-width: 200px;
+  max-height: 320px;
+  overflow: auto;
+  font-size: 13px;
+  z-index: 7;
+}
+.octo-ctx-pop .ttl {
+  font-size: 11px;
+  color: #8a90a0;
+  padding: 6px 10px 4px;
+}
+.octo-ctx-pop button {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  border: 0;
+  background: none;
+  border-radius: 6px;
+  padding: 7px 10px;
+  text-align: left;
+  cursor: pointer;
+  color: #1a1d26;
+}
+.octo-ctx-pop button:hover {
+  background: var(--octo-shell-bg, #f2f4f8);
+}
+.octo-ctx-pop .sws {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 10px;
+}
+.octo-ctx-pop .sw {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 1px solid rgba(0, 0, 0, 0.1);
+  padding: 0;
+  cursor: pointer;
+}
+.octo-ctx-pop .sw.on {
+  box-shadow: 0 0 0 2px #fff, 0 0 0 4px #2f6bff;
+}
+
+/* 画布直接编辑：属性浮窗（props-panel.tsx） */
+.octo-props-panel {
+  position: absolute;
+  right: 12px;
+  top: 12px;
+  width: 300px;
+  max-height: calc(100% - 24px);
+  background: #fff;
+  border-radius: 12px;
+  box-shadow: 0 12px 40px rgba(20, 30, 60, 0.18);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  z-index: 8;
+}
+.octo-props-panel .ptabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 8px;
+  border-bottom: 1px solid #eef0f4;
+  cursor: grab;
+  user-select: none;
+}
+.octo-props-panel.drag .ptabs {
+  cursor: grabbing;
+}
+.octo-props-panel .ptabs button.pt {
+  border: 0;
+  background: none;
+  border-radius: 7px;
+  padding: 5px 10px;
+  font-size: 13px;
+  color: #5b6170;
+}
+.octo-props-panel .ptabs button.pt.on {
+  background: var(--octo-shell-bg, #f2f4f8);
+  color: #1a1d26;
+  font-weight: 600;
+}
+.octo-props-panel .pclose {
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  color: #5b6170;
+}
+.octo-props-panel .pclose:hover {
+  background: var(--octo-shell-bg, #f2f4f8);
+  color: #1a1d26;
+}
+.octo-props-panel .pbody {
+  flex: 1;
+  overflow: auto;
+  padding-bottom: 10px;
+}
+
+/* 画布直接编辑：底部工具栏（canvas-toolbar.tsx）与缩放（zoom-control.tsx） */
+.octo-canvas-toolbar {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 5px;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 4px 18px rgba(20, 30, 60, 0.16), 0 0 0 1px rgba(20, 30, 60, 0.05);
+  z-index: 9;
+}
+.octo-canvas-toolbar button {
+  height: 34px;
+  min-width: 34px;
+  border: 0;
+  background: none;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: #3a3f4b;
+  padding: 0 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.octo-canvas-toolbar button:hover {
+  background: var(--octo-shell-bg, #f2f4f8);
+}
+.octo-canvas-toolbar button.on {
+  background: #e6edff;
+  color: #2f6bff;
+}
+.octo-canvas-toolbar button.ask {
+  border: 1px solid #e1d8ff;
+  color: #7b4dff;
+}
+.octo-zoom-control {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 4px 18px rgba(20, 30, 60, 0.16), 0 0 0 1px rgba(20, 30, 60, 0.05);
+  z-index: 9;
+  font-size: 13px;
+}
+.octo-zoom-control button {
+  border: 0;
+  background: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  cursor: pointer;
+  color: #3a3f4b;
+}
+.octo-zoom-control button:hover {
+  background: var(--octo-shell-bg, #f2f4f8);
+}
+.octo-zoom-control .zv {
+  min-width: 52px;
+  text-align: center;
+  color: #1a1d26;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+/* 画布直接编辑：版本历史面板（version-panel.tsx） */
+.octo-version-panel {
+  background: #fff;
+  border-radius: 12px;
+  box-shadow: 0 12px 40px rgba(20, 30, 60, 0.18);
+  z-index: 12;
+  font-size: 13px;
+}
+.octo-version-panel .octo-version-row:hover {
+  background: #f8f9fb;
+}
+.octo-version-panel button.vlink {
+  border: 0;
+  background: none;
+  color: #2f6bff;
+  padding: 0;
+  font-size: 11px;
+  cursor: pointer;
+}
+.octo-version-panel button.vlink:disabled {
+  color: #aeb5c2;
+  cursor: default;
+}
+.octo-version-panel > div > button.on,
+.octo-version-panel button.on {
+  background: #fff;
+  color: #1a1d26;
+  font-weight: 600;
+}
+.octo-version-panel .vt {
+  flex: none;
+  font-size: 11px;
+  font-weight: 700;
+  color: #5b6170;
+  background: #f1f3f6;
+  border-radius: 4px;
+  padding: 0 6px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+}
+.octo-version-panel .vt-tag {
+  font-size: 11px;
+  border-radius: 4px;
+  padding: 0 6px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+.vt-m { background: #eef3ff; color: #2f6bff; }
+.vt-o { background: #f1ecff; color: #5a35c8; }
+.vt-f { background: #fff0e6; color: #c2410c; }
+.vt-r { background: #f1f3f6; color: #5b6170; }
+.vt-n { background: #fff6d6; color: #8a6100; }
+
+/* 画布直接编辑：处理状态行（insight-turn M13.3） */
+.octo-canvas-status-row {
+  border: 1px solid #e6e8ee;
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: 12px;
+  color: #5b6170;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  max-width: 85%;
+  margin: 2px 0;
+}
+.octo-canvas-status-row em {
+  font-style: normal;
+  font-size: 11px;
+  color: #0e9f6e;
+  background: #e7f7f0;
+  border-radius: 4px;
+  padding: 0 6px;
+}
+
+/* 画布直接编辑：全部评论浮窗（all-comments-panel.tsx，M7.6） */
+.octo-allc-panel {
+  position: absolute;
+  right: 12px;
+  top: 12px;
+  width: 350px;
+  max-height: calc(100% - 24px);
+  background: #fff;
+  border-radius: 12px;
+  box-shadow: 0 12px 40px rgba(20, 30, 60, 0.18);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  z-index: 9;
+  font-size: 13px;
+}
+.octo-allc-head { display: flex; align-items: center; gap: 6px; padding: 14px 14px 10px; }
+.octo-allc-head b { font-size: 15px; flex: 1; }
+.octo-allc-head button { border: 0; background: none; color: #5b6170; border-radius: 6px; padding: 4px 8px; font-size: 13px; cursor: pointer; }
+.octo-allc-head button:hover { background: var(--octo-shell-bg, #f2f4f8); }
+.octo-allc-resolve-all { color: #2f6bff; font-weight: 600; }
+.octo-allc-close { margin-left: 0; }
+.octo-allc-filter { display: flex; gap: 4px; margin: 0 14px 10px; background: #f2f4f8; border-radius: 7px; padding: 2px; }
+.octo-allc-filter button { flex: 1; border: 0; background: none; border-radius: 5px; padding: 4px; font-size: 12px; color: #5b6170; cursor: pointer; }
+.octo-allc-filter button.on { background: #fff; color: #1a1d26; font-weight: 600; }
+.octo-allc-list { overflow: auto; flex: 1; border-top: 1px solid #eef0f4; padding-bottom: 12px; }
+.octo-allc-item { display: block; width: calc(100% - 16px); margin: 0 8px 4px; text-align: left; border: 0; background: none; border-radius: 10px; padding: 10px 10px 8px; cursor: pointer; font-size: 13px; }
+.octo-allc-item:hover, .octo-allc-item.cur { background: #f3f5f8; }
+.octo-allc-item-t1 { display: flex; gap: 6px; align-items: center; font-size: 12px; }
+.octo-allc-ava { width: 22px; height: 22px; border-radius: 50%; background: #0e9f6e; color: #fff; font-size: 11px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.octo-allc-ava.octo { background: #7b4dff; }
+.octo-allc-item-t1 b { font-weight: 600; }
+.octo-allc-item-el { color: #8a90a0; }
+.octo-allc-at { background: #f1ecff; color: #7b4dff; border-radius: 4px; padding: 0 6px; font-size: 11px; line-height: 18px; }
+.octo-allc-ck { margin-left: auto; width: 26px; height: 26px; border: 0; background: none; border-radius: 6px; padding: 0; display: flex; align-items: center; justify-content: center; flex: none; cursor: pointer; color: #aeb5c2; }
+.octo-allc-ck:hover { background: #e6edff; color: #2f6bff; }
+.octo-allc-ck.dn { color: #2f6bff; }
+.octo-allc-item-tx { margin: 6px 0 4px; color: #1a1d26; line-height: 1.55; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.octo-allc-item-rp { color: #8a90a0; font-size: 12px; }
+.octo-allc-gone { background: #f1f3f6; color: #5b6170; border-radius: 4px; padding: 0 6px; }
+.octo-allc-item-expanded { margin-top: 8px; padding-top: 8px; border-top: 1px solid #e6e9f0; }
+.octo-allc-item-expanded-msg { font-size: 12px; padding: 6px 0; border-bottom: 1px solid #f1f2f5; }
+.octo-allc-item-expanded-msg b { color: #1a1d26; }
+.octo-allc-empty { padding: 40px 16px; text-align: center; color: #8a90a0; font-size: 13px; }
+
+/* 画布直接编辑：首次提示条（onboarding-tip.tsx）与问 Octo（ask-bar.tsx） */
+
+.octo-onboarding-tip {
+  position: absolute;
+  left: 50%;
+  top: 12px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 8px 8px 14px;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 4px 18px rgba(20, 30, 60, 0.16), 0 0 0 1px rgba(20, 30, 60, 0.05);
+  font-size: 13px;
+  color: #1a1d26;
+  z-index: 10;
+  white-space: nowrap;
+}
+.octo-onboarding-tip button {
+  border: 0;
+  background: var(--octo-shell-bg, #f2f4f8);
+  border-radius: 7px;
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+  color: #1a1d26;
+  cursor: pointer;
+}
+.octo-onboarding-tip button:hover {
+  background: #e6edff;
+  color: #2f6bff;
+}
+.octo-ask-bar {
+  position: absolute;
+  left: 50%;
+  bottom: 66px;
+  transform: translateX(-50%);
+  width: min(560px, 90%);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 4px 18px rgba(20, 30, 60, 0.16), 0 0 0 1px rgba(20, 30, 60, 0.05);
+  z-index: 9;
+}
+.octo-ask-bar .r {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.octo-ask-bar input {
+  flex: 1;
+  border: 0;
+  font-size: 14px;
+  outline: none;
+  padding: 6px 2px;
+}
+.octo-ask-bar .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: #f1ecff;
+  color: #7b4dff;
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.octo-ask-bar .hint {
+  font-size: 12px;
+  color: #8a90a0;
+}
+.octo-ask-bar .ok {
+  border: 0;
+  background: #2f6bff;
+  color: #fff;
+  border-radius: 8px;
+  padding: 6px 14px;
+  font-weight: 600;
+  cursor: pointer;
 }
 
 .octo-action-bar-collapsible {

@@ -14,6 +14,9 @@ type SubtypeCapabilities = {
     localEdit: boolean
     modelEdit: boolean
     drawEdit: boolean
+    // 画布直接编辑（默认可编辑的设计画布）：复用 model-edit bridge 做选中/工具条/属性浮窗，
+    // modelEdit 关闭后由它保住 injectModelEdit / EDIT_BRIDGE_STYLE 注入
+    canvasEditing: boolean
     canvasEdit: boolean
     comment: boolean
     archive: boolean
@@ -36,6 +39,7 @@ const SUBTYPE_CONFIG: Record<string, SubtypeCapabilities> = {
       localEdit: false,
       modelEdit: false,
       drawEdit: false,
+      canvasEditing: false,
       canvasEdit: true,
       comment: true,
       archive: true,
@@ -57,6 +61,7 @@ const SUBTYPE_CONFIG: Record<string, SubtypeCapabilities> = {
       localEdit: false,
       modelEdit: false,
       drawEdit: false,
+      canvasEditing: false,
       canvasEdit: false,
       comment: false,
       archive: false,
@@ -75,6 +80,7 @@ const SUBTYPE_CONFIG: Record<string, SubtypeCapabilities> = {
       localEdit: false,
       modelEdit: false,
       drawEdit: false,
+      canvasEditing: false,
       canvasEdit: false,
       comment: false,
       archive: true,
@@ -91,6 +97,7 @@ const SUBTYPE_CONFIG: Record<string, SubtypeCapabilities> = {
       localEdit: true,
       modelEdit: false,
       drawEdit: false,
+      canvasEditing: false,
       canvasEdit: true,
       comment: true,
       archive: true,
@@ -107,6 +114,7 @@ const SUBTYPE_CONFIG: Record<string, SubtypeCapabilities> = {
       localEdit: false,
       modelEdit: true,
       drawEdit: false,
+      canvasEditing: false,
       canvasEdit: true,
       comment: true,
       archive: true,
@@ -126,6 +134,7 @@ const SUBTYPE_CONFIG: Record<string, SubtypeCapabilities> = {
       localEdit: false,
       modelEdit: true,
       drawEdit: false,
+      canvasEditing: false,
       canvasEdit: true,
       comment: true,
       archive: true,
@@ -137,14 +146,17 @@ const SUBTYPE_CONFIG: Record<string, SubtypeCapabilities> = {
     },
   },
 
+  // 画布直接编辑改版（阶段一）：仅 _default 上 canvasEditing；旧「局部修改」（modelEdit）下线。
+  // 其余 subtype 的 modelEdit 原样保留；demo/demoedit 的 drawEdit（框选编辑）一并下线。
   _default: {
     features: {
       refresh: true,
       modeToggle: true,
       viewport: true,
       localEdit: false,
-      modelEdit: true,
+      modelEdit: false,
       drawEdit: false,
+      canvasEditing: true,
       canvasEdit: true,
       comment: true,
       archive: true,
@@ -161,6 +173,7 @@ const SUBTYPE_CONFIG: Record<string, SubtypeCapabilities> = {
       localEdit: false,
       modelEdit: true,
       drawEdit: false,
+      canvasEditing: false,
       canvasEdit: true,
       comment: true,
       archive: true,
@@ -177,6 +190,7 @@ const SUBTYPE_CONFIG: Record<string, SubtypeCapabilities> = {
       localEdit: false,
       modelEdit: true,
       drawEdit: false,
+      canvasEditing: false,
       canvasEdit: true,
       comment: true,
       archive: true,
@@ -192,7 +206,8 @@ const SUBTYPE_CONFIG: Record<string, SubtypeCapabilities> = {
       viewport: true,
       localEdit: false,
       modelEdit: true,
-      drawEdit: true,
+      drawEdit: false,
+      canvasEditing: false,
       canvasEdit: true,
       comment: true,
       archive: true,
@@ -208,7 +223,8 @@ const SUBTYPE_CONFIG: Record<string, SubtypeCapabilities> = {
       viewport: true,
       localEdit: false,
       modelEdit: true,
-      drawEdit: true,
+      drawEdit: false,
+      canvasEditing: false,
       canvasEdit: true,
       comment: true,
       archive: true,
@@ -219,7 +235,7 @@ const SUBTYPE_CONFIG: Record<string, SubtypeCapabilities> = {
 
   // 3d: generate-3d-scene skill 产物（index.3d.html 离线预览容器）。
   // 3D 编辑器内置在 iframe 里（URL ?edit=1 由产物 entry.ts 分流挂载），3D 元素非 DOM 组件，
-  // localEdit/modelEdit/drawEdit/canvasEdit 全关 → 不注入 edit/modelEdit/resourceCollector bridge；
+  // localEdit/modelEdit/drawEdit/canvasEdit/canvasEditing 全关 → 不注入 edit/modelEdit/resourceCollector bridge；
   // 保留 comment（标注 feature 开启）与 snapshot（归档截图依赖）。
   '3d': {
     features: {
@@ -229,6 +245,7 @@ const SUBTYPE_CONFIG: Record<string, SubtypeCapabilities> = {
       localEdit: false,
       modelEdit: false,
       drawEdit: false,
+      canvasEditing: false,
       canvasEdit: false,
       comment: true,
       archive: true,
@@ -260,24 +277,25 @@ export type BridgeInjectConfig = {
 export function getBridgeConfigForSubtype(subtype?: string): BridgeInjectConfig {
   const config = getSubtypeConfig(subtype)
   const { features, rendering } = config
-  
-  const editOrModelEdit = features.localEdit || features.drawEdit || features.canvasEdit || features.modelEdit
+
+  const editOrModelEdit =
+    features.localEdit || features.drawEdit || features.canvasEdit || features.modelEdit || features.canvasEditing
   const customBridges = rendering?.customBridges || []
-  
+
   return {
     injectSandbox: true,
     injectAnnotate: true,
     injectPicker: true,
     injectInspect: true,
-    
+
     injectEdit: editOrModelEdit,
     injectEditStyle: editOrModelEdit,
-    injectModelEdit: features.modelEdit,
-    
+    injectModelEdit: features.modelEdit || features.canvasEditing,
+
     injectComment: features.comment && !customBridges.includes('custom-comment'),
     injectSnapshot: (features.drawEdit || features.archive) && !customBridges.includes('custom-snapshot'),
     injectResourceCollector: features.canvasEdit,
-    
+
     customBridges
   }
 }

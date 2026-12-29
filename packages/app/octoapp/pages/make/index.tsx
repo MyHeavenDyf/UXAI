@@ -10,6 +10,7 @@ import { showOctoToast } from "./components/octo-toast"
 import { createVoiceInput, VoiceInputButton, VoiceWave } from "./components/voice-input"
 import { type PanelSkill, type SkillConfig, lookupDisplayName } from "./components/skill-config-types"
 import { loadSkillsFromPanel } from "@/utils/skill-config"
+import { MANUAL_CONTINUE_HEADERS, MANUAL_INTERACTION } from "@/utils/manual-interaction"
 import { lastSessionUserMessage, syncSessionModel } from "@/pages/session/session-model-helpers"
 import {
   fetchArtifactList,
@@ -108,6 +109,7 @@ import {
   deriveCriticState,
   fileNameFromCriticTitle,
   fileNameOf,
+  isCriticPath,
   readCriticMeta,
   selectCriticChildren,
   type CriticLoad,
@@ -122,6 +124,27 @@ import {
   type CriticReviewEventDetail,
 } from "./utils/critic-review-state"
 import { createCriticLauncher } from "./utils/critic-launch"
+import { createCriticFixer } from "./utils/critic-fix-launch"
+import {
+  CRITIC_FIX_AGENT,
+  FIX_MESSAGE,
+  deriveFixState,
+  fileNameFromFixTitle,
+  findReportSource,
+  isFixablePage,
+  normalizePath as normalizeFixPath,
+  outputDirOfSnapshot,
+  placeOfReport,
+  readFixRecord,
+  readFixRecords,
+  saveFixRecord,
+  type CriticFixFiles,
+  type CriticFixMeta,
+  type CriticFixState,
+  type CriticFixSupport,
+} from "./utils/critic-fix"
+import { CriticFixCard } from "./components/critic-fix-card"
+import { CriticFixAdoptDialog, CriticFixConfirmDialog, askDialog } from "./components/critic-fix-dialog"
 import { TurnAnchorNav } from "./components/turn-anchor-nav"
 import { type ToolCallInfo, toolFamily } from "./components/tool-call-card"
 import { MakeQuestionDock } from "./components/make-question-dock"
@@ -168,7 +191,7 @@ import { useMakeCommands } from "./use-make-commands"
 import { useDialogIframe } from '@/context/dialog-iframe'
 import { getDesktopApi, type AssetsConfig } from "./lib/electron-api"
 import { extractSubtypeFromFilename } from "./utils/subtype-extractor"
-import { type VersionEntry } from "./utils/history-store"
+import { fnv1aHash, type VersionEntry } from "./utils/history-store"
 import { createHistoryController, removePersistedCurrentBySession } from "./subtype-handlers/history-controller"
 import branchIcon from "./icons/branch.svg"
 import { getPageArtifactZip, hasPageArtifactZip, isPageArtifactZipPending, triggerPageArtifactZip } from "./subtype-handlers/page"
@@ -184,7 +207,14 @@ import { type IntentConfirmResult } from "../pattern/agents/proto-intent-confirm
 import { type BlockModuleItem, getPagePatternResource, readPagePatternMd, getBlockPatternResource, getBlockContent } from "../pattern/utils/pattern-resource"
 import { scanPatternMatchFromMessages, scanModuleListFromMessages, isPatternSubConfirmed, type ModuleListResult } from "./utils/pattern-sub-scanner"
 import { fastuiPreviewUrl, fastuiTargetOf, hasFastuiProject, isLocalPreviewUrl, parseFastuiPreview, absoluteLinkPath } from "./utils/fastui-export"
-import { isVisibleUserMessage, isHiddenCompactionTurn, isHiddenTaskPromptMessage } from "./utils/visible-message"
+import {
+  isVisibleUserMessage,
+  isHiddenCompactionTurn,
+  isHiddenTaskPromptMessage,
+  isTaskChildAgent,
+  logicalRootUserMessageID,
+  selectLogicalUserMessages,
+} from "./utils/visible-message"
 import { createReportedSet } from "./utils/track-dedup"
 import { uploadZipPackage, sendFastuiDeliveryNotification, codeArchiveDedupKey, pageArchiveDedupKey, startArchivePoll, pauseArchivePolls, resumeArchivePolls, enqueueArchiveTask, type AutoArchiveResult, type PendingArchivePoll } from "./utils/auto-archive"
 import { assistantSend, isAssistantServiceRunning, mapCtxAgent, readAssistantPhase } from "@/utils/personal-assistant"
@@ -198,7 +228,8 @@ import { rememberSessionModel } from "./utils/make-model-bridge"
 import { consumePendingAddressSession, markPendingAddressSession, setMakeContentMounted } from "./utils/make-mount-bridge"
 import { isAssetLibraryLoggedIn } from "./utils/asset-upload"
 import { createIndexHtmlZip } from "./utils/html-assets-zip"
-import { getSubtypeConfig } from "./utils/subtype-config"
+import { getSubtypeConfig, isCanvasEditingEnabled } from "./utils/subtype-config"
+import { createEditSession } from "./utils/edit-session-store"
 
 // 图片走 base64 落库+每轮重发（膨胀 ~33%），且多数 provider 单图 base64 有硬上限;
 // 2026-10 起图片上限统一 1MB,超过即自动压缩(见 addImageAttachment / utils/image-compression)
@@ -1047,6 +1078,48 @@ const sessionMessagesLoaded = createMemo(() => {
   // 结束是一个完整单元。期间 history-controller 的 'turn' 模式只 coalesce 不记录，
   // 避免模型轮内多次写文件产生多条中间态版本；操作结束时 forceSettle 记一条最终态
   let userActionPending = false
+
+  // ── @Octo 评论回复写回（M7.7）：html-renderer 发送 @Octo 时登记，session.idle 后取最后一条
+  //    assistant 回复派发回线程。模型无法直接调评论 API，客户端回写（demo 同款方案）。──
+  const pendingCommentReplies: Array<{ commentId: string; commentFilePath: string; sessionId?: string }> = []
+  createEffect(() => {
+    const onCommentSent = (e: Event) => {
+      const d = (e as CustomEvent<{ commentId: string; commentFilePath: string; sessionId?: string }>).detail
+      if (!d?.commentId || !d.commentFilePath) return
+      pendingCommentReplies.push({ commentId: d.commentId, commentFilePath: d.commentFilePath, sessionId: d.sessionId })
+    }
+    window.addEventListener("octo:comment-sent", onCommentSent)
+    onCleanup(() => window.removeEventListener("octo:comment-sent", onCommentSent))
+  })
+  function lastAssistantReplyText(sessionId?: string): string | undefined {
+    const sid = sessionId ?? params.id
+    if (!sid) return undefined
+    const messages = (sync.data.message?.[sid] ?? []) as Array<{ id: string; role?: string; createdAt?: number }>
+    const assistantMsgs = messages
+      .filter((m) => m.role === "assistant")
+      .sort((a, b) => ((b as { createdAt?: number }).createdAt ?? 0) - ((a as { createdAt?: number }).createdAt ?? 0))
+    for (const m of assistantMsgs.slice(0, 3)) {
+      const parts = (sync.data.part ?? {})[m.id] as Array<{ type?: string; text?: string }> | undefined
+      const text = (parts ?? []).filter((p) => p.type === "text" && p.text?.trim()).map((p) => (p.text ?? "").trim()).join("\n")
+      if (text) return text.slice(0, 200)
+    }
+    return undefined
+  }
+  function settlePendingCommentReplies(sessionID?: string) {
+    const list = pendingCommentReplies.splice(0)
+    for (const item of list) {
+      if (sessionID && item.sessionId && item.sessionId !== sessionID) {
+        pendingCommentReplies.push(item)
+        continue
+      }
+      const text = lastAssistantReplyText(item.sessionId)
+      if (!text) {
+        pendingCommentReplies.push(item)
+        continue
+      }
+      window.dispatchEvent(new CustomEvent("octo:comment-reply", { detail: { ...item, text } }))
+    }
+  }
   createEffect(() => {
     const handleSendText = async (e: Event) => {
       const detail = (e as CustomEvent<SendTextEventDetail>).detail
@@ -1065,9 +1138,26 @@ const sessionMessagesLoaded = createMemo(() => {
 
       // 资产库/图标/模型编辑保存：标记用户操作进行中，等 reply-done/idle 时 forceSettle
       const isModelEditSource = detail.source === 'asset-confirm' || detail.source === 'icon-confirm' || detail.source === 'model-edit'
-      if (isModelEditSource) userActionPending = true
+      // 问 Octo / 评论 @Octo：模型一轮一个 agent 版本（settle 合并），同样挂 userActionPending
+      const isCanvasAskSource = detail.source === 'ask-octo' || detail.source === 'comment-octo'
+      if (isModelEditSource || isCanvasAskSource) userActionPending = true
 
-      const ok = await sendMessage(sessionId, detail.text, modelKey, detail.mentions)
+      // docs/07 二.4：发给模型前先保存手动修改（未出版本的改动先存 vN → 模型基于 vN 改 → vN+1）
+      let preSaveInfo: { saved: number } | undefined
+      if (isCanvasAskSource) preSaveInfo = await preSaveCanvas()
+
+      // 问 Octo 的元素上下文拼进 prompt（M8；metadata.elementRef 链路见实施文档 §M13.1）
+      let promptText = detail.text
+      if (isCanvasAskSource && detail.elementRef) {
+        const ref = detail.elementRef
+        promptText = `[针对元素: ${ref.name} · 选择器: ${ref.selector}${ref.filePath ? ` · 文件: ${ref.filePath}` : ''}]\n${detail.text}`
+      }
+
+      const ok = await sendMessage(sessionId, promptText, modelKey, detail.mentions, undefined, undefined, {
+        // M13.3 状态行渲染数据：askContext 标记「读取最新文件与修改记录」行；preSaveCount 是发送前保存条数
+        askContext: isCanvasAskSource,
+        preSaveCount: preSaveInfo?.saved,
+      })
       if (!ok) {
         detail.ack?.({ ok: false, message: '发送失败' })
         if (isModelEditSource) userActionPending = false
@@ -1235,6 +1325,8 @@ const sessionMessagesLoaded = createMemo(() => {
         userActionPending = false
         historyController.forceSettle(tabStore.tabs())
         setFilesRefreshKey(k => k + 1)
+        // 画布直接编辑：@Octo 评论的回复写回线程（M7.7）——取该会话最后一条 assistant 回复
+        void settlePendingCommentReplies(e.properties.sessionID)
       } else if (e.type === "file.edited" || e.type === "file.watcher.updated") {
         setFilesRefreshKey(k => k + 1)
         void historyController.onFileRefresh(tabStore.tabs())
@@ -1712,12 +1804,23 @@ const sessionMessagesLoaded = createMemo(() => {
   const userMessages = createMemo((): Message[] => {
     const sid = params.id
     if (!sid) return []
-    const visible = (message: Message) => isVisibleUserMessage(message, sync.data.part[message.id])
-    const mainMsgs = ((sync.data.message?.[sid] ?? []) as Message[]).filter(visible)
-    const allMsgs: Message[] = [...mainMsgs]
+    const allMsgs: Message[] = []
+    const addSession = (messages: Message[], taskChild: boolean) => {
+      if (taskChild) return
+      allMsgs.push(
+        ...selectLogicalUserMessages(messages, (messageID) => sync.data.part[messageID] ?? []),
+      )
+    }
+    addSession((sync.data.message?.[sid] ?? []) as Message[], false)
     for (const childId of childSessionIDs()) {
-      const childMsgs = ((sync.data.message?.[childId] ?? []) as Message[]).filter(visible)
-      allMsgs.push(...childMsgs)
+      const childMsgs = (sync.data.message?.[childId] ?? []) as Message[]
+      const childAgent = sync.session.get(childId)?.agent
+      // task 子会话的正文由任务卡片内联展示，不再作为顶层轮次；octo_make_plan/ict_pattern
+      // 这类界面主动创建的子会话仍保留顶层展示。
+      const taskChild =
+        isTaskChildAgent(childAgent) ||
+        (!childAgent && childMsgs.some((message) => message.role === "user" && isTaskChildAgent(message.agent)))
+      addSession(childMsgs, taskChild)
     }
     const sorted = sortMessages(allMsgs)
     // 回退指针：id >= revert.messageID 的消息（含被回退轮次）不再渲染；发新消息时 server cleanup 会物理删除
@@ -1778,6 +1881,9 @@ const sessionMessagesLoaded = createMemo(() => {
   // 回退主对话时删掉评审结果、把报告当设计页面归档。只在渲染层合并进消息流(criticSlots)。
   // 服务端对应的回退 / 清理 / 分支按 Session.DETACHED_CHILD_AGENTS 跳过它。
   const [criticSessionIDs, setCriticSessionIDs] = createSignal<string[]>([])
+  // SPEC-DES-014:修改会话(octo_critic_fix)。与评审会话分开成集合 —— 放在一起会让修改期间「DMG预审」
+  // 不可点。下面按会话 id 存的状态(发起中 / 发起错误 / 加载进度 / 列表信息)两种会话共用
+  const [fixSessionIDs, setFixSessionIDs] = createSignal<string[]>([])
   // 本端刚发起、命令请求尚未返回(会话进入 busy 之前的窗口也算评审中)
   const [criticStarting, setCriticStarting] = createSignal<ReadonlySet<string>>(new Set())
   // 命令请求直接报错(如命令找不到)时的错误信息,卡片作为未完成原因显示
@@ -1788,6 +1894,10 @@ const sessionMessagesLoaded = createMemo(() => {
   const [criticLoad, setCriticLoad] = createSignal<Record<string, CriticLoad>>({})
   // session.children 返回的会话信息:记录加载完之前,卡片靠它定位与取文件名
   const [criticListInfo, setCriticListInfo] = createSignal<Record<string, { created?: number; title?: string }>>({})
+
+  // 正在查询本对话有哪些评审 / 修改(session.children):查回来之前不知道有没有进行中的修改,不能发起新的
+  const [criticRestoring, setCriticRestoring] = createSignal(false)
+  let criticRestoreSeq = 0
 
   const criticMessages = (id: string) => (sync.data.message?.[id] ?? []) as Message[]
   const criticStateOf = (id: string): CriticState =>
@@ -1829,7 +1939,9 @@ const sessionMessagesLoaded = createMemo(() => {
   const criticSlots = createMemo(() => {
     const mains = userMessages()
     const slots = new Map<number, string[]>()
-    for (const id of criticSessionIDs()) {
+    for (const id of [...criticSessionIDs(), ...fixSessionIDs()].sort(
+      (a, b) => (criticCreatedAt(a) ?? 0) - (criticCreatedAt(b) ?? 0),
+    )) {
       const created = criticCreatedAt(id)
       if (created === undefined) continue
       let index = 0
@@ -1844,10 +1956,15 @@ const sessionMessagesLoaded = createMemo(() => {
 
   function resetCriticSessions() {
     setCriticSessionIDs([])
+    setFixSessionIDs([])
+    setFixFiles({})
+    criticReports.clear()
     setCriticStarting(new Set<string>())
     setCriticStartErrors({})
     setCriticLoad({})
     setCriticListInfo({})
+    criticRestoreSeq++
+    setCriticRestoring(false)
   }
 
   function setCriticLoadOf(criticID: string, load: CriticLoad | undefined) {
@@ -1855,6 +1972,15 @@ const sessionMessagesLoaded = createMemo(() => {
       const next = { ...prev }
       if (load) next[criticID] = load
       else delete next[criticID]
+      return next
+    })
+  }
+
+  function setCriticStartingOf(id: string, starting: boolean) {
+    setCriticStarting((prev) => {
+      const next = new Set(prev)
+      if (starting) next.add(id)
+      else next.delete(id)
       return next
     })
   }
@@ -1873,13 +1999,7 @@ const sessionMessagesLoaded = createMemo(() => {
     },
     remember: (criticID, meta) => rememberCriticSource(criticID, meta),
     track: (criticID) => setCriticSessionIDs((prev) => (prev.includes(criticID) ? prev : [...prev, criticID])),
-    setStarting: (criticID, starting) =>
-      setCriticStarting((prev) => {
-        const next = new Set(prev)
-        if (starting) next.add(criticID)
-        else next.delete(criticID)
-        return next
-      }),
+    setStarting: setCriticStartingOf,
     syncSession: (criticID) => sync.session.sync(criticID),
     runCommand: async (input) => {
       const result = await sdk.client.session.command(input)
@@ -1925,26 +2045,35 @@ const sessionMessagesLoaded = createMemo(() => {
   // 打开对话时找回本对话的评审子会话(刷新 / 重启 / 切回对话后卡片仍在):查到就先放出卡片,
   // 记录在卡片里异步加载,不等全部加载完才出现
   async function restoreCriticSessionsFor(sid: string) {
+    const seq = ++criticRestoreSeq
+    setCriticRestoring(true)
+    let ids: string[] = []
     try {
       const result = await sdk.client.session.children({ sessionID: sid })
       if (params.id !== sid) return
-      const list = selectCriticChildren(sid, (result.data ?? []) as Session[])
+      const reviews = selectCriticChildren(sid, (result.data ?? []) as Session[])
+      const fixes = selectCriticChildren(sid, (result.data ?? []) as Session[], CRITIC_FIX_AGENT)
+      const list = [...reviews, ...fixes]
       if (list.length === 0) return
-      // 本次打开对话后刚发起的评审已由发起流程登记、数据齐全,不再打回「加载中」
-      const tracked = new Set(criticSessionIDs())
-      const ids = list.map((c) => c.id).filter((id) => !tracked.has(id))
+      // 本次打开对话后刚发起的评审 / 修改已由发起流程登记、数据齐全,不再打回「加载中」
+      const tracked = new Set([...criticSessionIDs(), ...fixSessionIDs()])
+      ids = list.map((c) => c.id).filter((id) => !tracked.has(id))
       if (ids.length === 0) return
       setCriticListInfo((prev) => ({
         ...prev,
         ...Object.fromEntries(list.map((c) => [c.id, { created: c.time?.created, title: c.title }])),
       }))
       setCriticLoad((prev) => ({ ...prev, ...Object.fromEntries(ids.map((id) => [id, "loading" as const])) }))
-      setCriticSessionIDs((prev) => [...new Set([...prev, ...ids])])
+      setCriticSessionIDs((prev) => [...new Set([...prev, ...reviews.map((c) => c.id)])])
+      setFixSessionIDs((prev) => [...new Set([...prev, ...fixes.map((c) => c.id)])])
       octoInfo("[octo:critic] restore", { sessionID: sid, count: ids.length })
-      await Promise.all(ids.map((id) => loadCriticRecord(id, sid)))
     } catch (err) {
       console.warn("[octo:critic] restore-failed", { sessionID: sid, err: String(err) })
+    } finally {
+      // 查询失败也放开:不能因为查不到就一直不让用户修改
+      if (seq === criticRestoreSeq) setCriticRestoring(false)
     }
+    await Promise.all(ids.map((id) => loadCriticRecord(id, sid)))
   }
 
   createEffect(() => {
@@ -1956,9 +2085,294 @@ const sessionMessagesLoaded = createMemo(() => {
     onCleanup(() => window.removeEventListener(CRITIC_REVIEW_EVENT, handler))
   })
 
-  const renderCriticCards = (index: number) => (
-    <For each={criticIDsAfter(index)}>
-      {(criticID) => (
+  // ── SPEC-DES-014:评审报告里勾选问题,在修改稿上修改 ─────────────────────────────
+  const [fixRecords, setFixRecords] = createSignal(readFixRecords())
+  const [fixFiles, setFixFiles] = createSignal<Record<string, CriticFixFiles>>({})
+  const fixUserParts = (id: string) => {
+    const first = criticMessages(id).find((m) => m.role === "user")
+    return first
+      ? (sync.data.part[first.id] as Array<{ type: string; text?: string; metadata?: Record<string, unknown> }> | undefined)
+      : undefined
+  }
+  const fixMetaOf = (id: string): CriticFixMeta | undefined =>
+    readFixRecord(fixUserParts(id))?.meta ?? fixRecords()[id]?.meta
+  const fixRunning = (id: string) => {
+    const status = sync.data.session_status[id]?.type
+    return status === "busy" || status === "retry" || criticStarting().has(id)
+  }
+  const fixStateOf = (id: string): CriticFixState =>
+    deriveFixState({
+      sessionID: id,
+      load: criticLoad()[id],
+      status: sync.data.session_status[id]?.type,
+      starting: criticStarting().has(id),
+      startError: criticStartErrors()[id],
+      meta: fixMetaOf(id),
+      decision: fixRecords()[id]?.decision,
+      files: fixFiles()[id],
+      messages: criticMessages(id),
+    })
+
+  async function hashFixFile(filePath: string): Promise<string | null> {
+    const buffer = await getDesktopApi()?.readFileBuffer?.(filePath, true)
+    return buffer ? fnv1aHash(buffer) : null
+  }
+
+  async function refreshFixFiles(id: string) {
+    const meta = fixMetaOf(id)
+    if (!meta) return
+    try {
+      const [draft, source] = await Promise.all([hashFixFile(meta.draft), hashFixFile(meta.source)])
+      // 读文件期间才同步到「运行中」:内容还会变,丢弃,等结束后重读。留着的话,结束后会按旧内容判成「未改动」
+      if (fixRunning(id)) return
+      setFixFiles((prev) => ({ ...prev, [id]: { draft, source } }))
+    } catch (err) {
+      octoWarn("[octo:critic-fix] files-failed", { id, err: String(err) })
+      // 显示「加载失败」,可以重试;否则没有结果会一直停在「加载中」
+      setCriticLoadOf(id, "failed")
+    }
+  }
+
+  // 修改结束(或恢复的记录加载完)后读一次修改稿与原页面,用来判断「待选择 / 未改动 / 已处理」。
+  // 运行中清掉旧结果:刚刷新时运行状态还没同步到,可能已经按「空闲」读过一次
+  createEffect(() => {
+    for (const id of fixSessionIDs()) {
+      const known = untrack(() => !!fixFiles()[id])
+      if (fixRunning(id)) {
+        if (known) setFixFiles(({ [id]: _, ...rest }) => rest)
+        continue
+      }
+      if (known || criticLoad()[id] || fixRecords()[id]?.decision || !fixMetaOf(id)) continue
+      void refreshFixFiles(id)
+    }
+  })
+
+  /** 正在进行的评审的输出目录 */
+  const reviewingDirs = createMemo(() =>
+    criticSessionIDs()
+      .filter((id) => fixRunning(id))
+      .map((id) => outputDirOfSnapshot(criticMetaOf(id)?.snapshot ?? "")?.toLowerCase() ?? "")
+      .join("\n"),
+  )
+
+  /** 能不能修改这份报告对应的页面(SPEC-DES-014 §4.2)。原页面由报告路径推出,不信任报告给的信息 */
+  async function criticFixSupport(report: string, multiPage: boolean): Promise<CriticFixSupport> {
+    if (multiPage) return { ok: false, reason: "unsupported", message: FIX_MESSAGE.multiPage }
+    const place = placeOfReport(report)
+    const stat = getDesktopApi()?.statFile
+    if (!place || !stat) return { ok: false, reason: "no-source", message: FIX_MESSAGE.noSource }
+    const found = await findReportSource(place, async (filePath) => !!(await stat(filePath)))
+    if (!found) return { ok: false, reason: "no-source", message: FIX_MESSAGE.noSource }
+    const tab = pseudoHistoryTab(found.source)
+    if (!isFixablePage(tab.subtype, await historyController.relatedFiles(tab))) {
+      return { ok: false, reason: "unsupported", message: FIX_MESSAGE.unsupported }
+    }
+    if (reviewingDirs().split("\n").includes(place.outputDir.toLowerCase())) {
+      return { ok: false, reason: "busy", message: FIX_MESSAGE.reviewing }
+    }
+    return { ok: true, ...found }
+  }
+
+  type CriticReportHost = { report: string; multiPage: boolean; reply: (message: unknown) => void; last: string; seq: number }
+  /** 已打招呼的报告,按 tab 存:条件变化(评审结束、原页面被删除)时再回复一次 */
+  const criticReports = new Map<string, CriticReportHost>()
+
+  async function answerCriticHello(host: CriticReportHost, force: boolean) {
+    const seq = ++host.seq
+    const support = await criticFixSupport(host.report, host.multiPage).catch((err): CriticFixSupport => {
+      octoWarn("[octo:critic-fix] support-failed", { report: host.report, err: String(err) })
+      return { ok: false, reason: "no-source", message: FIX_MESSAGE.noSource }
+    })
+    if (seq !== host.seq) return
+    const answer = support.ok ? { features: ["fix"] } : { features: [], message: support.message }
+    const text = JSON.stringify(answer)
+    if (!force && text === host.last) return
+    host.last = text
+    octoInfo("[octo:critic-fix] hello", { report: host.report, ...answer })
+    host.reply({ type: "od:critic-hello-ack", version: 1, ...answer })
+  }
+
+  let criticHelloTimer: ReturnType<typeof setTimeout> | undefined
+  createEffect(
+    on(
+      [reviewingDirs, () => filesRefreshKey()],
+      () => {
+        if (criticReports.size === 0) return
+        clearTimeout(criticHelloTimer)
+        criticHelloTimer = setTimeout(() => {
+          const open = new Set(tabStore.tabs().map((t) => t.id))
+          for (const [id, host] of criticReports) {
+            if (open.has(id)) void answerCriticHello(host, false)
+            else criticReports.delete(id)
+          }
+        }, 300)
+      },
+      { defer: true },
+    ),
+  )
+  onCleanup(() => clearTimeout(criticHelloTimer))
+
+  function handleCriticMessage(tab: ResultTab, data: Record<string, unknown>, reply: (message: unknown) => void) {
+    const report = tab.filePath
+    if (!report) return
+    if (data.type === "od:critic-hello") {
+      const host: CriticReportHost = { report, multiPage: data.multiPage === true, reply, last: "", seq: 0 }
+      criticReports.set(tab.id, host)
+      void answerCriticHello(host, true)
+      return
+    }
+    void criticFixer.request({
+      report,
+      data,
+      reply: (ack) => reply({ type: "od:critic-fix-ack", version: 1, requestId: data.requestId, ...ack }),
+    })
+  }
+
+  // 确认面板、覆盖确认打开期间切走对话:关掉面板(等同取消)
+  let criticFixAsking = 0
+  async function askCriticFix(render: Parameters<typeof askDialog>[1]) {
+    criticFixAsking++
+    try {
+      return await askDialog(dialog, render)
+    } finally {
+      criticFixAsking--
+    }
+  }
+  createEffect(
+    on(
+      () => params.id,
+      () => {
+        if (criticFixAsking > 0) dialog.close()
+      },
+      { defer: true },
+    ),
+  )
+
+  const tabsOfFile = (filePath: string) => {
+    const key = normalizeFixPath(filePath)
+    return tabStore.tabs().filter((t) => t.filePath && normalizeFixPath(t.filePath) === key)
+  }
+
+  const criticFixer = createCriticFixer({
+    currentSessionID: () => params.id,
+    modelKey: () => activeModelKey() ?? undefined,
+    support: (report) =>
+      criticFixSupport(report, [...criticReports.values()].some((h) => h.report === report && h.multiPage)),
+    entries: () =>
+      fixSessionIDs().flatMap((id) => {
+        const meta = fixMetaOf(id)
+        return meta ? [{ id, meta, state: fixStateOf(id) }] : []
+      }),
+    // 列表已查到、但记录还在加载且本地也没有元数据的,还不知道改的是哪个页面;加载失败的不拦
+    restoring: () =>
+      criticRestoring() || fixSessionIDs().some((id) => criticLoad()[id] === "loading" && !fixMetaOf(id)),
+    runningSessions: async () => {
+      // 报告等 3 秒没有回执会提示「未能连接 Octo」,查询要在那之前有结果
+      const result = await sdk.client.session.status({}, { signal: AbortSignal.timeout(2000) })
+      if (!result.data) throw new Error("查询会话状态失败")
+      return new Set(Object.entries(result.data).flatMap(([id, status]) => (status.type === "idle" ? [] : [id])))
+    },
+    confirmFix: (input) => askCriticFix((confirm) => <CriticFixConfirmDialog {...input} onConfirm={confirm} />),
+    confirmAdopt: (kind, fileName) =>
+      askCriticFix((confirm) => <CriticFixAdoptDialog kind={kind} fileName={fileName} onConfirm={confirm} />),
+    mainBusy: () => effectiveBusy(),
+    hashFile: hashFixFile,
+    copyFile: async (from, to) => {
+      const copy = getDesktopApi()?.copyFileTo
+      if (!copy) throw new Error("当前环境不支持创建修改稿")
+      await copy(from, to)
+    },
+    deleteFile: async (filePath) => {
+      const remove = getDesktopApi()?.deleteFile
+      if (!remove) throw new Error("当前环境不支持删除文件")
+      await remove(filePath, true)
+    },
+    writeBack: async (source, draft) => {
+      const api = getDesktopApi()
+      const buffer = await api?.readFileBuffer?.(draft, true)
+      if (!buffer || !api?.writeFileBuffer) throw new Error("无法读取修改稿")
+      const tab = tabsOfFile(source)[0] ?? pseudoHistoryTab(source)
+      await historyController.replaceContent(tab, async () => {
+        await api.writeFileBuffer!(source, buffer)
+        const content = new TextDecoder().decode(buffer)
+        for (const open of tabsOfFile(source)) tabStore.updateTabContent(open.id, content)
+      })
+      setFilesRefreshKey((k) => k + 1)
+    },
+    closeTab: (filePath) => {
+      for (const tab of tabsOfFile(filePath)) handleCloseTab(tab.id)
+    },
+    createSession: async (input) => {
+      const result = await sdk.client.session.create({ directory: sdk.directory, ...input })
+      const created = result.data as Session | undefined
+      if (!created) throw new Error("创建修改会话失败")
+      return created.id
+    },
+    record: (id) => fixRecords()[id],
+    save: (id, record) => setFixRecords((known) => saveFixRecord(id, record, known)),
+    instructionsOf: (id) => readFixRecord(fixUserParts(id))?.instructions || fixRecords()[id]?.instructions,
+    track: (id) => setFixSessionIDs((prev) => (prev.includes(id) ? prev : [...prev, id])),
+    setStarting: setCriticStartingOf,
+    syncSession: (id) => sync.session.sync(id),
+    runPrompt: async (input) => {
+      const result = await sdk.client.session.prompt(input)
+      return (result as { error?: unknown } | undefined)?.error
+    },
+    setStartError: (id, message) => setCriticStartErrors((prev) => ({ ...prev, [id]: message })),
+    hasStarted: (id) => criticMessages(id).some((m) => m.role === "assistant"),
+    refresh: (id) => void refreshFixFiles(id),
+    errorMessage: sessionErrorMessage,
+    notify: (toast) => showOctoToast(toast),
+    log: (event, data) => octoInfo(`[octo:critic-fix] ${event}`, data),
+    warn: (event, data) => octoWarn(`[octo:critic-fix] ${event}`, data),
+  })
+
+  const renderFixCard = (id: string) => (
+    <CriticFixCard
+      sessionID={id}
+      messageID={criticTurnMessageID(criticMessages(id))}
+      mainSessionID={params.id}
+      fileName={
+        fileNameOf(fixMetaOf(id)?.source ?? "") ||
+        fileNameFromFixTitle(sync.session.get(id)?.title ?? criticListInfo()[id]?.title) ||
+        "页面"
+      }
+      itemCount={fixMetaOf(id)?.items?.length ?? 0}
+      state={fixStateOf(id)}
+      status={sync.data.session_status[id] ?? { type: "idle" }}
+      canAdopt={!effectiveBusy()}
+      canReview={!criticBusy() && !effectiveBusy()}
+      onStop={() => stopCriticReview(id)}
+      onRetryLoad={() => {
+        const sid = params.id
+        if (sid) void loadCriticRecord(id, sid)
+      }}
+      onRetry={() => void criticFixer.retry(id)}
+      onViewBefore={() => {
+        const meta = fixMetaOf(id)
+        if (meta) handleOpenLocalFile(meta.source)
+      }}
+      onViewAfter={() => {
+        const meta = fixMetaOf(id)
+        if (meta) handleOpenLocalFile(meta.draft)
+      }}
+      onAdopt={() => void criticFixer.adopt(id)}
+      onDiscard={() => void criticFixer.discard(id)}
+      onReview={() => {
+        const meta = fixMetaOf(id)
+        if (meta) void criticLauncher.launch(meta.source)
+      }}
+      onOpenResult={handleConversationCardOpen}
+      onOpenLocalFile={handleOpenLocalFile}
+      projectDir={projectDir()}
+    />
+  )
+
+  // index 传函数,由 For 按会话 id 比对:userMessages 每次更新都会产生新数组,直接传数值会让卡片整个销毁重建。
+  // 修改卡片里有多段说明,重建时高度会变,进而触发虚拟列表反复卸载、挂载,按钮点不中
+  const renderCriticCards = (index: () => number) => (
+    <For each={criticIDsAfter(index())}>
+      {(criticID) => fixSessionIDs().includes(criticID) ? renderFixCard(criticID) : (
         <CriticReviewCard
           sessionID={criticID}
           messageID={criticTurnMessageID(criticMessages(criticID))}
@@ -3179,12 +3593,101 @@ const sessionMessagesLoaded = createMemo(() => {
     setFilesRefreshKey: (updater) => setFilesRefreshKey(updater),
     isActiveTab: (id) => tabStore.activeId() === id,
     isUserActionPending: () => userActionPending,
+    onAgentContentApplied: (tabId, filePath, before, after) => agentTurnSink?.(tabId, before, after),
   })
+
+  // ── 画布直接编辑：操作步骤栈 + 自动保存调度（docs/07 §M0.2/M10.1）──────────────
+  const [canvasEditTick, setCanvasEditTick] = createSignal(0)
+  /** agent 轮 sink（historyController 先于 editSession 创建——前向引用解环） */
+  let agentTurnSink: ((tabId: string, before: string, after: string) => void) | null = null
+  const editSession = createEditSession({
+    // undo/redo 的写回：更新 tab → 写文件 → 刷 iframe（filesRefreshKey 递增触发 ?v= 重载）
+    persist: async (tabId, content) => {
+      tabStore.updateTabContent(tabId, content)
+      const tab = tabStore.tabs().find((t) => t.id === tabId)
+      if (!tab) return
+      historyController.beginWrite(tab.id)
+      try {
+        await persistTabChanges(tab, {
+          sessionId: params.id!,
+          projectDir: projectDir(),
+          sdkUrl: sdk.url,
+          sdkDirectory: sdk.directory || "",
+          snapshotStore: snapshotStore,
+          refreshSnapshots: refreshSnapshots,
+          skipSnapshot: true,
+          workspaceKind: workspaceKind(),
+        })
+      } finally {
+        historyController.endWrite(tab.id)
+      }
+      setFilesRefreshKey((k) => k + 1)
+    },
+    recordVersion: async (tabId, meta) => {
+      const tab = tabStore.tabs().find((t) => t.id === tabId)
+      if (!tab) return false
+      const created = await historyController.recordUserVersion(tab, meta)
+      if (created) setCanvasEditTick((t) => t + 1)
+      return created
+    },
+  })
+  // 模型一轮 = 一个 EditOp（onFileRefresh 写入 tab 时由 controller 上抛）
+  agentTurnSink = (tabId, before, after) => {
+    editSession.markModelTurn(tabId, before, after, "Octo 修改")
+    setCanvasEditTick((t) => t + 1)
+  }
+
+  /** 画布撤销/重做（ActionBar + toast 用；回写后 tick 保持响应式） */
+  async function handleCanvasUndo() {
+    const id = tabStore.activeId()
+    if (!id) return
+    await editSession.undo(id)
+    setCanvasEditTick((t) => t + 1)
+  }
+  async function handleCanvasRedo() {
+    const id = tabStore.activeId()
+    if (!id) return
+    await editSession.redo(id)
+    setCanvasEditTick((t) => t + 1)
+  }
+  /** 手动保存（保存按钮 / Cmd+S / 版本面板）：dirty>0 存新版本（可命名）；dirty=0 且带名称 → 给最新版本命名 */
+  async function handleCanvasManualSave(name?: string) {
+    const id = tabStore.activeId()
+    if (!id) return
+    const dirty = editSession.dirtyCount(id)
+    if (dirty === 0) {
+      if (name) {
+        const tab = tabStore.tabs().find((t) => t.id === id)
+        if (tab) {
+          const ok = await historyController.nameLatestVersion(tab, name)
+          showOctoToast({ title: ok ? `已把最新版本命名为「${name}」` : "没有可命名的版本" })
+          setCanvasEditTick((t) => t + 1)
+        }
+      } else {
+        showOctoToast({ title: `没有新的修改，当前已是最新版本` })
+      }
+      return
+    }
+    await editSession.flushToVersion(id, "manual", { name: name || undefined })
+    setCanvasEditTick((t) => t + 1)
+    showOctoToast({ title: `已保存 ${dirty} 处修改为新版本${name ? `「${name}」` : ""}` })
+  }
+  /** 发给模型/分享/归档/下载前的强制保存（docs/07 二.4）；返回实际保存信息（状态行渲染用，M13.3） */
+  async function preSaveCanvas(tabId?: string): Promise<{ saved: number } | undefined> {
+    const id = tabId ?? tabStore.activeId()
+    if (!id) return undefined
+    const before = editSession.dirtyCount(id)
+    if (before === 0) return undefined
+    await editSession.flushToVersion(id, "pre")
+    setCanvasEditTick((t) => t + 1)
+    return { saved: before }
+  }
 
 
   function isOutputsWriteTool(toolName: string, filePath: string, sessionID: string): boolean {
     const lower = toolName.toLowerCase()
     if (!lower.includes("write") && !lower.includes("edit")) return false
+    if (isCriticPath(filePath)) return false
     return filePath.replace(/\\/g, "/").includes(`.octo/${sessionID}/outputs/`)
   }
 
@@ -3198,8 +3701,9 @@ const sessionMessagesLoaded = createMemo(() => {
     return archivableFolderWrite(toolName, filePath, isProjectScope())
   }
 
-  /** 归档累积统一判定。 */
+  /** 归档累积统一判定。评审与修改产生的文件(.critic/、.critic-*)不是产物:不自动打开、不上传云端 */
   function isArchivableHtmlWrite(toolName: string, filePath: string): boolean {
+    if (isCriticPath(filePath)) return false
     return isCodeHtmlArtifactWrite(toolName, filePath) || isArtifactFolderHtmlWrite(toolName, filePath)
   }
 
@@ -4026,6 +4530,7 @@ const sessionMessagesLoaded = createMemo(() => {
           sessionID: mainSid,
           agent: "octo_make",
           ...getModelRequest(modelKey),
+          extra: MANUAL_INTERACTION,
           parts: [{ type: "text", text: promptText, metadata: { displayText: cmd } }],
         })
       }
@@ -4145,7 +4650,7 @@ const sessionMessagesLoaded = createMemo(() => {
 
       // 有输入直接发，无输入等用户提交
       if (userInput) {
-        sdk.client.session.prompt({ sessionID: childSession.id, agent: "ict_pattern", ...getModelRequest(modelKey), parts: [{ type: "text", text: userInput }] })
+        sdk.client.session.prompt({ sessionID: childSession.id, agent: "ict_pattern", ...getModelRequest(modelKey), extra: MANUAL_INTERACTION, parts: [{ type: "text", text: userInput }] })
           .catch((err: any) => { console.error("[MakePage] prompt ict_pattern failed", err); setOptimisticPatternIntent(false); showOctoToast({ title: "发送失败", description: sessionErrorMessage(err, "请稍后重试"), variant: "error" }) })
       } else {
         requestAnimationFrame(() => textareaRef?.focus())
@@ -4339,6 +4844,7 @@ const sessionMessagesLoaded = createMemo(() => {
         sessionID: childSession.id,
         agent: "octo_make_plan",
         ...getModelRequest(modelKey),
+        extra: MANUAL_INTERACTION,
         parts: [{ type: "text", text: initialPrompt }],
       }).catch((err: any) => {
         console.error("[MakePage] prompt child agent failed", err)
@@ -5026,8 +5532,8 @@ const sessionMessagesLoaded = createMemo(() => {
     setResultViewMode("plan")
   }
 
-  /** 处理 ResultViewer 内容编辑保存 */
-  async function handleContentChange(tabId: string, content: string) {
+  /** 处理 ResultViewer 内容编辑保存；canvasEditing 的 tab 带 EditOp（撤销/自动保存走 editSession） */
+  async function handleContentChange(tabId: string, content: string, op?: { label: string; before: string; after: string }) {
     // design-plan 在 plan 模式下渲染时,tab 可能未通过 openTab 注册到 tabStore,
     // 导致 updateTabContent 是空操作。首次编辑时先注册。
     if (!tabStore.tabs().find((t) => t.id === tabId)) {
@@ -5055,7 +5561,14 @@ const sessionMessagesLoaded = createMemo(() => {
           workspaceKind: workspaceKind(),
         })
         if (!isDesignPlan) {
-          await historyController.onUserEdit(tab)
+          if (op && isCanvasEditingEnabled(tab.subtype)) {
+            // 画布直接编辑：操作步骤入栈，版本按 docs/07 延迟合并（2min/15min/手动/pre）
+            editSession.recordOp(tabId, op)
+            setCanvasEditTick((t) => t + 1)
+          } else {
+            // 旧链路：每次编辑即版本
+            await historyController.onUserEdit(tab)
+          }
         }
       } finally {
         historyController.endWrite(tab.id)
@@ -5067,7 +5580,7 @@ const sessionMessagesLoaded = createMemo(() => {
     // 不需要发消息回灌给 agent,避免 agent 重写 artifact 覆盖用户编辑。
   }
 
-  /** 切换历史版本：交由 controller 处理 */
+  /** 切换历史版本：交由 controller 处理（canvasEditing 走新语义：新建「回到旧版本」版本不删后续） */
   async function handleHistorySwitch(entry: VersionEntry) {
     if (effectiveBusy()) return
     const tab = tabStore.tabs().find((t) => t.id === tabStore.activeId())
@@ -5075,6 +5588,14 @@ const sessionMessagesLoaded = createMemo(() => {
     tracker.interaction({ module: "design", name: "switch-version", extend: JSON.stringify({ actor: entry.actor }) })
     try {
       await historyController.switchVersion(entry, tab)
+      // canvasEditing：成功提示（docs/07 三.5；撤销 = 再回到切换前的版本）
+      if (isCanvasEditingEnabled(tab.subtype)) {
+        setCanvasEditTick((t) => t + 1)
+        showOctoToast({
+          title: `已回到此版本`,
+          description: "内容已恢复，并作为新版本保存",
+        })
+      }
     } catch (error) {
       showOctoToast({
         title: "无法切换历史版本",
@@ -5178,7 +5699,7 @@ const sessionMessagesLoaded = createMemo(() => {
   }
 
   /** 发送消息：组装上下文前缀（[Artifact Folder] 等），调用 session.prompt */
-  async function sendMessage(sessionId: string, text: string, modelKey: { providerID: string; modelID: string; variant?: string; candidates?: string[]; autoCandidates?: string[] }, mentions?: MentionAttrs[], designSystem?: string, attachmentSnapshot?: Attachment[]) {
+  async function sendMessage(sessionId: string, text: string, modelKey: { providerID: string; modelID: string; variant?: string; candidates?: string[]; autoCandidates?: string[] }, mentions?: MentionAttrs[], designSystem?: string, attachmentSnapshot?: Attachment[], extraMeta?: { askContext?: boolean; preSaveCount?: number }) {
     try {
       // For file chips whose path is in tmps (new-conversation pending downloads), rename the
       // local file into the session's uploads directory and update the chip path before processing.
@@ -5520,7 +6041,7 @@ const sessionMessagesLoaded = createMemo(() => {
       const textPart: TextPartInput = {
         type: "text",
         text: promptText,
-        ...(displayText || designSystem ? { metadata: { ...(displayText ? { displayText } : {}), ...(designSystem ? { designSystem } : {}) } } : {}),
+        ...((displayText || designSystem || extraMeta) ? { metadata: { ...(displayText ? { displayText } : {}), ...(designSystem ? { designSystem } : {}), ...(extraMeta?.askContext ? { askContext: true } : {}), ...(extraMeta?.preSaveCount != null ? { preSaveCount: extraMeta.preSaveCount } : {}) } } : {}),
       }
       
       octoLog("[sendMessage] textPart:", textPart)
@@ -5565,6 +6086,7 @@ const sessionMessagesLoaded = createMemo(() => {
         sessionID: sessionId,
         agent: sessionId === activePlanSessionId() ? "octo_make_plan" : sessionId === activePatternSessionId() ? "ict_pattern" : "octo_make",
         ...getModelRequest(modelKey),
+        extra: MANUAL_INTERACTION,
         parts,
       }).catch(err => {
         console.error("[MakePage] prompt failed", err)
@@ -5772,6 +6294,7 @@ const sessionMessagesLoaded = createMemo(() => {
             sessionID: childSession.id,
             agent: "octo_make_plan",
             ...getModelRequest(capturedModelKey),
+            extra: MANUAL_INTERACTION,
             parts: [{ type: "text", text: initialPrompt }],
           })
           return
@@ -5804,6 +6327,7 @@ const sessionMessagesLoaded = createMemo(() => {
           if (userInput2) {
             await sdk.client.session.prompt({
               sessionID: patternChildSession.id, agent: "ict_pattern", ...getModelRequest(capturedModelKey),
+              extra: MANUAL_INTERACTION,
               parts: [{ type: "text", text: userInput2 }],
             })
           }
@@ -5912,12 +6436,18 @@ const sessionMessagesLoaded = createMemo(() => {
       const messages = (sync.data.message?.[sessionID] ?? []) as Message[]
       const last = messages.at(-1)
       const lastUser = [...messages].reverse().find((item) => item.role === "user")
-      if (lastUser?.id !== messageID) return
-      if (!last || last.role !== "assistant" || last.parentID !== messageID) return
+      if (!lastUser) return
+      const root = logicalRootUserMessageID(
+        messages,
+        (id) => sync.data.part[id] ?? [],
+        lastUser.id,
+      )
+      if (root !== messageID) return
+      if (!last || last.role !== "assistant") return
     }
     continuing.add(sessionID)
     try {
-      await sdk.client.session.continue({ sessionID })
+      await sdk.client.session.continue({ sessionID }, { headers: MANUAL_CONTINUE_HEADERS })
     } catch (error) {
       showOctoToast({
         title: "继续生成失败",
@@ -8153,6 +8683,7 @@ onPreview={(url) => {
                                 onFormSubmit={(text) => setPrompt(text)}
                                 compactDisabled={contextCompactionDisabled()}
                                 onCompact={() => confirmCompactContext(messageSessionID)}
+                                onCompactSession={(sessionID) => confirmCompactContext(sessionID)}
                                 hasQuestionRequest={!!questionRequest()}
                                 hasRunningTool={hasRunningTool() && !toolStale()}
                                 onFilesRefresh={() => {
@@ -8177,7 +8708,7 @@ onPreview={(url) => {
                               {/* DMG 评审卡片:挂在「发起时刻之前的最后一个主对话轮次」之后。
                                   槽位索引 = 该轮在 userMessages 全列表中的下标(与 criticSlots
                                   的语义一致);indexOf 按引用匹配,仅对可见行执行,成本可忽略。 */}
-                              {renderCriticCards(userMessages().indexOf(msg))}
+                              {renderCriticCards(() => userMessages().indexOf(msg))}
                               </div>
                             )
                           }}
@@ -8580,6 +9111,13 @@ onPreview={(url) => {
                 }}
                 onClose={handleCloseTab}
                 onContentChange={handleContentChange}
+                onCanvasUndo={() => void handleCanvasUndo()}
+                onCanvasRedo={() => void handleCanvasRedo()}
+                onCanvasManualSave={() => void handleCanvasManualSave()}
+                canUndo={() => { canvasEditTick(); const id = tabStore.activeId(); return !!id && editSession.canUndo(id) }}
+                canRedo={() => { canvasEditTick(); const id = tabStore.activeId(); return !!id && editSession.canRedo(id) }}
+                canvasDirtyCount={() => { canvasEditTick(); const id = tabStore.activeId(); return id ? editSession.dirtyCount(id) : 0 }}
+                onPreCanvasSave={() => preSaveCanvas()}
                 sessionId={params.id}
                 onOpenArtifact={(card) => handleOpenResult({ ...card, fromAttachment: false })}
                 viewMode={resultViewMode()}
@@ -8611,6 +9149,7 @@ onPreview={(url) => {
                 onAdjustPlan={handleAdjustPlan}
                 isPlanConfirmed={planButtonDisabled}
                 filesRefreshKey={filesRefreshKey()}
+                onCriticMessage={handleCriticMessage}
                 onFilesRefresh={() => {
                   setFilesRefreshKey(k => k + 1)
                   void historyController.onFileRefresh(tabStore.tabs())

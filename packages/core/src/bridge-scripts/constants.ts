@@ -1191,10 +1191,14 @@ function handleEditDoubleClick(ev){
 
 export const EDIT_BRIDGE_STYLE = `<style data-od-edit-bridge-style>
 html[data-od-edit-mode] body * { cursor: pointer !important; }
-html[data-od-edit-mode] [data-od-id]:hover,
-html[data-od-edit-mode] [data-od-runtime-id]:hover,
-html[data-od-edit-mode] [data-od-source-path]:hover { outline: 2px solid var(--od-sel-color, #2563eb); }
-html[data-od-edit-mode] [data-od-edit-selected] {
+/* hover 只显示最深层元素：:hover 沿祖先链全部命中（父/祖父都画框），:not(:has(:hover))
+   排除"包含 hover 后代"的祖先——只剩鼠标正下方的最深层元素。 */
+/* canvasEditing（data-od-canvas-mode）下 hover/选中轮廓屏蔽——由父窗口 SelectionOverlay 渲染，
+   避免 CSS + 父级双层边框；cursor 与文字编辑框（data-od-editing）保留。 */
+html[data-od-edit-mode]:not([data-od-canvas-mode]) [data-od-id]:hover:not(:has(:hover)),
+html[data-od-edit-mode]:not([data-od-canvas-mode]) [data-od-runtime-id]:hover:not(:has(:hover)),
+html[data-od-edit-mode]:not([data-od-canvas-mode]) [data-od-source-path]:hover:not(:has(:hover)) { outline: 2px solid var(--od-sel-color, #2563eb); }
+html[data-od-edit-mode]:not([data-od-canvas-mode]) [data-od-edit-selected] {
   outline: var(--od-sel-width, 2px) var(--od-sel-line-style, solid) var(--od-sel-color, #2563eb) !important;
   outline-offset: var(--od-sel-offset, 4px);
 }
