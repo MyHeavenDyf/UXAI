@@ -482,12 +482,15 @@ function mount(
     active?: boolean
     status?: { type: string }
     deltaLog?: DeltaLogEntry[]
+    messageID?: string
+    hasQuestionRequest?: boolean
+    hasPermissionRequest?: boolean
   } = {},
 ) {
   const [store, setStore] = createStore<TestData>(options.data ?? makeData(initialText, options.reasoning))
   const [view, setView] = createSignal({
     sessionID: parentSessionID,
-    messageID: parentUserID,
+    messageID: options.messageID ?? parentUserID,
     mainSessionID: parentSessionID,
     childSessionIDs: options.childSessionIDs ?? [childSessionID],
   })
@@ -545,6 +548,8 @@ function mount(
                         get mainSessionID() { return view().mainSessionID },
                         get childSessionIDs() { return view().childSessionIDs },
                         collapsibleDetails: options.collapsibleDetails,
+                        hasQuestionRequest: options.hasQuestionRequest,
+                        hasPermissionRequest: options.hasPermissionRequest,
                         onOpenResult: options.onOpenResult ?? (() => {}),
                         onChildSession: options.onChildSession,
                         projectDir: options.projectDir,
@@ -725,5 +730,383 @@ test("task without description does not echo the prompt in the main row", async 
     mounted.observer.disconnect()
     mounted.dispose()
     mounted.container.remove()
+  }
+})
+
+const latestUserID = "msg_latest_user"
+const latestAssistantID = "msg_latest_assistant"
+
+function makeTwoTurnData(): TestData {
+  const latestUser = {
+    ...parentUser,
+    id: latestUserID,
+    time: { created: 20 },
+  } as unknown as Message
+  const latestAssistant = {
+    ...parentAssistant,
+    id: latestAssistantID,
+    parentID: latestUserID,
+    time: { created: 21, completed: 22 },
+    finish: "stop",
+  } as unknown as Message
+  return {
+    session: [],
+    session_status: {
+      [parentSessionID]: { type: "idle" },
+      [childSessionID]: { type: "idle" },
+    },
+    session_diff: {},
+    message: {
+      [parentSessionID]: [parentUser, parentAssistant, latestUser, latestAssistant],
+    },
+    part: {
+      [parentUserID]: [
+        { id: "prt_hist_user", messageID: parentUserID, sessionID: parentSessionID, type: "text", text: "第一轮" },
+      ],
+      [parentAssistantID]: [
+        {
+          id: "prt_hist_reasoning",
+          messageID: parentAssistantID,
+          sessionID: parentSessionID,
+          type: "reasoning",
+          text: "第一轮思考",
+        },
+      ],
+      [latestUserID]: [
+        { id: "prt_latest_user", messageID: latestUserID, sessionID: parentSessionID, type: "text", text: "第二轮" },
+      ],
+      [latestAssistantID]: [
+        {
+          id: "prt_latest_reasoning",
+          messageID: latestAssistantID,
+          sessionID: parentSessionID,
+          type: "reasoning",
+          text: "第二轮思考",
+        },
+      ],
+    },
+  }
+}
+
+function makeParentToolData(): TestData {
+  const data = makeData("")
+  data.part[parentAssistantID] = Array.from({ length: 19 }, (_, index) => ({
+    id: `prt_parent_bash_${index}`,
+    messageID: parentAssistantID,
+    sessionID: parentSessionID,
+    type: "tool",
+    tool: "bash",
+    callID: `call_parent_bash_${index}`,
+    state:
+      index === 0
+        ? { status: "error", error: "failed", input: { command: `echo ${index}` }, time: { start: 1, end: 2 } }
+        : { status: "completed", input: { command: `echo ${index}` }, time: { start: 1, end: 2 } },
+  }))
+  return data
+}
+
+test("historical turn is not polluted by latest question or retry state", async () => {
+  const historical = mount("", {
+    data: makeTwoTurnData(),
+    collapsibleDetails: true,
+    messageID: parentUserID,
+    hasQuestionRequest: true,
+    status: { type: "retry", message: "retrying" } as { type: string },
+  })
+  try {
+    await Bun.sleep(10)
+    const main = historical.container.querySelector<HTMLButtonElement>('[data-turn-progress="toggle"]')
+    expect(main).not.toBeNull()
+    expect(main!.textContent ?? "").not.toContain("等待确认")
+    expect(main!.textContent ?? "").not.toContain("正在继续生成")
+  } finally {
+    historical.observer.disconnect()
+    historical.dispose()
+    historical.container.remove()
+  }
+
+  const latestQuestion = mount("", {
+    data: makeTwoTurnData(),
+    collapsibleDetails: true,
+    messageID: latestUserID,
+    hasQuestionRequest: true,
+  })
+  try {
+    await Bun.sleep(10)
+    const main = latestQuestion.container.querySelector<HTMLButtonElement>('[data-turn-progress="toggle"]')
+    expect(main).not.toBeNull()
+    expect(main!.textContent ?? "").toContain("等待确认")
+  } finally {
+    latestQuestion.observer.disconnect()
+    latestQuestion.dispose()
+    latestQuestion.container.remove()
+  }
+
+  const latestRetry = mount("", {
+    data: makeTwoTurnData(),
+    collapsibleDetails: true,
+    messageID: latestUserID,
+    status: { type: "retry", message: "retrying" } as { type: string },
+  })
+  try {
+    await Bun.sleep(10)
+    const main = latestRetry.container.querySelector<HTMLButtonElement>('[data-turn-progress="toggle"]')
+    expect(main).not.toBeNull()
+    expect(main!.textContent ?? "").toContain("正在继续生成")
+  } finally {
+    latestRetry.observer.disconnect()
+    latestRetry.dispose()
+    latestRetry.container.remove()
+  }
+})
+
+test("permission waiting shows waiting state without a duplicate running badge", async () => {
+  const mounted = mount("", {
+    data: makeTwoTurnData(),
+    collapsibleDetails: true,
+    messageID: latestUserID,
+    hasPermissionRequest: true,
+    active: true,
+  })
+  try {
+    await Bun.sleep(10)
+    const main = mounted.container.querySelector<HTMLButtonElement>('[data-turn-progress="toggle"]')
+    expect(main).not.toBeNull()
+    expect(main!.textContent ?? "").toContain("等待授权")
+    expect(main!.textContent ?? "").not.toContain("运行中")
+  } finally {
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("reused child session counts only the running task", async () => {
+  const mounted = mount("", {
+    data: makeReuseData("第二轮任务开始"),
+    collapsibleDetails: true,
+  })
+  try {
+    await Bun.sleep(10)
+    const main = mounted.container.querySelector<HTMLButtonElement>('[data-turn-progress]')
+    expect(main).not.toBeNull()
+    expect(main!.textContent ?? "").toContain("正在处理 1 项任务")
+    expect(main!.textContent ?? "").not.toContain("正在处理 2 项任务")
+  } finally {
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("historical partial task does not override a running task", async () => {
+  const data = makeTwoChildData("第二个子任务报告")
+  const first = data.part[parentAssistantID][0] as {
+    state: { metadata: Record<string, unknown>; output?: string }
+  }
+  first.state.metadata.taskStatus = "partial"
+  first.state.output = '<task_result status="partial">部分完成</task_result>'
+  const mounted = mount("", { data, collapsibleDetails: true })
+  try {
+    await Bun.sleep(10)
+    const main = mounted.container.querySelector<HTMLButtonElement>('[data-turn-progress]')
+    expect(main).not.toBeNull()
+    expect(main!.textContent ?? "").toContain("正在处理 1 项任务")
+    expect(main!.textContent ?? "").toContain("运行中")
+    expect(main!.textContent ?? "").not.toContain("部分完成")
+  } finally {
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("tool group expansion survives parent details collapse and shows mixed status", async () => {
+  const mounted = mount("", { data: makeParentToolData(), collapsibleDetails: true })
+  try {
+    await Bun.sleep(10)
+    const details = mounted.container.querySelector<HTMLButtonElement>('[data-turn-progress="toggle"]')
+    expect(details).not.toBeNull()
+    details!.click()
+    await Bun.sleep(10)
+    const group = mounted.container.querySelector<HTMLButtonElement>("[data-tool-group-toggle]")
+    expect(group).not.toBeNull()
+    expect(mounted.container.textContent ?? "").toContain("18 成功 · 1 失败")
+    group!.click()
+    expect(group!.getAttribute("aria-expanded")).toBe("true")
+    expect(mounted.container.querySelectorAll("[data-tool-call-id]").length).toBe(19)
+
+    details!.click()
+    await Bun.sleep(10)
+    expect(mounted.container.querySelector("[data-tool-group-toggle]")).toBeNull()
+    details!.click()
+    await Bun.sleep(10)
+    const restored = mounted.container.querySelector<HTMLButtonElement>("[data-tool-group-toggle]")
+    expect(restored).not.toBeNull()
+    expect(restored!.getAttribute("aria-expanded")).toBe("true")
+  } finally {
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("parent and child reasoning are attributed and child report precedes parent summary", async () => {
+  const data = makeData("子报告", true)
+  markTaskDone(data)
+  data.session_status[childSessionID] = { type: "idle" }
+  data.part[parentAssistantID] = [
+    ...data.part[parentAssistantID],
+    {
+      id: "prt_parent_reasoning",
+      messageID: parentAssistantID,
+      sessionID: parentSessionID,
+      type: "reasoning",
+      text: "父轮次思考",
+    },
+    {
+      id: "prt_parent_summary",
+      messageID: parentAssistantID,
+      sessionID: parentSessionID,
+      type: "text",
+      text: "父总结",
+    },
+  ]
+  const mounted = mount("", { data, collapsibleDetails: true })
+  try {
+    await Bun.sleep(10)
+    const details = mounted.container.querySelector<HTMLButtonElement>('[data-turn-progress="toggle"]')
+    expect(details).not.toBeNull()
+    details!.click()
+    await Bun.sleep(10)
+    const body = mounted.container.textContent ?? ""
+    expect(body).toContain("主任务思考")
+    expect(body).toContain("流式报告")
+    expect(body).not.toContain("思考过程")
+    expect(body.indexOf("子报告")).toBeGreaterThan(-1)
+    expect(body.indexOf("父总结")).toBeGreaterThan(body.indexOf("子报告"))
+  } finally {
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("cancelled tool keeps its own semantic instead of a failure", async () => {
+  const data = makeData("")
+  data.part[parentAssistantID] = [
+    {
+      id: "prt_cancel_done",
+      messageID: parentAssistantID,
+      sessionID: parentSessionID,
+      type: "tool",
+      tool: "bash",
+      callID: "call_cancel_done",
+      state: { status: "completed", input: { command: "true" }, time: { start: 1, end: 2 } },
+    },
+    {
+      id: "prt_cancel_aborted",
+      messageID: parentAssistantID,
+      sessionID: parentSessionID,
+      type: "tool",
+      tool: "bash",
+      callID: "call_cancel_aborted",
+      state: { status: "error", error: "Cancelled", input: { command: "sleep 10" }, time: { start: 2, end: 3 } },
+    },
+  ]
+  const mounted = mount("", { data, collapsibleDetails: true })
+  try {
+    await Bun.sleep(10)
+    const details = mounted.container.querySelector<HTMLButtonElement>('[data-turn-progress="toggle"]')
+    expect(details).not.toBeNull()
+    details!.click()
+    await Bun.sleep(10)
+    const body = mounted.container.textContent ?? ""
+    expect(body).toContain("1 成功 · 1 已取消")
+    expect(body).not.toContain("失败")
+  } finally {
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("reasoning and text streaming keep tool group DOM nodes stable", async () => {
+  const data = makeData("")
+  data.part[parentAssistantID] = [
+    ...Array.from({ length: 3 }, (_, index) => ({
+      id: `prt_stream_bash_${index}`,
+      messageID: parentAssistantID,
+      sessionID: parentSessionID,
+      type: "tool",
+      tool: "bash",
+      callID: `call_stream_bash_${index}`,
+      state: { status: "completed", input: { command: `echo ${index}` }, time: { start: 1, end: 2 } },
+    })),
+    {
+      id: "prt_stream_reasoning",
+      messageID: parentAssistantID,
+      sessionID: parentSessionID,
+      type: "reasoning",
+      text: "初始思考",
+    },
+    {
+      id: "prt_stream_text",
+      messageID: parentAssistantID,
+      sessionID: parentSessionID,
+      type: "text",
+      text: "初始正文",
+    },
+  ]
+  const mounted = mount("", { data, collapsibleDetails: true })
+  try {
+    await Bun.sleep(10)
+    const details = mounted.container.querySelector<HTMLButtonElement>('[data-turn-progress="toggle"]')
+    expect(details).not.toBeNull()
+    details!.click()
+    await Bun.sleep(10)
+    const group = mounted.container.querySelector<HTMLButtonElement>("[data-tool-group-toggle]")
+    expect(group).not.toBeNull()
+    group!.click()
+    const rows = Array.from(mounted.container.querySelectorAll("[data-tool-call-id]"))
+    expect(rows.length).toBe(3)
+
+    for (let index = 0; index < 20; index++) {
+      mounted.setStore("part", parentAssistantID, 3, "text", `思考更新 ${index}`)
+      mounted.setStore("part", parentAssistantID, 4, "text", `正文更新 ${index}`)
+      await Bun.sleep(0)
+    }
+
+    expect(mounted.container.querySelector("[data-tool-group-toggle]")).toBe(group)
+    expect(group!.getAttribute("aria-expanded")).toBe("true")
+    const nextRows = Array.from(mounted.container.querySelectorAll("[data-tool-call-id]"))
+    expect(nextRows.length).toBe(3)
+    expect(nextRows.every((node, index) => node === rows[index])).toBe(true)
+  } finally {
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("internal task descriptions fall back to a generic progress label", async () => {
+  for (const description of ["octo_code 执行优化", "/Users/demo/project/file.ts", "bash -c \"ls\""]) {
+    const data = makeData("")
+    const taskPart = data.part[parentAssistantID][0] as {
+      state: { input: Record<string, unknown> }
+    }
+    taskPart.state.input.description = description
+    const mounted = mount("", { data, collapsibleDetails: true })
+    try {
+      await Bun.sleep(10)
+      const main = mounted.container.querySelector<HTMLElement>("[data-turn-progress]")
+      expect(main).not.toBeNull()
+      expect(main!.textContent ?? "").toContain("正在处理请求")
+      expect(main!.textContent ?? "").not.toContain(description)
+    } finally {
+      mounted.observer.disconnect()
+      mounted.dispose()
+      mounted.container.remove()
+    }
   }
 })

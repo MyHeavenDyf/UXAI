@@ -8521,6 +8521,7 @@ onPreview={(url) => {
                                 onCompact={() => confirmCompactContext(messageSessionID)}
                                 onCompactSession={(sessionID) => confirmCompactContext(sessionID)}
                                 hasQuestionRequest={!!questionRequest()}
+                                hasPermissionRequest={!!permissionRequest() || !!permissionWaiting()}
                                 hasRunningTool={hasRunningTool() && !toolStale()}
                                 onFilesRefresh={() => {
                                   setFilesRefreshKey(k => k + 1)
