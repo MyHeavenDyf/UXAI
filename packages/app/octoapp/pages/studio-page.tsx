@@ -101,11 +101,14 @@ import { StudioVideoRiskDialog } from "./studio/studio-video-risk-dialog"
 import { StudioStyleTemplateDeleteDialog } from "./studio/studio-style-template-delete-dialog"
 import { StudioDoodleEditDialog } from "./studio/studio-doodle-edit-dialog"
 import { StudioLayerEditDialog } from "./studio/studio-layer-edit-dialog"
+import { buildStudioLayerSeparationComposite } from "./studio/studio-layer-separation-composite"
+import { getStudioLayerPosition } from "./studio/studio-layer-position"
+import { isStudioLayerHidden } from "./studio/studio-layer-visibility"
 import {
   renderStudioLayerSeparationComposite,
   studioLayerSeparationDownloadLabel,
 } from "./studio/studio-layer-separation-export"
-import { DOODLE_EDIT_STYLE_MODEL, doodleEditOutputSize, parseDoodleEditState, resolveDoodleEditStateImages, type DoodleEditState, type DoodleLayer } from "./studio/studio-doodle-edit-model"
+import { DOODLE_EDIT_STYLE_MODEL, doodleEditOutputSize, parseDoodleEditState, resolveDoodleEditStateImages, type DoodleEditState, type DoodleInitialImage, type DoodleLayer } from "./studio/studio-doodle-edit-model"
 import type { StudioStyleTemplateListInput, StudioStyleTemplateListItem, StudioStyleTemplateListResult } from "./studio/studio-style-template-menu"
 import {
   STUDIO_STYLE_TEMPLATE_DESCRIPTION_FIELDS,
@@ -677,6 +680,8 @@ function StudioPageContent() {
   const canCreateStyleTemplate = () => studioPermissionState.createStyleTemplate
   const [videoRiskDialogOpen, setVideoRiskDialogOpen] = createSignal(false)
   const [doodleEditAsset, setDoodleEditAsset] = createSignal<StudioAsset>()
+  // 图层分离结果打开涂鸦编辑时，提前放进画布的图层（与上传的图片元素操作一致）
+  const [doodleEditInitialImages, setDoodleEditInitialImages] = createSignal<DoodleInitialImage[]>()
   const [layerEditState, setLayerEditState] = createSignal<{ image?: StudioAsset; result?: StudioGenerationResult }>()
   // 点击「重新编辑」重新打开涂鸦编辑弹框时，用它恢复成发送前的状态；从其他入口打开时为空
   const [doodleEditRestore, setDoodleEditRestore] = createSignal<DoodleEditState>()
@@ -3704,6 +3709,7 @@ function StudioPageContent() {
       return undefined
     })
     if (!restored) return
+    setDoodleEditInitialImages(undefined)
     setDoodleEditRestore(restored)
     setDoodleEditAsset({ id: crypto.randomUUID(), name: "doodle-edit", mime: restored.image.slice(5, restored.image.indexOf(";")), dataUrl: restored.image })
   }
@@ -5324,7 +5330,7 @@ function StudioPageContent() {
         return
       }
       const image = assets()[0]!
-      // 先切换输入框能力再发起生成：runGeneration 通过 overrides 保留本次图层分离能力
+      // 发送图层分离时保持图层分离模式，不切换到图片生成
       setCapability(studioCapabilityAfterSend("image.layer-separation"))
       void runGeneration({
         capability: "image.layer-separation",
@@ -5414,6 +5420,7 @@ function StudioPageContent() {
   // 打开涂鸦编辑弹框。有两个入口，打开后的弹框和操作完全相同：会话区上传图片上的编辑角标（直接传入上传的图片），
   // 以及图片详情里「变清晰」左侧的「涂鸦编辑」
   function openDoodleEdit(asset: StudioAsset) {
+    setDoodleEditInitialImages(undefined)
     setDoodleEditAsset(asset)
   }
 
@@ -5429,17 +5436,59 @@ function StudioPageContent() {
     setLayerEditState({ result })
   }
 
+  // 图层分离结果：把预览区里显示的各素材图层（隐藏的除外，位置取预览区拖动后的位置）读成图片，
+  // 在涂鸦编辑里作为上传的图片元素放进画布
+  async function layerSeparationDoodleImages(current: StudioGenerationResult | undefined) {
+    if (!current || current.capability !== "image.layer-separation" || current.status !== "succeeded") return
+    if ((current.layers?.length ?? 0) === 0) return
+    const model = buildStudioLayerSeparationComposite({
+      result: current,
+      sdkUrl: globalSDK.url,
+      directory: projectDir(),
+    })
+    const layers = model.layers.filter((layer) => !isStudioLayerHidden(current.id, layer.zIndex))
+    const images = await Promise.all(
+      layers.map(async (layer): Promise<DoodleInitialImage | undefined> => {
+        const position = getStudioLayerPosition(current.id, layer.zIndex) ?? { left: layer.left, top: layer.top }
+        const src = await resolveImageUrlDataUrl(layer.src).catch((error: unknown) => {
+          console.warn("[StudioPage] load layer separation layer failed", error)
+          return undefined
+        })
+        if (!src) return
+        return {
+          src,
+          left: position.left,
+          top: position.top,
+          width: layer.width,
+          height: layer.height,
+          ...(layer.name ? { name: layer.name } : {}),
+        }
+      }),
+    )
+    const loaded = images.filter((item): item is DoodleInitialImage => Boolean(item))
+    // 有图层读取失败（地址失效或网络错误）：这些图层不会进入涂鸦编辑，提示用户
+    const failed = layers.length - loaded.length
+    if (failed > 0) showFloatingNotice("info", `有 ${failed} 个图层加载失败，未放入涂鸦编辑`)
+    return loaded
+  }
+
   // 图片详情里的入口：详情里显示的是生成结果的图片地址，弹框要在这张图上绘制并导出，所以先把图片读成数据，
-  // 再按与上传图片相同的方式打开弹框
+  // 再按与上传图片相同的方式打开弹框。图层分离的结果还会把拆分出的图层作为上传图片放进画布
   async function openDoodleEditFromResult() {
     const image = selectedImage()
     if (!image || isVideoMedia(image) || recommendationMode.taskBlocked()) return
-    const dataUrl = await resolveImageDataUrl(image).catch((error: unknown) => {
-      showFloatingNotice("error", sessionErrorMessage(error, "无法打开涂鸦编辑"))
-      return undefined
-    })
+    const [dataUrl, initialImages] = await Promise.all([
+      resolveImageDataUrl(image).catch((error: unknown) => {
+        showFloatingNotice("error", sessionErrorMessage(error, "无法打开涂鸦编辑"))
+        return undefined
+      }),
+      layerSeparationDoodleImages(canvasResult()),
+    ])
     if (!dataUrl) return
-    openDoodleEdit({ id: image.id, name: image.id, mime: dataUrl.slice(5, dataUrl.indexOf(";")), dataUrl })
+    batch(() => {
+      setDoodleEditInitialImages(initialImages && initialImages.length > 0 ? initialImages : undefined)
+      setDoodleEditAsset({ id: image.id, name: image.id, mime: dataUrl.slice(5, dataUrl.indexOf(";")), dataUrl })
+    })
   }
 
   function openInpaint() {
@@ -6577,6 +6626,8 @@ function StudioPageContent() {
         {(asset) => (
           <StudioDoodleEditDialog
             image={asset()}
+            // 图层分离的图层作为上传的图片元素预先放入画布
+            initialImages={doodleEditInitialImages()}
             // 重新编辑时用它恢复成发送前的状态
             restore={doodleEditRestore()}
             // 当前会话的任务正在生成中：不能发送，任务结束或取消后恢复
@@ -6584,12 +6635,14 @@ function StudioPageContent() {
             onClose={() => {
               setDoodleEditAsset(undefined)
               setDoodleEditRestore(undefined)
+              setDoodleEditInitialImages(undefined)
             }}
             // 主体识别：切到矩形框选工具时，让后端把图片拆成一个个主体
             onRecognize={recognizeDoodleSubjects}
             onSend={(request) => {
               // 涂鸦编辑里点击发送：关闭弹框，把编辑后的图片（带涂鸦标记）和用坐标指定主体的提示词作为一次交互编辑发送
               setDoodleEditAsset(undefined)
+              setDoodleEditInitialImages(undefined)
               void runGeneration({
                 capability: "image.generate",
                 // 涂鸦编辑固定使用 Seedream 5.0 Pro：记录按它保存，不随会话输入区当前选择的模型变化

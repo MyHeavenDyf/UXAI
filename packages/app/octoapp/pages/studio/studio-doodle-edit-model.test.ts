@@ -17,6 +17,7 @@ import {
   hitRegionCorner,
   HANDLE_CURSORS,
   imageDisplayBounds,
+  initialDoodleImageElements,
   isFinishedDraft,
   isMarqueeRegion,
   interactiveEditPrompt,
@@ -248,6 +249,19 @@ test("the reference image keeps its aspect ratio and sits in the centre of the i
   expect(round(imageDisplayBounds(300, 600))).toEqual({ x: 169, y: 0, width: 250, height: 500 })
   // 图片的尺寸未知时按整个容器算
   expect(imageDisplayBounds(0, 0)).toEqual({ x: 0, y: 0, width: 588, height: 500 })
+})
+
+test("layer separation layers become uploaded-style image elements inside the base image display area", () => {
+  // 原图 300×200 在容器里居中显示为 x 144~444、y 150~350；图层的坐标和大小按原图显示范围的百分比换算
+  const elements = initialDoodleImageElements([
+    { src: "data:image/png;base64,AAAA", left: 10, top: 20, width: 30, height: 40, name: "素材 1" },
+    { src: "data:image/png;base64,BBBB", left: 0, top: 0, width: 0, height: 10 },
+    { src: "data:image/png;base64,CCCC", left: 50, top: 60, width: 50, height: 40 },
+  ], 300, 200)
+  expect(elements.map((element) => ({ ...element, id: "id" }))).toEqual([
+    { id: "id", type: "image", src: "data:image/png;base64,AAAA", x: 174, y: 190, width: 90, height: 80 },
+    { id: "id", type: "image", src: "data:image/png;base64,CCCC", x: 294, y: 270, width: 150, height: 80 },
+  ])
 })
 
 test("a recognized subject is placed where it appears on the image, for landscape, portrait and square images", () => {

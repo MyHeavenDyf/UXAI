@@ -154,6 +154,177 @@ describe("Studio history service", () => {
     })
   })
 
+  function writeUpload(directory: string, sessionID: string, name: string) {
+    const file = path.join(directory, ".octo", sessionID, "uploads", name)
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, "original")
+    return file
+  }
+
+  test("materializes layer separation history media from the uploaded original image", async () => {
+    await withStudioHistory(async ({ directory, sessionID, insertGeneration }) => {
+      const original = writeUpload(directory, sessionID, "reference-1.png")
+      insertGeneration({
+        id: "gen-layers",
+        createdAt: 1_000,
+        images: [image({ id: "gen-layers-0", url: "https://example.com/layers-base.png", thumbnailUrl: ".octo/t/base.webp" })],
+        request: { input: { capability: "image.layer-separation", referenceImages: [original] } },
+        result: { capability: "image.layer-separation", layers: [{ zIndex: 1, image: "https://example.com/layers-1.png" }] },
+      })
+      // 上传的原图片已经不存在（例如分享包导入后引用失效）：回退到结果图片
+      insertGeneration({
+        id: "gen-layers-missing",
+        createdAt: 2_000,
+        images: [image({ id: "gen-layers-missing-0", url: "https://example.com/layers-missing-base.png" })],
+        request: { input: { capability: "image.layer-separation", referenceImages: [path.join(directory, ".octo", sessionID, "uploads", "missing.png")] } },
+        result: { capability: "image.layer-separation" },
+      })
+      insertGeneration({
+        id: "gen-layers-fallback",
+        createdAt: 3_000,
+        images: [image({ id: "gen-layers-fallback-0", url: "https://example.com/layers-fallback-base.png" })],
+        request: { input: { capability: "image.layer-separation" } },
+        result: { capability: "image.layer-separation" },
+      })
+      insertGeneration({ id: "gen-edit", createdAt: 4_000 })
+
+      for (const id of ["gen-layers", "gen-layers-missing", "gen-layers-fallback", "gen-edit"]) {
+        expect(materializeStudioGeneration(directory, id)).toBe(1)
+      }
+
+      const items = listStudioHistoryMedia(directory).items
+      const layerItem = items.find((item) => item.id === "gen-layers-0")
+      expect(layerItem).toMatchObject({
+        url: original,
+        thumbnailStatus: "ready",
+        capability: "image.layer-separation",
+      })
+      // 原图直接作为缩略图显示，不再保留结果图片（底图）的缩略图
+      expect(layerItem?.thumbnailUrl).toBeUndefined()
+      expect(items.find((item) => item.id === "gen-layers-missing-0")).toMatchObject({
+        url: "https://example.com/layers-missing-base.png",
+        thumbnailStatus: "pending",
+      })
+      expect(items.find((item) => item.id === "gen-layers-fallback-0")).toMatchObject({
+        url: "https://example.com/layers-fallback-base.png",
+        thumbnailStatus: "pending",
+      })
+      expect(items.find((item) => item.id === "gen-edit-0")).toMatchObject({
+        url: "https://example.com/gen-edit.png",
+        thumbnailStatus: "pending",
+      })
+    })
+  })
+
+  test("repairs existing layer separation history rows to show the uploaded original image", async () => {
+    await withStudioHistory(async ({ directory, sessionID, insertGeneration }) => {
+      const original = writeUpload(directory, sessionID, "reference-legacy.png")
+      insertGeneration({
+        id: "gen-layers-legacy",
+        createdAt: 1_000,
+        images: [image({ id: "gen-layers-legacy-0", url: "https://example.com/layers-legacy-base.png" })],
+        request: { input: { capability: "image.layer-separation", referenceImages: [original] } },
+        result: { capability: "image.layer-separation" },
+      })
+      // 模拟旧版本物化出来的历史行（展示拆出的底图和底图缩略图）
+      Database.use((db) =>
+        db
+          .insert(StudioHistoryTable)
+          .values({
+            id: "gen-layers-legacy-0",
+            session_id: sessionID,
+            directory,
+            generation_id: "gen-layers-legacy",
+            media_index: 0,
+            kind: "image",
+            url: "https://example.com/layers-legacy-base.png",
+            thumbnail_url: ".octo/legacy/thumbnails/gen-layers-legacy-0.webp",
+            thumbnail_status: "ready",
+            capability: "image.layer-separation",
+            created_at: 1_000,
+            time_created: 1_000,
+            time_updated: 1_000,
+          })
+          .run(),
+      )
+      const repaired = listStudioHistoryMedia(directory).items[0]
+      expect(repaired).toMatchObject({
+        id: "gen-layers-legacy-0",
+        url: original,
+        thumbnailStatus: "ready",
+      })
+      // 原图直接作为缩略图显示，不再保留底图的缩略图
+      expect(repaired?.thumbnailUrl).toBeUndefined()
+    })
+  })
+
+  // 服务端为结果图（底图）生成缩略图后会回写历史行：显示上传原图的那一行不能被底图缩略图盖回去
+  test("keeps the uploaded original image when result thumbnails are written back", async () => {
+    await withStudioHistory(async ({ directory, sessionID, insertGeneration }) => {
+      const original = writeUpload(directory, sessionID, "reference-1.png")
+      insertGeneration({
+        id: "gen-layers",
+        createdAt: 1_000,
+        images: [image({ id: "gen-layers-0", url: "https://example.com/layers-base.png" })],
+        request: { input: { capability: "image.layer-separation", referenceImages: [original] } },
+        result: { capability: "image.layer-separation" },
+      })
+      // 没有上传原图的图层分离记录显示的是结果图：结果图的缩略图照常回写
+      insertGeneration({
+        id: "gen-layers-fallback",
+        createdAt: 2_000,
+        images: [image({ id: "gen-layers-fallback-0", url: "https://example.com/layers-fallback-base.png" })],
+        request: { input: { capability: "image.layer-separation" } },
+        result: { capability: "image.layer-separation" },
+      })
+      insertGeneration({ id: "gen-edit", createdAt: 3_000 })
+      for (const id of ["gen-layers", "gen-layers-fallback", "gen-edit"]) materializeStudioGeneration(directory, id)
+
+      for (const id of ["gen-layers", "gen-layers-fallback", "gen-edit"]) {
+        updateStudioHistoryThumbnail(directory, id, 0, { thumbnailUrl: `.octo/${sessionID}/thumbnails/${id}-0.webp`, thumbnailStatus: "ready" })
+      }
+      markStudioHistoryThumbnailFailed(directory, "gen-layers", 0)
+
+      const items = listStudioHistoryMedia(directory).items
+      expect(items.find((item) => item.id === "gen-layers-0")).toMatchObject({
+        url: original,
+        thumbnailStatus: "ready",
+      })
+      expect(items.find((item) => item.id === "gen-layers-0")?.thumbnailUrl).toBeUndefined()
+      expect(items.find((item) => item.id === "gen-layers-fallback-0")).toMatchObject({
+        thumbnailUrl: `.octo/${sessionID}/thumbnails/gen-layers-fallback-0.webp`,
+        thumbnailStatus: "ready",
+      })
+      expect(items.find((item) => item.id === "gen-edit-0")).toMatchObject({
+        thumbnailUrl: `.octo/${sessionID}/thumbnails/gen-edit-0.webp`,
+        thumbnailStatus: "ready",
+      })
+    })
+  })
+
+  // 修复在每次进程首次打开某个目录的历史时执行一次：期间原图被删的记录在下一次启动时回退到结果图
+  test("falls back to the result image once the uploaded original image is gone", async () => {
+    await withStudioHistory(async ({ directory, sessionID, insertGeneration }) => {
+      const original = writeUpload(directory, sessionID, "reference-1.png")
+      insertGeneration({
+        id: "gen-layers",
+        createdAt: 1_000,
+        images: [image({ id: "gen-layers-0", url: "https://example.com/layers-base.png", thumbnailUrl: ".octo/t/gen-layers-0.webp", thumbnailStatus: "ready" })],
+        request: { input: { capability: "image.layer-separation", referenceImages: [original] } },
+        result: { capability: "image.layer-separation" },
+      })
+      materializeStudioGeneration(directory, "gen-layers")
+
+      // 上传的原图片被删除（例如分享包导入后引用失效）：历史行回退到结果图和它的缩略图
+      fs.rmSync(original)
+      expect(listStudioHistoryMedia(directory).items[0]).toMatchObject({
+        url: "https://example.com/layers-base.png",
+        thumbnailUrl: ".octo/t/gen-layers-0.webp",
+        thumbnailStatus: "ready",
+      })
+    })
+  })
+
   test("backfills old generations on first list, then only new materializations appear", async () => {
     await withStudioHistory(async ({ directory, insertGeneration }) => {
       insertGeneration({ id: "gen-old", createdAt: 1_000 })
