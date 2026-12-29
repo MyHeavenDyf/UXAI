@@ -153,11 +153,88 @@ function reportPortableProgress(operationID: string | undefined, progress: Porta
 const asRecord = (input: unknown) =>
   input && typeof input === "object" && !Array.isArray(input) ? input as Record<string, unknown> : undefined
 
-/** Share/export must not carry credential echoes or raw provider bodies. */
+const PORTABLE_ERROR_KEYS = new Set([
+  "name",
+  "message",
+  "code",
+  "type",
+  "detail",
+  "reason",
+  "statusCode",
+  "isRetryable",
+  "providerID",
+])
+const PORTABLE_ERROR_DATA_KEYS = new Set([
+  "message",
+  "statusCode",
+  "isRetryable",
+  "responseBody",
+  "metadata",
+  "providerID",
+  "code",
+  "type",
+  "name",
+  "detail",
+  "reason",
+  "retries",
+])
+const PORTABLE_METADATA_KEYS = new Set([
+  "name",
+  "code",
+  "type",
+  "message",
+  "detail",
+  "error",
+  "reason",
+  "reasonMessage",
+  "errorCode",
+  "reasonCode",
+  "errorName",
+  "errorMessage",
+  "causeName",
+  "causeMessage",
+  "causeCode",
+  "failureCategory",
+  "failure_category",
+  "syscall",
+  "statusCode",
+  "isRetryable",
+  "providerID",
+  "retryAt",
+  "retryAfter",
+  "retryAfterMs",
+  "retry_after",
+  "retry_after_ms",
+  "recoveryAt",
+  "url",
+])
+
+/** Share/export must not carry credential echoes, headers or raw provider bodies. */
 function sanitizePortableMetadata(input: Record<string, unknown>) {
-  const next = { ...input }
-  for (const key of ["message", "detail", "errorMessage", "causeMessage"]) {
-    if (typeof next[key] === "string") next[key] = sanitizeErrorText(next[key])
+  const next: Record<string, string> = {}
+  for (const [key, value] of Object.entries(input)) {
+    if (!PORTABLE_METADATA_KEYS.has(key)) continue
+    if (typeof value === "string") next[key] = sanitizeErrorText(value)
+    else if (typeof value === "number" || typeof value === "boolean") next[key] = String(value)
+  }
+  return next
+}
+
+function sanitizePortableObject(input: Record<string, unknown>, keys: Set<string>) {
+  const next: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(input)) {
+    if (!keys.has(key)) continue
+    if (key === "responseBody") {
+      if (typeof value === "string") next[key] = sanitizeErrorText(value)
+      continue
+    }
+    if (key === "metadata") {
+      const metadata = asRecord(value)
+      if (metadata) next[key] = sanitizePortableMetadata(metadata)
+      continue
+    }
+    if (typeof value === "string") next[key] = sanitizeErrorText(value)
+    else if (typeof value === "number" || typeof value === "boolean" || value === null) next[key] = value
   }
   return next
 }
@@ -166,23 +243,11 @@ function sanitizePortableError(input: unknown): unknown {
   const error = asRecord(input)
   if (!error) return input
   const data = asRecord(error.data)
-  const dataMetadata = data ? asRecord(data.metadata) : undefined
-  const metadata = asRecord(error.metadata)
   return {
-    ...error,
-    ...(typeof error.message === "string" ? { message: sanitizeErrorText(error.message) } : {}),
+    ...sanitizePortableObject(error, PORTABLE_ERROR_KEYS),
     ...(typeof error.responseBody === "string" ? { responseBody: sanitizeErrorText(error.responseBody) } : {}),
-    ...(metadata ? { metadata: sanitizePortableMetadata(metadata) } : {}),
-    ...(data
-      ? {
-          data: {
-            ...data,
-            ...(typeof data.message === "string" ? { message: sanitizeErrorText(data.message) } : {}),
-            ...(typeof data.responseBody === "string" ? { responseBody: sanitizeErrorText(data.responseBody) } : {}),
-            ...(dataMetadata ? { metadata: sanitizePortableMetadata(dataMetadata) } : {}),
-          },
-        }
-      : {}),
+    ...(asRecord(error.metadata) ? { metadata: sanitizePortableMetadata(asRecord(error.metadata)!) } : {}),
+    ...(data ? { data: sanitizePortableObject(data, PORTABLE_ERROR_DATA_KEYS) } : {}),
   }
 }
 

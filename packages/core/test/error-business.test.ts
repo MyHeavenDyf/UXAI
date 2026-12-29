@@ -293,10 +293,21 @@ describe("error-business auth, permission and HTTP classification", () => {
     ).toMatchObject({ reason: "auth_key" })
   })
 
-  test("only explicit login-session evidence maps to auth_login", () => {
+  test("only explicit OctoAgent login-session evidence maps to auth_login", () => {
     expect(
-      classifyBusinessError({ name: "APIError", data: { statusCode: 401, message: "登录已失效，请重新登录" } }, { receivedAt }),
+      classifyBusinessError(
+        { name: "APIError", data: { statusCode: 401, message: "OctoAgent 登录已失效，请重新登录" } },
+        { receivedAt },
+      ),
     ).toMatchObject({ reason: "auth_login", source: "text" })
+
+    expect(
+      classifyBusinessError({ statusCode: 401, error: { code: "octo_session_expired" } }, { receivedAt })?.reason,
+    ).toBe("auth_login")
+
+    expect(
+      classifyBusinessError({ statusCode: 401, message: "OctoAgent 请重新登录" }, { receivedAt })?.reason,
+    ).toBe("auth_login")
 
     expect(
       classifyBusinessError(
@@ -304,6 +315,53 @@ describe("error-business auth, permission and HTTP classification", () => {
         { receivedAt },
       )?.reason,
     ).toBe("auth_failed")
+  })
+
+  test("unattributed login wording never triggers OctoAgent re-login", () => {
+    for (const message of [
+      "登录已失效，请重新登录",
+      "第三方服务登录已过期，请重新登录",
+      "网关登录失效，请重新登录",
+      "请重新登录",
+    ]) {
+      expect(
+        classifyBusinessError(api({ statusCode: 401, message }), { receivedAt })?.reason,
+        message,
+      ).toBe("auth_failed")
+    }
+  })
+
+  test("generic auth and permission codes defer to concrete business text", () => {
+    expect(
+      classifyBusinessError(
+        { statusCode: 401, error: { type: "authentication_error", message: "当前账号没有使用该模型的权限" } },
+        { receivedAt },
+      ),
+    ).toMatchObject({ reason: "permission", source: "text" })
+
+    expect(
+      classifyBusinessError(
+        {
+          statusCode: 403,
+          error: { code: "permission_denied", message: "You do not have permission to access this model" },
+        },
+        { receivedAt },
+      ),
+    ).toMatchObject({ reason: "permission", source: "text" })
+
+    expect(
+      classifyBusinessError(
+        { statusCode: 403, error: { code: "permission_denied", message: "Permission denied: cannot read attachment" } },
+        { receivedAt },
+      )?.reason,
+    ).toBe("access_denied")
+
+    expect(
+      classifyBusinessError(
+        { statusCode: 401, error: { type: "authentication_error", message: "Incorrect API key provided" } },
+        { receivedAt },
+      )?.reason,
+    ).toBe("auth_key")
   })
 
   test("403 distinguishes generic access denial, file permission and model permission", () => {

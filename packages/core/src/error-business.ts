@@ -492,8 +492,6 @@ const STRONG_CODE_REASONS: Record<string, BusinessReason> = {
   too_many_concurrent_requests: "concurrency_limit",
   concurrent_requests_limit: "concurrency_limit",
   model_access_denied: "permission",
-  permission_denied: "access_denied",
-  access_denied: "access_denied",
   model_not_authorized: "permission",
   model_permission_denied: "permission",
   model_not_open: "model_unavailable",
@@ -510,9 +508,6 @@ const STRONG_CODE_REASONS: Record<string, BusinessReason> = {
   account_suspended: "account_frozen",
   invalid_api_key: "auth_key",
   invalid_token: "auth_key",
-  authentication_error: "auth_failed",
-  auth_failed: "auth_failed",
-  login_expired: "auth_failed",
   octo_login_expired: "auth_login",
   octo_session_expired: "auth_login",
   content_filter: "content",
@@ -541,8 +536,13 @@ const WEAK_CODE_REASONS: Record<string, BusinessReason> = {
   service_unavailable: "busy",
   provider_busy: "busy",
   overloaded: "busy",
+  authentication_error: "auth_failed",
+  auth_failed: "auth_failed",
+  login_expired: "auth_failed",
   unauthorized: "auth_failed",
   session_expired: "auth_failed",
+  permission_denied: "access_denied",
+  access_denied: "access_denied",
   model_unavailable: "model_unavailable",
   usage_not_included: "model_unavailable",
   insufficient_permissions: "access_denied",
@@ -555,7 +555,7 @@ const AUTH_KEY_PATTERN =
 const AUTH_FAILED_PATTERN =
   /authentication failed|auth(?:entication)?[_\s-]?fail(?:ed|ure)?|invalid credentials?|认证失败|凭据.*(?:失效|无效|过期)|(?:token|session)\s+(?:has\s+)?expired|expired\s+(?:token|session)|(?:token|令牌|会话)[^，。；;]{0,12}(?:过期|失效|无效)/i
 const LOGIN_PATTERN =
-  /(?:octoagent|octo)[\s\S]{0,24}(?:登录|login)[\s\S]{0,24}(?:失效|过期|无效|expired|required)|登录.*(?:失效|过期|无效)|未登录|重新登录/i
+  /octo[\s_-]*agent[\s\S]{0,32}(?:登录|login|身份认证|authentication)[\s\S]{0,24}(?:失效|过期|无效|失败|expired|required|failed)|(?:登录|login|身份认证|authentication)[\s\S]{0,24}(?:失效|过期|无效|失败|expired|failed)[\s\S]{0,32}octo[\s_-]*agent|(?:请)?重新登录[\s\S]{0,16}octo[\s_-]*agent|octo[\s_-]*agent[\s\S]{0,16}(?:请)?重新登录/i
 const DAILY_PATTERN = /今日.*(?:次数|调用|额度|上限|限制)|超出每日|每日.*(?:上限|限制|次数|额度)|每天.*(?:上限|限制|次数)|daily[\s\S]{0,24}?limit|per day/i
 const MONTHLY_PATTERN = /每月.*(?:上限|限制|次数|额度)|月度.*(?:上限|限制)|monthly[\s\S]{0,24}?limit/i
 const HOURLY_PATTERN = /每小时.*(?:上限|限制|次数|额度)|小时.*(?:上限|限制)|hourly[\s\S]{0,24}?limit/i

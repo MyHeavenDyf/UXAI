@@ -137,7 +137,7 @@ describe("error-presentation", () => {
       ["账户余额不足", "账户余额不足，请切换模型或检查账户。"],
       ["当前模型无权限", "当前模型无权限，请切换模型。"],
       ["API Key 无效", "API Key 无效，请检查配置。"],
-      ["登录失效", "登录失效，请重新登录。"],
+      ["登录失效", "登录失效"],
       ["服务繁忙", "服务繁忙，请稍后重试。"],
       ["内容安全限制", "内容安全限制，请调整请求内容。"],
       ["上下文超限", "上下文超限，请压缩上下文或切换模型。"],
@@ -996,14 +996,75 @@ describe("error-presentation", () => {
     expect(result.message).toContain("Permission denied: cannot read attachment")
   })
 
-  test("explicit login expiry still offers the login action", () => {
+  test("explicit OctoAgent login expiry still offers the login action", () => {
     expect(
       resolveErrorPresentation({
-        error: api({ statusCode: 401, message: "登录已失效，请重新登录" }),
+        error: api({ statusCode: 401, message: "OctoAgent 登录已失效，请重新登录" }),
       }),
     ).toMatchObject({
       reason: "auth_login",
       action: "login",
+      level: "fatal",
+    })
+  })
+
+  test("unattributed login wording never offers OctoAgent re-login", () => {
+    for (const message of ["登录已失效，请重新登录", "第三方服务登录已过期", "请重新登录"]) {
+      expect(
+        resolveErrorPresentation({ error: api({ statusCode: 401, message }) }),
+        message,
+      ).toMatchObject({
+        reason: "auth_failed",
+        action: "check-settings",
+      })
+    }
+  })
+
+  test("generic auth and permission codes keep concrete actions", () => {
+    expect(
+      resolveErrorPresentation({
+        error: api({
+          statusCode: 401,
+          message: "Unauthorized",
+          responseBody: JSON.stringify({
+            error: { type: "authentication_error", message: "当前账号没有使用该模型的权限" },
+          }),
+        }),
+      }),
+    ).toMatchObject({
+      reason: "permission",
+      message: "当前账号没有使用该模型的权限，请切换模型。",
+      action: "switch-model",
+      level: "fatal",
+    })
+    expect(
+      resolveErrorPresentation({
+        error: api({
+          statusCode: 401,
+          message: "Unauthorized",
+          responseBody: JSON.stringify({
+            error: { type: "authentication_error", message: "Incorrect API key provided" },
+          }),
+        }),
+      }),
+    ).toMatchObject({
+      reason: "auth_key",
+      action: "check-settings",
+      level: "fatal",
+    })
+    expect(
+      resolveErrorPresentation({
+        error: api({
+          statusCode: 403,
+          message: "Forbidden",
+          responseBody: JSON.stringify({
+            error: { code: "permission_denied", message: "Permission denied: cannot read attachment" },
+          }),
+        }),
+      }),
+    ).toMatchObject({
+      reason: "access_denied",
+      action: "none",
       level: "fatal",
     })
   })

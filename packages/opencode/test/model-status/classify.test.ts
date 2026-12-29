@@ -325,11 +325,49 @@ describe("ModelStatusClassify", () => {
     ).toEqual({ kind: "definitive", reasonCode: "MODEL_ACCESS_DENIED", scope: "model" })
   })
 
-  test("explicit auth failure is not hidden by a generic busy text", () => {
+  test("dedicated auth codes are not hidden by a generic busy text", () => {
     expect(
       classify({
         statusCode: 401,
-        responseBody: '{"error":{"code":"auth_failed","message":"service busy"}}',
+        responseBody: '{"error":{"code":"invalid_api_key","message":"service busy"}}',
+      }),
+    ).toEqual({ kind: "definitive", reasonCode: "AUTH_FAILED", scope: "account" })
+  })
+
+  test("generic auth and permission codes defer to concrete model evidence", () => {
+    expect(
+      classify({
+        statusCode: 401,
+        responseBody: '{"error":{"type":"authentication_error","message":"当前账号没有使用该模型的权限"}}',
+      }),
+    ).toEqual({ kind: "definitive", reasonCode: "MODEL_ACCESS_DENIED", scope: "model" })
+    expect(
+      classify({
+        statusCode: 403,
+        responseBody:
+          '{"error":{"code":"permission_denied","message":"You do not have permission to access this model"}}',
+      }),
+    ).toEqual({ kind: "definitive", reasonCode: "MODEL_ACCESS_DENIED", scope: "model" })
+    expect(
+      classify({
+        statusCode: 403,
+        responseBody:
+          '{"error":{"code":"permission_denied","message":"Permission denied: cannot read attachment"}}',
+      }),
+    ).toEqual({ kind: "transient", reasonCode: "PROVIDER_ERROR_TRANSIENT" })
+    expect(
+      classify({
+        statusCode: 401,
+        responseBody: '{"error":{"type":"authentication_error","message":"Incorrect API key provided"}}',
+      }),
+    ).toEqual({ kind: "definitive", reasonCode: "AUTH_FAILED", scope: "account" })
+  })
+
+  test("octo session expiry keeps dedicated auth evidence", () => {
+    expect(
+      classify({
+        statusCode: 401,
+        responseBody: '{"error":{"code":"octo_session_expired","message":"OctoAgent 登录已失效"}}',
       }),
     ).toEqual({ kind: "definitive", reasonCode: "AUTH_FAILED", scope: "account" })
   })
