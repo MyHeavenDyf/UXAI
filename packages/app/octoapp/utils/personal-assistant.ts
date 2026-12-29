@@ -244,10 +244,19 @@ const CREATE_STATUS_POLL_INTERVAL_MS = 2_000
 const CREATE_STATUS_POLL_MAX_MS = 180_000
 
 /**
- * [welink] 控制台日志开关：默认关闭；控制台内输入 `__welinkLog = true` 开启、
+ * [welink] 帧日志缓冲：**无开关、默认开启**——每条 WS 出站/入站帧无条件存入
+ * `globalThis.__welinkLog` 数组（DevTools 直接读取 / JSON 导出），FIFO 上限
+ * 1000 条丢最旧；条目在帧发送/接收当下用 new Date() 打时间戳。置新数组
+ * （`__welinkLog = []`）即清空，下一条日志继续写入新数组。不打印控制台
+ * （缓冲取代了原条件打印——常开会刷屏）。
  */
-function welinkDebugEnabled(): boolean {
-  return (globalThis as Record<string, unknown>).__welinkLog === true
+const WELINK_LOG_CAP = 1000
+function welinkLog(tag: "→" | "←", frame: unknown) {
+  const global = globalThis as Record<string, unknown>
+  if (!Array.isArray(global.__welinkLog)) global.__welinkLog = []
+  const buffer = global.__welinkLog as unknown[]
+  buffer.push({ time: new Date().toISOString(), tag, frame })
+  if (buffer.length > WELINK_LOG_CAP) buffer.splice(0, buffer.length - WELINK_LOG_CAP)
 }
 
 /**
@@ -679,7 +688,7 @@ function handleMessage(event: MessageEvent) {
     const text = typeof frame.text === "string" ? frame.text : ""
     const ctx = frame.ctx && typeof frame.ctx === "object" ? (frame.ctx as Record<string, unknown>) : {}
     const timestamp = typeof frame.timestamp === "string" ? frame.timestamp : undefined
-    if (welinkDebugEnabled()) console.info("[welink] ←", JSON.stringify(frame))
+    welinkLog("←", frame)
     state.opts?.onMessage(text, ctx, timestamp)
     broadcastMessageEvent(text, ctx, timestamp)
   }
@@ -864,6 +873,6 @@ function pumpOutbound() {
     }, SEND_RESULT_TIMEOUT_MS),
   }
   const frame = buildSendFrame(state.account, item.ctx, item.text)
-  if (welinkDebugEnabled()) console.info("[welink]", JSON.stringify(frame))
+  welinkLog("→", frame)
   socket.send(JSON.stringify(frame))
 }

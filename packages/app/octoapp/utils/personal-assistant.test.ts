@@ -536,3 +536,81 @@ describe("registerAssistantHandler（agent 级分发注册表：独占 + 多值 
     expect(assistantHandlerFor("unknown-agent")).toBeUndefined()
   })
 })
+
+describe("welinkLog 帧日志缓冲（无开关常开、FIFO 1000、new Date 时间戳）", () => {
+  const buffer = () => (globalThis as Record<string, unknown>).__welinkLog as Array<{ time: string; tag: string; frame: Record<string, unknown> }>
+  const reset = () => { delete (globalThis as Record<string, unknown>).__welinkLog }
+
+  test("默认即捕获：入站 message 帧 tag← / 出站 send 帧 tag→，time 为 ISO 时间戳", () => {
+    reset()
+    const socket = new FakeSocket()
+    startAssistantService({
+      account: "user01",
+      mac: "01:23:45:67:89:ab",
+      openWebUrl: () => {},
+      onFatalError: () => {},
+      onMessage: () => {},
+      socketFactory: (() => socket) as unknown as (url: string) => WebSocket,
+    })
+    socket.open()
+    socket.receive({ type: "init_result", status: "ready" })
+    expect(assistantSend({ sessionId: "s1", sessionTitle: "t", agent: "octo_make" }, "hi")).toEqual({ accepted: true })
+    socket.receive({ type: "message", text: "你好", ctx: { sessionId: "s1" } })
+    const entries = buffer()
+    expect(entries.length).toBe(2)
+    // 出站在前（pumpOutbound 即时发）、入站在后
+    expect(entries[0].tag).toBe("→")
+    expect(entries[0].frame).toEqual({ action: "send", account: "user01", ctx: { sessionId: "s1", sessionTitle: "t", agent: "octo_make", ip: "" }, text: "hi" })
+    expect(entries[1].tag).toBe("←")
+    expect(entries[1].frame).toEqual({ type: "message", text: "你好", ctx: { sessionId: "s1" } })
+    for (const e of entries) expect(Number.isNaN(Date.parse(e.time))).toBe(false) // new Date() 可解析
+    stopAssistantService()
+    reset()
+  })
+
+  test("FIFO 上限 1000：第 1001 条起丢最旧，缓冲恒为最近 1000 条", () => {
+    reset()
+    const socket = new FakeSocket()
+    startAssistantService({
+      account: "user01",
+      mac: "01:23:45:67:89:ab",
+      openWebUrl: () => {},
+      onFatalError: () => {},
+      onMessage: () => {},
+      socketFactory: (() => socket) as unknown as (url: string) => WebSocket,
+    })
+    socket.open()
+    socket.receive({ type: "init_result", status: "ready" })
+    for (let i = 0; i < 1001; i++) socket.receive({ type: "message", text: `msg-${i}`, ctx: { sessionId: "s1" } })
+    const entries = buffer()
+    expect(entries.length).toBe(1000)
+    expect(entries[0].frame.text).toBe("msg-1") // 最旧（msg-0）被丢
+    expect(entries[999].frame.text).toBe("msg-1000")
+    stopAssistantService()
+    reset()
+  })
+
+  test("置新数组即清空：__welinkLog = [] 后下一条帧继续写入新数组", () => {
+    reset()
+    const socket = new FakeSocket()
+    startAssistantService({
+      account: "user01",
+      mac: "01:23:45:67:89:ab",
+      openWebUrl: () => {},
+      onFatalError: () => {},
+      onMessage: () => {},
+      socketFactory: (() => socket) as unknown as (url: string) => WebSocket,
+    })
+    socket.open()
+    socket.receive({ type: "init_result", status: "ready" })
+    socket.receive({ type: "message", text: "a", ctx: {} })
+    expect(buffer().length).toBe(1)
+    ;(globalThis as Record<string, unknown>).__welinkLog = []
+    socket.receive({ type: "message", text: "b", ctx: {} })
+    const entries = buffer()
+    expect(entries.length).toBe(1)
+    expect(entries[0].frame.text).toBe("b")
+    stopAssistantService()
+    reset()
+  })
+})
