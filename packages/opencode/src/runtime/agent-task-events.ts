@@ -48,3 +48,30 @@ export const AgentTaskEvents = {
     return () => emitter.off("event", listener)
   },
 }
+
+/**
+ * M16-T3: whether one raw runtime event carries a native task-board journal
+ * append. DSH's team journal writes a `team/task` event into the root
+ * session's durable log on every board mutation (public surface ①: the
+ * `session.event` notifications), so the board read can react to those instead
+ * of a timer.
+ */
+export function isTeamTaskEvent(event: { type: string; eventType?: string }): boolean {
+  return event.type === "raw" && event.eventType === "team/task"
+}
+
+/**
+ * M16-T3: re-read trigger for board plans, driven by native `team/task`
+ * journal events. Returns the unsubscribe function, or `undefined` when no
+ * live runtime serves the directory (the caller's interval stays the
+ * backstop). The service import is lazy so this leaf module stays loadable
+ * from the routes without a cycle.
+ */
+export async function onTeamTaskEvents(directory: string, listener: () => void): Promise<(() => void) | undefined> {
+  const { getRuntime } = await import("./service")
+  const runtime = await getRuntime(directory).catch(() => undefined)
+  if (runtime === undefined) return undefined
+  return runtime.onAnyEvent((event) => {
+    if (event.type === "raw" && isTeamTaskEvent(event)) listener()
+  })
+}

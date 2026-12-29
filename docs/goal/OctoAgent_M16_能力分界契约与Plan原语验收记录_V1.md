@@ -64,11 +64,19 @@
 - 验证:m16-t2-legacy-freeze 4 pass / 0 fail;boundary 三件套 10 pass / 0 fail;opencode typecheck exit 0。
 - 代码行为零变更(纯新增脚本/测试/文档),冻结即时生效。
 
+### 第六批(T3:事件面原生化——比任务书预期更简)
+
+- **探测结论(S1 遗留项)**:DSH 的任务板 journal **每次变更都向根会话日志 append `team/task` 事件**(`dsh-agent-team/src/journal.ts:64`,公开面①的 `session.event` 通知),adapter 的 `onAnyEvent` 已在进程内广播这些事件(`fromSessionEvent` 以 `raw` 透传未知类型)。**无需插件内轮询或新增注入服务**——把宿主侧 2 秒定时器换成事件触发即可。
+- 实现:`agent-task-events.ts` 新增 `isTeamTaskEvent` 谓词与 `onTeamTaskEvents(directory, listener)`(惰性 import service 防环);双栈改造——Hono(`agent-tasks.ts`)与 httpapi(handlers)的 board 流改为 **team/task 事件触发重读 + 15 秒兜底定时器**(原 2 秒);冷启动首读保持;中止路径补退订。
+- 守卫:`m16-t3-board-events.test.ts` 4 pass(谓词单元 + 双栈源级断言:订阅存在、2 秒定时器消失、兜底 15 秒、退订在 abort 路径)。
+- 回归:agent-tasks 服务端三套 28 pass / 0 fail;m11-b3-plan-board 28 pass / 0 fail;boundary 三件套 10 pass / 0 fail;opencode typecheck exit 0。
+- 如实标注:事件级延迟的**真实 DSH 端到端实测未做**(需要 board 写入 → SSE 断言的集成用例;`team/task` 事件在 journal 源码与事件透传机制上均已证实,但未在集成测试中跑通该链路);注入服务清单(D-123)无变化(走公开面①,未新增注入)。
+
 ## 3. 未完成项(如实标注)
 
 - T1:**自动化 DoD 已闭环**(第四批);GUI 实机走查未做(桌面端真实点击验证 NativePlanReview)
 - T2:**已完成**(第五批,D-124);生产库权威存量待采集(删除条件之一)
-- T3(事件面):未开始(下一批次);board 变更 hook 探测列 T3 批次
-- T4:升级演练批(npm `0.4.0-rc.1` 矩阵)未执行;守护测试 CI 挂载未做;注入服务形状 schema 契约测试未写
+- T3:**已完成**(第六批;事件级延迟的真实 DSH 端到端实测未做,如上标注)
+- T4(版本矩阵/合入演练):升级演练批(npm `0.4.0-rc.1` 矩阵)未执行;守护测试 CI 挂载未做;注入服务形状 schema 契约测试未写
 - 本机环境:solid DOM 测试需 `--conditions=browser`(全部 octoapp DOM 测试受影响,非本分支引入)
 - 每个后续实现批次验收时须复跑守护三件套(任务书 §4)
