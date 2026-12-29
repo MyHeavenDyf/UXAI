@@ -1,4 +1,6 @@
 import { BrowserWindow, net, shell } from "electron"
+// jk-j60099994-replace-with-c60096688-desktop-auth-login-1-start
+// jk-j60099994-replace-with-c60096688-desktop-auth-login-1-end
 
 export type LoginUserInfo = {
   uid: string | number
@@ -142,6 +144,8 @@ async function refreshToken() {
   const token = response.headers.get("uiplustoken")
   if (!token) return
   currentUiplusToken = token
+  // jk-j60099994-replace-with-c60096688-desktop-auth-login-2-start
+  // jk-j60099994-replace-with-c60096688-desktop-auth-login-2-end
   mainWindow.webContents.send("auth:token-refreshed", { uiplusToken: token, previousToken })
 }
 
@@ -243,6 +247,8 @@ export async function checkAuthOnStartup(mainWindow: BrowserWindow) {
   if (!await sameLogin()) return { loginRequired: false }
   const activeToken = refresh?.ok ? (refresh.headers.get("uiplustoken") ?? token) : token
   if (activeToken !== token) mainWindow.webContents.send("auth:token-refreshed", { uiplusToken: activeToken, previousToken: token })
+  // jk-j60099994-replace-with-c60096688-desktop-auth-login-3-start
+  // jk-j60099994-replace-with-c60096688-desktop-auth-login-3-end
   startTokenExpirationCheck(activeToken, mainWindow)
   startTokenRefresh(activeToken, mainWindow)
   return { loginRequired: false }
@@ -265,6 +271,8 @@ function pollLoginStatus(mainWindow: BrowserWindow, loginCode: string, startedAt
         return
       }
       cancelLogin()
+      // jk-j60099994-replace-with-c60096688-desktop-auth-login-4-start
+      // jk-j60099994-replace-with-c60096688-desktop-auth-login-4-end
       mainWindow.webContents.send("auth:login-success", { ...result, loginCode, loginTimestamp: Date.now() })
       startTokenExpirationCheck(result.uiplusToken, mainWindow)
       startTokenRefresh(result.uiplusToken, mainWindow)
