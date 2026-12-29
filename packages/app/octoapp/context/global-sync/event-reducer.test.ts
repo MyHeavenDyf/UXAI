@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import type { Message, Part, PermissionRequest, Project, QuestionRequest, Session } from "@opencode-ai/sdk/v2/client"
 import { createStore } from "solid-js/store"
 import type { State } from "./types"
+import { activeSessions } from "./active-sessions"
 import { applyDirectoryEvent, applyGlobalEvent, cleanupDroppedSessionCaches } from "./event-reducer"
 
 const rootSession = (input: { id: string; parentID?: string; archived?: number }) =>
@@ -347,6 +348,29 @@ describe("applyDirectoryEvent", () => {
     expect(store.message[dropped.id]).toEqual([message])
     expect(store.part[message.id]).toEqual([textPart("prt_1", dropped.id, message.id)])
     expect(store.session_status[dropped.id]).toEqual({ type: "busy" })
+  })
+
+  test("creating a session does not drop the caches of the session being viewed", () => {
+    const viewing = rootSession({ id: "ses_b" })
+    const message = userMessage("msg_1", viewing.id)
+    const [store, setStore] = createStore(
+      baseState({ limit: 1, session: [viewing], message: { [viewing.id]: [message] } }),
+    )
+    const active = activeSessions("/tmp/viewing")
+    active.add(viewing.id)
+
+    applyDirectoryEvent({
+      event: { type: "session.created", properties: { info: rootSession({ id: "ses_a" }) } },
+      store,
+      setStore,
+      push() {},
+      directory: "/tmp/viewing",
+      loadLsp() {},
+    })
+    active.clear()
+
+    expect(store.session.map((x) => x.id)).toEqual(["ses_a", viewing.id])
+    expect(store.message[viewing.id]).toEqual([message])
   })
 
   test("cleanupDroppedSessionCaches clears part-only orphan state", () => {

@@ -32,7 +32,13 @@ export function takeRecentSessions(sessions: Session[], limit: number, cutoff: n
 
 export function trimSessions(
   input: Session[],
-  options: { limit: number; permission: Record<string, PermissionRequest[]>; now?: number },
+  options: {
+    limit: number
+    permission: Record<string, PermissionRequest[]>
+    /** 用户正在看的会话:再旧也保留,连同它的子会话 */
+    active?: ReadonlySet<string>
+    now?: number
+  },
 ) {
   const limit = Math.max(0, options.limit)
   const cutoff = (options.now ?? Date.now()) - SESSION_RECENT_WINDOW
@@ -44,7 +50,9 @@ export function trimSessions(
   const children = all.filter((s) => !!s.parentID)
   const base = roots.slice(0, limit)
   const recent = takeRecentSessions(roots.slice(limit), SESSION_RECENT_LIMIT, cutoff)
-  const keepRoots = [...base, ...recent]
+  const listed = new Set([...base, ...recent].map((s) => s.id))
+  const viewing = roots.filter((s) => options.active?.has(s.id) && !listed.has(s.id))
+  const keepRoots = [...base, ...recent, ...viewing]
   const keepRootIds = new Set(keepRoots.map((s) => s.id))
   const keepChildren = children.filter((s) => {
     if (s.parentID && keepRootIds.has(s.parentID)) return true
