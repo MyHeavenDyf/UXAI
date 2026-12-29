@@ -7,6 +7,7 @@ import { Icon } from "@opencode-ai/ui/icon"
 import { showToast } from "@opencode-ai/ui/toast"
 import type { QuestionAnswer, QuestionRequest } from "@opencode-ai/sdk/v2"
 import { useLanguage } from "@/context/language"
+import { isPlanReviewQuestion, NativePlanReview } from "@/components/native-plan-review"
 import { useSDK } from "@/context/sdk"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
@@ -418,6 +419,13 @@ export const SessionQuestionDock: Component<{ request: QuestionRequest; onSubmit
     setStore("tab", tab)
     setStore("editing", false)
     focus(pickFocus(tab))
+  }
+
+  // M16-T1: a plan-review question (intent.kind = plan-review, S-M16-1)
+  // renders as a review decision instead of the generic option form.
+  const review = props.request.questions.length === 1 ? props.request.questions[0] : undefined
+  if (isPlanReviewQuestion(review)) {
+    return <NativePlanReview question={review} busy={sending()} onAnswer={reply} onDismiss={reject} />
   }
 
   return (

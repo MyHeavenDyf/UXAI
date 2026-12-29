@@ -176,7 +176,7 @@ describeS1("M16-T1 S1: exit_plan_mode approval probe", () => {
 
   const askAndAnswer = async (
     sessionID: string,
-    answer: (question: { id: import("../../src/question/schema").QuestionID; questions: Array<{ id?: string; question?: string; header?: string; detail?: string; options?: Array<{ label?: string; description?: string }> }> }) => Promise<void>,
+    answer: (question: { id: import("../../src/question/schema").QuestionID; questions: Array<{ id?: string; question?: string; header?: string; detail?: string; options?: Array<{ label?: string; description?: string }>; intent?: { kind?: string; approve?: string; callId?: string } }> }) => Promise<void>,
     options?: { freshRuntime?: boolean },
   ) => {
     const { getRuntime, stopRuntime } = await import("../../src/runtime/service")
@@ -244,6 +244,10 @@ describeS1("M16-T1 S1: exit_plan_mode approval probe", () => {
       const labels = (question.questions[0]?.options ?? []).map((option) => option.label)
       expect(labels).toContain("Approve")
       expect(labels).toContain("Keep planning")
+      // M16-T1: the intent passthrough reaches the product Question info.
+      expect(question.questions[0]?.intent?.kind).toBe("plan-review")
+      expect(question.questions[0]?.intent?.approve).toBe("Approve")
+      expect(question.questions[0]?.intent?.callId).toBe("call-s1-exit")
       await Questions.reply(question.id, [["Approve"]])
     })
     expect(settled.events.some((event) => event.type === "turn/end")).toBe(true)

@@ -36,10 +36,21 @@
 - 排障过程三次根因定位(记录供复现):①计划参数须 `#` 标题开头(DSH 校验);②`capabilities.userQuestions` 已声明但映射 MISS→自动驳回;③跨会话干扰用 m15-t7 冷重启模式解决。
 - 边界复跑:boundary 三件套 10 pass / 0 fail(DSH 安装零改动,manifest 一致);instrumentation 已全部撤销,`git status` 仅新增测试文件。
 
+### 第三批(T1 实现层:intent 透传桥 + NativePlanReview)
+
+- **intent 透传**:产品 Question `Info` Schema 增加可选 `intent {kind, approve?, callId?}`(`src/question/index.ts`);`Questions.request` 的 DshQuestionItem 映射透传 intent(`src/runtime/question.ts`);SDK 重新生成——`QuestionInfo.intent` 入型,同时把 M15 时期落后的 runtime 插件路由(session/tools、session/commands、plugins、pluginEvents)一并同步进生成物。
+- **NativePlanReview**(`components/native-plan-review.tsx`):计划正文经 `detail` + Markdown 渲染;批准 = 应答 intent.approve 标签;反馈 = custom 应答(S1 证实会变成 `PLAN_REVISION_REQUESTED` 回流模型);驳回 = reject(dismissed)。纯展示组件,回复/驳回由宿主 dock 提供。session 与 insight 两个 dock 均接入:单题且 `intent.kind === "plan-review"` 时替换通用选项表单。
+- i18n:新增 `plan.review.live.*` 7 键(en/zh)。
+- 验证:S1 集成测试 2 pass(新增断言 intent `kind=plan-review / approve=Approve / callId=call-s1-exit` 端到端到达产品 Info);组件测试 5 pass(`OCTO_M16_PLAN_REVIEW_UI_TEST=1` + `bun test --conditions=browser`,无 env 时 5 skip);question 测试 21 pass;boundary 三件套 10 pass;app/opencode typecheck exit 0。
+- **环境发现(本机,记录供复现)**:bun test 默认按 node 条件把 `solid-js/web` 解析到 server 构建(缺 client 导出)——仓库现有全部 octoapp DOM 测试在本机同样受此影响(M15 台账的 app 278 fail 或与此相关),需 `--conditions=browser`;`mock.module` 回调里的 JSX 以 React 模式编译(`React is not defined`),组件测试的 mock 需用命令式 DOM 构造。
+- **D2 形态落地确认**:批准/修改/驳回全部经既有 question 通道(question.reply/reject),**零新增服务端路由、零 DSH 改动**。
+- T1 剩余(如实标注):反馈后「再提交 → 批准」连续循环的集成用例;陈旧保护除 Question deferred 语义外的显式用例;冷会话 plan projection 回读已由 m15-t7 覆盖。
+
 ## 3. 未完成项(如实标注)
 
-- T1 实现层:**S1 spike 已完成**(见第二批与 SPIKES.md S-M16-1);剩余:intent 透传桥(questions.ts 产品 Info 保留 `id`/`intent`)→ `NativePlanReview` 消费层
+- T1 实现层:第一批(intent 透传 + NativePlanReview)已落地;剩余:反馈后「再提交→批准」循环集成用例、陈旧保护显式用例
 - T2(legacy 冻结):未开始
 - T3(事件面):未开始;board 变更 hook 探测列 T3 批次
 - T4:升级演练批(npm `0.4.0-rc.1` 矩阵)未执行;守护测试 CI 挂载未做;注入服务形状 schema 契约测试未写
+- 本机环境:solid DOM 测试需 `--conditions=browser`(全部 octoapp DOM 测试受影响,非本分支引入)
 - 每个后续实现批次验收时须复跑守护三件套(任务书 §4)
