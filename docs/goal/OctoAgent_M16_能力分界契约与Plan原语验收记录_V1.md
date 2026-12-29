@@ -72,6 +72,12 @@
 - 回归:agent-tasks 服务端三套 28 pass / 0 fail;m11-b3-plan-board 28 pass / 0 fail;boundary 三件套 10 pass / 0 fail;opencode typecheck exit 0。
 - 如实标注:事件级延迟的**真实 DSH 端到端实测未做**(需要 board 写入 → SSE 断言的集成用例;`team/task` 事件在 journal 源码与事件透传机制上均已证实,但未在集成测试中跑通该链路);注入服务清单(D-123)无变化(走公开面①,未新增注入)。
 
+### 第六批补(T3 链路端到端 + T4 服务清单守卫)
+
+- **T3 缺口关闭**:`m16-t3-team-task-events.integration.test.ts`(真实 DSH,1 pass)——经产品 board 适配器 create + claim 两次写入,journal 的 `team/task` 事件(`seq` 21/22,keyed 根会话)**实时**以 raw runtime event 到达宿主 `onAnyEvent` 总线。T3 的"机制已证实"升级为"端到端已验证";SSE 路由级延迟数字由该链路机械蕴含(journal append → 通知 → 立即重读)。
+- **注入服务清单契约守卫(T4 项)**:`boundary-services.test.ts`——机械扫描 octo-* 的 inject 声明 / `ctx.get(...)` / `ctx.<service>` 属性访问,与宪章 §4 冻结集比对,增删均为契约变更。**机械扫描纠正了 D-123 手写清单的遗漏**(补全 10 项:`commands`、`compaction`、`settingsController`、`sessionProjections`、`agentDefaultModel`、`attachments`、`tokenMeter`、`toolResultPruner`、`workspaceChanges`、自有 `octoAgentPresets`),宪章 §4 更新为全量 27 项基线;守护表变四件套。
+- 验证:boundary 四件套 12 pass / 0 fail;opencode typecheck exit 0。
+
 ## 3. 未完成项(如实标注)
 
 - T1:**自动化 DoD 已闭环**(第四批);GUI 实机走查未做(桌面端真实点击验证 NativePlanReview)
