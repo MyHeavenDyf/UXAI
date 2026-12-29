@@ -1955,11 +1955,13 @@ const sessionMessagesLoaded = createMemo(() => {
     if ((error as { name?: string } | undefined)?.name === "MessageAbortedError") return
     if (criticMessages(id).some((m) => m.role === "assistant")) return
     if (criticSessionIDs().includes(id)) return setCriticStartError(id, criticRawError(error, "评审未能开始"))
-    if (!fixSessionIDs().includes(id)) return
+    // 刚发起就切走了对话:不在当前集合里,原因照样存下来,切回时卡片能显示;不在别的对话里弹提示
+    const inView = fixSessionIDs().includes(id)
+    if (!inView && !fixRecords()[id]) return
     const message = criticRawError(error, "修改未能开始")
     octoWarn("[octo:critic-fix] prompt-failed", { id, message })
     setFixStartError(id, message)
-    showOctoToast({ title: "修改未能开始", description: criticErrorText(message), variant: "error" })
+    if (inView) showOctoToast({ title: "修改未能开始", description: criticErrorText(message), variant: "error" })
   }
 
   const criticLauncher = createCriticLauncher({
@@ -2281,7 +2283,10 @@ const sessionMessagesLoaded = createMemo(() => {
       showOctoToast({ title: "当前对话正在回复，请完成后再评审" })
       return
     }
+    const sid = params.id
     const source = await sourceOfReport(report)
+    // 查找期间切走了对话:不能把评审建到别的对话里
+    if (params.id !== sid) return
     if (source) void criticLauncher.launch(source)
     else showOctoToast({ title: "评审发起失败", description: "找不到被评审的原页面", variant: "error" })
   }
@@ -2292,7 +2297,9 @@ const sessionMessagesLoaded = createMemo(() => {
 
   /** 报告提示条上的「去处理」「查看进度」:滚动到这个页面的修改卡片 */
   async function focusFixCard(report: string) {
+    const sid = params.id
     const source = await sourceOfReport(report)
+    if (params.id !== sid) return
     const entry = fixEntries().findLast(
       (e) =>
         !!source &&
@@ -2317,6 +2324,7 @@ const sessionMessagesLoaded = createMemo(() => {
       if (card) (card.querySelector("[data-critic-fix-decide]") ?? card).scrollIntoView({ block: "center" })
       else if (row >= 0) timelineVirtualizer?.scrollToIndex(row, { align: "end", smooth: false })
       await new Promise((resolve) => setTimeout(resolve, 80))
+      if (params.id !== sid) return
     }
     if (entry.state.kind !== "pending") return
     setHighlightedFix(entry.id)

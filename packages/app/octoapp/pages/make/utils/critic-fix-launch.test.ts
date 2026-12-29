@@ -308,6 +308,36 @@ describe("采用", () => {
     }
   })
 
+  test("失败提示:系统报错换成固定说明,主动抛出的中文原因照常显示", async () => {
+    const reason = async (message: string) => {
+      const shown: Array<string | undefined> = []
+      const { fixer, toPending } = setup({
+        writeBack: async () => Promise.reject(new Error(message)),
+        notify: (t) => shown.push(t.description),
+      })
+      await fixer.adopt((await toPending()).id)
+      return shown
+    }
+    const fallback = ["文件读写失败，可能正被其他程序占用，请稍后重试"]
+    const ipc = "Error invoking remote method 'write-file-buffer': Error: "
+    for (const message of [
+      "EBUSY: resource busy or locked, open 'C:\\Users\\a\\p.html'",
+      `${ipc}EBUSY: resource busy or locked, open 'D:/设计/出库审批.html'`,
+      `${ipc}ENOSPC: no space left on device, write`,
+    ]) {
+      expect(await reason(message)).toEqual(fallback)
+    }
+    const saved = "修改前的内容未能存入历史记录，原页面没有改动，请稍后重试"
+    expect(await reason(saved)).toEqual([saved])
+
+    const shown: Array<string | undefined> = []
+    const { s, fixer, toPending } = setup({ notify: (t) => shown.push(t.description) })
+    const { id, meta } = await toPending()
+    s.files.delete(meta.draft)
+    await fixer.adopt(id)
+    expect(shown).toEqual(["修改稿已不存在"])
+  })
+
   test("连点只执行一次;不是待采用时不执行", async () => {
     const { s, fixer, toPending } = setup()
     const { id } = await toPending()

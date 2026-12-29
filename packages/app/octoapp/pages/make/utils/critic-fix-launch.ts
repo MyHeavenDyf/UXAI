@@ -7,6 +7,7 @@
 //    只删文件名是修改稿、且归本会话(owner)的文件。
 
 import { getModelRequest } from "@/context/model-variant"
+import { sessionErrorMessage } from "@/utils/session-delete"
 import type { CriticModelKey } from "./critic-launch"
 import { criticErrorText, fileNameOf } from "./critic-review"
 import {
@@ -91,6 +92,14 @@ export type CriticFixDeps = {
   log: (event: string, data: Record<string, unknown>) => void
   warn: (event: string, data: Record<string, unknown>) => void
   now?: () => Date
+}
+
+const DECIDE_FAILED = "文件读写失败，可能正被其他程序占用，请稍后重试"
+
+/** 采用 / 放弃失败的提示。代码里主动抛出的中文原因照常显示,系统报错(EBUSY、ENOSPC 等)换成固定说明:
+ *  sessionErrorMessage 只认得一部分路径写法(如 D:/a.html 认不出),所以另外按错误码判断。原文在 decide-failed 日志里 */
+function decideErrorText(err: unknown) {
+  return /\bE[A-Z]{3,}\b/.test(String(err)) ? DECIDE_FAILED : sessionErrorMessage(err, DECIDE_FAILED)
 }
 
 export function createCriticFixer(deps: CriticFixDeps) {
@@ -356,7 +365,7 @@ export function createCriticFixer(deps: CriticFixDeps) {
       )
     } catch (err) {
       deps.warn("decide-failed", { id, err: String(err) })
-      deps.notify({ title, description: criticErrorText(deps.errorMessage(err, "请稍后重试")), variant: "error" })
+      deps.notify({ title, description: decideErrorText(err), variant: "error" })
     } finally {
       deciding.delete(id)
       deps.refresh(id)
