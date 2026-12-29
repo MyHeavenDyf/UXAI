@@ -2,6 +2,28 @@ import { Button } from "@opencode-ai/ui/button"
 import { createSignal } from "solid-js"
 import { getDesktopApi } from "../pages/make/lib/electron-api"
 
+export function DesignPreviewLog() {
+  const reveal = typeof window !== "undefined" && getDesktopApi()?.showDesignPreviewLog
+  if (!reveal) return null
+  const [failed, setFailed] = createSignal(false)
+  return (
+    <section class="flex shrink-0 items-center justify-between gap-3 rounded-lg bg-surface-inset-base px-4 py-3">
+      <div>
+        <h3 class="text-14-medium text-text-strong">设计稿预览日志</h3>
+        <p role="status" class="mt-1 text-xs leading-5 text-text-weak">
+          {failed() ? "找不到日志，请检查本地日志目录。" : "记录技能调用来源和设计稿下载、导入、预览步骤，不记录口令和设计稿内容。"}
+        </p>
+      </div>
+      <Button class="shrink-0" variant="secondary" onClick={() => {
+        setFailed(false)
+        void reveal().catch(() => setFailed(true))
+      }}>
+        定位日志文件
+      </Button>
+    </section>
+  )
+}
+
 export function ToolDiagnostics(props: { callIDs?: string[]; class?: string }) {
   const api = typeof window !== "undefined" ? getDesktopApi() : undefined
   if (api?.toolDiagnosticsEnabled !== true) return null

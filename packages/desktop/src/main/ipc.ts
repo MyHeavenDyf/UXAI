@@ -18,6 +18,7 @@ import log from "electron-log/main.js"
 import { registerAsrIpc } from "./asr"
 import { diagnosticMode, started, events } from "./diagnostic-profile"
 import { exportBundle } from "./tool-diagnostics"
+import { designPreviewLogPath, logDesignPreview } from "./logging"
 
 // jk-j60099994-replace-with-60062650-main-skills-ipc-1-start
 // jk-j60099994-replace-with-60062650-main-skills-ipc-1-end
@@ -51,7 +52,7 @@ import { getStore } from "./store"
 import { proxyConfigFile, maskProxyUrl, encodeProxyCredentials } from "./proxy-config"
 import { encryptWithDek, generateDek, isProxyEncryptionAvailable, wrapDek } from "./proxy-secret"
 import { resolveProxyEnv } from "./proxy-resolve"
-import { setTitlebar, setTitlebarOverlayHidden, updateTitlebar, localStorageAuth } from "./windows"
+import { setTitlebar, setTitlebarOverlayHidden, updateTitlebar, localStorageAuth, isTrustedRendererUrl } from "./windows"
 import { downloadHuiCode, type HuiCodeInput } from "../excode/index"
 import { convertTailwindToCSS } from "./tailwind-to-css"
 import { convertCssToTailwind } from "./tailwind-from-css"
@@ -200,6 +201,7 @@ function recordMaterialized(outputsDir: string, namespace: string, file: string)
 }
 
 type Deps = {
+  getMainWindow: () => BrowserWindow | null
   killSidecar: () => Promise<void> | void
   awaitInitialization: (sendStep: (step: InitStep) => void) => Promise<ServerReadyData>
   getWindowConfig: () => Promise<WindowConfig> | WindowConfig
@@ -254,6 +256,21 @@ function readZipComment(zipPath: string): string {
 }
 
 export function registerIpcHandlers(deps: Deps) {
+  const isMainRenderer = (event: IpcMainEvent | IpcMainInvokeEvent) => {
+    const win = deps.getMainWindow()
+    return (
+      win && !win.isDestroyed() && event.sender === win.webContents &&
+      event.senderFrame === event.sender.mainFrame && isTrustedRendererUrl(event.senderFrame.url)
+    )
+  }
+  ipcMain.on("log-design-preview", (event, value: unknown) => {
+    if (isMainRenderer(event)) logDesignPreview(value)
+  })
+  ipcMain.handle("show-design-preview-log", (event) => {
+    if (!isMainRenderer(event)) throw new Error("Invalid design preview log window")
+    shell.showItemInFolder(designPreviewLogPath())
+  })
+
   if (diagnosticMode) {
     ipcMain.on("tool-diagnostics-config", (event) => {
       event.returnValue = {

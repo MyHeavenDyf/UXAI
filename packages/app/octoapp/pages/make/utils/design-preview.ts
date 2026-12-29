@@ -1,5 +1,7 @@
+import { traceKey, type DesignTraceEvent } from "@opencode-ai/core/design-preview-trace"
 import { unwrapMetaTool } from "@opencode-ai/ui/message-part-meta"
 import type { OutputCard } from "../components/insight-turn"
+import { logDesignPreview } from "../lib/electron-api"
 
 export const DESIGN_DATA_TOOL = "octo-d2c_get_design_data"
 
@@ -21,12 +23,27 @@ function validName(name: unknown): name is string {
     && !/^\.|\.$|[\\/:*?"<>|#%\p{Cc}]/u.test(name)
 }
 
-// 文件管理入口也能打开导入的 HTML；标签页恢复后仅凭文件路径即可识别。
-export function isDesignPreviewFile(path?: string): boolean {
+// 文件管理入口也能打开导入的副本。标签页恢复后仅凭路径识别，诊断只传 ID 和类型。
+function previewFile(path?: string) {
   const match = path?.replace(/\\/g, "/").match(
-    /(?:^|\/)(?:\.octo\/ses_[\w-]+\/outputs|output\/(?:[\w-]{12}|ses_[\w-]{1,11}))\/([^/]+)-[a-f0-9]{12}\/index\.html$/,
+    /(?:^|\/)(?:\.octo\/ses_[\w-]+\/outputs|output\/(?:[\w-]{12}|ses_[\w-]{1,11}))\/([^/]+)-([a-f0-9]{12})\/(index\.html|screenshot\.png)$/,
   )
-  return validName(match?.[1])
+  if (!match || !validName(match[1])) return
+  return { preview: match[2], kind: match[3] === "index.html" ? "html" : "image" } as const
+}
+
+export function isDesignPreviewFile(path?: string): boolean {
+  return previewFile(path)?.kind === "html"
+}
+
+export function traceDesignFile(path: string | undefined, stage: "ui.open" | "ui.tab" | "ui.load" | "ui.error", reason?: "created" | "reused" | "read_failed") {
+  const file = previewFile(path)
+  if (file) logDesignPreview({ stage, ...file, reason })
+}
+
+export function traceDesignSend(sessionID: string, text: string, reason: "prompt" | "command", scope: DesignPreview["scope"] | "missing" = "missing") {
+  if (!/##[\w-]{8}##|传送口令|分享口令/.test(text)) return
+  logDesignPreview({ stage: "ui.send", session: traceKey(sessionID), reason, scope })
 }
 
 export function designInputFromPart(part: unknown): Record<string, unknown> | undefined {
@@ -112,22 +129,41 @@ export function redactDesignText(text: string, input?: Record<string, unknown>) 
 }
 
 // Only live tool completion may select a tab. Replaying a transcript just builds the cards.
-export function createDesignPreviewListener() {
+export function createDesignPreviewListener(log = logDesignPreview) {
   const seen = new Set<string>()
   return (part: unknown, current: string | undefined, directory: string) => {
-    if (!record(part) || !record(part.state) || part.state.status !== "completed") return undefined
+    if (!record(part) || !record(part.state)) return
+    const status = part.state.status
+    if ((status !== "completed" && status !== "error") || !designInputFromPart(part)) return
     const metadata = part.state.metadata
-    if (!record(metadata) || metadata.mcpIsError) return undefined
     const preview = designPreviewFromPart(part)
+    const session = preview?.sessionID ?? part.sessionID
+    const ids = {
+      session: typeof session === "string" ? traceKey(session) : undefined,
+      call: typeof part.callID === "string"
+        ? traceKey(part.callID, typeof part.messageID === "string" ? part.messageID : undefined)
+        : undefined,
+      preview: preview?.id,
+    }
+    log({ stage: "ui.event", ...ids, kind: preview?.kind, scope: preview?.scope })
+    const skip = (reason: DesignTraceEvent["reason"]) => {
+      log({ stage: "ui.skip", ...ids, reason })
+      return undefined
+    }
+    if (status === "error") return skip("tool_error")
+    if (!record(metadata)) return skip("missing_metadata")
+    if (metadata.mcpIsError) return skip("mcp_error")
     const issue = metadata.octoDesignIssue
-    if (!preview && (!record(issue) || !designInputFromPart(part))) return undefined
+    if (!preview && !record(issue)) return skip(metadata.octoDesignPreview == null ? "missing_metadata" : "invalid_metadata")
     const key = preview?.id ?? part.id
-    if (typeof key !== "string" || seen.has(key)) return undefined
+    if (typeof key !== "string") return skip("invalid_metadata")
+    if (seen.has(key)) return skip("duplicate")
     if (seen.size >= 256) seen.delete(seen.values().next().value!)
     seen.add(key)
-    if (!directory || !current) return undefined
-    if (preview) return preview.sessionID === current ? { card: designPreviewCard(preview, directory) } : undefined
-    if (!record(issue) || issue.sessionID !== current) return undefined
+    if (!directory || !current) return skip("missing_context")
+    if (preview) return preview.sessionID === current ? { card: designPreviewCard(preview, directory) } : skip("session_mismatch")
+    if (!record(issue) || issue.sessionID !== current) return skip("session_mismatch")
+    skip(issue.code === "missing_entry" ? "missing_entry" : "copy_failed")
     return { warning: issue.code === "missing_entry" ? "暂无可预览的页面" : "无法创建预览副本，请检查工作区写入权限" }
   }
 }

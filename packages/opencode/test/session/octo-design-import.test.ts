@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test"
 import { rejects } from "node:assert/strict"
+import { channel } from "node:diagnostics_channel"
+import { sanitizeDesignTrace, type DesignTraceEvent } from "@opencode-ai/core/design-preview-trace"
 import * as fs from "node:fs/promises"
 import path from "node:path"
 import { getOctoDesignTask, importOctoDesign } from "@/session/octo-design-import"
@@ -31,6 +33,35 @@ function request(directory: string, paths: string[]) {
     ].join("\n"),
   }
 }
+
+test("diagnostics identify silent skips, entry failures and successful imports without leaking the manifest", async () => {
+  await using tmp = await tmpdir()
+  const req = request(tmp.path, ["页面/index.html"])
+  const events: DesignTraceEvent[] = []
+  const bus = channel("octo.design-preview")
+  const observe = (event: unknown) => events.push(event as DesignTraceEvent)
+  bus.subscribe(observe)
+  try {
+    await importOctoDesign({ ...req, input: { ...req.input, projectRoot: path.dirname(tmp.path) } })
+    await importOctoDesign({ ...req, input: { task: "input:untracked" } })
+    await importOctoDesign({ ...req, text: "downloaded" })
+    await importOctoDesign({ ...req, text: req.text.replace(code, "OTHER123") })
+    await rejects(importOctoDesign({ ...req, text: req.text.replace("保存的文件：", "Files:") }))
+    await rejects(importOctoDesign(request(tmp.path, ["A/index.html", "B/index.html"])))
+    await Bun.write(path.join(tmp.path, ".octo", code, "页面/index.html"), "secret-content")
+    const result = await importOctoDesign(req)
+    expect(events.flatMap((e) => e.reason ?? [])).toEqual([
+      "root_mismatch", "unknown_task", "title_mismatch", "source_mismatch", "invalid_manifest", "multiple_pages", "created",
+    ])
+    expect(events.at(-1)).toMatchObject({ stage: "import.ready", preview: result?.id, scope: "session", kind: "html" })
+    expect(events.map(sanitizeDesignTrace)).toEqual(events)
+    for (const value of [code, tmp.path, "页面", "secret-content", req.sessionID, req.callID, req.messageID]) {
+      expect(JSON.stringify(events)).not.toContain(value)
+    }
+  } finally {
+    bus.unsubscribe(observe)
+  }
+})
 
 test("imports one page, preserving HTML and relative resources without unrelated source files", async () => {
   await using tmp = await tmpdir()

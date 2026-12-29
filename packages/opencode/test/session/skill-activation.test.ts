@@ -1,5 +1,17 @@
 import { describe, expect, test } from "bun:test"
 import { SessionPrompt } from "../../src/session/prompt"
+import { DesignTrace } from "../../src/session/design-trace"
+
+test("识别资源库说明文件的读取请求，排除相似目录名和无关文件", () => {
+  const read = DesignTrace.resourceInstructions
+  expect(read("/private/resourceLibraryScript/resourceLibrary/SKILL.md")?.skill).toBe("resourceLibrary")
+  const fields = read("C:\\private\\octoAgentDesignResourceLibrary\\SKILL.md")
+  expect(fields?.skill).toBe("octoAgentDesignResourceLibrary")
+  expect(JSON.stringify(fields)).not.toContain("private")
+  expect(read("/private/notResourceLibrary/SKILL.md")).toBeUndefined()
+  expect(read("resourceLibrary/intro.md")).toBeUndefined()
+  expect(read(null)).toBeUndefined()
+})
 
 // SPEC-INS-029：extra.skills 是前端自由透传字段（Record<string, unknown>），服务端据此发 skill.used。
 // 上报是旁路观测，任何脏输入都必须静默降级为「不发事件」，绝不能抛错阻断本次发送。

@@ -1,4 +1,5 @@
 import { drizzle } from "drizzle-orm/node-sqlite/driver"
+import { channel } from "node:diagnostics_channel"
 import * as http from "node:http"
 import * as tls from "node:tls"
 import { isProxyConfigV2, readProxyConfig, maskProxyUrl } from "./proxy-config"
@@ -37,6 +38,7 @@ type SidecarStorage = {
 }
 
 type SidecarMessage =
+  | { type: "design-preview"; event: unknown }
   | { type: "sqlite"; progress: { type: "InProgress"; value: number } | { type: "Done" } }
   | { type: "ready" }
   | { type: "stopped" }
@@ -53,6 +55,14 @@ type Listener = {
 
 const parentPort = getParentPort()
 let listener: Listener | undefined
+
+channel("octo.design-preview").subscribe((event) => {
+  try {
+    parentPort.postMessage({ type: "design-preview", event })
+  } catch {
+    // diagnostics_channel 的订阅回调抛错会终止进程，退出时允许丢弃未发送的日志。
+  }
+})
 
 parentPort.on("message", (event) => {
   const command = parseCommand(event.data)

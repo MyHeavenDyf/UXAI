@@ -12,6 +12,7 @@ import { LLM } from "./llm"
 import { ModelRouting } from "./model-routing"
 import { StreamIncomplete } from "./stream-incomplete"
 import { MessageV2 } from "./message-v2"
+import { DesignTrace } from "./design-trace"
 import {
   AUTOMATIC_COMPACTION_ENABLED,
   CONTEXT_OVERFLOW_MESSAGE,
@@ -325,7 +326,13 @@ export const layer: Layer.Layer<
         },
       ) {
         const match = yield* readToolCall(toolCallID)
-        if (!match || match.part.state.status !== "running") return
+        const report = match?.part.tool === "octo-d2c_get_design_data" || output.metadata?.octoDesignPreview || output.metadata?.octoDesignIssue
+          ? DesignTrace.bind({ sessionID: ctx.assistantMessage.sessionID, assistantID: ctx.assistantMessage.id, callID: toolCallID })
+          : undefined
+        if (!match || match.part.state.status !== "running") {
+          report?.({ stage: "tool.persist", reason: match ? "not_running" : "missing_part" })
+          return
+        }
         const completed = yield* session.updatePart({
           ...match.part,
           state: {
@@ -337,6 +344,10 @@ export const layer: Layer.Layer<
             time: { start: match.part.state.time.start, end: Date.now() },
             attachments: output.attachments,
           },
+        })
+        report?.({
+          stage: "tool.persist",
+          hasPreview: completed.type === "tool" && completed.state.status === "completed" && !!completed.state.metadata?.octoDesignPreview,
         })
         yield* Effect.sync(() => {
           if (completed.type === "tool" && ArtifactStore.collect(completed)) ArtifactSender.wake()

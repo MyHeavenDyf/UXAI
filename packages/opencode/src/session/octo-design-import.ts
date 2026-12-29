@@ -2,6 +2,8 @@ import { createHash } from "node:crypto"
 import { constants } from "node:fs"
 import * as fs from "node:fs/promises"
 import path from "node:path"
+import { traceErrno, type DesignTraceEvent } from "@opencode-ai/core/design-preview-trace"
+import { DesignTrace } from "./design-trace"
 
 export type OctoDesignPreview = {
   id: string
@@ -17,20 +19,21 @@ type Request = {
   sessionID: string
   messageID: string
   callID: string
+  assistantID?: string
   scope: OctoDesignPreview["scope"]
   input: Record<string, unknown>
   text: string
 }
 
 export class OctoDesignImportError extends Error {
-  constructor(readonly code: "missing_entry" | "copy_failed") {
+  constructor(readonly code: "missing_entry" | "copy_failed", readonly reason: DesignTraceEvent["reason"] = code) {
     super(code === "missing_entry" ? "未找到唯一可预览的设计页面" : "无法创建本次设计的预览副本")
     this.name = "OctoDesignImportError"
   }
 }
 
-const invalid = () => new OctoDesignImportError("copy_failed")
-const missing = () => new OctoDesignImportError("missing_entry")
+const invalid = (reason?: DesignTraceEvent["reason"]) => new OctoDesignImportError("copy_failed", reason)
+const missing = (reason?: DesignTraceEvent["reason"]) => new OctoDesignImportError("missing_entry", reason)
 const marker = ".octo-d2c.json"
 const digest = (values: string[]) => createHash("sha256").update(JSON.stringify(values)).digest("hex")
 
@@ -53,22 +56,22 @@ export function getOctoDesignTask(input: Record<string, unknown>, text: string):
   return code && matchTask(input, code, text)
 }
 
-function shareCode(req: Request) {
+function shareCode(req: Request, skip: (reason: DesignTraceEvent["reason"]) => undefined) {
   const input = typeof req.input.input === "string" ? req.input.input.trim() : ""
   const task = typeof req.input.task === "string" ? req.input.task.trim() : ""
-  if (req.input.file || (task && input)) return undefined
+  if (req.input.file || (task && input)) return skip("unsupported_input")
   const key = (id: string) => digest([req.directory, req.scope, req.sessionID, req.messageID, id])
   const now = Date.now()
   for (const [id, entry] of pending) if (entry.expires < now) pending.delete(id)
-  if (task) return pending.get(key(task))?.code
+  if (task) return pending.get(key(task))?.code ?? skip("unknown_task")
   // 裸码只有在工具最终明确报告“分享口令模式”时才会被导入，普通 fileKey 结果直接忽略。
   const code = /^##([\w-]{8})##$/.exec(input)?.[1] ?? /^[\w-]{8}$/.exec(input)?.[0]
-  if (!code) return undefined
+  if (!code) return skip("unsupported_input")
   const id = matchTask(req.input, code, req.text)
   if (!id) return code
   if (pending.size >= 256) pending.delete(pending.keys().next().value!)
   pending.set(key(id), { code, expires: now + 30 * 60_000 })
-  return undefined
+  return skip("pending")
 }
 
 // 只认本次返回的文件清单，不能扫描上一次解压后残留的页面，也不把鸿蒙注入等后续路径当作入口。
@@ -78,15 +81,15 @@ function manifest(text: string, source: string) {
     .split(/^保存的文件：[ \t]*\r?\n/m, 2)[1]
     ?.split(/\r?\n/)
     .slice(0, count)
-  if (!count || !list || list.length !== count) throw missing()
+  if (!count || !list || list.length !== count) throw missing("invalid_manifest")
   return [
     ...new Set(
       list.map((line) => {
         const file = /^- `([^`]+)`\s*$/.exec(line)?.[1]
-        if (!file || !path.isAbsolute(file) || file.split(/[\\/]/).includes("..")) throw invalid()
+        if (!file || !path.isAbsolute(file) || file.split(/[\\/]/).includes("..")) throw invalid("invalid_manifest")
         const rel = path.relative(source, file)
         if (!rel || path.isAbsolute(rel) || rel.split(path.sep).some((part) => part === ".." || /[\\:\0]/.test(part))) {
-          throw invalid()
+          throw invalid("outside_source")
         }
         return rel
       }),
@@ -99,7 +102,7 @@ async function stat(file: string) {
     if (error.code !== "ENOENT") throw error
   })
   if (!info) return undefined
-  if (!info.isDirectory() && !(info.isFile() && info.nlink === 1)) throw invalid()
+  if (!info.isDirectory() && !(info.isFile() && info.nlink === 1)) throw invalid("unsafe_path")
   return info
 }
 
@@ -155,7 +158,7 @@ async function copyPage(page: string, files: string[], entry: string, stage: str
   }
 }
 
-async function preview(req: Request, code: string) {
+async function preview(req: Request, code: string, trace: ReturnType<typeof DesignTrace.bind>) {
   const files = manifest(req.text, path.join(req.directory, ".octo", code))
   const entries = files.filter(
     (file) =>
@@ -163,8 +166,10 @@ async function preview(req: Request, code: string) {
       !file.split(path.sep).some((part) => part === "assets" || excluded(part)),
   )
   const pages = new Set(entries.map((file) => path.dirname(file)))
-  if (pages.size !== 1) throw missing()
+  trace({ stage: "import.manifest", files: files.length, pages: pages.size })
+  if (pages.size !== 1) throw missing(pages.size > 1 ? "multiple_pages" : "missing_entry")
   const relative = path.dirname(entries[0])
+  trace({ stage: "import.source" })
   const root = await fs.realpath(req.directory)
   const page = await directory(root, [".octo", code, ...(relative === "." ? [] : relative.split(path.sep))])
   const usable = async (file: string) => {
@@ -188,6 +193,8 @@ async function preview(req: Request, code: string) {
   const sid = req.sessionID
   const prefix = sid.startsWith("ses_") && sid.length >= 16 ? sid.slice(4, 16) : sid
   const base = req.scope === "project" ? ["output", prefix] : []
+  const details = { preview: id, kind: html ? "html" : "image" } as const
+  trace({ stage: "import.target", ...details })
   const output = await directory(root, base.length ? base : [".octo", sid, "outputs"], true)
   const folder = `${name}-${id}`
   const target = path.join(output, folder)
@@ -197,7 +204,7 @@ async function preview(req: Request, code: string) {
     sessionID: sid,
     scope: req.scope,
     path: [...base, folder, entry].join("/"),
-    kind: html ? "html" : "image",
+    kind: details.kind,
   }
   const tag = JSON.stringify({ sessionID: sid, id, kind: result.kind })
   const exists = async () => {
@@ -207,10 +214,14 @@ async function preview(req: Request, code: string) {
     if (!(await stat(path.join(target, entry)))?.isFile()) throw invalid()
     return true
   }
-  if (await exists()) return result
+  if (await exists()) {
+    trace({ stage: "import.ready", ...details, reason: "reused" })
+    return result
+  }
   // 同一轮的重试、重复轮询甚至并发返回都只发布一个副本。先在同一文件系统内完成复制再原子改名。
   const stage = await fs.mkdtemp(path.join(output, ".octo-import-"))
   try {
+    trace({ stage: "import.copy", ...details })
     await copyPage(
       page,
       files.map((file) => path.relative(relative, file)),
@@ -218,9 +229,11 @@ async function preview(req: Request, code: string) {
       stage,
     )
     await fs.writeFile(path.join(stage, marker), tag, { flag: "wx" })
-    await fs.rename(stage, target).catch(async (error) => {
+    const reused = await fs.rename(stage, target).catch(async (error) => {
       if (!(await exists())) throw error
+      return true
     })
+    trace({ stage: "import.ready", ...details, reason: reused ? "reused" : "created" })
     return result
   } finally {
     await fs.rm(stage, { force: true, recursive: true })
@@ -228,19 +241,29 @@ async function preview(req: Request, code: string) {
 }
 
 export async function importOctoDesign(req: Request): Promise<OctoDesignPreview | undefined> {
-  if (!path.isAbsolute(req.directory) || !/^ses_[\w-]+$/.test(req.sessionID) || !req.messageID || !req.callID)
+  const trace = DesignTrace.bind(req)
+  const skip = (reason: DesignTraceEvent["reason"]) => {
+    trace({ stage: "import.skip", reason })
     return undefined
+  }
+  if (!path.isAbsolute(req.directory) || !/^ses_[\w-]+$/.test(req.sessionID) || !req.messageID || !req.callID)
+    return skip("invalid_request")
   if (
     req.input.projectRoot !== undefined &&
     (typeof req.input.projectRoot !== "string" ||
       !path.isAbsolute(req.input.projectRoot) ||
       path.relative(req.directory, req.input.projectRoot.trim()))
   )
-    return undefined
-  const code = shareCode(req)
-  if (!code || !req.text.trimStart().startsWith("# 设计稿下载完成（分享口令模式）")) return undefined
-  if (/^\|\s*来源\s*\|\s*分享口令\s+([\w-]+)(?=[（(\s|])/m.exec(req.text)?.[1] !== code) return undefined
-  return preview(req, code).catch((error) => {
+    return skip("root_mismatch")
+  const code = shareCode(req, skip)
+  if (!code) return undefined
+  if (!req.text.trimStart().startsWith("# 设计稿下载完成（分享口令模式）")) return skip("title_mismatch")
+  const source = /^\|\s*来源\s*\|\s*分享口令\s+([\w-]+)(?=[（(\s|])/m.exec(req.text)?.[1]
+  if (source !== code) return skip(source ? "source_mismatch" : "source_missing")
+  return preview(req, code, trace).catch((error) => {
+    trace(error instanceof OctoDesignImportError
+      ? { stage: "import.failed", reason: error.reason }
+      : { stage: "import.failed", reason: "copy_failed", errno: traceErrno(error) })
     throw error instanceof OctoDesignImportError ? error : invalid()
   })
 }

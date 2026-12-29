@@ -1,4 +1,5 @@
 import log from "electron-log/main.js"
+import { sanitizeDesignTrace } from "@opencode-ai/core/design-preview-trace"
 import { readFileSync, readdirSync, statSync, unlinkSync } from "node:fs"
 import { dirname, join } from "node:path"
 
@@ -8,14 +9,34 @@ const TAIL_LINES = 1000
 // SPEC-INS-011 阶段3:renderer console 转发到独立文件 insight-debug.log(同 logs 目录),
 // 不污染主进程 main.log;独立 5MB 滚动,沿用 cleanup() 的 7 天清理。
 export const insightDebugLog = log.create({ logId: "insight-debug" })
+const designPreviewLog = log.create({ logId: "design-preview" })
+
+export function logDesignPreview(value: unknown) {
+  try {
+    const event = sanitizeDesignTrace(value)
+    if (event) designPreviewLog.info(JSON.stringify(event))
+  } catch {
+    // 诊断失败不能阻断工具执行或页面加载。
+  }
+}
+
+export function designPreviewLogPath() {
+  return designPreviewLog.transports.file.getFile().path
+}
 
 export function initLogging() {
   log.transports.file.maxSize = 5 * 1024 * 1024
   insightDebugLog.transports.file.fileName = "insight-debug.log"
   insightDebugLog.transports.file.maxSize = 5 * 1024 * 1024
   insightDebugLog.transports.console.level = false // 不重复打到主进程 stdout
+  designPreviewLog.transports.file.fileName = "design-preview.log"
+  designPreviewLog.transports.file.maxSize = 2 * 1024 * 1024
+  designPreviewLog.transports.file.writeOptions = { ...designPreviewLog.transports.file.writeOptions, mode: 0o600 }
+  designPreviewLog.transports.console.level = false
+  if (designPreviewLog.transports.ipc) designPreviewLog.transports.ipc.level = false
   initConsoleTransport()
   cleanup()
+  logDesignPreview({ stage: "desktop.start" })
   return log
 }
 

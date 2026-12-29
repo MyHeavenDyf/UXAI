@@ -35,7 +35,7 @@ afterEach(() => {
 })
 
 function desktop(
-  value: Pick<DesktopApi, "saveFilePicker" | "writeFileBuffer" | "exportToolDiagnostics" | "toolDiagnosticsEnabled">,
+  value: Pick<DesktopApi, "saveFilePicker" | "writeFileBuffer" | "exportToolDiagnostics" | "toolDiagnosticsEnabled" | "showDesignPreviewLog">,
 ) {
   Object.defineProperty(window, "api", { value, configurable: true })
 }
@@ -367,6 +367,22 @@ it("浏览器下载可读的 UTF-8 文本，保留日志中的特殊字符", asy
     click.mockRestore()
     create.mockRestore()
   }
+})
+
+it("普通版可从设置定位独立的设计稿预览日志，定位失败不展示原始错误", async () => {
+  const { DesignPreviewLog } = await import("../../components/tool-diagnostics")
+  desktop({ showDesignPreviewLog: async () => { throw new Error("/private/log") } })
+  const root = document.createElement("div")
+  document.body.append(root)
+  const cleanup = render(() => createComponent(DesignPreviewLog, {}), root)
+  dispose = () => {
+    cleanup()
+    root.remove()
+  }
+  buttons("定位日志文件")[0].click()
+  await Bun.sleep(0)
+  expect(root.textContent).toContain("找不到日志")
+  expect(root.textContent).not.toContain("private")
 })
 
 it("普通版即使暴露导出方法也不展示诊断入口", async () => {

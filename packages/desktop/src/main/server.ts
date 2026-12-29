@@ -12,6 +12,7 @@ import { maskProxyUrl, proxyConfigFile } from "./proxy-config"
 import { resolveProxyEnv, type ResolvedProxyEnv } from "./proxy-resolve"
 import { bundledRipgrepPath, bundledPluginSdkPath } from "./migrate"
 import { getStore } from "./store"
+import { logDesignPreview } from "./logging"
 import type { DesktopStorage } from "./storage"
 import type { SqliteMigrationProgress } from "../preload/types"
 
@@ -20,6 +21,7 @@ export type WslConfig = { enabled: boolean }
 export type HealthCheck = { wait: Promise<void> }
 
 type SidecarMessage =
+  | { type: "design-preview"; event: unknown }
   | { type: "sqlite"; progress: SqliteMigrationProgress }
   | { type: "ready" }
   | { type: "stopped" }
@@ -123,6 +125,10 @@ export async function spawnLocalServer(
     exit.resolve(code)
   })
   child.on("error", (error) => options.onStderr?.(`utility process error: ${serializeError(error).message}`))
+  // 启动监听器在 ready 后移除，设计稿下载发生在此之后。
+  child.on("message", (message: SidecarMessage) => {
+    if (message.type === "design-preview") logDesignPreview(message.event)
+  })
 
   child.stdout?.on("data", (chunk: Buffer) => options.onStdout?.(chunk.toString("utf8").trimEnd()))
   child.stderr?.on("data", (chunk: Buffer) => options.onStderr?.(chunk.toString("utf8").trimEnd()))

@@ -1,3 +1,5 @@
+import type { DesignTraceEvent } from "@opencode-ai/core/design-preview-trace"
+
 export type AssetsConfigUser = {
   isRemember?: boolean
   designSpec?: string
@@ -76,6 +78,8 @@ export type DesktopApi = {
   showItemInFolder?: (path: string) => void
   saveFilePicker?: (opts?: { title?: string; defaultPath?: string }) => Promise<string | null>
   toolDiagnosticsEnabled?: boolean
+  logDesignPreview?: (event: DesignTraceEvent) => void
+  showDesignPreviewLog?: () => Promise<void>
   exportToolDiagnostics?: (opts?: { callIDs?: string[] }) => Promise<string | null>
   downloadResource?: (url: string, destPath: string) => Promise<void>
   downloadResourceToTemp?: (url: string, namespace: string, filename: string) => Promise<string>
@@ -144,6 +148,14 @@ export type DesktopApi = {
 
 export function getDesktopApi(): DesktopApi | undefined {
   return (window as unknown as { api?: DesktopApi }).api
+}
+
+export function logDesignPreview(event: DesignTraceEvent) {
+  try {
+    if (typeof window !== "undefined") getDesktopApi()?.logDesignPreview?.(event)
+  } catch {
+    // A closed or unavailable desktop bridge must not interrupt a preview.
+  }
 }
 
 export function getArtifactFilename(filePath: string): string {

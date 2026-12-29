@@ -1,4 +1,5 @@
 import { Schema, Node as PMNode } from "prosemirror-model"
+import { inheritSkillOrigin } from "../../utils/skill-trace"
 
 export interface MentionAttrs {
   id: string | null
@@ -91,14 +92,16 @@ export function extractMentionsFromDoc(doc: PMNode): MentionAttrs[] {
   const mentions: MentionAttrs[] = []
   doc.descendants((node: PMNode) => {
     if (node.type.name === "mention") {
-      mentions.push({
+      const mention = {
         id: node.attrs.id,
         name: node.attrs.name,
         type: node.attrs.type,
         label: node.attrs.label,
         path: node.attrs.path,
         realPathName: node.attrs.realPathName,
-      })
+      }
+      if (mention.type === "skill") inheritSkillOrigin(node, mention)
+      mentions.push(mention)
     }
   })
   return mentions

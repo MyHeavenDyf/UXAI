@@ -1,6 +1,8 @@
 import { NodeFileSystem } from "@effect/platform-node"
 import { FetchHttpClient } from "effect/unstable/http"
 import { expect } from "bun:test"
+import { channel } from "node:diagnostics_channel"
+import { traceKey, type DesignTraceEvent } from "@opencode-ai/core/design-preview-trace"
 import { Cause, Effect, Exit, Fiber, Layer, Stream } from "effect"
 import { dynamicTool, jsonSchema } from "ai"
 import path from "path"
@@ -610,6 +612,15 @@ it.live("prompt emits v2 prompted and synthetic events", () =>
   ),
 )
 
+const collectDesignEvents = Effect.fnUntraced(function* () {
+  const events: DesignTraceEvent[] = []
+  const bus = channel("octo.design-preview")
+  const observe = (event: unknown) => events.push(event as DesignTraceEvent)
+  bus.subscribe(observe)
+  yield* Effect.addFinalizer(() => Effect.sync(() => bus.unsubscribe(observe)))
+  return events
+})
+
 // SPEC-INS-029：insight 的 @技能走 synthetic 注入（SPEC-INS-023 §2.2 的 3b），不调 skill 工具也不走
 // session.command，服务端因此看不到「技能被激活」。前端在 extra.skills 里声明，事件由服务端在权威侧发。
 // 用 noReply 跑：既不需要模型，也正好锁住「publish 落在 noReply 提前返回之前」这个落点。
@@ -693,6 +704,7 @@ Instructions here.
         seen.push(evt.properties.skillName)
       })
       const chat = yield* sessions.create({ title: "cmd-skill-once" })
+      const events = yield* collectDesignEvents()
 
       yield* llm.text("done")
       const result = yield* prompt.command({
@@ -704,6 +716,10 @@ Instructions here.
       expect(result.info.role).toBe("assistant")
       yield* Effect.sleep("50 millis")
       expect(seen.filter((name) => name === "cmd-used-once")).toEqual(["cmd-used-once"])
+      expect(events.filter((event) => event.stage.startsWith("skill."))).toMatchObject([{
+        stage: "skill.injected", source: "frontend", skillKey: traceKey("cmd-used-once"), session: traceKey(chat.id),
+      }])
+      expect(JSON.stringify(events)).not.toContain("cmd-used-once")
       unsubscribe()
       }),
       {
@@ -713,6 +729,46 @@ Instructions here.
         config: (url: string) => ({ ...providerCfg(url), agent: { build: { permission: { skill: "allow" } } } }),
       },
     ),
+  30_000,
+)
+
+it.live("skill trace separates injected skills, resource hints and model calls in one turn", () =>
+  provideTmpdirServer(
+    Effect.fnUntraced(function* ({ dir, llm }) {
+      const name = "octoAgentDesignResourceLibrary"
+      yield* Effect.promise(() => Bun.write(
+        path.join(dir, ".opencode", "skill", name, "SKILL.md"),
+        `---\nname: ${name}\ndescription: Local fixture.\n---\nPrivate skill content.`,
+      ))
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const chat = yield* sessions.create({
+        title: "skill source", permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      })
+      const events = yield* collectDesignEvents()
+      yield* llm.tool("skill", { name })
+      yield* llm.tool("skill", { name: "private-unknown-skill" })
+      yield* llm.text("done")
+      yield* prompt.prompt({
+        sessionID: chat.id, model: ref, agent: "octo_make", extra: { skills: [name] },
+        parts: [{ type: "text", text: "[Resource Library]\n##AbCd1234##", metadata: { octoDesignScope: "session" } }],
+      })
+      const skills = events.filter((event) => event.stage.startsWith("skill."))
+      expect(skills).toMatchObject([
+        { stage: "skill.injected", source: "frontend", skill: name },
+        { stage: "skill.resource_prompt" },
+        { stage: "skill.call", source: "model", skill: name, agent: "octo_make" },
+        { stage: "skill.done", source: "model", skill: name },
+        { stage: "skill.call", source: "model", skill: "other" },
+        { stage: "skill.failed", source: "model", skill: "other" },
+      ])
+      expect(skills[2].call).toBeTruthy()
+      expect(skills[2].call).toBe(skills[3].call)
+      expect(new Set(skills.map((event) => event.turn)).size).toBe(1)
+      expect(JSON.stringify(events)).not.toMatch(/AbCd1234|private-unknown-skill|Private skill content/)
+    }),
+    { git: true, config: providerCfg },
+  ),
   30_000,
 )
 
@@ -3456,6 +3512,7 @@ itMcp.live(
   () =>
     provideTmpdirServer(
       Effect.fnUntraced(function* ({ dir, llm }) {
+        const events = yield* collectDesignEvents()
         const prompt = yield* SessionPrompt.Service
         const sessions = yield* Session.Service
         const chat = yield* sessions.create({
@@ -3483,6 +3540,17 @@ itMcp.live(
         expect(yield* Effect.promise(() => Bun.file(path.join(dir, preview.path)).text())).toBe("project")
         expect(tools[1].state.metadata.octoDesignPreview).toBeUndefined()
         expect(tools[1].state.output).toContain("分享口令模式")
+        const first = events.filter((event) => event.call === traceKey(tools[0].callID, tools[0].messageID))
+        expect(first.map((event) => event.stage)).toEqual([
+          "mcp.start", "mcp.execute", "mcp.result", "import.manifest", "import.source",
+          "import.target", "import.copy", "import.ready", "tool.return", "tool.persist",
+        ])
+        expect(first.at(-1)).toMatchObject({ hasPreview: true })
+        expect(events.find((event) => event.call === traceKey(tools[1].callID, tools[1].messageID) && event.stage === "mcp.result"))
+          .toMatchObject({ reason: "missing_context", hasTitle: true, hasList: true, hasIndex: true })
+        expect(events.filter((e) => e.stage === "turn.end")).toHaveLength(2)
+        expect(JSON.stringify(events)).not.toContain("AbCd1234")
+        expect(JSON.stringify(events)).not.toContain(dir)
       }),
       { git: true, config: providerCfg },
     ),

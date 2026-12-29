@@ -4,6 +4,8 @@ import type { AsrResultEvent, DownloadSavePathInfo, ElectronAPI, InitStep, Sessi
 // jk-j60099994-replace-with-dyf-bridge-preload-import-end
 
 const api: ElectronAPI = {
+  logDesignPreview: (event) => ipcRenderer.send("log-design-preview", event),
+  showDesignPreviewLog: () => ipcRenderer.invoke("show-design-preview-log"),
   ...(import.meta.env.OCTO_DIAGNOSTIC === "1" ? {
     toolDiagnosticsEnabled: true,
     diagnosticConfig: ipcRenderer.sendSync("tool-diagnostics-config"),

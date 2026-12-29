@@ -161,7 +161,8 @@ import { autoSaveArtifact, inferArtifactFilePath, sanitizeFilename, extractFileC
 import { parseAllArtifactsFromText, dedupeArtifactCards } from "./utils/artifact-cards"
 import { getFileIcon as getFileKindIcon } from "./icons/file-type-icons"
 import { persistTabChanges, tabToOutputCard } from "./utils/tab-persistence"
-import { createDesignPreviewListener, isDesignPreviewFile } from "./utils/design-preview"
+import { createDesignPreviewListener, isDesignPreviewFile, traceDesignFile, traceDesignSend } from "./utils/design-preview"
+import { traceSkillAliases, traceSkillCommand, traceSkillInsert, traceSkillSend } from "./utils/skill-trace"
 import { saveSessionTabs, loadSessionTabs } from "./utils/tab-state-store"
 import { scanDesignPlanFromMessages, isPlanConfirmed } from "./utils/design-plan-scanner"
 import { scanStrategyFields, EMPTY_STRATEGY_FORM, type StrategyFormData } from "./utils/strategy-form-scanner"
@@ -355,7 +356,7 @@ function MakeContent() {
   const projectSelection = useProjectSelection()
   // 代码类型工作区:session 只隔离对话不隔离产物 (统一文件树:产物/上传落项目根,标注走 .octo/comments)
   const isProjectScope = () => workspaceKind() === "code"
-  const designMetadata = () => ({ octoDesignScope: isProjectScope() ? "project" : "session" })
+  const designMetadata = () => ({ octoDesignScope: isProjectScope() ? "project" : "session" } as const)
 
   // 评估状态上下文:assessment-state 按此推导评审文件路径与状态文件路径。
   
@@ -2488,6 +2489,7 @@ const sessionMessagesLoaded = createMemo(() => {
       
       if (fullConfig) {
         setSkillConfig(fullConfig)
+        traceSkillAliases(fullConfig)
       } else {
         // Fallback: only load panel if full config failed
         const platformSkills = await loadSkillsFromPanel("octo_make")
@@ -4074,6 +4076,8 @@ const sessionMessagesLoaded = createMemo(() => {
             startTime: Date.now(),
             inputText: cmd.slice(0, 30)
           })
+          traceDesignSend(mainSid, skillPrompt, "command", designMetadata().octoDesignScope)
+          traceSkillSend(mainSid, skill, "plan")
           await sdk.client.session.command({
             sessionID: mainSid,
             command: skill.name,
@@ -4095,6 +4099,7 @@ const sessionMessagesLoaded = createMemo(() => {
         // displayText 已写入 part metadata，渲染端从同步回来的 part 读取——
         // 产物目录前缀拼进 text 与方案内容走同一条隐藏通道，气泡仍只显示 [confirm-plan xxx]。
         const promptText = artifactFolderPrefix ? artifactFolderPrefix + "\n" + message : message
+        traceDesignSend(mainSid, message, "prompt", designMetadata().octoDesignScope)
         await sdk.client.session.prompt({
           sessionID: mainSid,
           agent: "octo_make",
@@ -4218,6 +4223,7 @@ const sessionMessagesLoaded = createMemo(() => {
 
       // 有输入直接发，无输入等用户提交
       if (userInput) {
+        traceDesignSend(childSession.id, userInput, "prompt")
         sdk.client.session.prompt({ sessionID: childSession.id, agent: "ict_pattern", ...getModelRequest(modelKey), parts: [{ type: "text", text: userInput }] })
           .catch((err: any) => { console.error("[MakePage] prompt ict_pattern failed", err); setOptimisticPatternIntent(false); showOctoToast({ title: "发送失败", description: sessionErrorMessage(err, "请稍后重试"), variant: "error" }) })
       } else {
@@ -4403,11 +4409,13 @@ const sessionMessagesLoaded = createMemo(() => {
       setPlanParentSessionId(sid)
       _enteringPlan = false
       savePlanSkillHandoff(sid, childSession.id, skills.map((skill) => ({ name: skill.name, label: skill.label })))
+      for (const skill of skills) traceSkillSend(sid, skill, undefined, "skill.stash")
 
       setResultViewMode("plan")
       setPlanPhaseMap(prev => ({ ...prev, [sid]: "strategy" }))
       setUserChangedPhase(false)
       setManualStrategyFormData({})
+      traceDesignSend(childSession.id, initialPrompt, "prompt")
       sdk.client.session.prompt({
         sessionID: childSession.id,
         agent: "octo_make_plan",
@@ -5323,6 +5331,7 @@ const sessionMessagesLoaded = createMemo(() => {
         if (sel.type === 'skill') {
           if (inPlanSession) {
             planSkillStash.push({ name: sel.name, label: sel.label })
+            traceSkillSend(params.id ?? sessionId, sel, undefined, "skill.stash")
           } else {
             processedText = processedText.replace(`@${sel.name}`, ` /${sel.name} `)
           }
@@ -5470,6 +5479,7 @@ const sessionMessagesLoaded = createMemo(() => {
         if (inPlanSession && m.cmd.source === "skill") {
           octoLog("[MakePage] slash-detect skill skipped in plan session:", { cmdName: m.cmd.name, args: cleanPrompt })
           planSkillStash.push({ name: m.cmd.name, label: m.cmd.name })
+          traceSkillSend(params.id ?? sessionId, m.cmd, "slash", "skill.stash")
           continue
         }
         octoLog("[MakePage] slash-detect matched command:", {
@@ -5558,8 +5568,12 @@ const sessionMessagesLoaded = createMemo(() => {
             inputText: (fullDisplayText || text).slice(0, 30)
           })
 
+          traceDesignSend(sessionId, seg.args, "command", artifactFolderPrefix ? designMetadata().octoDesignScope : "missing")
+          const messageID = await prepareDelivery(sessionId, baseDir)
+          const matchingSkills = matches.filter((m) => m.cmd.name === seg.cmd && m.cmd.source === "skill")
+          if (matchingSkills.length) traceSkillCommand(sessionId, seg.cmd, skillMentions, matchingSkills.length, messageID)
           const ok = await executeSessionCommand({
-            messageID: await prepareDelivery(sessionId, baseDir),
+            messageID,
             sessionID: sessionId,
             command: seg.cmd,
             arguments: seg.args,
@@ -5651,6 +5665,7 @@ const sessionMessagesLoaded = createMemo(() => {
       // 若 await,sending 会一直 true 到模型回复结束,输入框被全程禁用。
       // fire-and-forget + .catch:sendMessage 立即返回,handleSubmit 的 finally 把 sending 重置,
       // 模型回复期间靠 effectiveBusy() (handleSubmit 入口处 early-return) 防重入。
+      traceDesignSend(sessionId, text, "prompt", artifactFolderPrefix ? designMetadata().octoDesignScope : "missing")
       void sdk.client.session.prompt({
         messageID: await prepareDelivery(sessionId, baseDir),
         sessionID: sessionId,
@@ -5703,6 +5718,7 @@ const sessionMessagesLoaded = createMemo(() => {
     if (SPEC_SELECTOR_VISIBLE && specName && specDisplay) {
       text = `@${specName} ` + text
       mentions = [{ type: 'skill', name: specName, label: specDisplay, id: specName, path: "" }, ...mentions]
+      traceSkillInsert(mentions[0], mentions[0], "selector")
     }
 
    
@@ -5714,6 +5730,7 @@ const sessionMessagesLoaded = createMemo(() => {
         if (!mentions.some(m => m.type === "skill" && m.name === selected)) {
           text = `​@${selected}​ ` + text
           mentions = [{ type: 'skill', name: selected, label: selected, id: selected, path: "" }, ...mentions]
+          traceSkillInsert(mentions[0], mentions[0], "selector")
           tracker.interaction({ module: "design", name: "send-design-system", extend: JSON.stringify({ designSystem: selected }) })
         }
       }
@@ -5725,6 +5742,7 @@ const sessionMessagesLoaded = createMemo(() => {
         if (!mentions.some(m => m.type === "skill" && m.name === selected)) {
           text = `\u200b@${selected}\u200b ` + text
           mentions = [{ type: 'skill', name: selected, label: selected, id: selected, path: "" }, ...mentions]
+          traceSkillInsert(mentions[0], mentions[0], "selector")
           tracker.interaction({ module: "design", name: "send-design-system", extend: JSON.stringify({ designSystem: selected, scope: "session" }) })
         }
       }
@@ -5848,6 +5866,9 @@ const sessionMessagesLoaded = createMemo(() => {
           localStorage.setItem(PLAN_CHILD_LOCALSTORAGE_PREFIX + session.id, childSession.id)
           _planChildSessionCache[session.id] = childSession.id
           savePlanSkillHandoff(session.id, childSession.id, skills)
+          for (const skill of mentions) {
+            if (skill.type === "skill") traceSkillSend(session.id, skill, undefined, "skill.stash")
+          }
           setResultViewMode("plan")
           setPlanPhaseMap(prev => ({ ...prev, [session.id]: "strategy" }))
           setUserChangedPhase(false)
@@ -5859,6 +5880,7 @@ const sessionMessagesLoaded = createMemo(() => {
             throw new Error("Failed to sync plan session")
           }
           navigate(`/make/${session.id}`)
+          traceDesignSend(childSession.id, initialPrompt, "prompt")
           await sdk.client.session.prompt({
             sessionID: childSession.id,
             agent: "octo_make_plan",
@@ -5893,6 +5915,7 @@ const sessionMessagesLoaded = createMemo(() => {
           local.session.promote(sdk.directory, session.id)
           navigate(`/make/${session.id}`)
           if (userInput2) {
+            traceDesignSend(patternChildSession.id, userInput2, "prompt")
             await sdk.client.session.prompt({
               sessionID: patternChildSession.id, agent: "ict_pattern", ...getModelRequest(capturedModelKey),
               parts: [{ type: "text", text: userInput2 }],
@@ -7019,6 +7042,7 @@ const sessionMessagesLoaded = createMemo(() => {
 
   /** 打开结果到 ResultViewer（优先恢复 localStorage 编辑版本） */
   async function handleOpenResult(card: OutputCard) {
+    if (card.artifactKind === "octoDesignPreview") traceDesignFile(card.filePath, "ui.open")
     const fromAttachment = card.fromAttachment ?? false
     // 不支持预览的 file 类型:弹窗提示 + 提供下载入口,不打开 result-viewer tab。
     // 必须在 setResultViewMode/ml.showRight 之前拦截,否则会切到 tabs 模式显示空 ResultViewer。
@@ -7182,6 +7206,7 @@ const sessionMessagesLoaded = createMemo(() => {
       if (existingLocal) {
         // ★ 先 activate,后台再比对磁盘内容(镜像 non-link 分支的优化)
         tabStore.activate(existingLocal.id)
+        traceDesignFile(absolutePath, "ui.tab", "reused")
         tracker.interaction({ module: "design", name: "preview-link", extend: JSON.stringify({ type: "local", reused: true }) })
         // 媒体类型跳过:二进制文件当文本解码无意义且耗 CPU; 不可预览扩展名也跳过
         if (!["image", "video", "audio", "pdf"].includes(existingLocal.type) && !isBlockedLocalFile(existingLocal.filePath ?? "")) {
@@ -7194,6 +7219,7 @@ const sessionMessagesLoaded = createMemo(() => {
             try {
               const api = getDesktopApi()
               const buf = await api?.readFileBuffer?.(existingLocal.filePath!)
+              if (buf === null) traceDesignFile(absolutePath, "ui.error", "read_failed")
               if (!buf) return
               const currentTab = tabStore.tabs().find(t => t.id === existingLocal.id)
               if (!currentTab) return
@@ -7211,6 +7237,7 @@ const sessionMessagesLoaded = createMemo(() => {
                 await historyController.onTabOpen({ ...currentTab }, existingBefore)
               }
             } catch (err) {
+              traceDesignFile(absolutePath, "ui.error")
               console.error("[handleOpenLocalFile] background content compare failed", err)
             }
           })()
@@ -7233,9 +7260,11 @@ const sessionMessagesLoaded = createMemo(() => {
         fromAttachment,
       })
 
+      traceDesignFile(absolutePath, "ui.tab", "created")
       if (inferredType !== "design-plan" && !(inferredType === "image" && card.artifactKind === "octoDesignPreview")) {
         const api = getDesktopApi()
         const buf = await api?.readFileBuffer?.(absolutePath)
+        if (buf === null) traceDesignFile(absolutePath, "ui.error", "read_failed")
         // 超大文件跳过 decode:防止巨型文本撑爆 tab store 与下游渲染器
         if (buf && buf.byteLength <= MAX_LOCAL_PREVIEW_BYTES) {
           const fileContent = new TextDecoder().decode(buf)

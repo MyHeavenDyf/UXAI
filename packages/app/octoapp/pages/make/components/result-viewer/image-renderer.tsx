@@ -1,5 +1,6 @@
 import type { JSX } from "solid-js"
 import { createSignal, createEffect, Show } from "solid-js"
+import { traceDesignFile } from "../../utils/design-preview"
 import { resolveMediaUrl } from "./media-url"
 
 interface Props {
@@ -24,7 +25,11 @@ export function ImageRenderer(props: Props): JSX.Element {
           src={resolveMediaUrl(props.filePath, props.refreshKey, props.sdkUrl, props.sdkDirectory)}
           alt="preview"
           class="max-w-full max-h-full object-contain"
-          onError={() => setErrored(true)}
+          onLoad={() => traceDesignFile(props.filePath, "ui.load")}
+          onError={() => {
+            traceDesignFile(props.filePath, "ui.error")
+            setErrored(true)
+          }}
         />
       </Show>
     </div>

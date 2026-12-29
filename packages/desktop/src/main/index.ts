@@ -550,6 +550,7 @@ function wireMenu() {
 }
 
 registerIpcHandlers({
+  getMainWindow: () => mainWindow,
   killSidecar: () => killSidecar(),
   awaitInitialization: async (sendStep) => {
     sendStep(initStep)

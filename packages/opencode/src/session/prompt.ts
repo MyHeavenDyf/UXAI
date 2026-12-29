@@ -9,6 +9,8 @@ import * as EffectZod from "@/util/effect-zod"
 import { SessionID, MessageID, PartID } from "./schema"
 import { MessageV2 } from "./message-v2"
 import { getOctoDesignTask, importOctoDesign, OctoDesignImportError, type OctoDesignPreview } from "./octo-design-import"
+import { DesignTrace } from "./design-trace"
+import { skillTraceFields } from "@opencode-ai/core/design-preview-trace"
 import * as Log from "@opencode-ai/core/util/log"
 import { SessionRevert } from "./revert"
 import * as Session from "./session"
@@ -957,6 +959,18 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             // Session parts may freeze SDK input while before-hooks await I/O.
             // Keep the tracked request snapshot separate from mutable execution arguments.
             const args = artifactTracking ? structuredClone(requestedArgs) : requestedArgs
+            const skill = item.id === "skill" ? skillTraceFields(record(args).name) : undefined
+            const read = item.id === "read" ? DesignTrace.resourceInstructions(record(args).filePath) : undefined
+            const report = skill || read ? DesignTrace.bind({
+              sessionID: design?.sessionID ?? input.session.id,
+              messageID: design?.messageID ?? input.processor.message.parentID,
+              assistantID: input.processor.message.id,
+              callID: options.toolCallId,
+            }) : undefined
+            const detail = report ? {
+              ...skill, ...read, agent: DesignTrace.agent(input.agent.name), child: !!input.session.parentID, source: "model" as const,
+            } : undefined
+            report?.({ stage: skill ? "skill.call" : "skill.read_instructions", ...detail })
             return run.promise(
               ToolCalls.observe({ messageID: input.processor.message.id, sessionID: input.session.id,
                 callID: options.toolCallId, tool: item.id, args: requestedArgs }, Effect.gen(function* () {
@@ -973,7 +987,11 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   (yield* Effect.try({ try: () => ArtifactStore.enabled(ctx.messageID), catch: (error) => error }).pipe(
                     Effect.catch(() => Effect.succeed(false)),
                   ))
-                const execution = item.execute(args, ctx)
+                const action = item.execute(args, ctx)
+                const execution = skill && report
+                  ? action.pipe(Effect.onExit((exit) => Effect.sync(() =>
+                      report({ stage: Exit.isSuccess(exit) ? "skill.done" : "skill.failed", ...detail }))))
+                  : action
                 const result = yield* file && tracked
                   ? withFiles([path.resolve(input.session.directory, file)], execution)
                   : execution
@@ -1024,6 +1042,16 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         const schema = yield* Effect.promise(() => Promise.resolve(asSchema(item.inputSchema).jsonSchema))
         const transformed = ProviderTransform.schema(input.model, schema)
         const wrapped = (requestedArgs: any, opts: ToolExecutionOptions) => {
+          const report = key.startsWith("octo-d2c_") || key.endsWith("_get_design_data")
+            ? DesignTrace.bind({
+                sessionID: design?.sessionID ?? input.session.id,
+                messageID: design?.messageID ?? input.processor.message.parentID,
+                assistantID: input.processor.message.id,
+                scope: design?.scope ?? "missing",
+                callID: opts.toolCallId,
+              })
+            : undefined
+          report?.({ stage: "mcp.start", child: !!input.session.parentID, reason: designTool ? undefined : "other_tool" })
           const trace = MCPDiagnostics.start({
             sessionID: input.session.id, messageID: input.processor.message.id, callID: opts.toolCallId, tool: key,
             modelID: input.processor.message.modelID, providerID: input.processor.message.providerID,
@@ -1045,6 +1073,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 yield* ctx.ask({ permission: key, metadata: {}, patterns: ["*"], always: ["*"] })
                 yield* ToolCalls.safely(() => ToolCalls.executing(ctx.messageID, opts.toolCallId))
                 trace?.step("execute")
+                report?.({ stage: "mcp.execute", input: DesignTrace.inputKind(record(args)), hasRoot: record(args).projectRoot !== undefined })
                 const invoke = (params: Record<string, unknown>) =>
                   Effect.promise<Awaited<ReturnType<typeof execute>>>(() => MCPDiagnostics.run(trace, () => execute(params, opts)))
                 let reply = yield* invoke(args)
@@ -1055,6 +1084,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                     const first = reply.content[0]
                     const task = first?.type === "text" && getOctoDesignTask(record(args), first.text)
                     if (!task) break
+                    report?.({ stage: "mcp.poll", attempt: n + 1 })
                     reply = yield* invoke({ task, projectRoot: design.directory })
                   }
                 }
@@ -1114,8 +1144,19 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 )
               }).pipe(Effect.catchDefect(() => Effect.logWarning("[octo:artifact] MCP fact capture failed")))
               const text = textParts.join("\n\n")
+              report?.({
+                stage: "mcp.result",
+                reason: result.isError ? "mcp_error" : opts.abortSignal?.aborted ? "aborted"
+                  : !designTool ? "other_tool" : !design ? "missing_context" : undefined,
+                hasTitle: text.includes("设计稿下载完成（分享口令模式）"),
+                hasList: text.includes("保存的文件："),
+                hasIndex: text.includes("index.html"),
+                hasImage: text.includes("screenshot.png"),
+              })
               const local = design && designTool && !result.isError && !opts.abortSignal?.aborted
-                ? yield* Effect.promise(() => previewResult({ ...design, callID: opts.toolCallId, input: record(args), text }))
+                ? yield* Effect.promise(() => previewResult({
+                    ...design, assistantID: input.processor.message.id, callID: opts.toolCallId, input: record(args), text,
+                  }))
                 : undefined
               const truncated = yield* truncate.output(local?.text ?? text, {}, input.agent)
               const metadata = {
@@ -1143,8 +1184,12 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 yield* input.processor.completeToolCall(opts.toolCallId, output)
               }
               trace?.step("mcp.return", output)
+              report?.({ stage: "tool.return", hasPreview: !!local?.preview, preview: local?.preview?.id })
               return output
-            }).pipe(Effect.tapCause((cause) => Effect.sync(() => trace?.failed(Cause.squash(cause))))), opts.abortSignal),
+            }).pipe(Effect.tapCause((cause) => Effect.sync(() => {
+              report?.({ stage: "mcp.failed", reason: opts.abortSignal?.aborted ? "aborted" : "tool_error" })
+              trace?.failed(Cause.squash(cause))
+            }))), opts.abortSignal),
           )
         }
         // 内置直传白名单(octo-d2c):design 关键链路以真实 API 工具形态进请求,
@@ -2675,7 +2720,17 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         // ②publish 用 catchDefect 兜底——`GlobalBus.emit` 是同步 EventEmitter,某个 SSE 订阅者抛错会
         // 顺着栈冒上来变成 defect,不兜就会让一次正常发送失败。上报失败宁可丢事件,不能丢消息。
         for (const skillName of readActivatedSkills(input.extra)) {
+          // session.command and explicit extra.skills converge here. A user-side tool card is not a model call.
+          DesignTrace.bind({ sessionID: session.id, messageID: message.info.id })({
+            stage: "skill.injected", source: "frontend", agent: DesignTrace.agent(message.info.agent),
+            child: !!session.parentID, ...skillTraceFields(skillName),
+          })
           yield* bus.publish(SkillUsed, { skillName }).pipe(Effect.catchDefect(() => Effect.void))
+        }
+        if (input.parts.some((part) => part.type === "text" && /^\[Resource Library\][ \t]*\r?$/m.test(part.text))) {
+          DesignTrace.bind({ sessionID: session.id, messageID: message.info.id })({
+            stage: "skill.resource_prompt", agent: DesignTrace.agent(message.info.agent), child: !!session.parentID,
+          })
         }
 
         const permissions: Permission.Ruleset = []
@@ -2688,7 +2743,18 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         }
 
         if (input.noReply === true) return message
-        const run = loop({ sessionID: input.sessionID }, identity)
+        const watch = input.parts.some((part) => part.type === "text" && /##[\w-]{8}##|传送口令|分享口令/.test(part.text))
+          ? DesignTrace.bind({
+              sessionID: typeof design === "object" ? design.sessionID : session.id,
+              messageID: typeof design === "object" ? design.messageID : message.info.id,
+              scope: typeof design === "object" ? design.scope : design ?? "missing",
+            })
+          : undefined
+        watch?.({ stage: "turn.start", child: !!session.parentID })
+        const action = loop({ sessionID: input.sessionID }, identity)
+        const run = watch
+          ? action.pipe(Effect.ensuring(Effect.sync(() => watch({ stage: "turn.end", child: !!session.parentID }))))
+          : action
         if (!design || (typeof design === "string" && session.parentID)) return yield* run
         designTurns.set(message.info.id, typeof design === "string"
           ? { scope: design, directory: session.directory, sessionID: session.id, messageID: message.info.id }

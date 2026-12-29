@@ -4,18 +4,32 @@
  * drizzle-orm/node-sqlite/driver 是纯 JS 包装,可正常加载。
  */
 import { describe, expect, mock, test } from "bun:test"
+import { channel } from "node:diagnostics_channel"
 
 // bun 没有 node:sqlite 内建模块,drizzle 的 node-sqlite driver 无法加载;
 // parseCommand 是纯函数,drizzle 只在 start() 内部使用,这里 mock 掉即可
 mock.module("drizzle-orm/node-sqlite/driver", () => ({ drizzle: () => ({}) }))
 
-const parentPortMock = { postMessage: () => {}, on: () => {} }
+const parentPortMock = { postMessage: mock((_message: unknown) => {}), on: () => {} }
 if ("parentPort" in process) {
   throw new Error("process.parentPort 已存在,defineProperty 前置断言失效,请检查测试环境")
 }
 Object.defineProperty(process, "parentPort", { value: parentPortMock, configurable: true })
 
+const traceChannel = channel("octo.design-preview")
 const Sidecar = await import("./sidecar")
+
+test("设计预览诊断在启动服务前订阅，与控制消息分开传递", () => {
+  const event = { stage: "backend.ready" }
+  expect(traceChannel.hasSubscribers).toBe(true)
+  traceChannel.publish(event)
+  expect(parentPortMock.postMessage).toHaveBeenCalledWith({ type: "design-preview", event })
+})
+
+test("主进程通道关闭不影响设计工具执行", () => {
+  parentPortMock.postMessage.mockImplementationOnce(() => { throw new Error("port closed") })
+  expect(() => traceChannel.publish({ stage: "mcp.result" })).not.toThrow()
+})
 
 const baseStart = {
   type: "start",

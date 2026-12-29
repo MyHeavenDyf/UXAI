@@ -27,7 +27,7 @@ import type { TitlebarTheme } from "../preload/types"
 import { isApiPath, mockEnabled, handleMockApi } from "./mock"
 import { CHANNEL } from "./constants"
 import { dockIcons } from "./dock-icons"
-import { insightDebugLog } from "./logging"
+import { insightDebugLog, logDesignPreview } from "./logging"
 import { rendererMediaResponse } from "./renderer-media"
 
 const root = dirname(fileURLToPath(import.meta.url))
@@ -396,6 +396,13 @@ async function readFileWithRetry(path: string, attempts = 3, baseDelayMs = 150):
   throw lastErr
 }
 
+function traceDesignPage(file: string, status: number, marked?: boolean) {
+  const preview = /-([a-f0-9]{12})[/\\]index\.html$/.exec(file)?.[1]
+  if (preview && (marked ?? existsSync(join(dirname(file), ".octo-d2c.json")))) {
+    logDesignPreview({ stage: "protocol.html", preview, status })
+  }
+}
+
 export function registerLocalProtocol() {
   if (protocol.isProtocolHandled("local")) return
 
@@ -426,6 +433,7 @@ export function registerLocalProtocol() {
     }
 
     if (!existsSync(absolutePath)) {
+      traceDesignPage(absolutePath, 404)
       return new Response("File not found", { status: 404 })
     }
 
@@ -520,7 +528,7 @@ export function registerLocalProtocol() {
 
         // Downloaded pages open automatically. Keep their scripts isolated from local:// file reads.
         const importedDesign = filename === "index.html" && existsSync(join(dirname(absolutePath), ".octo-d2c.json"))
-        return new Response(new TextEncoder().encode(htmlStr), {
+        const response = new Response(new TextEncoder().encode(htmlStr), {
           headers: {
             "Content-Type": "text/html; charset=utf-8",
             "Access-Control-Allow-Origin": "*",
@@ -531,6 +539,8 @@ export function registerLocalProtocol() {
             } : {}),
           },
         })
+        traceDesignPage(absolutePath, response.status, importedDesign)
+        return response
       }
 
       // 媒体(<video>/<audio>)播放需要 Range 支持:Chromium 媒体管道会发
@@ -570,6 +580,7 @@ export function registerLocalProtocol() {
         },
       })
     } catch (err) {
+      traceDesignPage(absolutePath, 500)
       console.error(`[LocalProtocol] read failed: ${absolutePath}`, err)
       return new Response(`Read error: ${err}`, { status: 500 })
     }
@@ -602,7 +613,7 @@ function allowClipboardWrite(win: BrowserWindow) {
   })
 }
 
-function isTrustedRendererUrl(value?: string) {
+export function isTrustedRendererUrl(value?: string) {
   if (!value || !URL.canParse(value)) return false
   const url = new URL(value)
   if (url.protocol === `${rendererProtocol}:` && url.host === rendererHost) return true

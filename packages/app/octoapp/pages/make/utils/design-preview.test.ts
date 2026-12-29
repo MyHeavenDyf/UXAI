@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { traceKey, type DesignTraceEvent } from "@opencode-ai/core/design-preview-trace"
 import {
   createDesignPreviewListener,
   designInputFromPart,
@@ -8,6 +9,8 @@ import {
   isDesignPreviewFile,
   isDesignSourceLink,
   redactDesignText,
+  traceDesignFile,
+  traceDesignSend,
 } from "./design-preview"
 
 const preview = {
@@ -52,6 +55,62 @@ test("导入失败只提示一次，避免打开下载目录中残留的旧文�
   const failure = { ...part, id: "prt_failed", state: { ...state, metadata } }
   expect(listen(failure, preview.sessionID, "/project")).toEqual({ warning: "暂无可预览的页面" })
   expect(listen(failure, preview.sessionID, "/project")).toBeUndefined()
+})
+
+test("诊断区分未收到副本、错误、无效副本和页面切换，忽略无关调用", () => {
+  const events: DesignTraceEvent[] = []
+  const listen = createDesignPreviewListener((event) => events.push(event))
+  const root = preview.sessionID
+  listen({ ...part, tool: "other_tool" }, root, "/project")
+  listen({ ...part, state: { ...state, status: "running" } }, root, "/project")
+  expect(events).toEqual([])
+  const cases = [
+    { ...state, metadata: {} },
+    { ...state, metadata: { octoDesignPreview: { ...preview, path: "/project/.octo/a2x-3Y_4" } } },
+    { ...state, metadata: { mcpIsError: true } },
+    { ...state, status: "error" },
+    { ...state, metadata: { octoDesignIssue: { code: "missing_entry", sessionID: root } } },
+  ]
+  for (const state of cases) listen({ ...part, id: "prt_a", state }, root, "/project")
+  listen(wrapped, "ses_other", "/project")
+  listen(part, root, "/project")
+  expect(events.filter((event) => event.stage === "ui.skip").map((event) => event.reason)).toEqual([
+    "missing_metadata", "invalid_metadata", "mcp_error", "tool_error", "missing_entry", "session_mismatch", "duplicate",
+  ])
+  expect(JSON.stringify(events)).not.toMatch(/a2x-3Y_4|\.octo|\/project|ses_|首页/)
+})
+
+test.skipIf(typeof window === "undefined")("发送、事件和渲染的诊断可关联，仅传指纹和状态，日志写入失败不影响开卡", () => {
+  const previous = Object.getOwnPropertyDescriptor(window, "api")
+  const events: DesignTraceEvent[] = []
+  const api = { logDesignPreview: (event: DesignTraceEvent) => { events.push(event) } }
+  Object.defineProperty(window, "api", { value: api, configurable: true })
+  try {
+    const root = preview.sessionID
+    const path = designPreviewPath(preview, "/project")
+    traceDesignSend(root, "普通会话", "prompt")
+    traceDesignFile("/project/index.html", "ui.load")
+    expect(events).toEqual([])
+    traceDesignSend(root, state.input.input, "prompt", "session")
+    traceDesignSend(root, "传送口令", "command")
+    createDesignPreviewListener()({ ...wrapped, callID: "call_private", messageID: "msg_private" }, root, "/project")
+    traceDesignFile(path, "ui.tab", "created")
+    traceDesignFile(path, "ui.load")
+    traceDesignFile(path.replace("index.html", "screenshot.png"), "ui.error")
+    expect(events).toEqual([
+      { stage: "ui.send", session: traceKey(root), reason: "prompt", scope: "session" },
+      { stage: "ui.send", session: traceKey(root), reason: "command", scope: "missing" },
+      { stage: "ui.event", session: traceKey(root), call: traceKey("call_private", "msg_private"), preview: preview.id, kind: "html", scope: "session" },
+      { stage: "ui.tab", preview: preview.id, kind: "html", reason: "created" },
+      { stage: "ui.load", preview: preview.id, kind: "html" },
+      { stage: "ui.error", preview: preview.id, kind: "image" },
+    ])
+    api.logDesignPreview = () => { throw new Error("IPC unavailable") }
+    expect(createDesignPreviewListener()(part, root, "/project")?.card?.filePath).toBe(path)
+  } finally {
+    if (previous) Object.defineProperty(window, "api", previous)
+    else Reflect.deleteProperty(window, "api")
+  }
 })
 
 test("直接调用与 execute_tool 的历史记录都能重建副本入口，重复轮询只显示一张卡", () => {

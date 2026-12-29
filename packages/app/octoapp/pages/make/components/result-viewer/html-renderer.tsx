@@ -29,7 +29,7 @@ import { createPrototypeArchiveZip } from "../../utils/archive-prototype"
 import { dirname, basename, joinPath } from "../../utils/references"
 import { hasExecutableScript, renderedDiffersFromSource } from "../../utils/is-static-html"
 import { isLocalPreviewUrl, parseFastuiPreview } from "../../utils/fastui-export"
-import { isDesignPreviewFile } from "../../utils/design-preview"
+import { isDesignPreviewFile, traceDesignFile } from "../../utils/design-preview"
 import { createFastuiPreviewController, type FastuiPreviewError, type FastuiPreviewState } from "../../utils/fastui-preview"
 import type { ManualEditTarget, ManualEditPatch, ManualEditStyles } from "../../edit-mode/source-patches"
 
@@ -354,6 +354,7 @@ export function HtmlRenderer(props: {
 
   const handleIframeLoad = () => {
     if (!iframeRef) return
+    traceDesignFile(props.filePath, "ui.load")
     // 每次加载现测静态性：源码无可执行脚本 → 必然静态；有脚本 → 待 bridge 运行时判定
     setPageDynamic(hasExecutableScript(props.content) ? null : false)
     // fastui 预览:地址挂上之后的 load 才算真正出了页面(SPEC-DES-004 §3.6)
@@ -2399,6 +2400,7 @@ return (
                   border: "none",
                 }}
                 onLoad={handleIframeLoad}
+                onError={() => traceDesignFile(props.filePath, "ui.error")}
               />
             </div>
           ) : (
@@ -2416,6 +2418,7 @@ return (
                 class="w-full h-full border-0"
                 style={{ "min-height": "200px" }}
                 onLoad={handleIframeLoad}
+                onError={() => traceDesignFile(props.filePath, "ui.error")}
               />
             </div>
           )}

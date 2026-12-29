@@ -1,3 +1,5 @@
+import type { DesignTraceEvent } from "@opencode-ai/core/design-preview-trace"
+
 export type InitStep = { phase: "server_waiting" } | { phase: "sqlite_waiting" } | { phase: "done" }
 
 export type AsrResultEvent =
@@ -89,6 +91,8 @@ export type McpConfigWriteInput =
 // jk-j60099994-replace-with-dyf-bridge-types-def-end
 
 export type ElectronAPI = {
+  logDesignPreview: (event: DesignTraceEvent) => void
+  showDesignPreviewLog: () => Promise<void>
   toolDiagnosticsEnabled?: boolean
   diagnosticConfig?: { base: string; login: string; models: string }
   exportToolDiagnostics?: (options?: { callIDs?: string[] }) => Promise<string | null>

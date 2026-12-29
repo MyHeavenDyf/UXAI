@@ -13,6 +13,7 @@ import { createSyncPlugin } from "./plugins/sync"
 import { atomKeymap } from "./plugins/atom-keymap"
 import { createSlashTriggerPlugin, slashTriggerKey, type SlashTriggerState } from "./plugins/slash-trigger"
 import { MentionPopover, type MentionSelection } from "../mention-popover"
+import { traceSkillInsert } from "../../utils/skill-trace"
 import type { PanelSkill } from "../skill-config-types"
 import type { ArtifactFile } from "@/pages/make/utils/artifact-file-api"
 import "./styles.css"
@@ -329,6 +330,7 @@ export const ProseMirrorEditor = (props: Props) => {
           const newPos = from + node.nodeSize
           tr.setSelection(TextSelection.create(tr.doc, newPos))
           v.dispatch(tr)
+          if (selection.type === "skill") traceSkillInsert(node, selection, "manual")
           v.focus()
         },
         removeMention: (selection: MentionSelection) => {
@@ -503,6 +505,7 @@ export const ProseMirrorEditor = (props: Props) => {
         const tr = v.state.tr.replaceWith(from, to, node)
         tr.setSelection(TextSelection.create(tr.doc, from + node.nodeSize))
         v.dispatch(tr)
+        if (sel.type === "skill") traceSkillInsert(node, sel, "auto")
       }
     })
   })
@@ -607,6 +610,7 @@ export const ProseMirrorEditor = (props: Props) => {
       v.dispatch(tr)
     }
 
+    if (selection.type === "skill") traceSkillInsert(node, selection, "manual")
     if (selection.type === "file" && !selection.isFolder) props.onFileMentionInsert?.(selection)
     v.focus()
   }
