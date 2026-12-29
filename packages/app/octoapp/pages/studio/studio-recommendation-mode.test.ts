@@ -46,7 +46,7 @@ test("new conversation capability reset keeps layer separation and resets editor
   }
 })
 
-test("sending layer separation switches capability to image generation for the new session", () => {
+test("sending layer separation keeps capability for the new session", () => {
   const entries: Record<string, StudioCapability> = {}
   const globals: StudioCapability[] = []
   const remember = (sessionID?: string, capability: StudioCapability = "image.layer-separation") =>
@@ -58,18 +58,18 @@ test("sending layer separation switches capability to image generation for the n
       setGlobal: (value) => { globals.push(value) },
     })
 
-  expect(studioCapabilityAfterSend("image.layer-separation")).toBe("image.generate")
+  expect(studioCapabilityAfterSend("image.layer-separation")).toBe("image.layer-separation")
   expect(studioCapabilityAfterSend("image.generate")).toBe("image.generate")
   expect(studioCapabilityAfterSend("video.generate")).toBe("video.generate")
 
   remember(undefined)
   expect(entries[studioCapabilityKey("scope", "blank")]).toBeUndefined()
-  expect(globals).toEqual(["image.generate"])
+  expect(globals).toEqual(["image.layer-separation"])
 
   remember("ses_new")
-  expect(entries[studioCapabilityKey("scope", "ses_new")]).toBe("image.generate")
+  expect(entries[studioCapabilityKey("scope", "ses_new")]).toBe("image.layer-separation")
   expect(entries[studioCapabilityKey("scope", "blank")]).toBeUndefined()
-  expect(globals).toEqual(["image.generate", "image.generate"])
+  expect(globals).toEqual(["image.layer-separation", "image.layer-separation"])
 })
 
 test("blank page capability always follows the global selection instead of stale blank entries", () => {
@@ -103,7 +103,7 @@ test("blank page capability always follows the global selection instead of stale
   })
 })
 
-test("sending layer separation switches a new session to image generation instead of restoring the submitted capability", () => {
+test("sending layer separation keeps a new session in layer separation instead of restoring the submitted capability", () => {
   const value = setup()
   try {
     value.setState("enabled", false)
@@ -126,7 +126,7 @@ test("sending layer separation switches a new session to image generation instea
     expect(value.state.global).toBe("image.layer-separation")
 
     mode.select(studioCapabilityAfterSend("image.layer-separation"))
-    expect(value.state.global).toBe("image.generate")
+    expect(value.state.global).toBe("image.layer-separation")
 
     const scope = "scope-for-new-session"
     rememberStudioCapability({
@@ -137,15 +137,15 @@ test("sending layer separation switches a new session to image generation instea
       setGlobal: (capability) => value.setState("global", capability),
     })
     value.setState("key", studioCapabilityKey(scope, "ses_new"))
-    expect(mode.capability()).toBe("image.generate")
-    expect(value.state.entries[studioCapabilityKey(scope, "ses_new")]).toBe("image.generate")
-    expect(value.state.global).toBe("image.generate")
+    expect(mode.capability()).toBe("image.layer-separation")
+    expect(value.state.entries[studioCapabilityKey(scope, "ses_new")]).toBe("image.layer-separation")
+    expect(value.state.global).toBe("image.layer-separation")
   } finally {
     value.dispose()
   }
 })
 
-test("sending layer separation in an existing session switches its stored capability back to image generation", () => {
+test("sending layer separation in an existing session keeps its stored capability", () => {
   const value = setup({ enabled: false })
   try {
     value.setState("key", "A")
@@ -154,9 +154,9 @@ test("sending layer separation in an existing session switches its stored capabi
     expect(value.state.entries.A).toBe("image.layer-separation")
 
     value.mode.select(studioCapabilityAfterSend(value.mode.capability()))
-    expect(value.mode.capability()).toBe("image.generate")
-    expect(value.state.entries.A).toBe("image.generate")
-    expect(value.state.global).toBe("image.generate")
+    expect(value.mode.capability()).toBe("image.layer-separation")
+    expect(value.state.entries.A).toBe("image.layer-separation")
+    expect(value.state.global).toBe("image.layer-separation")
   } finally {
     value.dispose()
   }

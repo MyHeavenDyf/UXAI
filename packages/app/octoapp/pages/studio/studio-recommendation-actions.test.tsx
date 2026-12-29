@@ -707,6 +707,82 @@ test("uploading an image in the doodle dialog switches to the select tool, so th
   }
 })
 
+test("layer separation layers show in the doodle dialog as uploaded image elements that can be dragged", async () => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "Image")!
+  Object.defineProperty(globalThis, "Image", {
+    configurable: true,
+    value: class extends descriptor.value {
+      get width() {
+        return 300
+      }
+      get height() {
+        return 200
+      }
+      set src(_value: string) {
+        queueMicrotask(() => this.dispatchEvent(new Event("load")))
+      }
+    },
+  })
+  try {
+    await createRoot(async (dispose) => {
+      const container = document.createElement("div")
+      document.body.append(container)
+      const draws: number[][] = []
+      const getContext = HTMLCanvasElement.prototype.getContext
+      // 只记录图层（90×80）的绘制位置：原图是 300×200
+      const canvasContext = spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (this: HTMLCanvasElement, type: string, options?: unknown) {
+        const context = getContext.call(this, type, options) as CanvasRenderingContext2D
+        return new Proxy(context, {
+          get: (target, property) =>
+            property === "drawImage"
+              ? (...args: unknown[]) => {
+                  if (args[3] === 90 && args[4] === 80) draws.push([args[1] as number, args[2] as number])
+                }
+              : typeof property === "string" && !(property in target)
+                ? () => {}
+                : Reflect.get(target, property),
+        })
+      } as typeof getContext)
+      const unmount = render(() => createComponent(StudioDoodleEditDialog, {
+        image: { id: "base", name: "base.png", mime: "image/png", dataUrl: "data:image/png;base64,BASE" },
+        // 原图 300×200 在图片容器里显示范围是 x 144~444、y 150~350；图层在 (10%, 20%)、大小 30%×40%
+        initialImages: [{ src: "data:image/png;base64,LAYER", left: 10, top: 20, width: 30, height: 40, name: "素材 1" }],
+        onClose: () => {},
+      }), container)
+      try {
+        const canvas = container.querySelector<HTMLCanvasElement>("canvas")!
+        canvas.setPointerCapture = () => {}
+        canvas.getBoundingClientRect = () => ({ left: 100, top: 100, width: 768, height: 500 }) as DOMRect
+        await Bun.sleep(40)
+        // 图层按原图里的位置和大小画出来：x = 144 + 300×10%、y = 150 + 200×20%、宽 300×30%、高 200×40%
+        expect(draws.at(-1)).toEqual([174, 190])
+        // 按住图层中央拖动 20×10：像上传的图片一样跟着移动
+        const pressX = 100 + 90 + 174 + 45
+        const pressY = 100 + 190 + 40
+        const at = (type: string, x: number, y: number) => canvas.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, clientX: x, clientY: y }))
+        at("pointerdown", pressX, pressY)
+        at("pointermove", pressX + 20, pressY + 10)
+        at("pointerup", pressX + 20, pressY + 10)
+        at("lostpointercapture", pressX + 20, pressY + 10)
+        await Bun.sleep(20)
+        expect(draws.at(-1)).toEqual([194, 200])
+        // 选中的图层可以像上传的图片一样用删除键删除
+        const layerDraws = draws.length
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete" }))
+        await Bun.sleep(20)
+        expect(draws.length).toBe(layerDraws)
+      } finally {
+        canvasContext.mockRestore()
+        unmount()
+        container.remove()
+        dispose()
+      }
+    })
+  } finally {
+    Object.defineProperty(globalThis, "Image", descriptor)
+  }
+})
+
 test("the doodle brush draws a stroke that can be undone and redone", async () => {
   await createRoot(async (dispose) => {
     const container = document.createElement("div")

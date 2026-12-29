@@ -30,8 +30,10 @@ import {
   DOODLE_EDIT_STATE_VERSION,
   DOODLE_EDIT_STYLE_MODEL,
   DOODLE_ZOOM,
+  initialDoodleImageElements,
   upgradeDoodleEditState,
   type DoodleEditState,
+  type DoodleInitialImage,
   type DoodleSnapshot,
   type DoodleLayer,
   elementBounds,
@@ -527,6 +529,9 @@ export function StudioDoodleEditDialog(props: {
   // 重新编辑：用发送前保存的状态打开弹框（画布上的涂鸦、框选的主体物、输入框里的内容、分辨率和图片设置）。
   // 不传时打开的是一个空的弹框
   restore?: DoodleEditState
+  // 打开时预先放进画布的图片元素（图层分离拆分出的图层）：与上传到涂鸦编辑的图片一样可以拖动、缩放、擦除和删除。
+  // 位置和大小是相对原图显示范围的百分比（0~100）
+  initialImages?: DoodleInitialImage[]
   // 当前会话的任务正在生成中：不能发送，任务结束或取消后恢复
   busy?: boolean
   // 弹框标题：图层编辑复用本弹框时传入「图层编辑」，默认沿用涂鸦编辑
@@ -779,9 +784,36 @@ export function StudioDoodleEditDialog(props: {
           imageHeight: defaults.height,
         })
       }
+      // 打开时预先放进画布的图片（图层分离的各个图层）：与上传的图片一样作为图片元素显示
+      if (props.initialImages?.length) {
+        const elements = initialDoodleImageElements(
+          props.initialImages,
+          source.naturalWidth || source.width,
+          source.naturalHeight || source.height,
+        )
+        if (elements.length > 0) {
+          loadImageElements(elements)
+          setEditor({ elements })
+        }
+      }
     }
     source.src = props.image.dataUrl
   })
+
+  // 上传到画布上的图片（包括打开时预先放入的图层）要重新加载后才能绘制（绘制时用的图片缓存只在上传时填充）：加载完成后重画画布
+  function loadImageElements(elements: readonly DoodleElement[]) {
+    elements.forEach((element) => {
+      if (element.type !== "image") return
+      const image = new Image()
+      image.onload = () => {
+        uploadedImages.set(element.src, image)
+        baseDirty = true
+        draw()
+      }
+      image.onerror = () => console.warn("[StudioDoodleEditDialog] image element failed to load", element.src.slice(0, 64))
+      image.src = element.src
+    })
+  }
 
   // 恢复输入框里的内容：文字原样填入，@主体N 换成对应主体物的标记。标记带着这个主体物的 id，
   // 之后标记的同步逻辑按 id 认出它们，所以不会重复插入
@@ -830,15 +862,7 @@ export function StudioDoodleEditDialog(props: {
       imageHeight: preset?.height ?? state.height,
     })
     // 上传到画布上的图片要重新加载后才能绘制（绘制时用的图片缓存只在上传时填充）：加载完成后重画画布
-    state.elements.filter((element) => element.type === "image").forEach((element) => {
-      const image = new Image()
-      image.onload = () => {
-        uploadedImages.set(element.src, image)
-        baseDirty = true
-        draw()
-      }
-      image.src = element.src
-    })
+    loadImageElements(state.elements)
   }
 
   // 参考图和已完成的元素画在底图上：它们变化时（拖动、缩放、增删元素、文字编辑状态变化）先重新绘制底图，再刷新画布

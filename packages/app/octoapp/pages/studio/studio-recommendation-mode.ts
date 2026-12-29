@@ -24,9 +24,9 @@ export function studioCapabilityKey(scope: string, sessionID?: string) {
   return JSON.stringify([scope, sessionID ?? "blank"])
 }
 
-// 图层分离是一次性发送动作：发送后输入框能力回到默认图片生成
+// 发送后保留当前输入框能力：图层分离模式不自动切换回图片生成
 export function studioCapabilityAfterSend(capability: StudioCapability): StudioCapability {
-  return capability === "image.layer-separation" ? "image.generate" : capability
+  return capability
 }
 
 // 发送消息时显式记住能力，不能依赖 params.id 切换后的异步 effect：

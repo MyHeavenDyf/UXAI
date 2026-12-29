@@ -37,6 +37,39 @@ export function imageDisplayBounds(imageWidth: number, imageHeight: number): Bou
   return { x: (IMAGE_CONTAINER.width - width) / 2, y: (IMAGE_CONTAINER.height - height) / 2, width, height }
 }
 
+// 涂鸦编辑打开时预先放进画布的图片元素（图层分离拆分出的各个图层）：left、top、width、height 是相对原图显示范围的百分比（0~100），
+// 放入画布后与上传到涂鸦编辑的图片一样是可以拖动、缩放、擦除和删除的元素
+export type DoodleInitialImage = {
+  src: string
+  left: number
+  top: number
+  width: number
+  height: number
+  name?: string
+}
+
+export function initialDoodleImageElements(
+  images: readonly DoodleInitialImage[],
+  imageWidth: number,
+  imageHeight: number,
+): Extract<DoodleElement, { type: "image" }>[] {
+  const area = imageDisplayBounds(imageWidth, imageHeight)
+  return images.flatMap((item) => {
+    const width = (item.width / 100) * area.width
+    const height = (item.height / 100) * area.height
+    if (!(width > 0) || !(height > 0)) return []
+    return [{
+      id: createElementId(),
+      type: "image" as const,
+      src: item.src,
+      x: area.x + (item.left / 100) * area.width,
+      y: area.y + (item.top / 100) * area.height,
+      width,
+      height,
+    }]
+  })
+}
+
 // 主体范围（归一化坐标 0~1000，相对图片本身）换算成图片容器里的范围。image 是参考图在容器里的显示范围（见 imageDisplayBounds）
 export function layerBounds([left, top, right, bottom]: DoodleLayer["bbox"], image: Bounds): Bounds {
   return {

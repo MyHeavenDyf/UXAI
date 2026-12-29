@@ -1,5 +1,6 @@
 import * as Database from "@/storage/db"
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, notInArray, or, sql } from "@/storage/db"
+import { existsSync } from "node:fs"
 import { readdir, rm, stat } from "node:fs/promises"
 import path from "path"
 import { MessageV2 } from "@/session/message-v2"
@@ -167,6 +168,19 @@ function historyTextFields(result: Record<string, unknown> | undefined, input: u
   }
 }
 
+// 图层分离的「我的资产」展示发送前的上传原图，而不是拆出的底图：
+// 发送前上传的参考图保存在 request.input.referenceImages[0]（旧记录可能用 sourceImage）。
+// 只使用仍然可访问的原图：本地文件路径要求文件存在（分享包导入等场景下引用可能已经失效）；
+// 数据地址不落库（体积大，列表接口会把它整段返回）。都不满足时回退到结果图片
+function layerSeparationOriginalImage(input: unknown) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return undefined
+  const record = input as Record<string, unknown>
+  const candidates = [Array.isArray(record.referenceImages) ? record.referenceImages[0] : undefined, record.sourceImage]
+  const value = candidates.find((item): item is string => typeof item === "string" && Boolean(item) && !item.startsWith("data:"))
+  if (!value) return undefined
+  return (path.isAbsolute(value) || path.win32.isAbsolute(value)) && !existsSync(value) ? undefined : value
+}
+
 function extractMediaFromResult(
   result: Record<string, unknown> | undefined,
   sessionId: string,
@@ -183,12 +197,15 @@ function extractMediaFromResult(
   const resultWidth = typeof result.width === "number" ? result.width : undefined
   const resultHeight = typeof result.height === "number" ? result.height : undefined
   const text = historyTextFields(result, input)
+  const originalImage = capability === "image.layer-separation" ? layerSeparationOriginalImage(input) : undefined
 
   return images.flatMap((image, mediaIndex): StudioHistoryMediaItem[] => {
     if (!image || typeof image !== "object") return []
     const img = image as Record<string, unknown>
     const remoteUrl = typeof img.remoteUrl === "string" ? img.remoteUrl : undefined
-    const url = remoteUrl ?? (typeof img.url === "string" ? img.url : "")
+    const generatedUrl = remoteUrl ?? (typeof img.url === "string" ? img.url : "")
+    const useOriginal = mediaIndex === 0 && originalImage !== undefined
+    const url = useOriginal ? originalImage : generatedUrl
     if (!url) return []
     const kind: "image" | "video" = img.kind === "video" ? "video" : "image"
     return [{
@@ -198,8 +215,10 @@ function extractMediaFromResult(
       mediaIndex,
       kind,
       url,
-      thumbnailUrl: typeof img.thumbnailUrl === "string" ? img.thumbnailUrl : undefined,
-      thumbnailStatus: typeof img.thumbnailStatus === "string" ? img.thumbnailStatus : undefined,
+      // 上传原图直接作为缩略图显示，不另外生成缩略图：标记为已就绪后客户端不再排队生成，
+      // 否则客户端会按结果图片（底图）生成缩略图并盖回原图
+      thumbnailUrl: useOriginal ? undefined : (typeof img.thumbnailUrl === "string" ? img.thumbnailUrl : undefined),
+      thumbnailStatus: useOriginal ? "ready" : (typeof img.thumbnailStatus === "string" ? img.thumbnailStatus : undefined),
       width: typeof img.width === "number" ? img.width : resultWidth,
       height: typeof img.height === "number" ? img.height : resultHeight,
       resolution: kind === "video" ? videoResolution(input, result.videoQualityMode) : undefined,
@@ -604,6 +623,11 @@ export function backfillStudioHistory(directory: string) {
       .select({
         id: StudioHistoryTable.id,
         kind: StudioHistoryTable.kind,
+        media_index: StudioHistoryTable.media_index,
+        capability: StudioHistoryTable.capability,
+        url: StudioHistoryTable.url,
+        thumbnail_url: StudioHistoryTable.thumbnail_url,
+        thumbnail_status: StudioHistoryTable.thumbnail_status,
         resolution: StudioHistoryTable.resolution,
         prompt: StudioHistoryTable.prompt,
         display_prompt: StudioHistoryTable.display_prompt,
@@ -645,10 +669,29 @@ export function backfillStudioHistory(directory: string) {
       const resolution = row.kind === "video"
         ? (videoResolution(row.request?.input, row.result?.videoQualityMode) ?? null)
         : row.resolution
+      // 存量图层分离记录曾在「我的资产」里显示拆出的底图：修复为发送前上传的原图，
+      // 并把缩略图直接指向原图（已就绪），避免沿用的底图缩略图继续显示。
+      const original = row.capability === "image.layer-separation" && row.media_index === 0
+        ? layerSeparationOriginalImage(row.request?.input)
+        : undefined
+      const mediaChanged = original !== undefined && (
+        row.url !== original ||
+        row.thumbnail_url !== null ||
+        row.thumbnail_status !== "ready"
+      )
       const textChanged = (Object.keys(columns) as (keyof typeof columns)[]).some((key) => columns[key] !== row[key])
-      return !textChanged && resolution === row.resolution
+      return !textChanged && resolution === row.resolution && !mediaChanged
         ? []
-        : [{ id: row.id, set: { resolution, ...columns } }]
+        : [{
+            id: row.id,
+            set: {
+              resolution,
+              ...columns,
+              ...(mediaChanged && original !== undefined
+                ? { url: original, thumbnail_url: null, thumbnail_status: "ready" }
+                : {}),
+            },
+          }]
     })
     if (updates.length === 0) return
     const latest = db.select({ updated: sql<number | null>`max(${StudioHistoryTable.time_updated})` })
