@@ -1,6 +1,6 @@
 # DSH 边界宪章(boundary-charter)
 
-**版本:** 1.0　**最后更新:** 2026-12-28　**责任阶段:** M16 起,全程有效
+**版本:** 1.1　**最后更新:** 2026-12-29　**责任阶段:** M16 起,全程有效
 
 > 依据用户裁决(2026-12-28):**不改 DSH 任何代码,只修改隔离层**。本契约把该约束固化为可审计的边界;违反禁止清单任何一条即整改,无豁免。任务书:[OctoAgent_M16_能力分界契约与Plan原语任务书_V1.1.md](../../OctoAgent_M16_能力分界契约与Plan原语任务书_V1.1.md)。决策:D-122。
 
@@ -32,7 +32,7 @@
 
 octo-* 插件当前消费的 cordis 服务(**变更须先改本清单并跑版本矩阵**;由 `boundary-services.test.ts` 机械扫描冻结,含注入声明、`ctx.get(...)` 与 `ctx.<service>` 属性访问三种形式):
 
-**octo-runtime**:`sessionController`、`sessions`、`sessionPersistence`、`agents`、`agentTeams`、`goals`、`jobs`、`subagents`、`pluginManager`、`pluginMarket`、`connection`、`modelController`、`settingsController`、`sessionProjections`、`commands`、`compaction`、`agentDefaultModel`、`attachments`、`tokenMeter`、`toolResultPruner`、`workspaceChanges`
+**octo-runtime**:`sessionController`、`sessions`、`sessionPersistence`、`agents`、`agentTeams`、`goals`、`jobs`、`subagents`、`pluginManager`、`pluginMarket`、`connection`、`modelController`、`settingsController`、`sessionProjections`、`commands`、`compaction`、`agentDefaultModel`、`attachments`、`tokenMeter`、`toolResultPruner`、`workspaceChanges`、`configEditor`、`settings`(v1.1,D-126:插件配置编辑——`settings` 读写字段的即时表单,`configEditor` 读写行的完整配置)
 **octo-model-bridge**:`llm`　**octo-tool-bridge**:`tools`　**octo-mcp-bridge**:`mcpManager`　**octo-agent-presets**:`agentPresets`(及自有的 `octoAgentPresets`)　**octo-agent-persona**:`systemPrompt`　**octo-agent-tools**:`tools`
 
 新增服务消费 = 契约变更(本文件递增版本、`DECISIONS.md` 登记,并更新 `boundary-services.test.ts` 的冻结集)。
