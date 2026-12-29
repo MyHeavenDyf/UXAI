@@ -22,6 +22,7 @@ import { BootstrapRuntime } from "@/effect/bootstrap-runtime"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import { InstanceState } from "@/effect/instance-state"
 import { zod as effectZod } from "@/util/effect-zod"
+import { Process } from "@/util/process"
 import { withStatics } from "@/util/schema"
 
 const log = Log.create({ service: "worktree" })
@@ -182,12 +183,14 @@ export const layer: Layer.Layer<
         const handle = yield* spawner.spawn(
           ChildProcess.make("git", args, { cwd: opts?.cwd, extendEnv: true, stdin: "ignore" }),
         )
-        const [text, stderr] = yield* Effect.all(
-          [Stream.mkString(Stream.decodeText(handle.stdout)), Stream.mkString(Stream.decodeText(handle.stderr))],
+        // 先收原始字节再经 Process.decodeProcessOutput 解码:非严格 UTF-8 会把
+        // GBK 输出(中文 Windows 上 git/cmd 的 ANSI 代码页错误消息)替换成 U+FFFD 乱码
+        const [stdout, stderr] = yield* Effect.all(
+          [Stream.mkUint8Array(handle.stdout), Stream.mkUint8Array(handle.stderr)],
           { concurrency: 2 },
         )
         const code = yield* handle.exitCode
-        return { code, text, stderr } satisfies GitResult
+        return { code, text: Process.decodeProcessOutput(stdout), stderr: Process.decodeProcessOutput(stderr) } satisfies GitResult
       },
       Effect.scoped,
       Effect.catch((e) =>
@@ -431,13 +434,14 @@ export const layer: Layer.Layer<
         const handle = yield* spawner.spawn(
           ChildProcess.make(shell, args, { cwd: directory, extendEnv: true, stdin: "ignore" }),
         )
-        // Drain stdout, capture stderr for error reporting
-        const [, stderr] = yield* Effect.all(
-          [Stream.runDrain(handle.stdout), Stream.mkString(Stream.decodeText(handle.stderr))],
+        // Drain stdout, capture stderr for error reporting (decode via
+        // decodeProcessOutput: cmd.exe errors arrive in the ANSI codepage)
+        const [, stderrBytes] = yield* Effect.all(
+          [Stream.runDrain(handle.stdout), Stream.mkUint8Array(handle.stderr)],
           { concurrency: 2 },
         ).pipe(Effect.orDie)
         const code = yield* handle.exitCode
-        return { code, stderr }
+        return { code, stderr: Process.decodeProcessOutput(stderrBytes) }
       },
       Effect.scoped,
       Effect.catch(() => Effect.succeed({ code: 1, stderr: "" })),

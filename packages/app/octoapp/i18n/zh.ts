@@ -134,6 +134,15 @@ export const dict = {
   "command.prompt.mode.normal": "Prompt",
 
   "command.permissions.autoaccept.enable": "自动接受权限",
+  "prompt.approval.label": "权限批准",
+  "prompt.approval.compact": "权限",
+  "prompt.approval.compact.ask": "手动",
+  "prompt.approval.compact.auto": "自动",
+  "prompt.approval.ask": "手动批准",
+  "prompt.approval.ask.description": "遇到权限请求时，由你确认",
+  "prompt.approval.auto": "自动批准",
+  "prompt.approval.auto.description": "自动批准当前及后续权限请求，包括继承此设置的子任务",
+  "prompt.approval.waiting": "正在尝试自动批准…",
   "command.permissions.autoaccept.disable": "停止自动接受权限",
 
   "command.workspace.toggle": "切换工作区",
@@ -1005,6 +1014,10 @@ export const dict = {
   "memory.dialog.close": "关闭",
   "memory.dialog.tab.overview": "记忆全景",
   "memory.dialog.tab.categories": "记忆类目",
+  "memory.dialog.page.prev": "上一页",
+  "memory.dialog.page.next": "下一页",
+  "memory.dialog.page.info": "第 {{page}} / {{total}} 页",
+  "memory.dialog.page.total": "共 {{total}} 条",
   "memory.dialog.overview.card.title": "从对话生成记忆",
   "memory.dialog.overview.card.description": "允许 Octo Agent 从您的对话中主动获取关键信息，形成并记录为记忆。",
   "memory.dialog.search.placeholder": "请输入搜索内容",
@@ -1071,8 +1084,6 @@ export const dict = {
   "project.switch.missingSelection.description": "该项目还没有设置产品/版本，请点击左上角的项目卡片补充。",
   "project.selection.unset": "未设置产品/版本",
 
-  // jk-j60099994-replace-with-dyf-bridge-i18n-zh-start
-  // jk-j60099994-replace-with-dyf-bridge-i18n-zh-end
 
   "settings.permissions.title": "权限",
   "settings.permissions.description": "控制服务器默认可以使用哪些工具。",

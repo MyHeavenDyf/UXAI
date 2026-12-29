@@ -123,6 +123,21 @@ test("toolbar insertion restores the saved caret and replaces a selection", () =
   expect(value.state.prompt).toBe("前@a\u200B后")
 })
 
+test("dictation inserts at the saved caret and preserves reference identities and offsets", () => {
+  const value = setup("前后")
+  value.caret(value.input.firstChild!, 1)
+  value.api().insert(references[0])
+  value.caret(value.input.firstChild!, 1)
+  window.getSelection()?.removeAllRanges()
+  value.api().insertText("听写")
+  expect(value.state.prompt).toBe("前听写@a\u200B后")
+  expect(value.state.mentions?.[0]).toMatchObject({ mediaID: "a", start: 3 })
+  expect(value.input.querySelectorAll(".studio-composer-at-chip")).toHaveLength(1)
+  value.setState("disabled", true)
+  value.api().insertText("不应插入")
+  expect(value.state.prompt).toBe("前听写@a\u200B后")
+})
+
 test("same-name references preserve underscore aliases through selection, reordering and removal", () => {
   const value = setup("")
   const refs = references.map((reference) => ({ ...reference, title: "person@home.png" }))

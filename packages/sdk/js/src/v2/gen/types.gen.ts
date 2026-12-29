@@ -483,9 +483,11 @@ export type SessionStatus =
         link?: string
       }
       next: number
+      recovery?: "backoff" | "continuing" | "pending" | "unknown"
     }
   | {
       type: "busy"
+      recovery?: "backoff" | "continuing" | "pending" | "unknown"
     }
 
 export type Project = {
@@ -7075,6 +7077,45 @@ export type MemoryCreateResponses = {
 }
 
 export type MemoryCreateResponse = MemoryCreateResponses[keyof MemoryCreateResponses]
+
+export type MemoryPageData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+    scope?: "project" | "personal" | "all"
+    q?: string
+    limit?: number
+    offset?: number
+  }
+  url: "/memory/page"
+}
+
+export type MemoryPageResponses = {
+  /**
+   * One page of memories
+   */
+  200: {
+    items: Array<{
+      topic: string
+      type: string
+      content: string
+      summary: string
+      time_updated: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      scope?: "project" | "personal"
+      title?: string
+      origin?: "user" | "ai"
+      locked?: boolean
+      source?: string
+      source_session_id?: string
+      source_session_title?: string
+    }>
+    total: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  }
+}
+
+export type MemoryPageResponse = MemoryPageResponses[keyof MemoryPageResponses]
 
 export type MemoryRemoveData = {
   body?: never

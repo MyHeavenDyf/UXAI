@@ -13,7 +13,8 @@ export const Info = Schema.Struct({
     description: "Model for memory extraction in the format provider/model. Defaults to the title model.",
   }),
   budget_tokens: Schema.optional(PositiveInt).annotate({
-    description: "Token budget for the injected memory index (default: 2000)",
+    description:
+      "Token budget for the injected memory index. When unset, the default scales with the model context window (about 1% of it, from 2000 up to 16000 tokens). Either way the budget never exceeds 1/8 of the context window.",
   }),
   extraction_interval_seconds: Schema.optional(PositiveInt).annotate({
     description: "Minimum interval between extractions per session (default: 5)",

@@ -36,6 +36,12 @@ let loading: { generation: number; promise: Promise<Record<string, unknown> | un
 // 配置代次：配置变化后，旧请求的响应不得写入 cache 或覆盖新 Provider 数据。
 let generation = 0
 let failureUntil = 0
+// 最近一次请求携带的登录身份，供模型用量上报读取（account/userId/userName）。
+let identity: { account?: string; userId?: string; userName?: string } | undefined
+
+export function modelsApiIdentity() {
+  return identity
+}
 
 export function modelsApiGeneration() {
   return generation
@@ -120,14 +126,34 @@ export function requestAccount(headers: Record<string, string | undefined>) {
   return value || undefined
 }
 
+function requestUserId(headers: Record<string, string | undefined>) {
+  const value = headers["x-opencode-w3-user-id"]?.trim()
+  return value || undefined
+}
+
+// app 端对昵称做了 URL 编码（HTTP header 不能直接放中文），这里解码还原。
+function requestUserName(headers: Record<string, string | undefined>) {
+  const value = headers["x-opencode-w3-user-name"]?.trim()
+  if (!value) return undefined
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
 export function configureModelsApiHeaders(headers: Record<string, string | undefined>) {
+  const account = requestAccount(headers)
+  const userId = requestUserId(headers)
+  const userName = requestUserName(headers)
+  identity = account || userId || userName ? { account, userId, userName } : undefined
   if (!headers["x-opencode-models-api-source"] && !headers["x-opencode-models-api-url"]) return
   configureModelsApi({
     source: headers["x-opencode-models-api-source"],
     url: headers["x-opencode-models-api-url"],
     token: headers.uiplustoken,
     thirdToken: headers["x-auth-token"],
-    account: headers["x-opencode-w3-account"],
+    account,
   })
 }
 

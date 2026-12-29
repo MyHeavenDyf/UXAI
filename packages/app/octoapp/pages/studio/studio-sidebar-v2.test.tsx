@@ -32,7 +32,9 @@ const { tracker } = await import("@/utils/tracker")
 const { DialogRemoveGroup } = await import("@/components/dialog-remove-group")
 const toast = await import("@opencode-ai/ui/toast")
 
-function groupHarness(options: { create?: () => Promise<void>; rename?: () => Promise<void> } = {}) {
+function groupHarness(
+  options: { create?: () => Promise<void>; rename?: () => Promise<void>; remove?: () => Promise<void> } = {},
+) {
   const calls: string[] = []
   const [state, setState] = createStore({
     groups: [] as MakeGroup[],
@@ -71,13 +73,16 @@ function groupHarness(options: { create?: () => Promise<void>; rename?: () => Pr
     },
     removeGroup: async (id) => {
       calls.push(`remove:${id}`)
+      await options.remove?.()
       if (state.rejectRemoval) throw new Error("移除失败，请重试")
       setState("groups", (previous) => previous.filter((group) => group.id !== id))
     },
     clearGroup: (id) => {
       calls.push(`clear:${id}`)
     },
-    moveGroup: async () => {},
+    moveGroup: async (source, target, position) => {
+      calls.push(`reorder:${source}:${target}:${position}`)
+    },
     moveSessionToGroup: async (sessionID, groupID) => {
       calls.push(`move:${sessionID}:${groupID}`)
       if (state.rejectMapping) throw new Error("移入失败，请重试")
@@ -107,6 +112,9 @@ function groupHarness(options: { create?: () => Promise<void>; rename?: () => Pr
         activeID: () => state.activeID,
         selectedGroupID: () => state.selectedGroup,
         onSelectGroup: (id) => setState("selectedGroup", id),
+        onDropGroup: (id) => {
+          calls.push(`drop-session:${id}`)
+        },
         style: {},
       }),
     )
@@ -209,6 +217,68 @@ test("Studio heading buttons create groups only after confirmation and keep each
     expect(page.dialog().textContent).toContain("分组名称不得超过50个字符")
     await page.cancel()
     expect(page.groups.groups).toHaveLength(2)
+  } finally {
+    page.dispose()
+  }
+})
+
+test("Studio group headers drag before or after the target header, reject cross-mode moves, and retain session drops", async () => {
+  const page = groupHarness()
+  try {
+    await page.create("画布", "画布一")
+    await page.create("画布", "画布二")
+    await page.create("对话", "对话一")
+    const source = page.container.querySelector<HTMLElement>('[data-group-id="group-0"] .studio-sidebar-group-heading')!
+    const target = page.container.querySelector<HTMLElement>('[data-group-id="group-1"] .studio-sidebar-group-heading')!
+    const other = page.container.querySelector<HTMLElement>('[data-group-id="group-2"] .studio-sidebar-group-heading')!
+    const rect = spyOn(target, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 100, 200, 100))
+    const transfer = new DataTransfer()
+    const drag = (element: Element, type: string, clientY = 110, dataTransfer = transfer) => {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientY })
+      Object.defineProperty(event, "dataTransfer", { value: dataTransfer })
+      element.dispatchEvent(event)
+      return event
+    }
+    expect(source.getAttribute("draggable")).toBe("true")
+    drag(source, "dragstart")
+    expect(transfer.getData("application/x-studio-group")).toBe("group-0")
+    expect(transfer.getData("text/plain")).toBe("group-0")
+    expect(transfer.effectAllowed).toBe("move")
+    expect(drag(target, "dragover").defaultPrevented).toBe(true)
+    expect(target.getAttribute("data-drop-position")).toBe("before")
+    drag(target, "drop")
+    expect(page.calls).toContain("reorder:group-0:group-1:before")
+    expect(target.hasAttribute("data-drop-position")).toBe(false)
+
+    drag(source, "dragstart")
+    drag(target, "dragover", 180)
+    expect(target.getAttribute("data-drop-position")).toBe("after")
+    drag(target, "drop", 180)
+    expect(page.calls).toContain("reorder:group-0:group-1:after")
+    expect(page.calls.filter((call) => call.startsWith("drop-session:"))).toHaveLength(0)
+
+    drag(source, "dragstart")
+    const contents = target.parentElement!.querySelector(".studio-sidebar-group-empty")!
+    expect(drag(contents, "dragover", 180).defaultPrevented).toBe(false)
+    drag(contents, "drop", 180)
+    expect(page.calls.filter((call) => call.startsWith("reorder:"))).toHaveLength(2)
+    expect(drag(other, "dragover").defaultPrevented).toBe(false)
+    drag(other, "drop")
+    drag(source, "drop")
+    expect(page.calls.filter((call) => call.startsWith("reorder:"))).toHaveLength(2)
+
+    drag(source, "dragstart")
+    drag(target, "dragover")
+    drag(source, "dragend")
+    expect(target.hasAttribute("data-drop-position")).toBe(false)
+    expect(source.getAttribute("data-dragging")).toBe("false")
+    const session = new DataTransfer()
+    session.setData("application/x-session-id", "session")
+    const heading = target
+    expect(drag(heading, "dragover", 110, session).defaultPrevented).toBe(true)
+    drag(heading, "drop", 110, session)
+    expect(page.calls).toContain("drop-session:group-1")
+    rect.mockRestore()
   } finally {
     page.dispose()
   }
@@ -378,6 +448,51 @@ test.each(["对话", "画布"] as const)(
     }
   },
 )
+
+test("Studio removal keeps focus inside while busy and restores button focus after failure", async () => {
+  const pending = { current: Promise.withResolvers<void>() }
+  const page = groupHarness({ remove: () => pending.current.promise })
+  const outside = document.createElement("button")
+  document.body.append(outside)
+  const dialog = () => document.querySelector<HTMLElement>('[aria-labelledby="studio-remove-group-risk-title"]')!
+  try {
+    await page.create("画布", "焦点测试")
+    await page.menu("焦点测试", "移除")
+    const confirm = dialog().querySelector<HTMLButtonElement>(".make-model-risk-button-confirm")!
+    const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })
+    confirm.dispatchEvent(escape)
+    expect(escape.defaultPrevented).toBe(true)
+    expect(dialog() !== null).toBe(true)
+    confirm.click()
+    expect(dialog().getAttribute("aria-busy")).toBe("true")
+    expect(document.activeElement === dialog()).toBe(true)
+    ;[false, true].forEach((shiftKey) => {
+      const tab = new KeyboardEvent("keydown", { key: "Tab", shiftKey, bubbles: true, cancelable: true })
+      dialog().dispatchEvent(tab)
+      expect(tab.defaultPrevented).toBe(true)
+      expect(document.activeElement === dialog()).toBe(true)
+    })
+    outside.focus()
+    expect(document.activeElement === dialog()).toBe(true)
+    pending.current.reject(new Error("移除失败"))
+    await Bun.sleep(0)
+    expect(confirm.disabled).toBe(false)
+    expect(document.activeElement === confirm).toBe(true)
+    pending.current = Promise.withResolvers<void>()
+    confirm.click()
+    expect(document.activeElement === dialog()).toBe(true)
+    pending.current.resolve()
+    await Bun.sleep(0)
+    expect(dialog() === null).toBe(true)
+    outside.focus()
+    expect(document.activeElement === outside).toBe(true)
+  } finally {
+    pending.current.resolve()
+    await Bun.sleep(0)
+    page.dispose()
+    outside.remove()
+  }
+})
 
 test("shared group removal keeps the original description and actions when no options are provided", () => {
   const container = document.createElement("div")

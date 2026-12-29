@@ -14,6 +14,19 @@ interface DialogRepoAssociateProps {
 // 代码仓地址格式校验:支持 HTTPS(含端口)、SSH(git@host:path)、ssh:// 协议、~ 路径
 const GIT_REPO_REGEX = /^(https?:\/\/[\w.-]+(:\d+)?\/[\w./~-]+|ssh:\/\/git@[\w.-]+(:\d+)?\/[\w./~-]+|git@[\w.-]+:[~\w./~-]+)$/
 
+// SDK throwOnError 抛出的是非 Error 的 JSON 响应体:HttpApi 错误体为 {message},
+// legacy 为 NamedError 信封 {name, data: {message}};逐层提取可读文案,失败回退通用文案
+function sdkErrorMessage(err: unknown): string {
+  if (err instanceof Error) return err.message
+  if (typeof err === "string") return err
+  if (typeof err === "object" && err !== null) {
+    const body = err as { message?: unknown; data?: { message?: unknown } }
+    if (typeof body.message === "string" && body.message) return body.message
+    if (typeof body.data?.message === "string" && body.data.message) return body.data.message
+  }
+  return "关联代码仓失败"
+}
+
 // 弹窗检测状态:no-directory=未选目录;loading=正在检测;found=已有远程;not-found=未配置远程
 type RemoteStatus = "loading" | "found" | "not-found" | "no-directory"
 
@@ -69,21 +82,11 @@ export function DialogRepoAssociate(props: DialogRepoAssociateProps) {
       subType: "click",
       extend: JSON.stringify({ repoUrl: url }),
     })
-    // 使用 globalSDK.client(已配置 throwOnError: true),确保服务端错误能被 catch 捕获
+    // 使用 globalSDK.client(已配置 throwOnError: true),服务端错误能被 catch 捕获
     void globalSDK.client.project
       .addGitRemote({ directory: props.directory, url })
       .then((res) => props.onConfirm(res.data?.remoteUrl ?? url))
-      .catch((err) => {
-        // SDK throwOnError 时抛出的是 JSON 响应体(非 Error 实例),需从对象中提取 message
-        const message = err instanceof Error
-          ? err.message
-          : typeof err === "object" && err !== null && "message" in err
-            ? err.message
-            : typeof err === "string"
-              ? err
-              : "关联代码仓失败"
-        setError(message)
-      })
+      .catch((err) => setError(sdkErrorMessage(err)))
       .finally(() => setSubmitting(false))
   }
 

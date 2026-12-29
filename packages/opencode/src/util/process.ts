@@ -55,6 +55,28 @@ export class RunFailedError extends Error {
 
 export type Child = ChildProcess & { exited: Promise<number> }
 
+// 子进程输出先按 UTF-8 严格解码;非法字节(如中文 Windows 上 git/cmd 按系统
+// ANSI 代码页 GBK 输出的错误消息)回退按 GBK 解码,避免被静默替换成 U+FFFD 乱码。
+// 解码器模块级缓存、GBK 支持在加载时一次性探测(小 ICU 构建仅支持 utf-8),
+// 避免状态轮询等高频调用路径反复构造/嵌套 try。
+const utf8Strict = new TextDecoder("utf-8", { fatal: true })
+const utf8Lenient = new TextDecoder("utf-8")
+const gbkDecoder = (() => {
+  try {
+    return new TextDecoder("gbk")
+  } catch {
+    return undefined
+  }
+})()
+
+export function decodeProcessOutput(bytes: Uint8Array): string {
+  try {
+    return utf8Strict.decode(bytes)
+  } catch {
+    return (gbkDecoder ?? utf8Lenient).decode(bytes)
+  }
+}
+
 export function spawn(cmd: string[], opts: Options = {}): Child {
   if (cmd.length === 0) throw new Error("Command is required")
   opts.abort?.throwIfAborted()

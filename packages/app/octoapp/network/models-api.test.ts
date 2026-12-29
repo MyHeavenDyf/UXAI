@@ -228,6 +228,15 @@ describe("modelsApiHeaders", () => {
     expect(modelsApiHeaders()["x-opencode-w3-account"]).toBe("j60099994")
   })
 
+  test("forwards the login identity used by backend model usage reporting", () => {
+    localStorage.setItem(
+      "userInfo",
+      JSON.stringify({ userId: " uuid~ajYwMDk5OTk0 ", nickName: " 蒋轲 " }),
+    )
+    expect(modelsApiHeaders()["x-opencode-w3-user-id"]).toBe("uuid~ajYwMDk5OTk0")
+    expect(modelsApiHeaders()["x-opencode-w3-user-name"]).toBe(encodeURIComponent("蒋轲"))
+  })
+
   test("forwards thirdToken from userInfo as the model authentication token", () => {
     localStorage.setItem("userInfo", JSON.stringify({ thirdToken: " third-token " }))
 
@@ -238,6 +247,8 @@ describe("modelsApiHeaders", () => {
   test("omits the account when userInfo is invalid", () => {
     localStorage.setItem("userInfo", "invalid JSON")
     expect(modelsApiHeaders()).not.toHaveProperty("x-opencode-w3-account")
+    expect(modelsApiHeaders()).not.toHaveProperty("x-opencode-w3-user-id")
+    expect(modelsApiHeaders()).not.toHaveProperty("x-opencode-w3-user-name")
   })
 })
 

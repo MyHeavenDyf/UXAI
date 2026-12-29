@@ -1,3 +1,6 @@
+export type UpdateProgress = "checking" | "installing" | number
+export type UpdateIssue = "busy" | "download" | "install" | "unknown"
+
 export type InitStep = { phase: "server_waiting" } | { phase: "sqlite_waiting" } | { phase: "done" }
 
 export type AsrResultEvent =
@@ -85,8 +88,6 @@ export type McpConfigWriteInput =
   | { op: "set"; name: string; value: Record<string, unknown> }
   | { op: "remove"; name: string }
 
-// jk-j60099994-replace-with-dyf-bridge-types-def-start
-// jk-j60099994-replace-with-dyf-bridge-types-def-end
 
 export type ElectronAPI = {
   killSidecar: () => Promise<void>
@@ -152,6 +153,8 @@ export type ElectronAPI = {
   openPath: (path: string, app?: string) => Promise<void>
   /** 设备当前网卡 MAC 地址(个人助手 WS init 帧用):非回环网卡,macOS 优先 en0;拿不到返回 null */
   getMacAddress: () => Promise<string | null>
+  /** 设备当前网卡 IPv4 地址(个人助手 send 帧 ctx.ip 用):与 getMacAddress 同款网卡偏好;拿不到返回 null */
+  getIpAddress: () => Promise<string | null>
   /**
    * fastui 预览(SPEC-DES-004):卡片只记产物,点击时当场给地址 —— 服务活着且应答就复用,
    * 否则当场挑端口起服务。产物名缺省用于老卡片(对话里只有一个工程时才能确定)。
@@ -234,10 +237,10 @@ export type ElectronAPI = {
   setTitlebarOverlayHidden: (hidden: boolean) => Promise<void>
   loadingWindowComplete: () => void
   runUpdater: (alertOnFail: boolean) => Promise<void>
-  checkUpdate: () => Promise<{ updateAvailable: boolean; version?: string; releaseNotes?: string; forceUpdate?: boolean }>
+  checkUpdate: () => Promise<{ updateAvailable: boolean; version?: string; releaseNotes?: string; forceUpdate?: boolean; failed?: boolean }>
   checkUpdateReadiness: () => Promise<{ ready: boolean; reason?: string }>
-  installUpdate: () => Promise<void>
-  onUpdateDownloadProgress: (callback: (percent: number) => void) => () => void
+  installUpdate: () => Promise<UpdateIssue | undefined>
+  onUpdateDownloadProgress: (callback: (progress: UpdateProgress) => void) => () => void
   onResume: (callback: () => void) => () => void
   onReopen: (callback: () => void) => () => void
   setBackgroundColor: (color: string) => Promise<void>
@@ -349,8 +352,6 @@ export type ElectronAPI = {
   ) => Promise<any>
   getAssetsConfig: () => Promise<Record<string, unknown>>
 
-  // jk-j60099994-replace-with-dyf-bridge-types-api-start
-  // jk-j60099994-replace-with-dyf-bridge-types-api-end
 
   /** 读取已保存的 W3 代理账号与节点;密码不回传,hasPassword 表示已有存量,输入留空即沿用 */
   getProxyConfig: () => Promise<{

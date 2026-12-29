@@ -252,6 +252,16 @@ const waitForFile = (file: string, timeoutMs = 20_000) =>
     return fs.existsSync(file)
   })
 
+const waitForText = (file: string, text: string, timeoutMs = 20_000) =>
+  Effect.gen(function* () {
+    const deadline = Date.now() + timeoutMs
+    while (Date.now() < deadline) {
+      if (fs.existsSync(file) && fs.readFileSync(file, "utf8").includes(text)) return true
+      yield* Effect.sleep("100 millis")
+    }
+    return false
+  })
+
 const waitForInput = (llm: TestLLMServer["Service"], predicate: (body: string) => boolean, timeoutMs = 20_000) =>
   Effect.gen(function* () {
     const deadline = Date.now() + timeoutMs
@@ -391,11 +401,11 @@ describe("memory e2e: cross-session pipeline", () => {
             const result2 = yield* prompt.loop({ sessionID: chat2.id })
             expect(result2.info.role).toBe("assistant")
 
-            // 跨会话注入:新会话的 system prompt 含 <memory> 与记忆内容
+            // 跨会话注入:新会话的 system prompt 含 <memory> 与记忆索引行(只有摘要,不含正文)
             const second = systemOf(findHit(yield* llm.inputs, "新会话探针"))
             expect(second).toContain("<memory>")
-            expect(second).toContain("pkg_manager")
-            expect(second).toContain("本仓库包管理只用 pnpm,禁止 npm")
+            expect(second).toContain("- (feedback) pkg_manager: 包管理器偏好")
+            expect(second).not.toContain("本仓库包管理只用 pnpm,禁止 npm")
 
             // 提取请求本身是 hidden agent:不注入 <memory>
             const extractionHit = (yield* llm.inputs).find((body) => stringify(body).includes("提取上述对话中的记忆"))
@@ -459,7 +469,9 @@ describe("memory e2e: cross-session pipeline", () => {
 
             const system = systemOf(findHit(yield* llm.inputs, "注入探针"))
             expect(system).toContain("<memory>")
-            expect(system).toContain("用户偏好暗色主题和简洁回复")
+            // 注入只有索引行(topic + 摘要),正文不进入系统提示
+            expect(system).toContain("- (user) ui_theme: 界面偏好")
+            expect(system).not.toContain("用户偏好暗色主题和简洁回复")
           }),
         { git: true, config: (url) => providerCfg(url) },
       ),
@@ -1173,6 +1185,35 @@ describe("memory e2e: cross-session pipeline", () => {
   )
 
   it.live(
+    "worker 启动时校准存量索引:手动记忆在 MEMORY.md 中改用名称",
+    () =>
+      provideTmpdirServer(
+        () =>
+          Effect.gen(function* () {
+            const sessions = yield* Session.Service
+            const chat = yield* sessions.create({ title: "index-reconcile" })
+            const scope = persist.scopeID(chat.directory)
+            const dir = path.join(Global.Path.data, "memory", scope)
+            const index = path.join(dir, "MEMORY.md")
+            // 存量数据:手动记忆的摘要仍是正文开头,MEMORY.md 也是旧规则生成的内容
+            fs.mkdirSync(path.join(dir, "topics"), { recursive: true })
+            fs.writeFileSync(
+              path.join(dir, "topics", "legacy_manual.md"),
+              "---\ntype: project\nversion: 1796000000000\ntitle: 旧版手动记忆\norigin: user\nlocked: true\nsummary: 旧摘要取自正文开头\n---\n旧版正文\n",
+            )
+            fs.writeFileSync(index, "# Memory\n\n- (project) legacy_manual: 旧摘要取自正文开头\n")
+
+            // 校准在 worker 启动后的后台执行:轮询等待索引更新
+            yield* bootWorker()
+            expect(yield* waitForText(index, "- (project) legacy_manual: 旧版手动记忆")).toBe(true)
+            expect(fs.readFileSync(index, "utf8")).not.toContain("旧摘要取自正文开头")
+          }),
+        { git: true, config: (url) => providerCfg(url) },
+      ),
+    60_000,
+  )
+
+  it.live(
     "连续 reload 不累积 disposer:销毁即关 Scope 并注销(统一销毁路径)",
     () =>
       provideTmpdirServer(
@@ -1343,7 +1384,7 @@ describe("memory e2e: cross-session pipeline", () => {
               expect(result.info.role).toBe("assistant")
               const system = systemOf(findHit(yield* llm.inputs, "埋点异常探针"))
               expect(system).toContain("<memory>")
-              expect(system).toContain("埋点异常下的记忆")
+              expect(system).toContain("- (feedback) fault_iso: s")
             } finally {
               delete process.env.OCTO_MEMORY_DEBUG
               delete process.env.OCTO_MEMORY_DEBUG_DIR
@@ -1631,8 +1672,8 @@ describe("memory e2e: cross-session pipeline", () => {
         ),
       )
 
-      // 两条 200 字 CJK 摘要 ≈ 440 tokens,超出 300 预算 → 截断
-      const truncated = MemoryStore.system(scope, 300)
+      // 两条 200 字 CJK 摘要 ≈ 440 tokens,超出 600 预算扣除说明文字后的剩余额度 → 截断
+      const truncated = MemoryStore.system(scope, 600)
       expect(truncated).toContain("<memory>")
       expect(truncated).toContain("已截断")
 
@@ -1881,7 +1922,9 @@ describe("memory e2e: personal memory(个人记忆,跨项目)", () => {
             expect(system).toContain("<memory>")
             expect(system).toContain("# 个人记忆(适用于你的所有项目)")
             expect(system).toContain("language_preference")
-            expect(system).toContain("用户要求所有项目都用中文简洁回复")
+            // 注入只有索引行(topic + 摘要),正文不进入系统提示
+            expect(system).toContain("- (user) language_preference: 中文简洁回复")
+            expect(system).not.toContain("用户要求所有项目都用中文简洁回复")
             expect(system).toContain("# 项目记忆(当前目录)")
             expect(system).toContain("pkg_manager")
             // 个人段在项目段之前(预算内优先保留)

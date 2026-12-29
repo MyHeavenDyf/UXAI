@@ -43,6 +43,16 @@ function rewrite(request: Request, values: { directory?: string; workspace?: str
   return next
 }
 
+// Display form of a request URL: percent-encoded query values (e.g. non-ASCII
+// directory paths) are decoded so fallback messages stay human-readable.
+function displayUrl(url: string) {
+  try {
+    return decodeURIComponent(url)
+  } catch {
+    return url
+  }
+}
+
 export function createOpencodeClient(config?: Config & { directory?: string; experimental_workspaceID?: string }) {
   if (!config?.fetch) {
     const customFetch: any = (req: any) => {
@@ -97,7 +107,7 @@ export function createOpencodeClient(config?: Config & { directory?: string; exp
       (typeof error === "object" && !(error instanceof Error) && Object.keys(error).length === 0)
     if (!isEmpty) return error
     const method = request?.method ?? "?"
-    const url = request?.url ?? "?"
+    const url = displayUrl(request?.url ?? "?")
     if (!response) return new Error(`opencode server ${method} ${url}: network error (no response)`)
     const status = response.status
     const statusText = response.statusText ? " " + response.statusText : ""

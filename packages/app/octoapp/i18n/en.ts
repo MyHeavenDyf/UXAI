@@ -111,6 +111,15 @@ export const dict = {
   "command.prompt.mode.shell": "Shell",
   "command.prompt.mode.normal": "Prompt",
   "command.permissions.autoaccept.enable": "Auto-accept permissions",
+  "prompt.approval.label": "Permission approval",
+  "prompt.approval.compact": "Permissions",
+  "prompt.approval.compact.ask": "Manual",
+  "prompt.approval.compact.auto": "Auto",
+  "prompt.approval.ask": "Manual approval",
+  "prompt.approval.ask.description": "You confirm each permission request",
+  "prompt.approval.auto": "Auto approval",
+  "prompt.approval.auto.description": "Automatically approve current and subsequent permission requests, including subtasks that inherit this setting",
+  "prompt.approval.waiting": "Trying to approve automatically…",
   "command.permissions.autoaccept.disable": "Stop auto-accepting permissions",
   "command.workspace.toggle": "Toggle workspaces",
   "command.workspace.toggle.description": "Enable or disable multiple workspaces in the sidebar",
@@ -1134,6 +1143,10 @@ export const dict = {
   "memory.dialog.close": "Close",
   "memory.dialog.tab.overview": "Memory overview",
   "memory.dialog.tab.categories": "Memory categories",
+  "memory.dialog.page.prev": "Previous page",
+  "memory.dialog.page.next": "Next page",
+  "memory.dialog.page.info": "Page {{page}} of {{total}}",
+  "memory.dialog.page.total": "{{total}} items",
   "memory.dialog.overview.card.title": "Generate memories from conversations",
   "memory.dialog.overview.card.description": "Allow Octo Agent to proactively capture key information from your conversations and record it as memories.",
   "memory.dialog.search.placeholder": "Search memories",
@@ -1202,8 +1215,6 @@ export const dict = {
     "This project has no product or version yet. Click the project card at the top left to set them.",
   "project.selection.unset": "Product / version not set",
 
-  // jk-j60099994-replace-with-dyf-bridge-i18n-en-start
-  // jk-j60099994-replace-with-dyf-bridge-i18n-en-end
 
   "settings.permissions.title": "Permissions",
   "settings.permissions.description": "Control what tools the server can use by default.",

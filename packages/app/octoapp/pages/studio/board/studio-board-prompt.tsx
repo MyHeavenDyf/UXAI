@@ -7,7 +7,7 @@ import { studioMentionName } from "@opencode-ai/core/studio-mentions"
 import { createStudioMentionEditor, type StudioMentionPreview } from "../studio-mentions"
 import { StudioReferencePreview } from "../studio-composer-parts"
 
-export type BoardPromptApi = { capture: () => void; focus: () => void; insert: (reference: BoardReference) => void }
+export type BoardPromptApi = { capture: () => void; focus: () => void; insertText: (text: string) => void; insert: (reference: BoardReference) => void }
 
 export function StudioBoardPrompt(props: {
   inline?: "main" | "extra"
@@ -78,6 +78,7 @@ export function StudioBoardPrompt(props: {
     props.onReady({
       capture: editor.capture,
       focus: () => input.focus(),
+      insertText: (text) => { editor.insertText(text) },
       insert: (reference) => {
         if (props.mentionsEnabled === false) return
         if (editor.insert(item(reference))) props.onClose()

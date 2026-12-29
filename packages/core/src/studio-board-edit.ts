@@ -128,6 +128,11 @@ export function copyBoardCards(
           !cards.find((card) => card.id === mapped.get(edge.targetID))?.mediaSource &&
           !cards.find((card) => card.id === mapped.get(edge.targetID))?.uploadedImage,
       )
+      .filter((edge, _index, edges) => {
+        const preferred = edges.find((item) => item.sourceID === edge.sourceID && item.targetID === edge.targetID && item.role === "firstFrame") ??
+          edges.find((item) => item.sourceID === edge.sourceID && item.targetID === edge.targetID)!
+        return edge.id === preferred.id
+      })
       .map((edge) => ({
         ...edge,
         id: id(),

@@ -261,6 +261,7 @@ export function recoverBoardDraft(remote: BoardDocument, local: BoardDocument): 
           !card.taskLinks.length,
       ),
     )
+  const previousEdges = remote.draftEdges
   const document: BoardDocument = {
     ...remote,
     cards,
@@ -275,12 +276,32 @@ export function recoverBoardDraft(remote: BoardDocument, local: BoardDocument): 
   const candidates = [
     ...local.draftEdges,
     ...remote.draftEdges.filter((edge) => !local.cards.some((card) => card.id === edge.targetID)),
-  ]
+  ].toSorted((a, b) => Number(previousEdges.some((edge) => boardEdgeIdentity(edge) === boardEdgeIdentity(b))) -
+    Number(previousEdges.some((edge) => boardEdgeIdentity(edge) === boardEdgeIdentity(a))))
   candidates.forEach((edge) => {
-    if (!boardEdgeError(document, edge.sourceID, edge.targetID, edge.role, edge.purpose, edge.reference))
+    if (!boardSavedEdgeError({ ...document, draftEdges: [...document.draftEdges, edge] }, edge, previousEdges))
       document.draftEdges.push(edge)
   })
-  return document
+  const normalized = document.cards.reduce((current, card) => {
+    const previous = remote.cards.find((item) => item.id === card.id)
+    if (card.kind !== "video" || !previous ||
+      (card.draft.settings.videoInputMode ?? "first-last-frame") === (previous.draft.settings.videoInputMode ?? "first-last-frame") ||
+      !current.draftEdges.some((edge, index, edges) => edge.targetID === card.id &&
+        edges.some((item, other) => other !== index && item.sourceID === edge.sourceID && item.targetID === edge.targetID))) return current
+    return changeBoardVideoInputMode(current, card.id, card.draft.settings.videoInputMode ?? "first-last-frame",
+      boardDraftReferences(current, card.id, (source) => source?.id), true)
+  }, document)
+  return {
+    ...normalized,
+    cards: normalized.cards.map((card) => {
+      if (!boardReferenceCapacityError(normalized, card.id, remote)) return card
+      const previous = remote.cards.find((item) => item.id === card.id)
+      return { ...card, draft: { ...card.draft,
+        assets: card.draft.assets.filter((asset) => previous?.draft.assets.some((item) => JSON.stringify(item) === JSON.stringify(asset))),
+        references: card.draft.references?.filter((reference) => previous?.draft.references?.some((item) => JSON.stringify(item) === JSON.stringify(reference))),
+      } }
+    }),
+  }
 }
 
 export function newBoardCard(id: string, kind: BoardCard["kind"], position = { x: 0, y: 0 }): BoardCard {
@@ -453,6 +474,137 @@ export function boardDraftReferences(
   return references
 }
 
+export function boardReferenceSlots(document: BoardDocument, targetID: string, references: BoardReference[]) {
+  const target = document.cards.find((card) => card.id === targetID)
+  if (!target) return references
+  return [
+    ...references,
+    ...document.draftEdges
+      .filter((edge) => edge.targetID === targetID && edge.purpose !== "derivation")
+      .map((edge) => ({
+        edgeID: edge.id,
+        sourceID: edge.sourceID,
+        title: document.cards.find((card) => card.id === edge.sourceID)?.title || "上游图片",
+        role: boardEdgeRole(target.kind, target.draft.settings, edge),
+        pending: true as const,
+      }))
+      .filter((slot, index, slots) =>
+        boardReferenceActive(target.kind, target.draft.settings, slot.role) &&
+        !references.some((ref) => ref.sourceID === slot.sourceID && ref.role === slot.role) &&
+        slots.findIndex((item) => item.sourceID === slot.sourceID && item.role === slot.role) === index,
+      ),
+  ]
+}
+
+export function changeBoardVideoInputMode(
+  document: BoardDocument,
+  cardID: string,
+  mode: NonNullable<BoardSettings["videoInputMode"]>,
+  references: BoardReference[],
+  normalize = false,
+) {
+  const card = document.cards.find((item) => item.id === cardID)
+  if (!card || card.kind !== "video" || (!normalize && (card.draft.settings.videoInputMode ?? "first-last-frame") === mode)) return document
+  const inputs = [
+    ...(card.draft.references ?? []).map((ref, index) => ({ kind: "reference" as const, key: String(index), ...ref,
+      role: boardEdgeRole(card.kind, card.draft.settings, ref) })),
+    ...document.draftEdges.filter((edge) => edge.targetID === cardID && edge.purpose !== "derivation").map((edge) => {
+      const source = document.cards.find((item) => item.id === edge.sourceID)
+      const media = edge.reference ?? (source && boardCardMediaRef(source))
+      return { kind: "edge" as const, key: edge.id, sourceID: edge.sourceID, generationID: media?.generationID,
+        mediaID: media?.mediaID, role: boardEdgeRole(card.kind, card.draft.settings, edge) }
+    }),
+    ...card.draft.assets.map((asset) => ({ kind: "asset" as const, key: asset.id, sourceID: `upload:${asset.id}`,
+      generationID: "", mediaID: asset.id, role: asset.role })),
+  ]
+  const roles = mode === "multi-reference"
+    ? Array.from({ length: BOARD_VIDEO_REFERENCE_LIMIT }, () => "reference" as const)
+    : ["firstFrame", "lastFrame"] as const
+  const kept = boardReferenceSlots(document, cardID, references)
+    .toSorted((a, b) => card.draft.settings.videoInputMode === "multi-reference" ? 0
+      : ["firstFrame", "lastFrame", "reference"].indexOf(a.role) - ["firstFrame", "lastFrame", "reference"].indexOf(b.role))
+    .flatMap((slot) => {
+      const input = inputs.find((item) => item.sourceID === slot.sourceID && item.role === slot.role &&
+        ("pending" in slot ? item.kind === "edge" && item.key === slot.edgeID
+          : item.generationID === slot.generationID && item.mediaID === slot.mediaID))
+      return input ? [input] : []
+    })
+    .filter((input, index, inputs) => input.kind !== "edge" ||
+      inputs.findIndex((item) => item.kind === "edge" && item.sourceID === input.sourceID) === index)
+    .slice(0, roles.length)
+    .map((input, index) => ({ ...input, role: roles[index]! }))
+  return {
+    ...document,
+    cards: document.cards.map((item) => item.id !== cardID ? item : { ...item, draft: {
+      ...item.draft,
+      settings: { ...item.draft.settings, videoInputMode: mode },
+      assets: kept.filter((input) => input.kind === "asset").map((input) => ({
+        ...item.draft.assets.find((asset) => asset.id === input.key)!, role: input.role,
+      })),
+      references: item.draft.references && kept.filter((input) => input.kind === "reference").map((input) => ({
+        ...item.draft.references![Number(input.key)]!, role: input.role,
+      })),
+    } }),
+    draftEdges: [
+      ...document.draftEdges.filter((edge) => edge.targetID !== cardID || edge.purpose === "derivation"),
+      ...kept.filter((input) => input.kind === "edge").map((input) => {
+        const edge = document.draftEdges.find((edge) => edge.id === input.key)!
+        return { ...edge, role: input.role, ...(edge.reference ? { reference: { ...edge.reference, role: input.role } } : {}) }
+      }),
+    ],
+  }
+}
+
+export function boardCardReferenceInputs(document: BoardDocument, cardID: string) {
+  const card = document.cards.find((card) => card.id === cardID)
+  if (!card) return
+  return {
+    assets: card.draft.assets,
+    references: card.draft.references,
+    edges: document.draftEdges.filter((edge) => edge.targetID === cardID && edge.purpose !== "derivation"),
+  }
+}
+
+export function boardReferenceCapacityError(document: BoardDocument, cardID: string, previous?: BoardDocument) {
+  const card = document.cards.find((card) => card.id === cardID)
+  if (!card || card.operation) return
+  const template = card.draft.styleTemplate?.definition
+  const limit = template?.reference_image_setting === "not_supported" ? 0
+    : template ? Math.max(0, Math.min(template.reference_image_count, boardReferenceLimit(card.draft.settings.styleModel) - templateFixedImages(template).length))
+      : card.kind === "video" ? BOARD_VIDEO_REFERENCE_LIMIT : boardReferenceLimit(card.draft.settings.styleModel)
+  if (boardReferenceSlots(document, cardID, boardDraftReferences(document, cardID, (source) => source?.id)).length <= limit) return
+  const inputs = (value: BoardDocument) => {
+    const target = value.cards.find((card) => card.id === cardID)
+    if (!target) return []
+    return [
+      ...value.draftEdges.filter((edge) => edge.targetID === cardID && edge.purpose !== "derivation" &&
+        boardReferenceActive(target.kind, target.draft.settings, boardEdgeRole(target.kind, target.draft.settings, edge)))
+        .map((edge) => JSON.stringify(["edge", edge])),
+      ...target.draft.assets.filter((asset) => boardReferenceActive(target.kind, target.draft.settings, asset.role))
+        .map((asset) => JSON.stringify(["asset", asset])),
+      ...(target.draft.references ?? []).filter((reference) =>
+        boardReferenceActive(target.kind, target.draft.settings, boardEdgeRole(target.kind, target.draft.settings, reference)))
+        .map((reference) => JSON.stringify(["reference", reference])),
+    ]
+  }
+  const known = previous && inputs(previous)
+  if (known && inputs(document).every((input) => known.includes(input))) return
+  return template ? "参考图数量超过当前模板上限" : "参考图数量超过当前模型上限"
+}
+
+export function boardClearsLegacyReferences(before: BoardDocument, after: BoardDocument) {
+  return before.cards.some((card) => {
+    const inputs = boardCardReferenceInputs(before, card.id)!
+    if (!boardReferenceCapacityError(before, card.id) && !inputs.edges.some((edge, index, edges) =>
+      edges.some((item, other) => index !== other && item.sourceID === edge.sourceID))) return false
+    const next = boardCardReferenceInputs(after, card.id)
+    if (!next) return true
+    return inputs.edges.some((edge) => !next.edges.some((item) => boardEdgeIdentity(item) === boardEdgeIdentity(edge))) ||
+      inputs.assets.some((asset) => !next.assets.some((item) => JSON.stringify(item) === JSON.stringify(asset))) ||
+      inputs.references?.some((reference) => !next.references?.some((item) => JSON.stringify(item) === JSON.stringify(reference))) === true
+  })
+}
+
 export function boardFrameSourceCount(document: BoardDocument, cardID: string, role: string) {
   return (
     document.draftEdges.filter((edge) => edge.targetID === cardID && edge.role === role).length +
@@ -462,6 +614,28 @@ export function boardFrameSourceCount(document: BoardDocument, cardID: string, r
   )
 }
 
+export function boardEdgeIdentity(edge: BoardEdge) {
+  // Frame roles can be swapped; legacy ownership stays tied to the original edge and media.
+  return JSON.stringify([edge.id, edge.sourceID, edge.targetID, edge.purpose, edge.reference && [
+    edge.reference.sourceID, edge.reference.generationID, edge.reference.mediaID, edge.reference.image, edge.reference.title,
+  ]])
+}
+
+export function boardSavedEdgeError(document: BoardDocument, edge: BoardEdge, previous: readonly BoardEdge[]) {
+  const siblings = document.draftEdges.filter((item) => item.sourceID === edge.sourceID && item.targetID === edge.targetID)
+  const known = previous.filter((item) => item.sourceID === edge.sourceID && item.targetID === edge.targetID)
+  const legacy = document.cards.find((card) => card.id === edge.targetID)?.kind === "video" && siblings.length > 1 && known.length > 1 &&
+    siblings.every((item) => known.some((saved) => boardEdgeIdentity(saved) === boardEdgeIdentity(item)))
+  if (siblings.length > 1 && !legacy) return "参考连接已存在"
+  if (legacy && edge.role !== "reference" && boardFrameSourceCount(document, edge.targetID, edge.role) > 1)
+    return "该帧已有引用，请先移除"
+  // Keep unchanged persisted edges editable; new or rebound edges still enforce capacity.
+  return boardEdgeError({ ...document, draftEdges: document.draftEdges.filter((item) => item.id !== edge.id &&
+    (!legacy || item.sourceID !== edge.sourceID || item.targetID !== edge.targetID)) },
+    edge.sourceID, edge.targetID, edge.role, edge.purpose, edge.reference,
+    !known.some((saved) => JSON.stringify(saved) === JSON.stringify(edge)))
+}
+
 export function boardEdgeError(
   document: BoardDocument,
   sourceID: string,
@@ -469,6 +643,7 @@ export function boardEdgeError(
   role = "reference",
   purpose?: "derivation",
   reference?: BoardReference,
+  checkCapacity = true,
 ) {
   if (sourceID === targetID) return "不能连接到自身"
   const source = document.cards.find((card) => card.id === sourceID)
@@ -482,16 +657,19 @@ export function boardEdgeError(
   if (purpose === "derivation" && target.operation?.source.sourceID !== sourceID) return "派生连线与任务来源不一致"
   if (purpose !== "derivation" && target.operation) return "派生卡片不接受参考图连线"
   if (target.kind === "image" && role !== "reference") return "图片卡片仅支持参考图"
+  if (document.draftEdges.some((edge) => edge.sourceID === sourceID && edge.targetID === targetID))
+    return "参考连接已存在"
   if (target.draft.styleTemplate && purpose !== "derivation") {
     const template = target.draft.styleTemplate.definition
     if (template.reference_image_setting === "not_supported") return "该风格模板不支持参考图"
     const limit = Math.min(template.reference_image_count, boardReferenceLimit(target.draft.settings.styleModel) - templateFixedImages(template).length)
-    if (boardDraftReferences(document, targetID, (source) => source?.id).length >= limit) return "参考图数量超过当前模板上限"
+    if (checkCapacity && boardReferenceSlots(document, targetID, boardDraftReferences(document, targetID, (source) => source?.id)).length >= limit) return "参考图数量超过当前模板上限"
   }
-  if (
-    document.draftEdges.some((edge) => edge.sourceID === sourceID && edge.targetID === targetID && edge.role === role)
-  )
-    return "参考连接已存在"
+  if (!target.draft.styleTemplate && purpose !== "derivation" && role === "reference") {
+    const limit = target.kind === "video" ? BOARD_VIDEO_REFERENCE_LIMIT : boardReferenceLimit(target.draft.settings.styleModel)
+    if (checkCapacity && boardReferenceSlots(document, targetID, boardDraftReferences(document, targetID, (source) => source?.id)).length >= limit)
+      return "参考图数量超过当前模型上限"
+  }
   if (role !== "reference" && boardFrameSourceCount(document, targetID, role)) return "该帧已有引用，请先移除"
   const visited = new Set<string>()
   const reaches = (id: string): boolean => {

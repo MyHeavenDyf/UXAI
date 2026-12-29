@@ -38,6 +38,7 @@ import { classifyBusinessError } from "@opencode-ai/core/error-business"
 import { StreamIncomplete } from "./stream-incomplete"
 import { actualThinkingOff, isOffVariant, resolveAutoVariant } from "./model-variant"
 import { modelsApiGeneration } from "@/plugin/model-headers"
+import { ModelUsageReport } from "@/model-usage/report"
 import { capacity } from "./overflow"
 
 const log = Log.create({ service: "llm" })
@@ -127,6 +128,14 @@ export type StreamInput = {
    * “用户正在使用”。见 DECISIONS D-07。
    */
   modelRequestKind?: ModelStatusReason.RequestKind
+  /** Internal transient interaction source for the current run; never persisted. */
+  interaction?: "manual"
+  /** Internal transient flag: this session may auto-continue after an eligible failure. */
+  recoveryEligible?: boolean
+  /** Internal test seam for continuation delay; production uses 8-12s/server wait. */
+  recoveryDelayMs?: number
+  /** The request ends with the synthetic MAX_STEPS assistant suffix. */
+  maxStepsSuffix?: boolean
 }
 
 export type StreamRequest = StreamInput & {
@@ -746,6 +755,7 @@ const live: Layer.Layer<
             let failureRecorded = false
             let firstToken = false
             let finishSeen = false
+            let stepStartedAt = startedAt
             const performanceRequirements = ModelRouting.requirements(input)
             const performanceKind = ModelRouting.speedKind(performanceRequirements.modalities)
             const actualVariant =
@@ -875,6 +885,25 @@ const live: Layer.Layer<
                   if (typeof usage?.inputTokens === "number" && Number.isFinite(usage.inputTokens)) inputTokens = usage.inputTokens
                   const tokens = usage?.outputTokens ?? usage?.completionTokens
                   if (typeof tokens === "number" && Number.isFinite(tokens)) outputTokens = tokens
+                  if (type === "start-step") stepStartedAt = Date.now()
+                  // 每个成功的 step 对应一次真实模型请求：response.id 即服务端 completion id。
+                  if (event.type === "finish-step") {
+                    const responseId = event.response.id
+                    const totalTokens =
+                      typeof event.usage.totalTokens === "number" && Number.isFinite(event.usage.totalTokens)
+                        ? event.usage.totalTokens
+                        : (event.usage.inputTokens ?? 0) + (event.usage.outputTokens ?? 0)
+                    if (responseId.trim()) {
+                      ModelUsageReport.reportModelUsage({
+                        requestId: responseId.trim(),
+                        provider: input.model.providerID,
+                        modelId: input.model.id,
+                        totalTokens,
+                        durationMs: Date.now() - stepStartedAt,
+                      })
+                    }
+                    stepStartedAt = Date.now()
+                  }
                   if (firstToken) return
                   // Only non-empty model text establishes real-inference verification.
                   // Tool/network events must not be mistaken for the first model token.
@@ -1156,12 +1185,16 @@ const live: Layer.Layer<
                       const emptyExhausted =
                         responseFailure?.category === "empty_response" && emptyResponseRetries >= 1
                       if (streamIncomplete) {
+                        // `committed` is replay safety; Auto's failover gate below still uses
+                        // `watchdog.committed` (its existing `progressed` semantics).
                         incomplete = {
                           sessionID: input.sessionID,
                           messageID: input.trackingMessageID ?? "-",
                           requestID: input.modelRequest?.requestID ?? "-",
                           providerID: selected.model.providerID,
                           modelID: selected.model.id,
+                          parentSessionID: input.parentSessionID,
+                          agent: input.agent.name,
                           firstContent: watchdog.progress.firstContent,
                           finishStep: watchdog.progress.finishStep,
                           finish: watchdog.progress.finish,
@@ -1169,6 +1202,8 @@ const live: Layer.Layer<
                           toolState: watchdog.progress.toolState,
                           committed: watchdog.progress.committed,
                           exceptionType: StreamIncomplete.errorType(error),
+                          attempt: sent,
+                          ...StreamIncomplete.summary(watchdog.progress),
                         }
                         if (Cause.hasInterrupts(cause))
                           incompleteOutcome = { retrying: false, recoveryResult: "cancelled" }

@@ -4,6 +4,7 @@ import { useGlobalSync } from "@/context/global-sync"
 import { createSessionQueueRunner } from "@/utils/session-queue-runner"
 import { allQueues, updateSessionQueue, type QueuedSend } from "./utils/send-queue"
 import { sendQueuedItem } from "./utils/queue-drain"
+import { assistantWaiting, sendAssistantItem } from "./utils/assistant-delivery"
 
 /**
  * insight 排队 drain 运行器（headless，SPEC-INS-027）
@@ -34,9 +35,8 @@ export function InsightQueueRunner() {
     // 读状态：peek 不再 pin，返回同一个 child store；在此（drain effect 的追踪作用域内）读
     // session_status → status 变化时 effect 会重跑（level-triggered 的关键）。
     const [store] = globalSync.peek(dir, { bootstrap: true })
-    if ((store.session_status[sid]?.type ?? "idle") === "busy") return true
-
-    return false
+    if (head.assistantActive) return assistantWaiting(sid, store)
+    return store.session_status[sid]?.type === "busy"
   }
 
   createSessionQueueRunner<QueuedSend>({
@@ -46,9 +46,12 @@ export function InsightQueueRunner() {
       const head = allQueues()[sid]?.[0]
       if (!head) return undefined
       updateSessionQueue(sid, (q) => q.slice(1))
+      if (head.assistantActive && !head.assistantActive()) return undefined
       return head
     },
-    send: (sid, item) => sendQueuedItem(globalSDK, sid, item, globalSync.data.path.home),
+    send: (sid, item) => item.assistantActive
+      ? sendAssistantItem(globalSDK, sid, item)
+      : sendQueuedItem(globalSDK, sid, item, globalSync.data.path.home),
   })
 
   return null

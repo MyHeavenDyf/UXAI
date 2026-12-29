@@ -1,0 +1,74 @@
+diff --git a/templates/nsis/messages.yml b/templates/nsis/messages.yml
+--- a/templates/nsis/messages.yml
++++ b/templates/nsis/messages.yml
+@@ -80,3 +80,3 @@
+   uk: "${PRODUCT_NAME} запущено.\nКлацніть ОК для завершення.\nЯкщо завершення не вдалось — спробуйте вручну."
+-  zh_CN: "${PRODUCT_NAME} 正在运行.\n点击“确定”关闭."
++  zh_CN: "应用正在运行。请先保存工作，点击“确定”退出应用并继续安装。"
+   zh_TW: "${PRODUCT_NAME} 正在執行。\n點擊 OK 關閉。\n如果無法關閉，試著手動關閉。"
+@@ -127,3 +127,3 @@
+   vi: "${PRODUCT_NAME} không thể đóng \nVui lòng đóng nó theo cách thủ công và nhấp vào Thử lại để tiếp tục."
+-  zh_CN: "${PRODUCT_NAME} 无法关闭。\n请手动关闭它，然后单击重试以继续。"
++  zh_CN: "应用仍在运行，请完全退出后点击“重试”。"
+   zh_TW: "${PRODUCT_NAME} 無法關閉。\n請手動關閉它，然後按一下重試以繼續。"
+@@ -142,3 +142,3 @@
+   pt_BR: Instalando, por favor aguarde...
+-  zh_CN: 正在安装, 请稍候...
++  zh_CN: 正在安装，请稍候…
+   zh_TW: 正在安裝, 請稍候...
+@@ -174,3 +174,4 @@
+ decompressionFailed:
+   en: Failed to decompress files. Please try running the installer again.
++  zh_CN: 安装包暂时无法解压，请重新下载安装包后再试。
+   ar: "‫لقد فشل وينْدوزْ في فك ضغط الملفات. يُرجى محاولة تشغيل أداة التثبيت مرة أخرى."
+@@ -206,3 +207,4 @@
+ uninstallFailed:
+   en: Failed to uninstall old application files. Please try running the installer again.
++  zh_CN: 暂时无法替换旧版文件，请完全退出应用后重新运行安装包。如果仍有提示，请重启电脑后再试。
+   ar: ‫لقد فشل إلغاء التثبيت ملفات التطبيق. يُرجى محاولة تشغيل أداة التثبيت مرة أخرى.
+@@ -238,3 +240,4 @@
+ appClosing:
+   en: "Closing running ${PRODUCT_NAME}..."
++  zh_CN: 正在退出应用，请稍候…
+   cs: "Ukončuji aplikaci ${PRODUCT_NAME}..."
+diff --git a/templates/nsis/include/installUtil.nsh b/templates/nsis/include/installUtil.nsh
+--- a/templates/nsis/include/installUtil.nsh
++++ b/templates/nsis/include/installUtil.nsh
+@@ -128,3 +128,3 @@
+   ${if} $R0 != 0
+-    MessageBox MB_OK|MB_ICONEXCLAMATION "$(uninstallFailed): $R0"
++    MessageBox MB_OK|MB_ICONEXCLAMATION "$(uninstallFailed)"
+     DetailPrint `Uninstall was not successful. Uninstaller error code: $R0.`
+@@ -218,3 +218,3 @@
+     ${if} $R5 > 5
+-      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(appCannotBeClosed)" /SD IDCANCEL IDRETRY OneMoreAttempt
++      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "旧版文件暂时无法替换，请完全退出应用后点击“重试”。" /SD IDCANCEL IDRETRY OneMoreAttempt
+       Return
+diff --git a/templates/nsis/include/extractAppPackage.nsh b/templates/nsis/include/extractAppPackage.nsh
+--- a/templates/nsis/include/extractAppPackage.nsh
++++ b/templates/nsis/include/extractAppPackage.nsh
+@@ -84,3 +84,3 @@
+     StrCmp $R0 "success" +3
+-      MessageBox MB_OK|MB_ICONEXCLAMATION "$(decompressionFailed)$\n$R0"
++      MessageBox MB_OK|MB_ICONEXCLAMATION "$(decompressionFailed)"
+       Quit
+@@ -111,3 +111,3 @@
+-    DetailPrint `Can't modify "${PRODUCT_NAME}"'s files.`
++    DetailPrint "正在等待应用文件释放，请稍候…"
+     ${if} $R1 < 5
+       # Try copying a few times before asking for a user action.
+diff --git a/templates/nsis/include/allowOnlyOneInstallerInstance.nsh b/templates/nsis/include/allowOnlyOneInstallerInstance.nsh
+--- a/templates/nsis/include/allowOnlyOneInstallerInstance.nsh
++++ b/templates/nsis/include/allowOnlyOneInstallerInstance.nsh
+@@ -143,3 +143,3 @@
+           ${if} $R0 == 0
+-            DetailPrint `Waiting for "${PRODUCT_NAME}" to close.`
++            DetailPrint "正在等待应用退出，请稍候…"
+             Sleep 2000
+diff --git a/templates/nsis/uninstaller.nsh b/templates/nsis/uninstaller.nsh
+--- a/templates/nsis/uninstaller.nsh
++++ b/templates/nsis/uninstaller.nsh
+@@ -179,2 +179,2 @@
+-        Abort `Can't rename "$INSTDIR" to "$PLUGINSDIR\old-install".`
++        Abort "暂时无法替换旧版文件，请完全退出应用后重新运行安装包。"
+       ${endif}

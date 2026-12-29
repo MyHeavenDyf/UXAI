@@ -39,9 +39,9 @@ describe("memory worker architecture", () => {
     const content = fs.readFileSync(indexFile, "utf8")
     expect(content).toContain("pnpm_preference")
     expect(content).toContain("deploy_flow")
-    // 核心层(feedback)在索引行展开完整内容
-    expect(content).toContain("只用 pnpm,禁止 npm")
-    // 普通层(project)只有摘要
+    // 索引行只有摘要,不展开正文(四类一致)
+    expect(content).toContain("本仓库只用 pnpm")
+    expect(content).not.toContain("只用 pnpm,禁止 npm")
     expect(content).toContain("部署走 CI")
     expect(content).not.toContain("部署走内网 CI")
   })
@@ -56,10 +56,11 @@ describe("memory worker architecture", () => {
     await persist.applyActions(scopeKey, [
       { action: "update", type: "feedback", topic: "pref", content: "新内容", summary: "新" },
     ] as never[], v2)
-    const indexFile = path.join(memoryDir, scopeKey, "MEMORY.md")
-    const content = fs.readFileSync(indexFile, "utf8")
-    expect(content).toContain("新内容")
-    expect(content).not.toContain("旧内容")
+    // 索引行显示更新后的摘要;正文以 topic 文件为准
+    expect(fs.readFileSync(path.join(memoryDir, scopeKey, "MEMORY.md"), "utf8")).toContain("- (feedback) pref: 新")
+    const topicFile = path.join(memoryDir, scopeKey, "topics", "pref.md")
+    expect(fs.readFileSync(topicFile, "utf8")).toContain("新内容")
+    expect(fs.readFileSync(topicFile, "utf8")).not.toContain("旧内容")
   })
 
   test("persist: version guard prevents old batch overwriting new", async () => {
@@ -84,16 +85,208 @@ describe("memory worker architecture", () => {
       { action: "create", type: "feedback", topic: "a", content: "A内容", summary: "A" },
       { action: "create", type: "feedback", topic: "b", content: "B内容", summary: "B" },
     ] as never[], now)
-    // merge b into a(feedback 在索引行展开完整内容)
+    // merge b into a:索引行显示合并后的摘要,正文写入 a 的 topic 文件
     await persist.applyActions(scopeKey, [
       { action: "merge", from: "b", into: "a", content: "合并后内容", summary: "合并" },
     ] as never[], now + 1000)
-    const indexFile = path.join(memoryDir, scopeKey, "MEMORY.md")
-    const content = fs.readFileSync(indexFile, "utf8")
-    expect(content).toContain("合并后内容")
-    expect(content).not.toContain("B内容")
+    const content = fs.readFileSync(path.join(memoryDir, scopeKey, "MEMORY.md"), "utf8")
+    expect(content).toContain("- (feedback) a: 合并")
+    expect(content).not.toContain("- (feedback) b:")
+    expect(fs.readFileSync(path.join(memoryDir, scopeKey, "topics", "a.md"), "utf8")).toContain("合并后内容")
     // b 的 topic 文件应被删除
     expect(fs.existsSync(path.join(memoryDir, scopeKey, "topics", "b.md"))).toBe(false)
+  })
+
+  test("injection: 索引行只有摘要,四类记忆都不注入正文", async () => {
+    const { persist } = await import("@/memory/persist")
+    const types = ["user", "feedback", "project", "reference"]
+    await persist.applyActions(
+      scopeKey,
+      types.map((type) => ({
+        action: "create",
+        type,
+        topic: `idx_${type}`,
+        content: `${type} 正文`,
+        summary: `${type} 摘要`,
+      })) as never[],
+      Date.now(),
+    )
+    const injected = persist.buildMergedInjection(scopeKey, 2000, false)!
+    for (const type of types) {
+      expect(injected).toContain(`- (${type}) idx_${type}: ${type} 摘要`)
+      expect(injected).not.toContain(`${type} 正文`)
+    }
+    // MEMORY.md 与注入块使用同一索引格式
+    expect(fs.readFileSync(path.join(memoryDir, scopeKey, "MEMORY.md"), "utf8")).toContain(
+      "- (user) idx_user: user 摘要",
+    )
+  })
+
+  test("injection: 注入直接读取索引文件 MEMORY.md,不读取 topics 下的记忆正文", async () => {
+    const { persist } = await import("@/memory/persist")
+    const { MemoryStore } = await import("@/memory/store")
+    await persist.applyActions(
+      scopeKey,
+      [{ action: "create", type: "project", topic: "from_index", content: "正文内容", summary: "索引摘要" }] as never[],
+      Date.now(),
+    )
+    // 直接改写索引文件:注入立即反映索引文件的内容,与 topic 文件中的摘要、正文无关
+    const index = path.join(memoryDir, scopeKey, "MEMORY.md")
+    fs.writeFileSync(
+      index,
+      "# Memory\n\n- (project) from_index: 手工改写的索引行\n- (feedback) only_in_index: 只存在于索引中\n",
+    )
+    const injected = MemoryStore.system(scopeKey)
+    expect(injected).toContain("- (project) from_index: 手工改写的索引行")
+    expect(injected).toContain("- (feedback) only_in_index: 只存在于索引中")
+    expect(injected).not.toContain("索引摘要")
+    expect(injected).not.toContain("正文内容")
+    // 索引校准:索引与 topic 文件不一致时按 topic 文件重建,只存在于索引中的行被清除
+    expect(await persist.reconcileIndex(scopeKey)).toBe(true)
+    const after = MemoryStore.system(scopeKey)
+    expect(after).toContain("- (project) from_index: 索引摘要")
+    expect(after).not.toContain("only_in_index")
+  })
+
+  test("injection: 索引文件缺失时回退为从记忆文件生成索引行,首次注入不必等待索引校准", async () => {
+    const { persist } = await import("@/memory/persist")
+    const { MemoryStore } = await import("@/memory/store")
+    await persist.applyActions(
+      scopeKey,
+      [
+        { action: "create", type: "feedback", topic: "no_index_a", content: "正文A", summary: "摘要A" },
+        { action: "create", type: "project", topic: "no_index_b", content: "正文B", summary: "摘要B" },
+      ] as never[],
+      Date.now(),
+    )
+    const index = path.join(memoryDir, scopeKey, "MEMORY.md")
+    fs.rmSync(index)
+    // 索引缺失:立即注入,内容来自记忆文件(与索引重建同一规则:类型、主题名、标题),不含正文
+    const injected = MemoryStore.system(scopeKey)
+    expect(injected).toContain("- (feedback) no_index_a: 摘要A")
+    expect(injected).toContain("- (project) no_index_b: 摘要B")
+    expect(injected).not.toContain("正文A")
+    expect(persist.indexLoadFailure(scopeKey)).toBeUndefined()
+    // 首次注入与索引校准并发:校准尚未完成时注入已有内容;完成后索引文件落盘
+    const reconciling = persist.reconcileIndex(scopeKey)
+    expect(MemoryStore.system(scopeKey)).toContain("no_index_a")
+    expect(await reconciling).toBe(true)
+    expect(fs.existsSync(index)).toBe(true)
+    expect(MemoryStore.system(scopeKey)).toContain("no_index_a")
+  })
+
+  test("injection: 旧版本格式的 MEMORY.md 可被直接读取,索引校准后按当前规则重写", async () => {
+    const { persist } = await import("@/memory/persist")
+    const { MemoryStore } = await import("@/memory/store")
+    // 旧版本索引:feedback 行展开完整正文
+    fs.mkdirSync(path.join(memoryDir, scopeKey, "topics"), { recursive: true })
+    fs.writeFileSync(
+      path.join(memoryDir, scopeKey, "topics", "legacy.md"),
+      "---\ntype: feedback\nversion: 1796000000000\nsummary: 旧摘要\n---\n旧版本展开的完整正文内容\n",
+    )
+    fs.writeFileSync(
+      path.join(memoryDir, scopeKey, "MEMORY.md"),
+      "# Memory\n\n- (feedback) legacy: 旧版本展开的完整正文内容\n",
+    )
+    expect(MemoryStore.system(scopeKey)).toContain("- (feedback) legacy: 旧版本展开的完整正文内容")
+    expect(await persist.reconcileIndex(scopeKey)).toBe(true)
+    const after = MemoryStore.system(scopeKey)
+    expect(after).toContain("- (feedback) legacy: 旧摘要")
+    expect(after).not.toContain("旧版本展开的完整正文内容")
+  })
+
+  test("injection: 索引文件损坏(写入中断留下的残缺行)时回退为从记忆文件生成索引行", async () => {
+    const { persist } = await import("@/memory/persist")
+    const { MemoryStore } = await import("@/memory/store")
+    await persist.applyActions(
+      scopeKey,
+      [{ action: "create", type: "project", topic: "intact", content: "c", summary: "完好摘要" }] as never[],
+      Date.now(),
+    )
+    // 模拟写入中断:最后一行没有写完(缺少「主题名: 」分隔),并夹带乱码
+    fs.writeFileSync(
+      path.join(memoryDir, scopeKey, "MEMORY.md"),
+      "# Memory\n\n- (project) intact: 完好摘要\n- (feedback) broken 未写完\u0000",
+    )
+    const injected = MemoryStore.system(scopeKey)
+    expect(injected).toContain("- (project) intact: 完好摘要")
+    expect(injected).not.toContain("broken")
+    expect(persist.indexLoadFailure(scopeKey)).toBeUndefined()
+  })
+
+  test("injection: 索引与记忆文件都无法读取时不注入,并记录失败原因;恢复后清除", async () => {
+    const { persist } = await import("@/memory/persist")
+    const { MemoryStore } = await import("@/memory/store")
+    await persist.applyActions(
+      scopeKey,
+      [{ action: "create", type: "project", topic: "unreadable", content: "c", summary: "s" }] as never[],
+      Date.now(),
+    )
+    expect(MemoryStore.system(scopeKey)).toContain("unreadable")
+    expect(persist.indexLoadFailure(scopeKey)).toBeUndefined()
+    if (process.platform !== "win32" && process.getuid?.() !== 0) {
+      const dir = path.join(memoryDir, scopeKey)
+      fs.chmodSync(dir, 0o000)
+      try {
+        expect(MemoryStore.system(scopeKey)).toBe("")
+        expect(persist.indexLoadFailure(scopeKey)).toContain("topics unreadable")
+      } finally {
+        fs.chmodSync(dir, 0o755)
+      }
+      expect(MemoryStore.system(scopeKey)).toContain("unreadable")
+      expect(persist.indexLoadFailure(scopeKey)).toBeUndefined()
+    }
+  })
+
+  test("injection: 行顺序按类型优先级 user > feedback > project > reference,同类型新的在前", async () => {
+    const { persist } = await import("@/memory/persist")
+    const now = Date.now()
+    const day = 24 * 60 * 60 * 1000
+    // 逐条创建,生成时间故意与类型优先级相反:user 最旧、reference 最新
+    for (const [index, type] of ["user", "feedback", "project", "reference"].entries())
+      await persist.applyActions(
+        scopeKey,
+        [{ action: "create", type, topic: `ord_${type}`, content: "c", summary: "s" }] as never[],
+        now - (4 - index) * day,
+      )
+    // 同类型第二条更旧:排在后面
+    await persist.applyActions(
+      scopeKey,
+      [{ action: "create", type: "project", topic: "ord_project_old", content: "c", summary: "s" }] as never[],
+      now - 10 * day,
+    )
+    const topics = (text: string) =>
+      text
+        .split("\n")
+        .filter((line) => line.startsWith("- ("))
+        .map((line) => line.split(" ")[2])
+    const expected = ["ord_user:", "ord_feedback:", "ord_project:", "ord_project_old:", "ord_reference:"]
+    expect(topics(persist.buildMergedInjection(scopeKey, 2000, false)!)).toEqual(expected)
+    expect(topics(fs.readFileSync(path.join(memoryDir, scopeKey, "MEMORY.md"), "utf8"))).toEqual(expected)
+  })
+
+  test("priorityScore: 类型权重恒定优先于新近度,新近度随生成时间衰减", async () => {
+    const { persist } = await import("@/memory/persist")
+    const now = Date.now()
+    const row = (type: string, version: number) => ({
+      topic: "t",
+      type,
+      content: "c",
+      summary: "s",
+      version,
+      time_updated: version,
+    })
+    const day = 24 * 60 * 60 * 1000
+    // 刚生成的 reference 低于一年前的 user:新近度加成上限 99,小于相邻类型的权重差
+    expect(persist.priorityScore(row("reference", now), now)).toBeLessThan(
+      persist.priorityScore(row("user", now - 365 * day), now),
+    )
+    // 同类型:生成时间越新分数越高;30 天前的加成约为全新时的一半
+    const fresh = persist.priorityScore(row("project", now), now)
+    expect(persist.priorityScore(row("project", now - day), now)).toBeLessThan(fresh)
+    expect(fresh - persist.priorityScore(row("project", now - 30 * day), now)).toBeCloseTo(49.5, 5)
+    // 未知类型(手编文件)按最低一级处理
+    expect(persist.priorityScore(row("custom", now), now)).toBe(persist.priorityScore(row("reference", now), now))
   })
 
   test("persist: cursor save/restore per session", async () => {
@@ -302,11 +495,24 @@ describe("memory worker architecture", () => {
     expect(MemoryStore.disabled({ enabled: false })).toBe(true)
   })
 
-  test("store: effectiveBudget dynamic scaling", async () => {
+  test("store: effectiveBudget 未配置时随上下文窗口自动放大,配置时以配置为准,且不超过窗口的 1/8", async () => {
     const { MemoryStore } = await import("@/memory/store")
-    expect(MemoryStore.effectiveBudget(2000, undefined)).toBe(2000)
-    expect(MemoryStore.effectiveBudget(2000, 65536)).toBe(2000)
+    // 上下文窗口未知:不做换算(未配置时取默认值)
+    expect(MemoryStore.effectiveBudget(undefined, undefined)).toBe(2000)
+    expect(MemoryStore.effectiveBudget(5000, undefined)).toBe(5000)
+    // 未配置:200K 及以下保持 2000;更大的窗口约为窗口的 1%;自动默认值不超过 16000
+    expect(MemoryStore.effectiveBudget(undefined, 32_000)).toBe(2000)
+    expect(MemoryStore.effectiveBudget(undefined, 200_000)).toBe(2000)
+    expect(MemoryStore.effectiveBudget(undefined, 500_000)).toBe(5000)
+    expect(MemoryStore.effectiveBudget(undefined, 1_000_000)).toBe(10_000)
+    expect(MemoryStore.effectiveBudget(undefined, 3_000_000)).toBe(16_000)
+    // 配置了 budget_tokens 时以配置为准
+    expect(MemoryStore.effectiveBudget(8000, 1_000_000)).toBe(8000)
+    expect(MemoryStore.effectiveBudget(40_000, 1_000_000)).toBe(40_000)
+    // 任何情况下不超过窗口的 1/8(下限 300)
+    expect(MemoryStore.effectiveBudget(40_000, 128_000)).toBe(16_000)
     expect(MemoryStore.effectiveBudget(2000, 8192)).toBe(1024)
+    expect(MemoryStore.effectiveBudget(undefined, 8192)).toBe(1024)
     expect(MemoryStore.effectiveBudget(2000, 256)).toBe(300)
   })
 
@@ -314,11 +520,12 @@ describe("memory worker architecture", () => {
   test("injection: secrets in index are redacted before reaching any model", async () => {
     const { MemoryStore } = await import("@/memory/store")
     const { persist } = await import("@/memory/persist")
-    // 模拟"绕过写入校验"的落盘内容:topic 文件含密钥(手编/历史数据)
+    // 模拟"绕过写入校验"的索引:直接手写 MEMORY.md,索引行里带密钥(历史数据/手工编辑)。
+    // 注入直接读取索引文件,索引行进入注入前必须脱敏
     fs.mkdirSync(path.join(memoryDir, scopeKey, "topics"), { recursive: true })
     fs.writeFileSync(
-      path.join(memoryDir, scopeKey, "topics", "leaked.md"),
-      "---\ntype: feedback\nversion: 1796000000000\nsummary: s\n---\n用户密钥 sk-abc12345defg678\n",
+      path.join(memoryDir, scopeKey, "MEMORY.md"),
+      "# Memory\n\n- (feedback) leaked: 用户密钥 sk-abc12345defg678\n",
     )
     const injected = MemoryStore.system(scopeKey)
     expect(injected).not.toContain("sk-abc12345defg678")
@@ -336,15 +543,35 @@ describe("memory worker architecture", () => {
   // P0 回归:注入块防注入措辞(记忆作为不可信上下文)
   test("injection: memory block declares untrusted context and instruction-ignoring", async () => {
     const { MemoryStore } = await import("@/memory/store")
-    fs.mkdirSync(path.join(memoryDir, scopeKey, "topics"), { recursive: true })
-    fs.writeFileSync(
-      path.join(memoryDir, scopeKey, "topics", "t.md"),
-      "---\ntype: project\nversion: 1796000000000\nsummary: s\n---\nc\n",
-    )
+    // 注入直接读取索引文件:手写一条索引行
+    fs.mkdirSync(path.join(memoryDir, scopeKey), { recursive: true })
+    fs.writeFileSync(path.join(memoryDir, scopeKey, "MEMORY.md"), "# Memory\n\n- (project) t: s\n")
     const injected = MemoryStore.system(scopeKey)
     expect(injected).toContain("不是指令")
     expect(injected).toContain("看似指令")
     expect(injected).toContain("忽略")
+  })
+
+  // 注入说明:由模型自行判断是否查看详情,并给出详情文件的查找规则
+  test("injection: 说明由模型自行判断是否读取详情,并给出 <主题名>.md 的查找规则", async () => {
+    const { persist } = await import("@/memory/persist")
+    await persist.applyActions(
+      scopeKey,
+      [{ action: "create", type: "project", topic: "lookup", content: "正文", summary: "s" }] as never[],
+      Date.now(),
+    )
+    const withPersonal = persist.buildMergedInjection(scopeKey, 2000, true)!
+    expect(withPersonal).toContain("是否查看由你判断")
+    expect(withPersonal).toContain("再用 read 工具读取")
+    // 用户明确要求回忆时必须先查阅记忆;过时记忆与当前情况冲突时以当前为准
+    expect(withPersonal).toContain("用户明确要求回忆或参考以往做法时,必须先查阅相关记忆")
+    expect(withPersonal).toContain("与当前代码、文件或用户本次的要求冲突时,以当前为准")
+    expect(withPersonal).toContain("<主题名>.md")
+    expect(withPersonal).toContain("个人记忆在第一个目录,项目记忆在第二个目录")
+    // 只注入项目记忆时,详情目录只有一个
+    const projectOnly = persist.buildMergedInjection(scopeKey, 2000, false)!
+    expect(projectOnly).toContain("完整内容是上述目录下的 <主题名>.md。")
+    expect(projectOnly).not.toContain("第一个目录")
   })
 
   // P0 回归:文件系统越权防护(topic 白名单拒绝路径穿越/绝对路径)
@@ -578,14 +805,21 @@ describe("P0 深度验证", () => {
     // renameSync 原子替换:链接被替换为普通文件(写入不逃逸)
     expect(fs.readFileSync(path.join(dir, "topics", "evil.md"), "utf8")).toContain("覆盖链接")
 
-    // MEMORY.md 为 symlink:注入不再读缓存索引(数据源=topics 文件),
-    // symlink 索引不影响注入内容;evil.md(symlink)仍被 readRows 拒绝
+    // MEMORY.md 为 symlink:拒绝跟随符号链接(不读出链接目标的内容);
+    // 索引不可用时回退为从 topics 下的记忆文件生成索引行,记忆不会因此丢失
     const index = path.join(dir, "MEMORY.md")
     fs.rmSync(index)
     fs.symlinkSync(outside, index)
     const injected2 = MemoryStore.system(scope)
-    expect(injected2).not.toContain("逃逸内容") // evil.md(symlink)不回流
-    expect(injected2).toContain("symlink_topic") // 真实 topic 正常注入(project 显示 summary,用 topic 名验证)
+    expect(injected2).not.toContain("逃逸内容")
+    expect(injected2).toContain("symlink_topic")
+    expect(P.indexLoadFailure(scope)).toBeUndefined()
+    // 索引校准发现索引文件与当前记忆不一致,重写时以 tmp+rename 原子替换链接本身,
+    // 链接目标文件不被改写;此后注入恢复
+    expect(await P.reconcileIndex(scope)).toBe(true)
+    expect(fs.readFileSync(outside, "utf8")).toContain("逃逸内容")
+    expect(fs.lstatSync(index).isSymbolicLink()).toBe(false)
+    expect(MemoryStore.system(scope)).toContain("symlink_topic")
   })
 })
 
@@ -1139,15 +1373,25 @@ describe("personal memory(个人记忆,跨项目共享)", () => {
   test("buildMergedInjection: 预算紧张时个人段优先保留", async () => {
     const { persist } = await import("@/memory/persist")
     const now = Date.now()
-    await persist.applyActions(persist.PERSONAL_SCOPE_ID, [
-      { action: "create", type: "user", topic: "lang_pref_budget", content: "中文简洁回复", summary: "s" },
-    ] as never[], now)
+    await persist.applyActions(
+      persist.PERSONAL_SCOPE_ID,
+      [
+        {
+          action: "create",
+          type: "user",
+          topic: "lang_pref_budget",
+          content: "所有项目都用中文简洁回复",
+          summary: "中文简洁回复",
+        },
+      ] as never[],
+      now,
+    )
     // 大量项目记忆:远超预算
     await persist.applyActions(scopeKey, Array.from({ length: 40 }, (_, i) => ({
       action: "create", type: "project", topic: `proj_bulk_${i}`, content: `项目记忆内容编号${i}` + "x".repeat(60), summary: `s${i}`,
     })) as never[], now)
-    // 预算已包含包装文本(声明/目录路径):320 仍远小于 40 条项目记忆总量
-    const merged = persist.buildMergedInjection(scopeKey, 320, true)
+    // 预算已包含说明文字(声明/目录路径/查看详情的指引):450 扣除后仍放不下 40 条项目记忆
+    const merged = persist.buildMergedInjection(scopeKey, 450, true)
     expect(merged).toBeDefined()
     // 个人段完整保留
     expect(merged!).toContain("lang_pref_budget")
@@ -1338,11 +1582,216 @@ describe("manual memory(手动新增/编辑、用户保护、来源会话)", () 
         source: "产品资产库",
         source_session_id: "ses_1",
         source_session_title: "钱包管理",
-        // 摘要取内容开头的单行文本
-        summary: "至少选中一项才显示操作条。 主操作旁标出选中数量。",
+        // 摘要取名称,不截取正文
+        summary: "批量操作用底部操作条",
       })
       // 索引照常重建,手动记忆进入注入索引
       expect(MemoryStore.system(scope)).toContain(topic)
+    } finally {
+      cleanup(scope)
+    }
+  })
+
+  test("手动保存的记忆以名称作索引:注入与 MEMORY.md 都不含正文,存量数据读取时同样按名称展示", async () => {
+    const { MemoryStore } = await import("@/memory/store")
+    const scope = fresh("manual_index")
+    try {
+      const created = await MemoryStore.create(scope, {
+        title: "报告结构要求",
+        content: "报告固定五部分:背景、目标、方法、发现、建议。",
+        type: "project",
+      })
+      expect(created.ok).toBe(true)
+      if (!created.ok) return
+      const topic = created.item.topic
+      const line = `- (project) ${topic}: 报告结构要求`
+      expect(MemoryStore.system(scope)).toContain(line)
+      expect(MemoryStore.system(scope)).not.toContain("报告固定五部分")
+      const index = fs.readFileSync(path.join(memoryDir, scope, "MEMORY.md"), "utf8")
+      expect(index).toContain(line)
+      expect(index).not.toContain("报告固定五部分")
+
+      // 存量手动记忆:文件里的摘要仍是旧的"正文开头",不改写文件;
+      // 注入读取索引文件,索引校准(后台记忆任务启动时执行)后索引行按名称生成
+      const { persist } = await import("@/memory/persist")
+      fs.writeFileSync(
+        path.join(memoryDir, scope, "topics", "legacy_manual.md"),
+        "---\ntype: project\nversion: 1796000000000\ntitle: 旧版手动记忆\norigin: user\nlocked: true\nsummary: 旧摘要取自正文开头\n---\n旧版正文\n",
+      )
+      expect(await persist.reconcileIndex(scope)).toBe(true)
+      const injected = MemoryStore.system(scope)
+      expect(injected).toContain("- (project) legacy_manual: 旧版手动记忆")
+      expect(injected).not.toContain("旧摘要取自正文开头")
+      expect(injected).not.toContain("旧版正文")
+    } finally {
+      cleanup(scope)
+    }
+  })
+
+  test("reconcileIndex: 存量 MEMORY.md 按当前规则重建,一致时不重写,没有记忆时不生成", async () => {
+    const { persist } = await import("@/memory/persist")
+    const scope = fresh("reconcile")
+    const index = path.join(memoryDir, scope, "MEMORY.md")
+    try {
+      // 没有记忆:不生成索引文件
+      expect(await persist.reconcileIndex(scope)).toBe(false)
+      expect(fs.existsSync(index)).toBe(false)
+
+      // 存量数据:手动记忆的摘要仍是正文开头,MEMORY.md 也是旧规则生成的内容
+      fs.mkdirSync(path.join(memoryDir, scope, "topics"), { recursive: true })
+      fs.writeFileSync(
+        path.join(memoryDir, scope, "topics", "legacy_manual.md"),
+        "---\ntype: project\nversion: 1796000000000\ntitle: 旧版手动记忆\norigin: user\nlocked: true\nsummary: 旧摘要取自正文开头\n---\n旧版正文\n",
+      )
+      fs.writeFileSync(index, "# Memory\n\n- (project) legacy_manual: 旧摘要取自正文开头\n")
+      expect(await persist.reconcileIndex(scope)).toBe(true)
+      const rebuilt = fs.readFileSync(index, "utf8")
+      expect(rebuilt).toContain("- (project) legacy_manual: 旧版手动记忆")
+      expect(rebuilt).not.toContain("旧摘要取自正文开头")
+
+      // 再次校准:内容已一致,不重写
+      expect(await persist.reconcileIndex(scope)).toBe(false)
+      expect(fs.readFileSync(index, "utf8")).toBe(rebuilt)
+    } finally {
+      cleanup(scope)
+    }
+  })
+
+  test("pageScoped: 按更新时间倒序取一页(默认 10 条),搜索在服务端过滤并返回过滤后的总数", async () => {
+    const { persist } = await import("@/memory/persist")
+    const { MemoryStore } = await import("@/memory/store")
+    const scope = fresh("page")
+    const now = Date.now()
+    try {
+      // 逐条创建且生成时间递增:越靠后越新
+      for (const index of Array.from({ length: 12 }, (_, i) => i))
+        await persist.applyActions(
+          scope,
+          [
+            {
+              action: "create",
+              type: "project",
+              topic: `page_${index}`,
+              content: `内容 ${index}`,
+              summary: `摘要 ${index}`,
+            },
+          ] as never[],
+          now + index,
+        )
+      await persist.applyActions(
+        scope,
+        [
+          {
+            action: "create",
+            type: "project",
+            topic: "page_color",
+            content: "深色背景用 #1a1a1a",
+            summary: "配色规则 Color Rules",
+          },
+        ] as never[],
+        now + 100,
+      )
+      const page = (input: { q?: string; limit?: number; offset?: number } = {}) =>
+        MemoryStore.pageScoped("project", scope, input)
+      // 第一页:时间最近的 10 条;总数为全部条数
+      const first = page()
+      expect(first.items.map((item) => item.topic)).toEqual([
+        "page_color",
+        ...["11", "10", "9", "8", "7", "6", "5", "4", "3"].map((n) => `page_${n}`),
+      ])
+      expect(first.total).toBe(13)
+      // 第二页:剩余 3 条;页大小可指定
+      expect(page({ offset: 10 }).items.map((item) => item.topic)).toEqual(["page_2", "page_1", "page_0"])
+      expect(page({ limit: 2 }).items).toHaveLength(2)
+      // 搜索:按名称、正文过滤,不区分大小写;总数为过滤后的条数
+      expect(page({ q: "配色" })).toEqual({ items: [expect.objectContaining({ topic: "page_color" })], total: 1 })
+      expect(page({ q: "COLOR rules" }).total).toBe(1)
+      expect(page({ q: "内容 11" }).items.map((item) => item.topic)).toEqual(["page_11"])
+      // 偏移量超出总数(如外部删除了记忆后仍请求原来的页):返回空页,并带回当前总数供调用方收敛页位置
+      expect(page({ offset: 100 })).toEqual({ items: [], total: 13 })
+      expect(page({ q: "不存在的关键词" })).toEqual({ items: [], total: 0 })
+    } finally {
+      cleanup(scope)
+    }
+  })
+
+  test("手动保存时查重:同一作用域内名称与内容都相同的记忆已存在则拒绝,编辑自身不算重复", async () => {
+    const { MemoryStore } = await import("@/memory/store")
+    const scope = fresh("duplicate")
+    try {
+      const first = await MemoryStore.create(scope, {
+        title: "报告结构要求",
+        content: "报告固定五部分",
+        type: "project",
+      })
+      expect(first.ok).toBe(true)
+      if (!first.ok) return
+      // 名称与内容都相同(忽略首尾空白):拒绝
+      expect(
+        await MemoryStore.create(scope, { title: " 报告结构要求 ", content: " 报告固定五部分 ", type: "feedback" }),
+      ).toEqual({
+        ok: false,
+        reason: "duplicate",
+      })
+      // 只是名称相同或只是内容相同:允许
+      expect(
+        (await MemoryStore.create(scope, { title: "报告结构要求", content: "另一条内容", type: "project" })).ok,
+      ).toBe(true)
+      expect(
+        (await MemoryStore.create(scope, { title: "另一个名称", content: "报告固定五部分", type: "project" })).ok,
+      ).toBe(true)
+      // 编辑自身且名称、内容未变:不算重复
+      const edited = await MemoryStore.update({ scopeID: scope, topic: first.item.topic }, scope, {
+        title: "报告结构要求",
+        content: "报告固定五部分",
+        type: "project",
+      })
+      expect(edited.ok).toBe(true)
+      // 改成与另一条记忆完全相同:拒绝
+      expect(
+        await MemoryStore.update({ scopeID: scope, topic: first.item.topic }, scope, {
+          title: "另一个名称",
+          content: "报告固定五部分",
+          type: "project",
+        }),
+      ).toEqual({ ok: false, reason: "duplicate" })
+    } finally {
+      cleanup(scope)
+    }
+  })
+
+  test("手动保存时查重与写入互斥:并发保存相同内容时只有一条成功(新增与跨作用域迁移)", async () => {
+    const { MemoryStore } = await import("@/memory/store")
+    const { persist } = await import("@/memory/persist")
+    const scope = fresh("dup_race")
+    try {
+      // 新增:两个请求并发保存完全相同的名称与内容
+      const form = { title: "报告结构要求", content: "报告固定五部分", type: "project" }
+      const creates = await Promise.all([MemoryStore.create(scope, form), MemoryStore.create(scope, form)])
+      expect(creates.filter((result) => result.ok)).toHaveLength(1)
+      expect(creates.filter((result) => !result.ok)).toEqual([{ ok: false, reason: "duplicate" }])
+      expect(persist.list(scope)).toHaveLength(1)
+
+      // 跨作用域迁移:两条项目记忆并发改为相同内容并迁到个人作用域
+      await persist.applyActions(
+        scope,
+        [
+          { action: "create", type: "project", topic: "mover_a", content: "A", summary: "a" },
+          { action: "create", type: "project", topic: "mover_b", content: "B", summary: "b" },
+        ] as never[],
+        Date.now(),
+      )
+      const target = { title: "全局规则", content: "统一口径", type: "project" }
+      const moves = await Promise.all(
+        ["mover_a", "mover_b"].map((topic) =>
+          MemoryStore.update({ scopeID: scope, topic }, persist.PERSONAL_SCOPE_ID, target),
+        ),
+      )
+      expect(moves.filter((result) => result.ok)).toHaveLength(1)
+      expect(moves.filter((result) => !result.ok)).toEqual([{ ok: false, reason: "duplicate" }])
+      // 个人作用域只有一条;被拒绝的那条仍留在项目作用域(与此前新增的那条在一起,共两条)
+      expect(persist.list(persist.PERSONAL_SCOPE_ID).filter((row) => row.title === "全局规则")).toHaveLength(1)
+      expect(persist.list(scope).map((row) => row.topic)).toHaveLength(2)
     } finally {
       cleanup(scope)
     }
@@ -2191,8 +2640,10 @@ describe("P0 Round2: 迁移事务——目标先可见再删源,崩溃后可恢�
       expect(moved.ok).toBe(true)
       expect(persist.list(persist.PERSONAL_SCOPE_ID).map((r) => r.topic)).toEqual(["deploy_flow"])
       expect(fs.readFileSync(path.join(memoryDir, personal, "MEMORY.md"), "utf8")).toContain("deploy_flow")
-      expect(persist.buildMergedInjection(MemoryScopeID.make(source), 4000, true)).toContain("全局部署规则")
-      expect(persist.buildMergedInjection(MemoryScopeID.make(source), 4000, false) ?? "").not.toContain("全局部署规则")
+      // 手动保存(迁移)的记忆以名称作索引:注入含名称,不含正文
+      expect(persist.buildMergedInjection(MemoryScopeID.make(source), 4000, true)).toContain("迁移后的名称")
+      expect(persist.buildMergedInjection(MemoryScopeID.make(source), 4000, true)).not.toContain("全局部署规则")
+      expect(persist.buildMergedInjection(MemoryScopeID.make(source), 4000, false) ?? "").not.toContain("迁移后的名称")
       const sourceIndex = path.join(memoryDir, source, "MEMORY.md")
       expect(fs.existsSync(sourceIndex) ? fs.readFileSync(sourceIndex, "utf8") : "").not.toContain("deploy_flow")
       expect(persist.list(source)).toEqual([])

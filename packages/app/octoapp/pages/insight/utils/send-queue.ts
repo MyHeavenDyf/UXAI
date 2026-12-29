@@ -24,6 +24,8 @@ import type { FileReference } from "../components/mention-popover"
 
 export interface QueuedSend {
   text: string
+  /** WeLink 纯文本续聊。排队期间可能切换账号或关闭推送，发送前重新核验。 */
+  assistantActive?: () => boolean
   /** 入队时的编辑器文档；回填时保留每个引用的身份与位置，包括同名资产。 */
   doc?: ReturnType<PMNode["toJSON"]>
   /** @技能 选中的技能名(label);flush 时用于注入 SKILL.md synthetic part */

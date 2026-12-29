@@ -35,6 +35,16 @@ export const MemoryListQuery = Schema.Struct({
   scope: Schema.optional(Schema.Literals(["project", "personal", "all"])),
 })
 
+// 分页列表:q 为搜索词(名称、正文、来源对话标题),limit/offset 为页大小与偏移(条数)
+export const MemoryPageQuery = Schema.Struct({
+  scope: Schema.optional(Schema.Literals(["project", "personal", "all"])),
+  q: Schema.optional(Schema.String),
+  limit: Schema.optional(
+    Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(100)),
+  ),
+  offset: Schema.optional(Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0))),
+})
+
 export class ApiVcsApplyError extends Schema.ErrorClass<ApiVcsApplyError>("VcsApplyError")(
   {
     name: Schema.Literal("VcsApplyError"),
@@ -211,6 +221,17 @@ export const InstanceApi = HttpApi.make("instance")
             summary: "List memories",
             description:
               "List memories sorted by update time: the current project scope (default), the personal cross-project scope (scope=personal), or both merged (scope=all). Secrets are redacted.",
+          }),
+        ),
+        HttpApiEndpoint.get("memoryPage", "/memory/page", {
+          query: MemoryPageQuery,
+          success: described(MemoryItem.Page, "One page of memories"),
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "memory.page",
+            summary: "List one page of memories",
+            description:
+              "Return one page of memories sorted by update time (newest first): the current project scope (default), the personal cross-project scope (scope=personal), or both merged (scope=all). Optional q filters by title, content or linked session title (case-insensitive substring). Returns the page items and the total number of matching memories, so the table never has to load every memory. Secrets are redacted.",
           }),
         ),
         HttpApiEndpoint.post("memoryCreate", "/memory", {

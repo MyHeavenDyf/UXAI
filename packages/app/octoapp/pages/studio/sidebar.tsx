@@ -9,6 +9,7 @@ import { createEffect, createMemo, on, onCleanup, onMount, Show, type JSX } from
 import { useLocation, useNavigate } from "@solidjs/router"
 import { Spinner } from "@opencode-ai/ui/spinner"
 import { useGlobalSDK } from "@/context/global-sdk"
+import { useGlobalSync } from "@/context/global-sync"
 import { useLanguage } from "@/context/language"
 import { useLayout } from "@/context/layout"
 import { tracker } from "@/utils/tracker"
@@ -19,6 +20,7 @@ import { resolveStudioThumbnailUrl } from "./studio-media"
 import { boardErrorMessage } from "./board/studio-board-api"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { showStudioGroupDialog } from "./studio-group-dialog"
+import { navigateAfterStudioSessionDelete } from "./studio-session-delete"
 
 const PAGE_SIZE = 30
 
@@ -67,6 +69,7 @@ export function studioSidebarPolicy(scope: {
  */
 export function StudioSidebar(props: StudioSidebarProps): JSX.Element {
   const globalSDK = useGlobalSDK()
+  const globalSync = useGlobalSync()
   const language = useLanguage()
   const layout = useLayout()
   const navigate = useNavigate()
@@ -74,6 +77,7 @@ export function StudioSidebar(props: StudioSidebarProps): JSX.Element {
   const groups = useMakeGroupsContext()
   const dialog = useDialog()
   const [selection, setSelection] = createStore({ group: "" })
+  let sessions: Session[] = []
   const activeID = () => location.pathname.match(/\/studio\/([^/?]+)/)?.[1]
   createEffect(on(() => [activeID(), props.directory], () => setSelection("group", ""), { defer: true }))
 
@@ -195,11 +199,39 @@ export function StudioSidebar(props: StudioSidebarProps): JSX.Element {
         {...studioSidebarPolicy({
           url: () => globalSDK.url,
           directory: () => props.directory,
-          onSessionDeleted: (session) => props.onSessionDeleted?.(session),
+          onSessionDeleted: (session) => {
+            props.onSessionDeleted?.(session)
+            const directory = props.directory
+            void navigateAfterStudioSessionDelete({
+              session,
+              client: globalSDK.createClient({ directory }),
+              activeID: () => props.directory === directory ? activeID() : undefined,
+              deleted: (id) => !!globalSync.child(directory, { bootstrap: false })[0].deleted?.[id],
+              fallback: () => sessions,
+              onError: (error) => showToast({ title: "加载对话失败", description: boardErrorMessage(error) }),
+              openSession: (next) => {
+                setSelection("group", "")
+                clearPendingGroup("studio")
+                navigate(`/${props.routeSlug}/studio/${next.id}`)
+              },
+              openEmpty: () => {
+                setSelection("group", "")
+                clearPendingGroup("studio")
+                const decoded = decode64(props.routeSlug)
+                if (decoded) layout.lastSessionPerTab.setStudio(decoded, "")
+                props.onNewConversation()
+              },
+            })
+          },
           groupMode: (id) => groups?.groups.find((group) => group.id === id)?.studio_mode,
         })}
         studioLayout
-        activeSessionId={() => selection.group ? undefined : activeID()}
+        activeSessionId={() => {
+          const id = activeID()
+          // Studio chooses the successor itself; suppress the shared mixed-mode deletion fallback.
+          if (!id || selection.group || globalSync.child(props.directory, { bootstrap: false })[0].deleted?.[id]) return
+          return id
+        }}
         onSessionClick={() => setSelection("group", "")}
         groups={groups?.groups}
         sessionGroupMapping={groups?.mapping}
@@ -242,7 +274,7 @@ export function StudioSidebar(props: StudioSidebarProps): JSX.Element {
         buildDeleteFallback={() => {
           const decoded = decode64(props.routeSlug)
           if (decoded) layout.lastSessionPerTab.setStudio(decoded, "")
-          return `/${props.routeSlug}/studio`
+          return `/${props.routeSlug}/studio?hint=${Date.now()}`
         }}
         renderRecent={(api) => (
           <StudioSessionSections
@@ -343,7 +375,10 @@ export function StudioSidebar(props: StudioSidebarProps): JSX.Element {
           props.onNewConversation()
           return false
         }}
-        onSessionsChange={(sessions) => props.onLoadThumbnails?.(sessions)}
+        onSessionsChange={(items) => {
+          sessions = items
+          props.onLoadThumbnails?.(items)
+        }}
       />
     </div>
   )

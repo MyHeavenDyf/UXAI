@@ -133,6 +133,7 @@ export async function createHtmlAssetsZip(options: CreateHtmlAssetsZipOptions): 
 }
 
 export interface CreateIndexHtmlZipOptions {
+  displayOnly?: boolean
   /** 入口 HTML 内容（调用方权威内容——自动归档在产物生成完成时触发，不读盘，规避同名旧文件） */
   htmlContent: string
   htmlFilePath: string
@@ -166,6 +167,7 @@ export async function createIndexHtmlZip(options: CreateIndexHtmlZipOptions): Pr
     rootContent: options.htmlContent,
     rootType: "html",
     rootAbsPath: options.htmlFilePath,
+    displayOnly: options.displayOnly,
     readFileBuffer,
   })
   const observedAbsPaths = observedUrlsToAbsPaths(options.observedUrls || [])

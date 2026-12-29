@@ -1,4 +1,4 @@
-import { octoLog } from "@/utils/octo-log"
+import { octoLog, octoWarn } from "@/utils/octo-log"
 import { boardPrompt } from "@opencode-ai/core/studio-board-mention"
 import { studioReferenceNames } from "@opencode-ai/core/studio-mentions"
 import { buildStudioMentionHTML } from "./studio/studio-mentions"
@@ -39,7 +39,8 @@ import { useAvailableUpdate } from "@/components/update-checker"
 import { showFloatingNotice } from "@/components/floating-notice"
 import { useProjectDir } from "@/hooks/use-project-dir"
 import { sessionTitle } from "@/utils/session-title"
-import { pickNextSession, sessionErrorMessage, sortedActiveSessions } from "@/utils/session-delete"
+import { sessionErrorMessage } from "@/utils/session-delete"
+import { navigateAfterStudioSessionDelete } from "./studio/studio-session-delete"
 import { useSessionDelete } from "@/hooks/use-session-delete"
 import { setStudioSessionGenerating } from "@/hooks/use-session-share-busy"
 import { getMappingStore } from "@/hooks/use-session-groups"
@@ -68,6 +69,7 @@ import type {
   StudioAsset,
   StudioAspectRatio,
   StudioCapability,
+  StudioGenerationLayer,
   StudioGenerationResult,
   StudioGenerationStatus,
   StudioImage,
@@ -98,6 +100,11 @@ import { StudioOutpaintEditor } from "./studio/studio-outpaint-editor"
 import { StudioVideoRiskDialog } from "./studio/studio-video-risk-dialog"
 import { StudioStyleTemplateDeleteDialog } from "./studio/studio-style-template-delete-dialog"
 import { StudioDoodleEditDialog } from "./studio/studio-doodle-edit-dialog"
+import { StudioLayerEditDialog } from "./studio/studio-layer-edit-dialog"
+import {
+  renderStudioLayerSeparationComposite,
+  studioLayerSeparationDownloadLabel,
+} from "./studio/studio-layer-separation-export"
 import { DOODLE_EDIT_STYLE_MODEL, doodleEditOutputSize, parseDoodleEditState, resolveDoodleEditStateImages, type DoodleEditState, type DoodleLayer } from "./studio/studio-doodle-edit-model"
 import type { StudioStyleTemplateListInput, StudioStyleTemplateListItem, StudioStyleTemplateListResult } from "./studio/studio-style-template-menu"
 import {
@@ -129,6 +136,8 @@ import {
   isStudioCustomSizeValid,
   isStudioGenerationStatusRegression,
   isPromptExpansionGeneration,
+  matchStudioLayerSeparationAspectRatio,
+  studioGenerationDisplayPrompt,
   studioRegenerationExtra,
   studioGenerationModelUnavailableMessage,
   recordValue,
@@ -146,6 +155,8 @@ import {
   workspaceModeForCapability,
   type StudioHDMode,
   type StudioInpaintMode,
+  type StudioLayerSeparationAspectRatio,
+  type StudioLayerSeparationResolution,
   type StudioPendingResult,
   type StudioVideoDuration,
   type StudioVideoFrameSlot,
@@ -158,7 +169,7 @@ import {
 } from "./studio/studio-shared"
 import { promptMetadata, recommendationActivity, recommendationMessagesCurrent } from "./studio/studio-prompt-state"
 import { createRecommendationSettings, type RecommendationImageSettings } from "./studio/studio-recommendation-settings"
-import { createRecommendationMode, createRecommendationSwitch } from "./studio/studio-recommendation-mode"
+import { createRecommendationMode, createRecommendationSwitch, rememberStudioCapability, resetStudioConversationCapability, studioCapabilityAfterSend, studioCapabilityKey } from "./studio/studio-recommendation-mode"
 import { createStudioDraftCapture, restoreStudioDraft } from "./studio/studio-draft-restore"
 import { studioImageDataSizeError, studioImageExtensionError, studioImageFileError, studioImageDimensionError } from "./studio/studio-upload-validation"
 import { createPromptRecommendation } from "./studio/studio-prompt-recommendation"
@@ -323,7 +334,7 @@ type StudioGenerationOverrides = {
   videoFrames?: { first?: string; last?: string }
   videoInputMode?: StudioVideoInputMode
   styleModel?: string
-  aspectRatio?: StudioAspectRatio
+  aspectRatio?: StudioLayerSeparationAspectRatio
   width?: number
   height?: number
   count?: 1 | 2 | 3 | 4
@@ -464,6 +475,7 @@ function StudioPageContent() {
     createStore({
       capability: "image.generate" as StudioCapability,
       styleModel: "qwen",
+      layerSeparationResolution: "auto" as StudioLayerSeparationResolution,
     }),
   )
   const [imageSettingStoreSanitized, setImageSettingStoreSanitized] = createSignal(false)
@@ -478,7 +490,8 @@ function StudioPageContent() {
     }),
   )
   const recommendationScope = () => JSON.stringify([server.current?.http.url, projectDir(), uiplusUserAccount()])
-  const recommendationKey = () => JSON.stringify([recommendationScope(), params.id ?? "blank"])
+  const recommendationKeyFor = (sessionID?: string) => studioCapabilityKey(recommendationScope(), sessionID)
+  const recommendationKey = () => recommendationKeyFor(params.id)
   const [lastImageSettings, setLastImageSettings, , lastImageSettingsReady] = persisted(
     Persist.global("studio.image.last-settings.v1"),
     createStore<{ entries: Record<string, RecommendationImageSettings> }>({ entries: {} }),
@@ -522,6 +535,8 @@ function StudioPageContent() {
   const setCustomHeight = (v: number) => recommendationSettings.set("customHeight", v)
   const isCustomStore = () => recommendationSettings.current().isCustom
   const setIsCustomStore = (v: boolean) => recommendationSettings.set("isCustom", v)
+  const layerSeparationResolution = () => imageSettingStore.layerSeparationResolution
+  const setLayerSeparationResolution = (v: StudioLayerSeparationResolution) => setImageSettingStore("layerSeparationResolution", v)
   const maxReferenceImages = () => referenceImageLimit(styleModel())
   const [imageTool, setImageTool] = createSignal<StudioImageTool>("internel")
   const [assets, writeAssets] = createSignal<StudioAsset[]>([])
@@ -662,6 +677,7 @@ function StudioPageContent() {
   const canCreateStyleTemplate = () => studioPermissionState.createStyleTemplate
   const [videoRiskDialogOpen, setVideoRiskDialogOpen] = createSignal(false)
   const [doodleEditAsset, setDoodleEditAsset] = createSignal<StudioAsset>()
+  const [layerEditState, setLayerEditState] = createSignal<{ image?: StudioAsset; result?: StudioGenerationResult }>()
   // 点击「重新编辑」重新打开涂鸦编辑弹框时，用它恢复成发送前的状态；从其他入口打开时为空
   const [doodleEditRestore, setDoodleEditRestore] = createSignal<DoodleEditState>()
   const [videoRiskConfirmedSessionID, setVideoRiskConfirmedSessionID] = createSignal<string>()
@@ -818,6 +834,7 @@ function StudioPageContent() {
   const recommendationMode = createRecommendationMode({
     key: recommendationKey,
     enabled: recommendationEnabled,
+    session: () => Boolean(params.id),
     busy: () => isActionBusy(),
     ready: () => recommendation.ready() && !recommendation.exiting() && !recommendation.needsRecovery(),
     entries: () => recommendationModes.entries,
@@ -826,6 +843,13 @@ function StudioPageContent() {
     },
     global: () => imageSettingStore.capability,
     setGlobal: (value) => setImageSettingStore("capability", value),
+  })
+  const rememberCapability = (value: StudioCapability, sessionID?: string) => rememberStudioCapability({
+    scope: recommendationScope(),
+    sessionID,
+    capability: value,
+    save: (key, capability) => setRecommendationModes("entries", key, capability),
+    setGlobal: (capability) => setImageSettingStore("capability", capability),
   })
   const recommendationSettings = createRecommendationSettings({
     key: recommendationKey,
@@ -1043,6 +1067,7 @@ function StudioPageContent() {
   }
   let pendingEditorSessionID: string | undefined
   let pendingGenerationSessionID: string | undefined
+  let pendingGenerationCapability: StudioCapability | undefined
   let pendingVideoFirstFrame: StudioAsset | undefined
   const blobUrlCache = new Map<string, string>()
 
@@ -1143,12 +1168,14 @@ function StudioPageContent() {
         addActive(image.thumbnailUrl)
         addActive(image.remoteUrl)
       }
+      for (const layer of turn.result?.layers ?? []) addActive(layer.image)
     }
     for (const image of pendingResult()?.images ?? []) {
       addActive(image.url)
       addActive(image.thumbnailUrl)
       addActive(image.remoteUrl)
     }
+    for (const layer of pendingResult()?.layers ?? []) addActive(layer.image)
     const uploaded = workspaceImage()
     addActive(uploaded?.url)
     addActive(uploaded?.thumbnailUrl)
@@ -1833,6 +1860,31 @@ function StudioPageContent() {
     })
   }
 
+  function openLayerSeparationDetails(generation: StudioGenerationResult) {
+    const firstImage = generation.images[0]
+    batch(() => {
+      if (!showStudioWorkspace()) setStudioWorkspaceOverlayOpen(true)
+      if (firstImage) {
+        selectStudioImage({ resultID: generation.id, imageID: firstImage.id })
+      } else {
+        setSelectedResultId(generation.id)
+        setSelectedImageId(undefined)
+        setShowStudioCanvas(true)
+        setShowFileManager(false)
+        setStudioViewPref("mode", "canvas")
+        setMode("preview")
+      }
+      setShowStudioDetails(true)
+    })
+  }
+
+  function canShowStudioDetails() {
+    const current = canvasResult()
+    if (!current) return false
+    if (current.images.length > 0) return true
+    return current.capability === "image.layer-separation" && (current.layers?.length ?? 0) > 0
+  }
+
   function selectFileManagerMedia(input: { resultID: string; imageID: string }) {
     fileManagerDetailResultId = input.resultID
     fileManagerDetailImageId = input.imageID
@@ -1990,7 +2042,18 @@ function StudioPageContent() {
         const preserveGenerationCapability = Boolean(id && id === pendingGenerationSessionID)
         const scrollRequest = pendingScrollRequest()
         if (preserveEditorEntry) pendingEditorSessionID = undefined
-        if (preserveGenerationCapability) pendingGenerationSessionID = undefined
+        if (preserveGenerationCapability) {
+          const submittedCapability = pendingGenerationCapability
+          pendingGenerationSessionID = undefined
+          pendingGenerationCapability = undefined
+          if (id) {
+            const nextCapability = submittedCapability ?? capability()
+            rememberCapability(nextCapability, id)
+          }
+        }
+        if (!preserveGenerationCapability) {
+          pendingGenerationCapability = undefined
+        }
         if (!preserveGenerationCapability && scrollRequest?.sessionID && scrollRequest.sessionID !== id) {
           setPendingScrollRequest(undefined)
         }
@@ -2066,7 +2129,10 @@ function StudioPageContent() {
     capability() === "image.upscale" || capability() === "image.cutout" || capability() === "image.inpaint" || capability() === "image.outpaint",
   )
   function resultRequiresSeedreamPermission(item?: StudioGenerationResult) {
-    return Boolean(item?.capability === "image.generate" && styleModelRequiresSeedreamPermission(historicalStudioStyleModel(item) ?? ""))
+    return Boolean(
+      (item?.capability === "image.generate" || item?.capability === "image.layer-separation") &&
+      styleModelRequiresSeedreamPermission(historicalStudioStyleModel(item) ?? ""),
+    )
   }
   function checkGenerationModelAvailable(item: StudioGenerationResult) {
     const message = studioGenerationModelUnavailableMessage(item)
@@ -2085,6 +2151,7 @@ function StudioPageContent() {
   const effectiveMaxReferenceImages = createMemo(() => {
     if (recommendationActive()) return 3
     if (isVideoMultiReferenceInput()) return 4
+    if (capability() === "image.layer-separation") return 1
     const template = selectedStyleTemplate()
     if (!template || capability() !== "image.generate") return maxReferenceImages()
     if (template.reference_image_setting === "not_supported") return 0
@@ -2129,7 +2196,9 @@ function StudioPageContent() {
     (capability() !== "video.generate" || canGenerateVideo()) &&
     (capability() !== "image.generate" || canUseSeedream() || !styleModelRequiresSeedreamPermission(styleModel())) &&
     (
-      capability() === "video.generate"
+      capability() === "image.layer-separation"
+        ? assets().length > 0 || prompt().trim().length > 0
+        : capability() === "video.generate"
         ? !hasInvalidVideoFrames() && (isVideoMultiReferenceInput()
           ? prompt().trim().length > 0 || assets().length > 0
           : prompt().trim().length > 0 || hasVideoFrames())
@@ -2258,9 +2327,8 @@ function StudioPageContent() {
 
   const deleteHeaderSession = async (session: Session) => {
     tracker.interaction({ module: "studio", name: "delete-session" })
-    const client = globalSDK.createClient({ directory: projectDir() })
-    const listResult = await client.session.list()
-    const nextSession = pickNextSession(sortedActiveSessions((listResult.data ?? []) as Session[], "octo_studio"), session.id)
+    const directory = projectDir()
+    const client = globalSDK.createClient({ directory })
 
     const ok = await removeSession(client, session.id)
     if (!ok) return false
@@ -2274,13 +2342,24 @@ function StudioPageContent() {
         if (index !== -1) draft.session.splice(index, 1)
       }),
     )
-    if (nextSession) {
-      navigate(`/${routeSlug()}/studio/${nextSession.id}`)
-      return true
-    }
-    const decoded = decode64(params.dir)
-    if (decoded) layout.lastSessionPerTab.setStudio(decoded, "")
-    navigate(`/${routeSlug()}/studio`)
+    await navigateAfterStudioSessionDelete({
+      session,
+      client,
+      activeID: () => projectDir() === directory ? params.id : undefined,
+      deleted: (id) => !!syncStore.deleted?.[id],
+      fallback: () => syncStore.session,
+      onError: (error) => showToast({ title: "加载对话失败", description: sessionErrorMessage(error, "加载对话失败") }),
+      openSession: (next) => {
+        clearPendingGroup("studio")
+        navigate(`/${routeSlug()}/studio/${next.id}`)
+      },
+      openEmpty: () => {
+        const decoded = decode64(params.dir)
+        if (decoded) layout.lastSessionPerTab.setStudio(decoded, "")
+        clearPendingGroup("studio")
+        startNewStudioConversation()
+      },
+    })
     return true
   }
 
@@ -2439,13 +2518,34 @@ function StudioPageContent() {
     if (!image) return
     const source = image.remoteUrl ?? image.url
     const fallbackMime = isVideoMedia(image) ? "video/mp4" : "image/png"
-    const prepared = await prepareStudioMediaDownload({ source, fallbackMime })
+    const layerResult = canvasResult()
+    const useLayerComposite = Boolean(
+      layerResult &&
+      layerResult.capability === "image.layer-separation" &&
+      layerResult.status === "succeeded" &&
+      !isVideoMedia(image) &&
+      (layerResult.layers?.length ?? 0) > 0,
+    )
+    const [prepared, compositeBlob] = await Promise.all([
+      prepareStudioMediaDownload({ source, fallbackMime }),
+      useLayerComposite && layerResult
+        ? renderStudioLayerSeparationComposite({
+            result: layerResult,
+            sdkUrl: globalSDK.url,
+            directory: projectDir(),
+          }).catch((error) => {
+            octoWarn("[studio] layer separation composite export failed", error)
+            return undefined
+          })
+        : undefined,
+    ])
+    const label = compositeBlob ? studioLayerSeparationDownloadLabel(prepared.label) : prepared.label
     tracker.interaction({
       module: "studio",
       name: "download",
-      extend: JSON.stringify({ name: prepared.label, url: source }),
+      extend: JSON.stringify({ name: label, url: source }),
     })
-    const result = await saveStudioMediaDownload({ source, ...prepared })
+    const result = await saveStudioMediaDownload({ source, label, blob: compositeBlob ?? prepared.blob })
     if (result.saved) showDownloadNotice(language.t("studio.download.success"))
     else if (result.fallback) showDownloadNotice(language.t("studio.download.fallback"))
   }
@@ -2790,7 +2890,8 @@ function StudioPageContent() {
       return
     }
     tracker.interaction({ module: "studio", name: "add-attachment", extend: JSON.stringify({ count: 1 }) })
-    setAssets((current) => limit === 1 ? [asset] : [...current, asset].slice(0, limit))
+    const sizedAsset = { ...asset, width: dimensions.width, height: dimensions.height }
+    setAssets((current) => limit === 1 ? [sizedAsset] : [...current, sizedAsset].slice(0, limit))
   }
 
   function nextVideoFrameSlot() {
@@ -2807,7 +2908,7 @@ function StudioPageContent() {
   }
 
   function useConversationInputImage(url: string) {
-    if (capability() !== "image.generate" && capability() !== "video.generate") return
+    if (capability() !== "image.generate" && capability() !== "video.generate" && capability() !== "image.layer-separation") return
     const canRestore = captureAssetInput()
     inputImageAssetFromUrl(url)
       .then((asset) => {
@@ -2874,7 +2975,8 @@ function StudioPageContent() {
           showFloatingNotice("info", dimensionError)
           return
         }
-        setAssets((current) => limit === 1 ? [items[0].asset] : [...current, ...items.map((item) => item.asset)].slice(0, limit))
+        const sizedAssets = items.map((item) => ({ ...item.asset, width: item.dimensions.width, height: item.dimensions.height }))
+        setAssets((current) => limit === 1 ? [sizedAssets[0]] : [...current, ...sizedAssets].slice(0, limit))
       })
       .catch((error) => {
         showFloatingNotice("error", `上传失败：${error instanceof Error ? error.message : String(error)}`)
@@ -2921,7 +3023,7 @@ function StudioPageContent() {
   }
 
   function handleDropImageUrl(url: string, slot?: StudioVideoFrameSlot) {
-    if (capability() !== "image.generate" && capability() !== "video.generate") return
+    if (capability() !== "image.generate" && capability() !== "video.generate" && capability() !== "image.layer-separation") return
     const canRestore = captureAssetInput()
     inputImageAssetFromUrl(url)
       .then((asset) => {
@@ -3123,7 +3225,14 @@ function StudioPageContent() {
         setIsCustomStore(imageSettings.isCustom)
       }
       if (value !== "video.generate") clearVideoFrames()
-      if (value !== "image.generate") {
+      if (value === "image.layer-separation") {
+        setAssets((items) => items.slice(0, 1))
+        setPrompt("")
+        // 切换到图层分离时清空自定义尺寸，避免带入其它模式
+        setIsCustomStore(false)
+        setCustomWidth(0)
+        setCustomHeight(0)
+      } else if (value !== "image.generate") {
         setAssets([])
         setPrompt("")
         // 切换到非图片生成模式时清空自定义尺寸，避免带入视频/编辑模式
@@ -3235,6 +3344,7 @@ function StudioPageContent() {
     seedreamAtSnapshot = undefined
     pendingEditorSessionID = undefined
     pendingGenerationSessionID = undefined
+    pendingGenerationCapability = undefined
     pendingRecommendationSessionID = undefined
     generationToken++
     setPendingScrollRequest(undefined)
@@ -3246,7 +3356,7 @@ function StudioPageContent() {
     setSending(false)
     setPendingEditorEntries([])
     setMode("preview")
-    setImageSettingStore("capability", "image.generate")
+    setImageSettingStore("capability", resetStudioConversationCapability(capability()))
     setSelectedStyleTemplate(undefined)
     setStyleTemplateEditorOpen(false)
     setStyleTemplateDescriptionDraft(undefined)
@@ -3313,8 +3423,10 @@ function StudioPageContent() {
 
   function buildStudioThinkingText(input: { capability: StudioCapability; sourceImage?: string }) {
     if (input.capability === "image.upscale") return "好的，我将提升当前图片的清晰度和细节。"
+    if (input.capability === "image.cutout") return "好的，我将对当前图片进行抠图。"
     if (input.capability === "image.inpaint") return "好的，我将根据涂抹区域局部重绘当前图片。"
     if (input.capability === "image.outpaint") return "好的，我将扩展当前图片。"
+    if (input.capability === "image.layer-separation") return "好的，我将为您进行图层分离。"
     if (input.capability === "video.generate") return "好的，我将为您生成一段视频。"
     if (input.sourceImage) return "好的，我会基于当前画面继续创作。"
     if (input.capability === "image.generate") return "好的，我将为您生成图片。"
@@ -3465,6 +3577,28 @@ function StudioPageContent() {
         useRestoredInputs: true,
       }
     }
+    if (result.capability === "image.layer-separation") {
+      const refinedPrompt = stringValue(input, "refinedPrompt")
+      const originalPrompt = stringValue(input, "prompt")
+      const effectivePrompt = stringValue(input, "effectivePrompt") ?? refinedPrompt ?? result.prompt
+      return {
+        capability: result.capability,
+        prompt: effectivePrompt ?? refinedPrompt ?? originalPrompt ?? result.prompt,
+        displayPrompt: STUDIO_REGENERATE_DISPLAY_PROMPT,
+        detailPrompt: result.detailPrompt,
+        detailTitle: result.detailTitle,
+        refinedPrompt,
+        effectivePrompt,
+        referenceImages: stringArrayValue(recordValue(input, "referenceImages")),
+        extra: studioRegenerationExtra(extra),
+        styleModel: styleModelId(historicalStudioStyleModel(result)),
+        aspectRatio: nextAspectRatio,
+        count: 1,
+        width: result.width,
+        height: result.height,
+        useRestoredInputs: true,
+      }
+    }
     if (result.capability === "image.generate") {
       const refinedPrompt = stringValue(input, "refinedPrompt")
       const originalPrompt = stringValue(input, "prompt")
@@ -3512,7 +3646,9 @@ function StudioPageContent() {
   function restoreGenerationEditDraft(result: StudioGenerationResult) {
     const input = inputRecord(result)
     const extra = inputExtraRecord(result)
-    const nextAspectRatio = aspectRatioValue(recordValue(input, "aspectRatio")) ?? result.aspectRatio
+    const nextAspectRatio =
+      aspectRatioValue(recordValue(input, "aspectRatio")) ??
+      (result.aspectRatio === "auto" ? "3:4" : result.aspectRatio)
     const nextCount = countValue(recordValue(input, "count")) ?? (result.images.length >= 1 && result.images.length <= 4 ? result.images.length as 1 | 2 | 3 | 4 : undefined)
     return {
       capability: result.capability,
@@ -3573,12 +3709,15 @@ function StudioPageContent() {
   }
 
   async function studioAssetFromImageUrl(url: string, name: string): Promise<StudioAsset> {
-    return {
+    const dataUrl = await resolveImageUrlDataUrl(url)
+    const asset = {
       id: crypto.randomUUID(),
       name,
       mime: "image/png",
-      dataUrl: await resolveImageUrlDataUrl(url),
+      dataUrl,
     }
+    const dimensions = await readStudioAssetDimensions(asset).catch(() => undefined)
+    return dimensions ? { ...asset, ...dimensions } : asset
   }
 
   async function restoredImageAssets(referenceImages: string[], names: string[], limit: number) {
@@ -3830,7 +3969,7 @@ function StudioPageContent() {
     shouldSetSessionTitle?: boolean
     capability: StudioCapability
     styleModel?: string
-    aspectRatio?: StudioAspectRatio
+    aspectRatio?: StudioLayerSeparationAspectRatio
     width?: number
     height?: number
     count?: 1 | 2 | 3 | 4
@@ -3883,16 +4022,22 @@ function StudioPageContent() {
             providerID: model.provider.id,
             modelID: model.id,
           })),
-        styleModel: input.capability === "image.generate" ? input.styleModel ?? styleModel() : undefined,
+        styleModel: input.capability === "image.generate" || input.capability === "image.layer-separation"
+          ? input.styleModel ?? (input.capability === "image.layer-separation" ? DOODLE_EDIT_STYLE_MODEL : styleModel())
+          : undefined,
         aspectRatio: (input.width && input.height)
           ? undefined
-          : input.capability === "image.generate" || input.capability === "video.generate"
-            ? input.aspectRatio ?? aspectRatio()
-            : input.aspectRatio,
-        count: input.capability === "image.generate" || input.capability === "video.generate" ? input.count ?? count() : undefined,
+          : input.capability === "image.layer-separation"
+            ? input.aspectRatio ?? "auto"
+            : input.capability === "image.generate" || input.capability === "video.generate"
+              ? input.aspectRatio ?? aspectRatio()
+              : input.aspectRatio,
+        count: input.capability === "image.layer-separation"
+          ? 1
+          : input.capability === "image.generate" || input.capability === "video.generate" ? input.count ?? count() : undefined,
         isCustom: Boolean(input.width && input.height),
         ...(input.width && input.height ? { target_size: { width: input.width, height: input.height } } : {}),
-        imageTool: imageTool(),
+        imageTool: input.capability === "image.layer-separation" ? "internel" : imageTool(),
         referenceImages: input.referenceImages ?? [],
         sourceImage: input.sourceImage,
         extra: {
@@ -4566,23 +4711,33 @@ function StudioPageContent() {
   async function runGeneration(overrides?: StudioGenerationOverrides) {
     const consumesInput = overrides?.inputPolicy ? overrides.inputPolicy === "consume" : !overrides?.useRestoredInputs
     const nextCapability = overrides?.capability ?? capability()
-    const nextStyleModel = overrides?.styleModel ?? styleModel()
-    const unavailableModelMessage = nextCapability === "image.generate" && studioModelUnavailableMessage(nextStyleModel)
+    const nextStyleModel = nextCapability === "image.layer-separation"
+      ? DOODLE_EDIT_STYLE_MODEL
+      : overrides?.styleModel ?? styleModel()
+    const unavailableModelMessage =
+      (nextCapability === "image.generate" || nextCapability === "image.layer-separation") &&
+      studioModelUnavailableMessage(nextStyleModel)
     if (unavailableModelMessage) {
       showFloatingNotice("info", unavailableModelMessage)
       return
     }
-    const nextAspectRatio = overrides?.aspectRatio ?? aspectRatio()
+    const nextAspectRatio = nextCapability === "image.layer-separation"
+      ? overrides?.aspectRatio ?? matchStudioLayerSeparationAspectRatio(assets()[0]?.width, assets()[0]?.height)
+      : overrides?.aspectRatio ?? aspectRatio()
     const nextWidth = overrides?.width ?? customWidth()
     const nextHeight = overrides?.height ?? customHeight()
-    const nextIsCustom = overrides ? Boolean(overrides.width && overrides.height) : isCustomStore() && nextWidth > 0 && nextHeight > 0
+    const nextIsCustom = nextCapability === "image.layer-separation"
+      ? false
+      : overrides ? Boolean(overrides.width && overrides.height) : isCustomStore() && nextWidth > 0 && nextHeight > 0
     if (nextCapability === "image.generate" && nextIsCustom && !isStudioCustomSizeValid(nextStyleModel, nextWidth, nextHeight)) {
       showFloatingNotice("info", "当前自定义尺寸不符合所选模型要求，请调整后重试。")
       return
     }
     const nextVideoDuration = overrides?.videoDuration ?? videoDuration()
     const nextVideoQualityMode = overrides?.videoQualityMode ?? videoQualityMode()
-    const nextCount = nextCapability === "video.generate" && nextVideoQualityMode === "4k" ? 1 : overrides?.count ?? count()
+    const nextCount = nextCapability === "image.layer-separation"
+      ? 1
+      : nextCapability === "video.generate" && nextVideoQualityMode === "4k" ? 1 : overrides?.count ?? count()
     const nextVideoInputMode = overrides?.videoInputMode ?? (overrides?.useRestoredInputs ? "first-last-frame" : videoInputMode())
     const restoredVideoFrames = overrides?.videoFrames
     const nextVideoFrames = nextCapability === "video.generate" && nextVideoInputMode === "multi-reference"
@@ -4619,14 +4774,30 @@ function StudioPageContent() {
               ? nextVideoInputMode === "multi-reference" ? "根据参考图生成自然连贯的视频" : "根据首尾帧生成自然连贯的视频"
             : ""
     )
-    if (!text || recommendationMode.taskBlocked() || nextHasInvalidVideoFrames) return
+    const referenceImages = overrides?.referenceImages ?? (
+      nextCapability === "image.generate" || nextCapability === "image.layer-separation"
+        ? overrides?.useRestoredInputs
+          ? []
+          : assets().map((item) => item.dataUrl)
+        : nextCapability === "video.generate"
+          ? nextVideoReferenceImages
+          : []
+    )
+    if ((!text && !(nextCapability === "image.layer-separation" && referenceImages.length > 0)) ||
+      recommendationMode.taskBlocked() || nextHasInvalidVideoFrames) return
     expansionReview.dismiss()
     const detailPrompt = overrides?.detailPrompt ?? (
       nextCapability === "image.generate" || nextCapability === "video.generate"
         ? actualUserPrompt
         : undefined
     )
-    const detailTitle = overrides?.detailTitle ?? buildStudioDisplayPrompt(detailPrompt || text)
+    const displayPrompt = studioGenerationDisplayPrompt({
+      capability: nextCapability,
+      prompt: actualUserPrompt,
+      displayPrompt: overrides?.displayPrompt,
+    })
+    const detailTitle = overrides?.detailTitle ??
+      buildStudioDisplayPrompt(detailPrompt || text || (nextCapability === "image.layer-separation" ? "图层分离" : ""))
     const currentToken = ++generationToken
     const existingSession = isValidStudioSession(params.id)
     const previousPrompt = prompt()
@@ -4635,15 +4806,6 @@ function StudioPageContent() {
     const videoFramesStillMatchSubmission = () =>
       videoFrames.first?.id === submittedVideoFrames.first?.id &&
       videoFrames.last?.id === submittedVideoFrames.last?.id
-    const referenceImages = overrides?.referenceImages ?? (
-      nextCapability === "image.generate"
-        ? overrides?.useRestoredInputs
-          ? []
-          : assets().map((item) => item.dataUrl)
-        : nextCapability === "video.generate"
-          ? nextVideoReferenceImages
-          : []
-    )
     if (boardEntry.tab === "board" && !hasStudioConversation() &&
       (nextCapability === "image.generate" || nextCapability === "video.generate")) {
       const entryScope = `${server.current?.http.url}:${projectDir()}:${params.id ?? ""}`
@@ -4653,7 +4815,7 @@ function StudioPageContent() {
       card.draft.prompt = text
       card.draft.settings = BoardSettings.parse({
         styleModel: styleModelId(nextStyleModel) ?? nextStyleModel,
-        aspectRatio: nextAspectRatio,
+        aspectRatio: nextAspectRatio === "auto" ? "1:1" : nextAspectRatio,
         count: nextCount,
         isCustom: nextIsCustom,
         width: nextIsCustom ? nextWidth : undefined,
@@ -4690,9 +4852,9 @@ function StudioPageContent() {
       extend: JSON.stringify({
         mode: "conversation",
         capability: nextCapability,
-        aspectRatio: aspectRatio(),
-        count: count(),
-        styleModel: styleModel(),
+        aspectRatio: nextAspectRatio,
+        count: nextCount,
+        styleModel: nextStyleModel,
         hasReferenceImage: referenceImages.length > 0,
         ...(nextCapability === "video.generate" ? { generateAudio: videoGenerateAudio() } : {}),
       }),
@@ -4706,6 +4868,14 @@ function StudioPageContent() {
           })
         : ""
     const generationExtra = {
+      ...(nextCapability === "image.layer-separation"
+        ? {
+          imageTool: "internel",
+          resolution: layerSeparationResolution(),
+          mode: layerSeparationResolution(),
+          skipPromptRefine: true,
+        }
+        : {}),
       ...(overrides?.extra ?? {}),
       ...(studioContext ? { studioContext } : {}),
       ...(Object.keys(mentionImages).length ? { mentionImages } : {}),
@@ -4743,12 +4913,12 @@ function StudioPageContent() {
       status: "creating",
       capability: nextCapability,
       prompt: overrides?.effectivePrompt ?? overrides?.refinedPrompt ?? text,
-      displayPrompt: overrides?.displayPrompt,
+      displayPrompt,
       detailPrompt,
       detailTitle,
       provider: "internel",
       model: nextStyleModel,
-      styleModel: nextCapability === "image.generate" ? nextStyleModel : undefined,
+      styleModel: nextCapability === "image.generate" || nextCapability === "image.layer-separation" ? nextStyleModel : undefined,
       aspectRatio: nextIsCustom ? ("1:1" as StudioAspectRatio) : nextAspectRatio,
       width: nextIsCustom ? nextWidth : undefined,
       height: nextIsCustom ? nextHeight : undefined,
@@ -4781,7 +4951,7 @@ function StudioPageContent() {
       setAssets([])
     }
     try {
-      const sessionID = existingSession ? params.id! : await createStudioSession(text)
+      const sessionID = existingSession ? params.id! : await createStudioSession(text || detailTitle)
       if (!sessionID) throw new Error("Unable to create Studio session.")
       if (currentToken !== generationToken) return
       // Always attach sessionID to pendingResult so it can be scoped to the correct session.
@@ -4790,7 +4960,10 @@ function StudioPageContent() {
         request?.generationToken === currentToken ? { ...request, sessionID } : request,
       )
       if (!existingSession) {
+        const sessionCapability = studioCapabilityAfterSend(nextCapability)
         pendingGenerationSessionID = sessionID
+        pendingGenerationCapability = sessionCapability
+        rememberCapability(sessionCapability, sessionID)
         navigate(`/${routeSlug()}/studio/${sessionID}`)
       }
       createGenerationController?.abort()
@@ -4816,7 +4989,7 @@ function StudioPageContent() {
       const generation = await createStudioGeneration({
         sessionID,
         text,
-        displayPrompt: overrides?.displayPrompt,
+        displayPrompt,
         detailPrompt,
         detailTitle,
         initialSessionTitle: existingSession ? undefined : detailTitle,
@@ -5145,6 +5318,30 @@ function StudioPageContent() {
       return
     }
     if (!SUPPORTED_STUDIO_CAPABILITIES.has(capability())) return
+    if (capability() === "image.layer-separation") {
+      if (!assets().length) {
+        showFloatingNotice("info", "请先上传图片")
+        return
+      }
+      const image = assets()[0]!
+      // 先切换输入框能力再发起生成：runGeneration 通过 overrides 保留本次图层分离能力
+      setCapability(studioCapabilityAfterSend("image.layer-separation"))
+      void runGeneration({
+        capability: "image.layer-separation",
+        styleModel: DOODLE_EDIT_STYLE_MODEL,
+        prompt: prompt(),
+        referenceImages: [image.dataUrl],
+        aspectRatio: matchStudioLayerSeparationAspectRatio(image.width, image.height),
+        count: 1,
+        extra: {
+          imageTool: "internel",
+          resolution: layerSeparationResolution(),
+          mode: layerSeparationResolution(),
+          skipPromptRefine: true,
+        },
+      })
+      return
+    }
     const template = selectedStyleTemplate()
     if (template && capability() === "image.generate") {
       runStyleTemplateGeneration(template)
@@ -5218,6 +5415,18 @@ function StudioPageContent() {
   // 以及图片详情里「变清晰」左侧的「涂鸦编辑」
   function openDoodleEdit(asset: StudioAsset) {
     setDoodleEditAsset(asset)
+  }
+
+  function openLayerSeparationLayerEdit(_layer: StudioGenerationLayer) {
+    if (recommendationMode.taskBlocked()) return
+    const current = canvasResult() ?? result()
+    if (!current) return
+    setLayerEditState({ result: current })
+  }
+
+  function openLayerSeparationResultEdit(result: StudioGenerationResult) {
+    if (recommendationMode.taskBlocked()) return
+    setLayerEditState({ result })
   }
 
   // 图片详情里的入口：详情里显示的是生成结果的图片地址，弹框要在这张图上绘制并导出，所以先把图片读成数据，
@@ -5656,6 +5865,7 @@ function StudioPageContent() {
                   maxReferenceImages={effectiveMaxReferenceImages()}
                   aspectRatio={aspectRatio()}
                   count={count()}
+                  layerSeparationResolution={layerSeparationResolution()}
                   customWidth={customWidth()}
                   customHeight={customHeight()}
                   isCustom={isCustomStore()}
@@ -5690,6 +5900,7 @@ function StudioPageContent() {
                   onStyleModel={selectStyleModel}
                   onAspectRatio={setAspectRatio}
                   onCount={setCount}
+                  onLayerSeparationResolution={setLayerSeparationResolution}
                   onCustomWidth={setCustomWidth}
                   onCustomHeight={setCustomHeight}
                   onIsCustom={setIsCustomStore}
@@ -5954,6 +6165,7 @@ function StudioPageContent() {
                 onRebootGeneration={(generation) => void rebootStudioGeneration(generation)}
                 onRefreshGeneration={(generationID) => void refreshStudioGeneration(generationID)}
                 onSelectImage={selectStudioImage}
+                onOpenLayerSeparationDetails={openLayerSeparationDetails}
                 onOpenEditor={openEditorEntry}
                 onUseInputImage={useConversationInputImage}
               />
@@ -5990,6 +6202,7 @@ function StudioPageContent() {
             maxReferenceImages={effectiveMaxReferenceImages()}
             aspectRatio={aspectRatio()}
             count={count()}
+            layerSeparationResolution={layerSeparationResolution()}
             customWidth={customWidth()}
             customHeight={customHeight()}
             isCustom={isCustomStore()}
@@ -6024,6 +6237,7 @@ function StudioPageContent() {
             onStyleModel={selectStyleModel}
             onAspectRatio={setAspectRatio}
             onCount={setCount}
+            onLayerSeparationResolution={setLayerSeparationResolution}
             onCustomWidth={setCustomWidth}
             onCustomHeight={setCustomHeight}
             onIsCustom={setIsCustomStore}
@@ -6114,6 +6328,8 @@ function StudioPageContent() {
               result={canvasResult()}
               imageLabel={currentImageLabel()}
               selectedImageId={selectedImageId()}
+              sdkUrl={globalSDK.url}
+              directory={projectDir()}
               tabImages={canvasTabImages()}
               tabLabels={canvasTabLabels()}
               onDownload={() => void downloadCurrentImage()}
@@ -6135,6 +6351,8 @@ function StudioPageContent() {
               // 「涂鸦编辑」的显示条件与上传图片上的编辑角标相同：当前模型是 Seedream 5.0 Pro
               doodleEdit={styleModelId(styleModel()) === DOODLE_EDIT_STYLE_MODEL}
               onDoodleEdit={() => void openDoodleEditFromResult()}
+              onOpenLayerSeparationDetails={openLayerSeparationDetails}
+              onLayerSeparationEdit={openLayerSeparationResultEdit}
               onUpscale={openHD}
               onCutout={openCutout}
               onInpaint={openInpaint}
@@ -6195,7 +6413,7 @@ function StudioPageContent() {
               onTemplateCreatorClick={activateTemplateWorkspace}
               onTemplateCreatorClose={closeTemplateCreator}
             >
-              <Show when={canvasView() === "canvas" && showStudioCanvas() && canvasResult()?.images.length && (canvasWidth() >= 700 || studioCanvasWidth() >= 700)}>
+              <Show when={canvasView() === "canvas" && showStudioCanvas() && canShowStudioDetails() && (canvasWidth() >= 700 || studioCanvasWidth() >= 700)}>
                 <div class="studio-details-wrapper" classList={{ expanded: showStudioDetails() }}>
                   <button
                     class="studio-details-toggle"
@@ -6203,12 +6421,17 @@ function StudioPageContent() {
                     aria-label={showStudioDetails() ? "收起详情" : "展开详情"}
                   />
                   <Show when={showStudioDetails()}>
-                    <aside class="studio-details">
+                    <aside
+                      class="studio-details"
+                      classList={{ "studio-details--layer-separation": result()?.capability === "image.layer-separation" }}
+                    >
                       <StudioDetails
                         result={result()!}
                         image={selectedImage()}
                         selectedImageId={selectedImageId()}
                         imageLabel={currentImageLabel()}
+                        sdkUrl={globalSDK.url}
+                        directory={projectDir()}
                         regenerateDisabled={resultRegenerateDisabled(result())}
                         showVideoGeneration={canGenerateVideo()}
                         onSelectImage={(id) => {
@@ -6254,6 +6477,7 @@ function StudioPageContent() {
                         onCutout={openCutout}
                         onInpaint={openInpaint}
                         onOutpaint={openOutpaint}
+                        onLayerEdit={openLayerSeparationLayerEdit}
                       />
                     </aside>
                   </Show>
@@ -6334,6 +6558,18 @@ function StudioPageContent() {
             deleting={templateDeleting()}
             onCancel={cancelStyleTemplateDelete}
             onConfirm={() => void confirmStyleTemplateDelete()}
+          />
+        )}
+      </Show>
+      <Show when={layerEditState()}>
+        {(state) => (
+          <StudioLayerEditDialog
+            image={state().image}
+            result={state().result}
+            sdkUrl={globalSDK.url}
+            directory={projectDir()}
+            busy={isBusy()}
+            onClose={() => setLayerEditState(undefined)}
           />
         )}
       </Show>

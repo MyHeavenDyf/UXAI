@@ -13,13 +13,15 @@ import type {
 } from "@opencode-ai/sdk/v2/client"
 import { showToast } from "@opencode-ai/ui/toast"
 import { getFilename } from "@opencode-ai/core/util/path"
+import { Binary } from "@opencode-ai/core/util/binary"
 import { retry } from "@opencode-ai/core/util/retry"
 import { batch } from "solid-js"
-import { reconcile, type SetStoreFunction, type Store } from "solid-js/store"
+import { produce, reconcile, type SetStoreFunction, type Store } from "solid-js/store"
 import type { State, VcsCache } from "./types"
 import { cmp, normalizeAgentList, normalizeProviderList } from "./utils"
 import { formatServerError } from "@/utils/server-errors"
 import { QueryClient, queryOptions } from "@tanstack/solid-query"
+import { retryPermission } from "../permission-requests"
 import { loadMcpQuery } from "../global-sync"
 
 type GlobalStore = {
@@ -183,37 +185,32 @@ function projectID(directory: string, projects: Project[]) {
   return projects.find((project) => project.worktree === directory || project.sandboxes?.includes(directory))?.id
 }
 
-function mergeSession(setStore: SetStoreFunction<State>, session: Session) {
-  setStore("session", (list) => {
-    const next = list.slice()
-    const idx = next.findIndex((item) => item.id >= session.id)
-    if (idx === -1) return [...next, session]
-    if (next[idx]?.id === session.id) {
-      next[idx] = session
-      return next
-    }
-    next.splice(idx, 0, session)
-    return next
-  })
+export function insertMissingSession(setStore: SetStoreFunction<State>, session: Session) {
+  setStore(
+    "session",
+    produce((list) => {
+      const match = Binary.search(list, session.id, (item) => item.id)
+      if (!match.found) list.splice(match.index, 0, session)
+    }),
+  )
 }
 
 function warmSessions(input: {
   ids: string[]
   store: Store<State>
   setStore: SetStoreFunction<State>
-  sdk: OpencodeClient
+  load: (sessionID: string) => Promise<Session | undefined>
 }) {
-  const known = new Set(input.store.session.map((item) => item.id))
-  const ids = [...new Set(input.ids)].filter((id) => !!id && !known.has(id))
+  const ids = [...new Set(input.ids)].filter(
+    (id) => !!id && !input.store.deleted?.[id] && !Binary.search(input.store.session, id, (item) => item.id).found,
+  )
   if (ids.length === 0) return Promise.resolve()
   return Promise.all(
-    ids.map((sessionID) =>
-      retry(() => input.sdk.session.get({ sessionID })).then((x) => {
-        const session = x.data
-        if (!session?.id) return
-        mergeSession(input.setStore, session)
-      }),
-    ),
+    ids.map(async (sessionID) => {
+      const session = await input.load(sessionID)
+      if (session?.id !== sessionID || input.store.deleted?.[sessionID]) return
+      insertMissingSession(input.setStore, session)
+    }),
   ).then(() => undefined)
 }
 
@@ -260,6 +257,7 @@ export const loadInstanceConfigQuery = (directory: string | null, sdk: OpencodeC
   })
 
 export async function bootstrapDirectory(input: {
+  fetchSessionMeta: (directory: string, sessionID: string) => Promise<Session | undefined>
   directory: string
   sdk: OpencodeClient
   store: Store<State>
@@ -277,13 +275,14 @@ export async function bootstrapDirectory(input: {
   /** SSE 重连后的补拉:session_status 信任服务端快照,清掉断连期间过期的本地 busy */
   trustStatusSnapshot?: boolean
   /**
-   * REST 补拉到的 pending 权限询问就位(warmSessions 完成、store 已写入)后回调。
+   * REST 补拉到的 pending 权限询问写入后回调，由权限判断按需补齐会话。
    * 断连期间丢失的 permission.asked 事件只能靠补拉恢复,auto-accept 通道
    * 需要在这里补发应答(SSE 事件监听器只覆盖实时路径)。
    */
   onPermissionsLoaded?: (directory: string, permissions: PermissionRequest[]) => void
 }) {
   const loading = input.store.status !== "complete"
+  const load = (id: string) => input.fetchSessionMeta(input.directory, id)
   const seededProject = projectID(input.directory, input.global.project)
   const seededPath = input.global.path.directory === input.directory ? input.global.path : undefined
   if (seededProject) input.setStore("project", seededProject)
@@ -298,6 +297,14 @@ export async function bootstrapDirectory(input: {
   const sessionStatusBefore = Object.fromEntries(
     Object.entries(input.store.session_status).map(([sessionID, status]) => [sessionID, JSON.stringify(status)]),
   )
+  function settleConfig(status: "ready" | "failed") {
+    const changed = input.store.configStatus !== status
+    input.setStore("configStatus", status)
+    if (!changed) return
+    const cached = Object.values(input.store.permission).flat()
+    if (cached.length) input.onPermissionsLoaded?.(input.directory, cached)
+  }
+
   const slow = [
     () => Promise.resolve(input.loadSessions(input.directory)),
     () =>
@@ -310,10 +317,19 @@ export async function bootstrapDirectory(input: {
         // fetchQuery 尊重 staleTime，配合配置更新时的显式 invalidate，保证重新
         // bootstrap 能拿到最新配置。
         .fetchQuery(loadInstanceConfigQuery(input.directory, input.sdk))
-        .then((data) => input.setStore("config", reconcile(data, { merge: false }))),
+        .then((data) => {
+          batch(() => {
+            input.setStore("config", reconcile(data, { merge: false }))
+            settleConfig("ready")
+          })
+        })
+        .catch((error) => {
+          settleConfig("failed")
+          throw error
+        }),
     () =>
       retry(() =>
-        input.sdk.session.status().then((x) =>
+        input.sdk.session.status().then((x) => {
           input.setStore(
             "session_status",
             reconcile(
@@ -325,8 +341,9 @@ export async function bootstrapDirectory(input: {
               }),
               { merge: false },
             ),
-          ),
-        ),
+          )
+          input.setStore("sessionStatusReady", true)
+        }),
       ),
     !seededProject &&
       (() => retry(() => input.sdk.project.current()).then((x) => input.setStore("project", x.data!.id))),
@@ -345,38 +362,50 @@ export async function bootstrapDirectory(input: {
         }),
       ),
     () => retry(() => input.sdk.command.list().then((x) => input.setStore("command", x.data ?? []))),
-    () =>
-      retry(() =>
-        input.sdk.permission.list().then((x) => {
-          const ids = (x.data ?? []).map((perm) => perm?.sessionID).filter((id): id is string => !!id)
-          const valid = (x.data ?? []).filter((perm): perm is PermissionRequest => !!perm?.id && !!perm.sessionID)
-          const grouped = groupBySession(valid)
-          return warmSessions({ ids, store: input.store, setStore: input.setStore, sdk: input.sdk }).then(() =>
-            batch(() => {
-              for (const sessionID of Object.keys(input.store.permission)) {
-                if (grouped[sessionID]) continue
-                input.setStore("permission", sessionID, [])
-              }
-              for (const [sessionID, permissions] of Object.entries(grouped)) {
-                input.setStore(
-                  "permission",
-                  sessionID,
-                  reconcile(
-                    permissions.filter((p) => !!p?.id).sort((a, b) => cmp(a.id, b.id)),
-                    { key: "id" },
-                  ),
-                )
-              }
-            }),
-          ).then(() => input.onPermissionsLoaded?.(input.directory, valid))
-        }),
-      ),
+    async () => {
+      const cached = () => Object.values(input.store.permission).flat()
+      const before = new Set(cached().map((item) => item.id))
+      const pending = await retryPermission(async () => {
+        const result = await input.sdk.permission.list(undefined, {
+          throwOnError: false,
+          signal: AbortSignal.timeout(15000),
+        })
+        if (result?.error != null || !Array.isArray(result?.data) || result.response?.status >= 400) throw result
+        if (result.data.some((item) => !item?.id || !item.sessionID)) throw new Error("Invalid permission list")
+        return result.data
+      }).catch(() => {
+        input.onPermissionsLoaded?.(input.directory, cached())
+      })
+      if (!pending) return
+      const valid = pending.filter((item) => !input.store.deleted?.[item.sessionID])
+      // PermissionProvider resolves only missing ancestors after checking explicit preferences.
+      // Preserve SSE asks added during the fetch and skip requests removed during it.
+      const current = cached()
+      const ids = new Set(current.map((item) => item.id))
+      const incoming = new Map(
+        valid
+          .filter((item) => !input.store.deleted?.[item.sessionID] && (!before.has(item.id) || ids.has(item.id)))
+          .map((item) => [item.id, item]),
+      )
+      for (const item of current) {
+        if (!before.has(item.id)) incoming.set(item.id, item)
+      }
+      const permissions = [...incoming.values()]
+      const grouped = groupBySession(permissions)
+      batch(() => {
+        for (const sessionID of new Set([...Object.keys(input.store.permission), ...Object.keys(grouped)])) {
+          const items = (grouped[sessionID] ?? []).sort((a, b) => cmp(a.id, b.id))
+          input.setStore("permission", sessionID, reconcile(items, { key: "id" }))
+        }
+        input.onPermissionsLoaded?.(input.directory, permissions)
+      })
+    },
     () =>
       retry(() =>
         input.sdk.question.list().then((x) => {
           const ids = (x.data ?? []).map((question) => question?.sessionID).filter((id): id is string => !!id)
           const grouped = groupBySession((x.data ?? []).filter((q): q is QuestionRequest => !!q?.id && !!q.sessionID))
-          return warmSessions({ ids, store: input.store, setStore: input.setStore, sdk: input.sdk }).then(() =>
+          return warmSessions({ ids, store: input.store, setStore: input.setStore, load }).then(() =>
             batch(() => {
               for (const sessionID of Object.keys(input.store.question)) {
                 if (grouped[sessionID]) continue

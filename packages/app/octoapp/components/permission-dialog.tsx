@@ -27,6 +27,25 @@ export interface PermissionDialogProps {
   context?: { task?: string; project?: string; directory?: string }
 }
 
+export function PermissionWaitingNotice() {
+  const language = useLanguage()
+  return (
+    <div
+      data-component="permission-waiting"
+      role="status"
+      aria-live="polite"
+      style={{
+        "font-size": "13px",
+        "line-height": "20px",
+        color: "var(--text-weak)",
+        padding: "8px 12px",
+      }}
+    >
+      {language.t("prompt.approval.waiting")}
+    </div>
+  )
+}
+
 export function PermissionDialog(props: PermissionDialogProps) {
   const language = useLanguage()
 

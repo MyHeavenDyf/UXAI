@@ -492,6 +492,8 @@ test("octo_insight denies escape-hatch tools and keeps analysis toolset", async 
       expect(evalPerm(insight, "skill")).toBe("allow")
       expect(evalPerm(insight, "webfetch")).toBe("allow")
       expect(evalPerm(insight, "websearch")).toBe("allow")
+      // 内置 MCP 绑定:uxr-tool(用研)+ octo-d2c(与 make 链同源,洞察页取设计数据)
+      expect(insight?.mcp).toEqual(["uxr-tool", "octo-d2c"])
       // 外部目录询问不放宽(SPEC-INS-021 §2)
       expect(evalPerm(insight, "external_directory")).toBe("ask")
     },
@@ -951,8 +953,9 @@ test("octo_make router: task candidates converge to octo_design/octo_code/plan",
       expect(Permission.disabled(["task"], make!.permission).has("task")).toBe(false)
       // skill 不能 deny:@skill 的 session.command 模板注入链路依赖(prompt.ts command() 守卫)
       expect(evalPerm(make, "skill")).toBe("allow")
-      // pixso MCP 与 skills 声明随设计职责移交 octo_design
-      expect(make?.mcp).toBeUndefined()
+      // pixso MCP 与 skills 声明随设计职责移交 octo_design;octo-d2c 自 0fdfe9606 起
+      // 绑定给设计页全链(含路由 agent octo_make,见 builtin-mcp.ts 注释)
+      expect(make?.mcp).toEqual(["octo-d2c"])
     },
   })
 })
@@ -987,9 +990,9 @@ test("octo_design/octo_code subagents carry design/code toolset", async () => {
       expect(evalPerm(code, "question")).toBe("allow")
       // 路由转发 skill 名后由子代理自行加载,skill 必须可用
       expect(evalPerm(design, "skill")).toBe("allow")
-      // pixso MCP 绑定随设计职责移交 design
-      expect(design?.mcp).toEqual(["pixso"])
-      expect(code?.mcp).toBeUndefined()
+      // pixso MCP 绑定随设计职责移交 design;octo-d2c 自 0fdfe9606 起随设计页全链绑定
+      expect(design?.mcp).toEqual(["pixso", "octo-d2c"])
+      expect(code?.mcp).toEqual(["octo-d2c"])
     },
   })
 })
@@ -1015,6 +1018,7 @@ test("SPEC-DES-013: critic_batch is only a task candidate for octo_critic", asyn
         expect(evalPermPattern(agent, "task", "critic_batch")).toBe("deny")
         // octo_critic 只由 make 页直接建会话执行,不能被派发
         expect(evalPermPattern(agent, "task", "octo_critic")).toBe("deny")
+        expect(evalPermPattern(agent, "task", "octo_critic_fix")).toBe("deny")
       }
     },
   })
@@ -1077,6 +1081,55 @@ test("SPEC-DES-013: octo_critic runs the skill and writes only under .critic/", 
   })
 })
 
+// SPEC-DES-014:修改代理只能写修改稿;会话创建时带的 permission 再收窄到这一次的修改稿
+test("SPEC-DES-014: octo_critic_fix writes only the draft of its own session", async () => {
+  await using tmp = await tmpdir()
+  await WithInstance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      const fix = await load(tmp.path, (svc) => svc.get("octo_critic_fix"))
+      expect(fix?.mode).toBe("primary")
+      expect(fix?.hidden).toBe(true)
+      for (const p of ["read", "glob", "grep"]) expect(evalPerm(fix, p)).toBe("allow")
+      for (const p of [
+        "bash",
+        "task",
+        "skill",
+        "question",
+        "doom_loop",
+        "todowrite",
+        "webfetch",
+        "websearch",
+        "lsp",
+        "plan_exit",
+        "jimeng_image_generate",
+        "internel_image_generate",
+      ]) {
+        expect(evalPerm(fix, p)).toBe("deny")
+      }
+      expect(Permission.disabled(["edit", "search_tools", "execute_tool", "invalid"], fix!.permission).size).toBe(0)
+
+      const draft = ".critic-fix-20261224-103000-出库(审批).html"
+      const pages = ["outputs/出库(审批).html", "outputs/.critic-20261224-103000-出库(审批).html", "src/app.tsx"]
+      for (const page of pages) expect(evalPermPattern(fix, "edit", page)).toBe("deny")
+      expect(evalPermPattern(fix, "edit", `outputs/${draft}`)).toBe("allow")
+
+      // 与 make/utils/critic-fix.ts 的 fixPermission 同形:会话规则排在代理规则之后
+      const ruleset = Permission.merge(fix!.permission, [
+        { permission: "edit", pattern: "*", action: "deny" },
+        { permission: "edit", pattern: `*/${draft}`, action: "allow" },
+        { permission: "edit", pattern: draft, action: "allow" },
+      ])
+      const action = (pattern: string) => Permission.evaluate("edit", pattern, ruleset).action
+      for (const ok of [draft, `outputs/${draft}`, `private/tmp/ws/${draft}`, `D:\\ws\\outputs\\${draft}`]) {
+        expect(action(ok)).toBe("allow")
+      }
+      for (const bad of [...pages, "outputs/.critic-fix-20261224-110000-其他.html"]) expect(action(bad)).toBe("deny")
+      expect(Permission.disabled(["edit", "write"], ruleset).size).toBe(0)
+    },
+  })
+})
+
 // 黑名单写法:关掉不该用的工具,写权限只放行唯一结果文件;基础设施工具不能被连带关掉。
 test("SPEC-DES-012: critic_batch reads freely and writes only deep/deep-N.json", async () => {
   await using tmp = await tmpdir()
@@ -1112,8 +1165,8 @@ test("SPEC-DES-012: critic_batch reads freely and writes only deep/deep-N.json",
         batch!.permission,
       )
       expect([...off].sort()).toEqual(["bash", "question", "skill", "task", "webfetch"])
-      // 回归锁:llm.ts resolveTools 按权限过滤全部工具名。工具渐进式披露(OCTO_TOOL_SEARCH)下 read/write
-      // 只能经 search_tools/execute_tool 调用;invalid 负责调错工具时兜底纠错 —— 都不能被连带关掉
+      // 回归锁:llm.ts resolveTools 按权限过滤全部工具名。工具渐进式披露(OCTO_TOOL_SEARCH)下业务/MCP
+      // 工具只能经 search_tools/execute_tool 调用,基础工具直传;invalid 负责调错工具时兜底纠错 —— 都不能被连带关掉
       // (曾用 "*": "deny" 白名单,会导致内网子代理一个工具都用不了)
       expect(Permission.disabled(["search_tools", "execute_tool", "invalid"], batch!.permission).size).toBe(0)
       // edit 权限的 pattern 是相对 worktree 的路径;worktree 外/非 git 时为长相对路径,Windows 反斜杠由 Wildcard 归一
