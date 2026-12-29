@@ -90,6 +90,11 @@ function statusForError(error) {
   if (code === 'session/steer-unavailable') return 409
   if (code === 'gateway/bad-request' || code === 'session/attachment-invalid') return 400
   if (code === 'session/busy' || code === 'agent-preset/conflict') return 409
+  // Plugin configuration: a form edited since it was read, and a config DSH
+  // refused, are both answers for the user — not server faults.
+  if (code === 'SETTINGS_CONFLICT') return 409
+  if (code === 'CONFIG_REJECTED') return 400
+  if (code === 'plugin-config/not-found') return 404
   // M10-A-7: a body over the limit is refused, not buffered.
   if (code === 'PAYLOAD_TOO_LARGE') return 413
   // M10-C-1: a capability whose plugin this composition does not mount.
@@ -313,6 +318,11 @@ function notMountedError(message) {
   return Object.assign(new Error(message), { code: 'NOT_MOUNTED' })
 }
 
+/** A plugin row id the config editor cannot address (not a profile row, or not unique). */
+function notFoundError(message) {
+  return Object.assign(new Error(message), { code: 'plugin-config/not-found' })
+}
+
 function pluginManagerOf(ctx) {
   const manager = ctx.get('pluginManager')
   if (manager === undefined) throw notMountedError('this composition mounts no plugin manager')
@@ -323,6 +333,67 @@ function pluginMarketOf(ctx) {
   const market = ctx.get('pluginMarket')
   if (market === undefined) throw notMountedError('this composition mounts no plugin market')
   return market
+}
+
+/** DSH's schema-derived forms for the live (volatile) fields of profile rows. */
+function settingsOf(ctx) {
+  const settings = ctx.get('settings')
+  if (settings === undefined) throw notMountedError('this composition mounts no settings forms')
+  return settings
+}
+
+/** DSH's editor for a profile row's complete raw config. */
+function configEditorOf(ctx) {
+  const editor = ctx.get('configEditor')
+  if (editor === undefined) throw notMountedError('this composition mounts no config editor')
+  return editor
+}
+
+/**
+ * The Loader entry behind a row id, as `pluginManager.listPlugins()` reports it
+ * (`entryId`). Only addressable rows have one; the answer is `undefined` then.
+ */
+function configEntryOf(editor, entryId) {
+  return editor.entries().find((entry) => entry.id === entryId || entry.options?.id === entryId)
+}
+
+/** DSH refuses a config it cannot validate or start; surface its reason to the user. */
+async function withConfigRejection(run) {
+  try {
+    return await run()
+  } catch (error) {
+    if (error?.code === 'SETTINGS_CONFLICT') throw error
+    throw Object.assign(new Error(error instanceof Error ? error.message : String(error)), {
+      code: 'CONFIG_REJECTED',
+      cause: error,
+    })
+  }
+}
+
+/** The public npm registries an install may start from; first 2xx ping wins. */
+const REGISTRY_PROBES = ['https://registry.npmjs.org/', 'https://registry.npmmirror.com/']
+const REGISTRY_PROBE_TIMEOUT_MS = 1_500
+const REGISTRY_PROBE_CACHE_MS = 5 * 60_000
+let registryProbe = { at: 0, registry: undefined }
+
+/**
+ * The public registry that answered first, or null when neither did. Every
+ * result, including "neither", is cached like DSH's own probe; redirects and
+ * failures never win.
+ */
+async function probeRegistries() {
+  if (registryProbe.registry !== undefined && Date.now() - registryProbe.at < REGISTRY_PROBE_CACHE_MS) {
+    return registryProbe.registry
+  }
+  const registry = await Promise.any(
+    REGISTRY_PROBES.map(async (url) => {
+      const response = await fetch(`${url}-/ping`, { signal: AbortSignal.timeout(REGISTRY_PROBE_TIMEOUT_MS), redirect: 'error' })
+      if (!response.ok) throw new Error(`ping ${url} answered ${response.status}`)
+      return url
+    }),
+  ).catch(() => null)
+  registryProbe = { at: Date.now(), registry }
+  return registry
 }
 
 function requiredString(value, name) {
@@ -357,6 +428,18 @@ function optionalRegistry(value) {
   if (value === undefined) return undefined
   if (value === null) return null
   return requiredString(value, 'registry')
+}
+
+/** A form revision is the `revision` a read returned; a stale one is refused by DSH. */
+function optionalRevision(value) {
+  if (value === undefined || value === null) return undefined
+  if (!Number.isInteger(value) || value < 0) throw invalidRequest('revision must be a non-negative integer')
+  return value
+}
+
+function requiredObject(value, name) {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw invalidRequest(`${name} must be an object`)
+  return value
 }
 
 function pluginInstallOptions(body) {
@@ -1481,8 +1564,49 @@ export function apply(ctx, config = {}) {
       const name = requiredString(body?.name, 'name')
       return await pluginManagerOf(ctx).removeBundle(name)
     },
+    // Plugin configuration. DSH keeps two editors: `settings` for a row's live
+    // (volatile) fields, addressed by entry id and described with a schema the
+    // UI generates a form from; `configEditor` for a row's complete raw config.
+    'GET /plugins/config/forms': async () => {
+      const settings = settingsOf(ctx)
+      return { writable: settings.writable, forms: await settings.describe({ redactSecrets: true }) }
+    },
+    'POST /plugins/config/form': async (_url, body) => {
+      const ns = requiredString(body?.ns, 'ns')
+      const patch = requiredObject(body?.patch, 'patch')
+      const revision = optionalRevision(body?.revision)
+      await withConfigRejection(() => settingsOf(ctx).update(ns, patch, revision))
+      return { ns }
+    },
+    'GET /plugins/config/raw': async (url) => {
+      const entryId = requiredString(url.searchParams.get('entryId') ?? undefined, 'entryId')
+      const row = (await configEditorOf(ctx).configuration()).find(
+        (item) => item.entry.id === entryId || item.entry.options?.id === entryId,
+      )
+      if (row === undefined) throw notFoundError(`no addressable plugin row ${entryId}`)
+      return { entryId, inherited: row.inherited, override: row.override, inserted: row.inserted }
+    },
+    'POST /plugins/config/raw': async (_url, body) => {
+      const entryId = requiredString(body?.entryId, 'entryId')
+      const config = requiredObject(body?.config, 'config')
+      const editor = configEditorOf(ctx)
+      const entry = configEntryOf(editor, entryId)
+      if (entry === undefined) throw notFoundError(`no addressable plugin row ${entryId}`)
+      await withConfigRejection(() => editor.editRow(entry, () => config))
+      return { entryId }
+    },
     'GET /plugins/market/indexes': async () => ({
       indexes: pluginMarketOf(ctx).listIndexes(),
+    }),
+    // Install sources. `registries` is what the manager will ask; `probe` picks
+    // the public registry that answers first (npm or its China mirror), as DSH's
+    // own install dialog does, so a user behind a slow route gets a working default.
+    'GET /plugins/registries': async () => ({
+      registries: await pluginManagerOf(ctx).registries(),
+    }),
+    'GET /plugins/registries/probe': async () => ({
+      registry: await probeRegistries(),
+      probed: REGISTRY_PROBES,
     }),
     'POST /plugins/market/indexes': async (_url, body) => {
       if (!Array.isArray(body?.urls) || body.urls.some((url) => typeof url !== 'string')) {

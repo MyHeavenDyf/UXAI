@@ -117,6 +117,12 @@ const RuntimePluginOperation = Schema.Literals([
   "market-set-indexes",
   "market-search",
   "market-detail",
+  "config-forms",
+  "config-form-update",
+  "config-raw",
+  "config-raw-update",
+  "registries",
+  "registries-probe",
 ])
 const RuntimePluginPayload = Schema.Struct({
   operation: RuntimePluginOperation,

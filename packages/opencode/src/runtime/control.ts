@@ -206,6 +206,12 @@ export type RuntimePluginOperation =
   | "market-set-indexes"
   | "market-search"
   | "market-detail"
+  | "config-forms"
+  | "config-form-update"
+  | "config-raw"
+  | "config-raw-update"
+  | "registries"
+  | "registries-probe"
 
 /** Upper bound for one control-plane round trip. */
 const CONTROL_REQUEST_TIMEOUT_MS = 30_000
@@ -664,6 +670,24 @@ export class ControlPlane {
         return this.request("POST", "/plugins/market/search", { url: args.url, query: args.query })
       case "market-detail":
         return this.request("POST", "/plugins/market/detail", args)
+      case "config-forms":
+        return this.request("GET", "/plugins/config/forms")
+      case "config-form-update":
+        return this.request("POST", "/plugins/config/form", {
+          ns: args.ns,
+          patch: args.patch,
+          ...(args.revision === undefined ? {} : { revision: args.revision }),
+        })
+      case "config-raw": {
+        const query = new URLSearchParams({ entryId: String(args.entryId ?? "") })
+        return this.request("GET", `/plugins/config/raw?${query.toString()}`)
+      }
+      case "config-raw-update":
+        return this.request("POST", "/plugins/config/raw", { entryId: args.entryId, config: args.config })
+      case "registries":
+        return this.request("GET", "/plugins/registries")
+      case "registries-probe":
+        return this.request("GET", "/plugins/registries/probe")
     }
   }
 
