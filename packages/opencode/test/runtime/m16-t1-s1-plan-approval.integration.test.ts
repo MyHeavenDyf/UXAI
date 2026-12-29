@@ -5,23 +5,19 @@ import path from "node:path"
 import { Effect } from "effect"
 
 /**
- * M16-T1 S1 spike (kept as a regression probe): the exit_plan_mode approval
- * round-trip over public surfaces only (charter ① + ③ + ④).
+ * M16-T1: the exit_plan_mode approval round-trip over public surfaces only
+ * (charter ① + ③ + ④). Findings: SPIKES.md S-M16-1; decision D2.
  *
- * Findings (SPIKES.md S-M16-1, decision D2):
- * - In plan mode DSH offers `exit_plan_mode({plan})`; the plan must be markdown
- *   starting with a `#` heading (DSH validation, observed).
- * - The call routes a structured review question through `user-question/ask`:
- *   `{id: "plan-review", header, question, detail: <plan text>, options:
- *   [Approve, Keep planning], intent: {kind: "plan-review", approve, callId}}`.
- *   Answering `{selected: ["Approve"]}` approves; other selections or custom
- *   text keep planning (feedback reaches the model); `{cancelled: true}`
- *   dismisses the review.
- * - The host must send `capabilities: {userQuestions: true}` at initialize
- *   (already does) and the session mapping must exist (product prompts upsert
- *   it; raw adapter submits do not — this probe records it explicitly).
- * - `plan/mode` events exist in the event log; the plan projection exposes
- *   `{active, pending}`.
+ * Coverage (task-book DoD):
+ * - approve: answering the review with the intent's approve label ends the
+ *   turn with "Plan approved" (test 1);
+ * - revision: a custom answer becomes PLAN_REVISION_REQUESTED feedback to the
+ *   model, which re-submits a revised plan; the loop closes with an approval
+ *   (tests 1-staleness, 2, 3);
+ * - dismiss: rejecting the review keeps plan mode active (test 4);
+ * - staleness: a settled review cannot be re-answered (test 1);
+ * - the intent {kind, approve, callId} reaches the product Question info
+ *   end-to-end (test 1).
  */
 
 const DSH_BIN = process.env.OCTO_DSH_BIN
@@ -35,7 +31,8 @@ type ModelRequest = {
   messages?: Array<{ role?: string; content?: unknown; tool_calls?: unknown }>
 }
 
-const PLAN_TEXT = ["# S1 Probe Plan", "", "1) survey the boundary surfaces", "2) implement the plan primitives", "3) verify with the real DSH matrix"].join("\n")
+const PLAN_V1 = ["# S1 Probe Plan", "", "1) survey the boundary surfaces", "2) implement the plan primitives", "3) verify with the real DSH matrix"].join("\n")
+const PLAN_V2 = ["# S1 Probe Plan (revised)", "", "1) survey the boundary surfaces", "2) implement the plan primitives", "3) verify with the real DSH matrix", "4) add a rollback step"].join("\n")
 
 const sse = (chunks: unknown[]) => {
   const encoder = new TextEncoder()
@@ -49,14 +46,22 @@ const sse = (chunks: unknown[]) => {
   return new Response(stream, { headers: { "content-type": "text/event-stream" } })
 }
 
-describeS1("M16-T1 S1: exit_plan_mode approval probe", () => {
+type Runtime = Awaited<ReturnType<(typeof import("../../src/runtime/service"))["getRuntime"]>>
+type RuntimeEvent = { type?: string; data?: unknown }
+type PendingQuestion = {
+  id: import("../../src/question/schema").QuestionID
+  questions: ReadonlyArray<{ question?: string; header?: string; detail?: string; options?: ReadonlyArray<{ label?: string; description?: string }>; intent?: { kind?: string; approve?: string; callId?: string } }>
+}
+
+describeS1("M16-T1: exit_plan_mode approval probe", () => {
   let root: string
   let workspace: string
   let server: ReturnType<typeof Bun.serve>
   const previousCwd = process.cwd()
   const previousEnv = { ...process.env }
   const requests: ModelRequest[] = []
-  let exitPlanEmitted = false
+  /** Plans the mock model submits per exit_plan_mode call, in order. */
+  let planQueue: string[] = []
 
   beforeAll(async () => {
     server = Bun.serve({
@@ -71,10 +76,10 @@ describeS1("M16-T1 S1: exit_plan_mode approval probe", () => {
         const model = body.model ?? "test-model"
         const offeredTools = (body.tools ?? []).map((tool) => tool.function?.name).filter(Boolean)
 
-        // In plan mode DSH offers `exit_plan_mode`; call it once with the probe plan.
-        if (!exitPlanEmitted && offeredTools.includes("exit_plan_mode")) {
-          exitPlanEmitted = true
-          const arguments_ = JSON.stringify({ plan: PLAN_TEXT })
+        // In plan mode DSH offers `exit_plan_mode`; submit the next queued plan.
+        const plan = offeredTools.includes("exit_plan_mode") ? planQueue.shift() : undefined
+        if (plan !== undefined) {
+          const arguments_ = JSON.stringify({ plan })
           return body.stream
             ? sse([
                 {
@@ -166,6 +171,14 @@ describeS1("M16-T1 S1: exit_plan_mode approval probe", () => {
     process.env = previousEnv
   })
 
+  let runtime: Runtime | undefined
+  const runtimeFor = async (fresh = false) => {
+    const service = await import("../../src/runtime/service")
+    if (fresh) await service.stopRuntime().catch(() => {})
+    runtime = await service.getRuntime(workspace, undefined, { explicit: true })
+    return runtime
+  }
+
   const waitFor = async (deadlineMs: number, probe: () => Promise<boolean>) => {
     for (let attempt = 0; attempt < Math.ceil(deadlineMs / 100); attempt++) {
       if (await probe()) return true
@@ -174,98 +187,116 @@ describeS1("M16-T1 S1: exit_plan_mode approval probe", () => {
     return false
   }
 
-  const askAndAnswer = async (
-    sessionID: string,
-    answer: (question: { id: import("../../src/question/schema").QuestionID; questions: Array<{ id?: string; question?: string; header?: string; detail?: string; options?: Array<{ label?: string; description?: string }>; intent?: { kind?: string; approve?: string; callId?: string } }> }) => Promise<void>,
-    options?: { freshRuntime?: boolean },
-  ) => {
-    const { getRuntime, stopRuntime } = await import("../../src/runtime/service")
+  const eventsOf = async (sessionID: string) => ((await runtime!.control.events(sessionID, 0, 5000)).events ?? []) as RuntimeEvent[]
+  const turnEnded = async (sessionID: string) => (await eventsOf(sessionID)).some((event) => event.type === "turn/end")
+  const exitPlanCallSeen = async (sessionID: string) =>
+    (await eventsOf(sessionID)).some((event) => event.type === "tool/call" && JSON.stringify(event.data).includes("exit_plan_mode"))
+  const toolResultTexts = async (sessionID: string) => (await eventsOf(sessionID)).filter((event) => event.type === "tool/result").map((event) => JSON.stringify(event.data))
+
+  const pendingQuestions = async (): Promise<readonly PendingQuestion[]> => {
     const { WithInstance } = await import("../../src/project/with-instance")
     const { AppRuntime } = await import("../../src/effect/app-runtime")
     const { Question } = await import("../../src/question")
-    const { Questions } = await import("../../src/runtime/question")
-    const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
-
-    // A fresh DSH process isolates this probe from the previous session's
-    // in-flight state (the m15-t7 cold-restart pattern).
-    if (options?.freshRuntime) await stopRuntime().catch(() => {})
-    const runtime = await getRuntime(workspace, undefined, { explicit: true })
-    RuntimeSessionMap.upsert({ dshSessionID: sessionID, octoSessionID: sessionID, directory: workspace, migrated: false })
-
-    const eventsOf = async () => ((await runtime.control.events(sessionID, 0, 5000)).events ?? []) as Array<{ type?: string; data?: unknown }>
-    const turnEnded = async () => (await eventsOf()).some((event) => event.type === "turn/end")
-    const exitPlanCallSeen = async () => (await eventsOf()).some((event) => event.type === "tool/call" && JSON.stringify(event.data).includes("exit_plan_mode"))
-    const pendingQuestions = async () =>
-      WithInstance.provide({
-        directory: workspace,
-        fn: () =>
-          AppRuntime.runPromise(
-            Effect.gen(function* () {
-              const question = yield* Question.Service
-              return yield* question.list()
-            }),
-          ),
-      })
-
-    await runtime.submit(sessionID, [{ type: "text", text: "hello" }])
-    expect(await waitFor(30_000, turnEnded)).toBe(true)
-
-    const entered = (await runtime.control.command(sessionID, "/plan")) as { execution?: { result?: { kind?: string } } }
-    expect(entered.execution?.result?.kind).toBe("success")
-
-    await runtime.submit(sessionID, [{ type: "text", text: "make a plan: survey, implement, verify" }])
-    expect(await waitFor(60_000, exitPlanCallSeen)).toBe(true)
-    expect(await waitFor(30_000, async () => (await pendingQuestions()).length > 0)).toBe(true)
-
-    const pending = await pendingQuestions()
-    const question = pending[0]!
-    console.info(`[m16-s1] ${sessionID} question payload: ${JSON.stringify(question.questions)}`)
-    await answer(question as never)
-
-    expect(await waitFor(60_000, turnEnded)).toBe(true)
-
-    const events = await eventsOf()
-    const toolResults = events.filter((event) => event.type === "tool/result").map((event) => JSON.stringify(event.data))
-    const planModeEvents = events.filter((event) => event.type === "plan/mode").map((event) => JSON.stringify(event.data))
-    console.info(`[m16-s1] ${sessionID} tool results: ${toolResults.join(" | ").slice(0, 500)}`)
-    console.info(`[m16-s1] ${sessionID} plan/mode events: ${planModeEvents.join(" | ")}`)
-    const projection = await runtime.control.projection(sessionID, "plan")
-    console.info(`[m16-s1] ${sessionID} projection after settle: ${JSON.stringify(projection.values)}`)
-    return { events, toolResults, planModeEvents, projection }
+    return WithInstance.provide({
+      directory: workspace,
+      fn: () =>
+        AppRuntime.runPromise(
+          Effect.gen(function* () {
+            const question = yield* Question.Service
+            return (yield* question.list()) as readonly PendingQuestion[]
+          }),
+        ),
+    })
   }
 
-  test("approving the plan review answers the question and ends the turn", async () => {
+  /** Warm the session, enter plan mode and submit a planning prompt. */
+  const enterPlanAndSubmit = async (sessionID: string, options?: { freshRuntime?: boolean }) => {
+    await runtimeFor(options?.freshRuntime)
+    // Production prompts go through session-view, which upserts the session
+    // mapping; raw adapter submits do not. Without the mapping the question
+    // bridge cancels the ask (mapping MISS → dismissed review).
+    const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
+    RuntimeSessionMap.upsert({ dshSessionID: sessionID, octoSessionID: sessionID, directory: workspace, migrated: false })
+
+    await runtime!.submit(sessionID, [{ type: "text", text: "hello" }])
+    expect(await waitFor(30_000, () => turnEnded(sessionID))).toBe(true)
+    const entered = (await runtime!.control.command(sessionID, "/plan")) as { execution?: { result?: { kind?: string } } }
+    expect(entered.execution?.result?.kind).toBe("success")
+    await runtime!.submit(sessionID, [{ type: "text", text: "make a plan: survey, implement, verify" }])
+    expect(await waitFor(60_000, () => exitPlanCallSeen(sessionID))).toBe(true)
+  }
+
+  const firstPending = async () => {
+    expect(await waitFor(30_000, async () => (await pendingQuestions()).length > 0)).toBe(true)
+    const pending = (await pendingQuestions())[0]!
+    console.info(`[m16-s1] question payload: ${JSON.stringify(pending.questions)}`)
+    return pending
+  }
+
+  test("approving ends the turn, and a settled review cannot be re-answered", async () => {
     const { Questions } = await import("../../src/runtime/question")
-    const settled = await askAndAnswer("ses_m16_s1_approve", async (question) => {
-      // The product Info drops the DSH item id/intent (S1 finding): identify the
-      // review by its stable question text, plan detail and option labels.
-      expect(question.questions[0]?.question).toBe("Approve this plan and leave plan mode?")
-      expect(question.questions[0]?.detail?.startsWith("# ")).toBe(true)
-      const labels = (question.questions[0]?.options ?? []).map((option) => option.label)
-      expect(labels).toContain("Approve")
-      expect(labels).toContain("Keep planning")
-      // M16-T1: the intent passthrough reaches the product Question info.
-      expect(question.questions[0]?.intent?.kind).toBe("plan-review")
-      expect(question.questions[0]?.intent?.approve).toBe("Approve")
-      expect(question.questions[0]?.intent?.callId).toBe("call-s1-exit")
-      await Questions.reply(question.id, [["Approve"]])
-    })
-    expect(settled.events.some((event) => event.type === "turn/end")).toBe(true)
+    planQueue = [PLAN_V1]
+    const sessionID = "ses_m16_s1_approve"
+    await enterPlanAndSubmit(sessionID)
+
+    const pending = await firstPending()
+    const info = pending.questions[0]!
+    expect(info.question).toBe("Approve this plan and leave plan mode?")
+    expect(info.detail?.startsWith("# ")).toBe(true)
+    const labels = (info.options ?? []).map((option) => option.label)
+    expect(labels).toContain("Approve")
+    expect(labels).toContain("Keep planning")
+    // M16-T1: the intent passthrough reaches the product Question info.
+    expect(info.intent?.kind).toBe("plan-review")
+    expect(info.intent?.approve).toBe("Approve")
+    expect(info.intent?.callId).toBe("call-s1-exit")
+
+    await Questions.reply(pending.id, [["Approve"]])
+    expect(await waitFor(60_000, () => turnEnded(sessionID))).toBe(true)
+    const results = (await toolResultTexts(sessionID)).join(" ")
+    expect(results).toContain("Plan approved")
+
+    // Staleness: the settled review refuses a second, conflicting answer.
+    expect(await Questions.reply(pending.id, [["Keep planning"]])).toBe(false)
+    expect((await toolResultTexts(sessionID)).join(" ")).toBe(results)
   }, 180_000)
 
-  test("answering with custom feedback keeps planning and reaches the model", async () => {
+  test("feedback becomes revision input and the model re-submits a revised plan", async () => {
     const { Questions } = await import("../../src/runtime/question")
-    exitPlanEmitted = false
-    const settled = await askAndAnswer(
-      "ses_m16_s1_feedback",
-      async (question) => {
-        expect(question.questions[0]?.question).toBe("Approve this plan and leave plan mode?")
-        await Questions.reply(question.id, [["please add a rollback step"]])
-      },
-      { freshRuntime: true },
-    )
-    // The revision request with the user's feedback is fed back to the model.
-    expect(settled.toolResults.join(" ")).toContain("rollback")
-    expect((settled.projection.values.plan as { active?: boolean } | undefined)?.active).toBe(true)
+    planQueue = [PLAN_V1, PLAN_V2]
+    const sessionID = "ses_m16_s1_loop"
+    await enterPlanAndSubmit(sessionID, { freshRuntime: true })
+
+    // First review: answer with revision feedback.
+    const first = await firstPending()
+    await Questions.reply(first.id, [["please add a rollback step"]])
+
+    // The model receives PLAN_REVISION_REQUESTED and submits the revised plan.
+    expect(await waitFor(60_000, async () => (await pendingQuestions()).some((request) => request.id !== first.id))).toBe(true)
+    const second = (await pendingQuestions()).find((request) => request.id !== first.id)!
+    expect(second.questions[0]?.detail).toContain("rollback step")
+    expect(second.questions[0]?.intent?.kind).toBe("plan-review")
+
+    // Second review: approve the revised plan and close the loop.
+    await Questions.reply(second.id, [["Approve"]])
+    expect(await waitFor(60_000, () => turnEnded(sessionID))).toBe(true)
+    const results = (await toolResultTexts(sessionID)).join(" ")
+    expect(results).toContain("their feedback: please add a rollback step")
+    expect(results).toContain("Plan approved")
+  }, 240_000)
+
+  test("dismissing the review keeps planning and ends the turn", async () => {
+    const { Questions } = await import("../../src/runtime/question")
+    planQueue = [PLAN_V1]
+    const sessionID = "ses_m16_s1_dismiss"
+    await enterPlanAndSubmit(sessionID, { freshRuntime: true })
+
+    const pending = await firstPending()
+    await Questions.reject(pending.id)
+    expect(await waitFor(60_000, () => turnEnded(sessionID))).toBe(true)
+    const results = (await toolResultTexts(sessionID)).join(" ")
+    expect(results).toContain("dismissed the plan review")
+    const projection = await runtime!.control.projection(sessionID, "plan")
+    expect((projection.values.plan as { active?: boolean } | undefined)?.active).toBe(true)
   }, 180_000)
 })

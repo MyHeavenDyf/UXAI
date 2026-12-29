@@ -46,10 +46,20 @@
 - **D2 形态落地确认**:批准/修改/驳回全部经既有 question 通道(question.reply/reject),**零新增服务端路由、零 DSH 改动**。
 - T1 剩余(如实标注):反馈后「再提交 → 批准」连续循环的集成用例;陈旧保护除 Question deferred 语义外的显式用例;冷会话 plan projection 回读已由 m15-t7 覆盖。
 
+### 第四批(T1 收尾:DoD 全链路用例)
+
+- 测试重构为逐问驱动结构(mock 支持「计划队列」:先交 v1、被反馈后交修订版 v2),新增三条链路(真实 DSH,3 pass / 0 fail):
+  1. **批准 + 陈旧保护**:批准结束回合("Plan approved");对已决问题再次应答返回 `false` 且事件不变(deferred 语义即 CAS);
+  2. **反馈 → 再提交 → 批准闭环**:custom 意见("please add a rollback step")→ 模型收到 `PLAN_REVISION_REQUESTED` 含反馈原文 → 再交修订版计划(第二问 `detail` 含 rollback、intent 仍 plan-review)→ 批准 → 闭环;
+  3. **驳回**:`Questions.reject` → "dismissed the plan review" → 回合结束、plan 模式保持 active。
+- **T1 DoD 核对(全项闭环)**:进入 plan ✅ / 提交计划 ✅ / 拒绝(驳回)✅ / 修改意见 ✅ / 再提交→批准→执行 ✅ / 陈旧保护 ✅ / 冷会话回读(m15-t7)✅ / intent 端到端 ✅。
+- 复验:boundary 三件套 10 pass / 0 fail;opencode typecheck exit 0;上一批组件测试与 question 套件结论不变。
+- 如实标注:**GUI 实机走查未做**(NativePlanReview 经组件测试与双 dock 接线验证,未在桌面端实机点过);批次验收仅覆盖自动化可达路径。
+
 ## 3. 未完成项(如实标注)
 
-- T1 实现层:第一批(intent 透传 + NativePlanReview)已落地;剩余:反馈后「再提交→批准」循环集成用例、陈旧保护显式用例
-- T2(legacy 冻结):未开始
+- T1:**自动化 DoD 已闭环**(第四批);GUI 实机走查未做(桌面端真实点击验证 NativePlanReview)
+- T2(legacy 冻结):未开始(下一批次)
 - T3(事件面):未开始;board 变更 hook 探测列 T3 批次
 - T4:升级演练批(npm `0.4.0-rc.1` 矩阵)未执行;守护测试 CI 挂载未做;注入服务形状 schema 契约测试未写
 - 本机环境:solid DOM 测试需 `--conditions=browser`(全部 octoapp DOM 测试受影响,非本分支引入)
