@@ -853,6 +853,14 @@ archiving={featureMutex.state.archiving}
 
                 </Show>
                 <div class="flex-1 min-h-0 min-w-0 overflow-hidden">
+                  {/* 打开时磁盘读不到内容(文件已被删除等)→ 显示占位而非空白 */}
+                  <Show when={!tab.fileMissing} fallback={
+                    <div class="flex items-center justify-center h-full">
+                      <span style={{ color: "var(--octo-text-secondary)", "font-size": "14px" }}>
+                        文件不存在或已被删除
+                      </span>
+                    </div>
+                  }>
                   <Switch
                     fallback={
                       <div class="p-4 overflow-auto h-full">
@@ -983,6 +991,7 @@ archiving={featureMutex.state.archiving}
                       </div>
                     </Match>
                   </Switch>
+                  </Show>
                 </div>
                 </div>
               )

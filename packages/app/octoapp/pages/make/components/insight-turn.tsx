@@ -145,6 +145,8 @@ export type OutputCard = {
   exports?: ArtifactExportKind[]
   designSystemId?: string | null
   truncated?: boolean
+  // 文件类卡片打开时磁盘上读不到内容(文件已被删除等):渲染层显示「文件不存在」占位
+  fileMissing?: boolean
   createdAt: Date
   fromAttachment?: boolean  // 会话区点击附件打开 → 隐藏历史按钮(对齐 insight design 风格)
 }
