@@ -15,6 +15,7 @@ import {
 } from "@/pages/_shell/icons"
 import { ScheduleBadge } from "@/components/schedule-badge"
 import { isNavItemActive, resolveNavItems } from "@/components/sidebar-shell-nav"
+import "./sidebar-shell.css"
 
 type IconName = ComponentProps<typeof Icon>["name"]
 
@@ -157,6 +158,8 @@ export type SidebarShellProps = ParentProps & {
   // ── New button ──
   /** Icon for the "new" button. Default "plus". */
   newButtonIcon?: IconName
+  /** Image source for the "new" button icon; takes precedence over newButtonIcon. */
+  newButtonIconSrc?: string
   /** Text for the "new" button. Default "新建对话". */
   newButtonText?: string
   /** Click handler for the "new" button */
@@ -274,24 +277,35 @@ export function SidebarShell(props: SidebarShellProps) {
         <div class="relative mb-2 flex h-9 items-center gap-2">
           <button
             type="button"
-            class="flex min-w-0 flex-1 items-center gap-2 text-left font-medium transition-colors"
+            class="flex min-w-0 flex-1 items-center text-left font-medium transition-colors"
             classList={{
+              "gap-2": !props.newButtonIconSrc,
+              "gap-[6px]": !!props.newButtonIconSrc,
+              "sidebar-new-button-v2": v2(),
               "hover:bg-[rgba(10,89,247,0.12)]": v2(),
               "hover:bg-[rgba(25,25,25,0.06)]": !v2(),
-              "rounded-lg": showScheduleShortcut(),
-              "rounded-full": !showScheduleShortcut(),
+              "rounded-lg": true,
             }}
             style={{
-              height: "36px",
+              height: "32px",
               padding: "0 12px",
-              color: v2() ? "#0A59F7" : "#191919",
-              background: v2() ? "rgba(10,89,247,0.08)" : undefined,
+              color: "#191919",
               "font-size": "12px",
               "line-height": "20px",
             }}
             onClick={props.onNewClick}
           >
-            <Icon name={props.newButtonIcon ?? (v2() ? "edit" : "plus")} size="normal" class="shrink-0" />
+            <Show
+              when={props.newButtonIconSrc}
+              fallback={<Icon name={props.newButtonIcon ?? (v2() ? "edit" : "plus")} size="normal" class="shrink-0" />}
+            >
+              <img
+                src={props.newButtonIconSrc}
+                alt=""
+                draggable={false}
+                style={{ width: "16px", height: "16px", "flex-shrink": "0" }}
+              />
+            </Show>
             <span>{props.newButtonText ?? "新建对话"}</span>
           </button>
           <Show when={showScheduleShortcut()}>

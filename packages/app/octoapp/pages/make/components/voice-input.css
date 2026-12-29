@@ -6,6 +6,24 @@
   border-color: transparent;
 }
 
+.make-voice-tooltip.make-sidebar-more-tooltip[data-component="tooltip"] {
+  box-sizing: border-box;
+  height: 30px;
+  padding: 0 8px;
+  line-height: 28px;
+}
+
+.make-voice-tooltip.make-sidebar-more-tooltip[data-component="tooltip"] [data-slot="tooltip-arrow"] {
+  width: 12px !important;
+  height: 7px !important;
+  background: #595959;
+  clip-path: polygon(50% 100%, 0 0, 100% 0);
+}
+
+.make-voice-tooltip.make-sidebar-more-tooltip[data-component="tooltip"] [data-slot="tooltip-arrow"] svg {
+  display: none;
+}
+
 .make-voice-tooltip[data-component="tooltip"] [data-slot="tooltip-arrow"] {
   fill: #595959;
   stroke: none !important;

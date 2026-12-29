@@ -426,13 +426,39 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     expect(container.textContent).toContain("p1")
     expect(container.querySelector('[data-sidebar-project="p1"]')?.textContent).not.toContain("最近")
     expect(container.querySelector('[data-sidebar-project="p1"] [aria-label="在该项目新建会话"]')?.getAttribute("class")).toContain("opacity-0")
-    expect(container.querySelector('[data-sidebar-project="p1"] [aria-label="项目操作"]')?.getAttribute("class")).toContain("group-hover:opacity-100")
+    const projectMenuButton = container.querySelector<HTMLButtonElement>(
+      '[data-sidebar-project="p1"] [aria-label="项目操作"]',
+    )
+    expect(projectMenuButton?.getAttribute("class")).toContain("group-hover:opacity-100")
+    expect(projectMenuButton?.getAttribute("class")).toContain("h-[24px]")
+    expect(projectMenuButton?.getAttribute("class")).toContain("w-[24px]")
+    expect(projectMenuButton?.getAttribute("class")).toContain("rounded-[6px]")
+    expect(projectMenuButton?.getAttribute("class")).toContain("hover:bg-[rgba(0,0,0,0.05)]")
+    const projectMenuIcon = projectMenuButton?.querySelector("svg")
+    expect(projectMenuIcon?.getAttribute("width")).toBe("16")
+    expect(projectMenuIcon?.getAttribute("height")).toBe("16")
+    expect(projectMenuIcon?.querySelectorAll("circle")).toHaveLength(3)
+    const projectHeaderImages = Array.from(
+      container.querySelectorAll<HTMLImageElement>('[data-sidebar-project="p1"] > div > button:first-child img'),
+    )
+    expect(projectHeaderImages).toHaveLength(3)
+    expect(projectHeaderImages[1]?.getAttribute("src")).toContain("text_and_arrow_up_and_down.svg")
+    expect(projectHeaderImages[2]?.getAttribute("src")).toContain("chevron_down.svg")
+    for (const icon of projectHeaderImages.slice(1)) {
+      expect(icon.style.width).toBe("16px")
+      expect(icon.style.height).toBe("16px")
+    }
     pickerResult = null
     const navigateCountBeforeCancel = navigateCalls.length
     const addProjectButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
       (button) => button.textContent?.trim() === "新建本地文件夹",
     )
     addProjectButton!.click()
+    expect(addProjectButton!.querySelector("img")?.getAttribute("src")).toContain("folder_badge_plus.svg")
+    const newConversationButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "新建对话",
+    )
+    expect(newConversationButton?.querySelector("img")?.getAttribute("src")).toContain("ic_public_brush.svg")
     await Bun.sleep(0)
     expect(navigateCalls.length).toBe(navigateCountBeforeCancel)
     const globalDraft = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((button) =>
@@ -446,6 +472,16 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     touchCalls = 0
     container.querySelector<HTMLButtonElement>('[data-sidebar-project="p1"] [aria-label="项目操作"]')!.click()
     await Bun.sleep(0)
+    const projectMenuButtonOnOpen = container.querySelector<HTMLButtonElement>(
+      '[data-sidebar-project="p1"] [aria-label="项目操作"]',
+    )
+    expect(projectMenuButtonOnOpen?.getAttribute("class")).toContain("bg-[rgba(10,89,247,0.08)]")
+    expect(projectMenuButtonOnOpen?.getAttribute("class")).toContain("opacity-100")
+    expect(
+      Array.from(projectMenuButtonOnOpen?.querySelectorAll("circle") ?? []).every(
+        (circle) => circle.getAttribute("fill") === "rgb(10,89,247)",
+      ),
+    ).toBe(true)
     expect(document.body.textContent).toContain("归档到代码仓")
     expect(document.body.textContent).toContain("查看文件夹地址")
     closeFloatingMenus()

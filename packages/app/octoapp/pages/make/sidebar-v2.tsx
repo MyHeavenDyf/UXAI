@@ -11,8 +11,8 @@ import type {
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, type JSX } from "solid-js"
 import { useLocation, useNavigate } from "@solidjs/router"
 import { SidebarShell } from "@/components/sidebar-shell"
-import { IconScheduleClock } from "@/components/schedule-icons"
 import { Icon } from "@opencode-ai/ui/icon"
+import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { DialogDeleteSession } from "@/components/dialog-delete-session"
@@ -25,10 +25,16 @@ import { useSessionDelete } from "@/hooks/use-session-delete"
 import { useSessionOpener } from "@/hooks/use-session-opener"
 import { DialogArchivedSessions } from "./dialog-archived-sessions"
 import { DialogProjectOnboarding } from "@/components/dialog-project-onboarding"
-import folderLinePng from "@/pages/_shell/icons/Folder_line.png"
-import folderOpenedPng from "@/pages/_shell/icons/ic_bpit_floder_opened.png"
+import folderSvg from "@/pages/_shell/icons/folder.svg"
+import folderOpenedSvg from "@/pages/_shell/icons/ic_bpit_floder_opened.svg"
 import pinPng from "@/pages/_shell/icons/pin.png"
 import squareAndPencilPng from "@/pages/_shell/icons/square_and_pencil.png"
+import folderBadgePlusSvg from "@/pages/_shell/icons/folder_badge_plus.svg"
+import publicBrushSvg from "@/pages/_shell/icons/ic_public_brush.svg"
+import alarmSvg from "@/pages/_shell/icons/alarm.svg"
+import "@/pages/make/components/voice-input.css"
+import textAndArrowUpAndDownSvg from "@/pages/_shell/icons/text_and_arrow_up_and_down.svg"
+import chevronDownSvg from "@/pages/_shell/icons/chevron_down.svg"
 import { useGlobalSidebar } from "@/context/global-sidebar"
 import { useLayout } from "@/context/layout"
 import { useMakeGroupsContext } from "@/context/make-groups"
@@ -1444,6 +1450,7 @@ function ProjectBlock(props: {
   const [checkingPath, setCheckingPath] = createSignal(false)
   const entry = () => sidebar.summary(props.project.id, props.scope)
   const isDefault = () => props.project.kind === "default"
+  const primaryMenuOpen = () => menuOpen() && menuMode() === "primary"
   const open = () => props.open
   const toggle = () => {
     const next = !open()
@@ -1623,7 +1630,7 @@ function ProjectBlock(props: {
   return (
     <div class="relative flex flex-col" data-sidebar-project={props.project.id}>
       <div
-        class="group relative flex items-center rounded-[8px] transition-colors hover:bg-black/5"
+        class="group relative flex items-center rounded-[8px] transition-colors hover:bg-[rgba(0,0,0,0.05)]"
         draggable={!isDefault()}
         onDragStart={(event) => {
           if (isDefault()) return
@@ -1651,10 +1658,10 @@ function ProjectBlock(props: {
           onClick={toggle}
         >
           <div class="flex min-w-0 flex-1 items-center gap-2">
-            <span class="flex shrink-0 items-center justify-center" style={{ width: "20px", height: "20px" }}>
+            <span class="flex shrink-0 items-center justify-center" style={{ width: "16px", height: "16px" }}>
               <img
-                src={open() ? folderOpenedPng : folderLinePng}
-                style={{ width: "20px", height: "20px", "flex-shrink": "0" }}
+                src={open() ? folderOpenedSvg : folderSvg}
+                style={{ width: "16px", height: "16px", "flex-shrink": "0" }}
                 alt=""
                 draggable={false}
               />
@@ -1662,14 +1669,25 @@ function ProjectBlock(props: {
             <span class="min-w-0 truncate font-medium">{projectName(props.project)}</span>
             <Show when={!isDefault()}>
               <span class="flex shrink-0 items-center justify-center" title="拖动项目排序" aria-hidden="true">
-                <Icon name="sort" size="small" style={{ color: "rgba(0,0,0,0.45)" }} />
+                <img
+                  src={textAndArrowUpAndDownSvg}
+                  style={{ width: "16px", height: "16px", display: "block", "flex-shrink": "0" }}
+                  alt=""
+                  draggable={false}
+                />
               </span>
             </Show>
-            <Icon
-              name={open() ? "chevron-down" : "chevron-right"}
-              size="small"
-              class="shrink-0"
-              style={{ color: "rgba(0,0,0,0.45)" }}
+            <img
+              src={chevronDownSvg}
+              style={{
+                width: "16px",
+                height: "16px",
+                display: "block",
+                "flex-shrink": "0",
+                transform: open() ? "rotate(90deg)" : undefined,
+              }}
+              alt=""
+              draggable={false}
             />
           </div>
           <Show when={Number(props.activity?.pending ?? 0) > 0}>
@@ -1686,17 +1704,33 @@ function ProjectBlock(props: {
           </Show>
         </button>
         <Show when={!isDefault()}>
-          <button
-            type="button"
-            ref={(el) => { menuButton = el }}
-            class="flex h-[26px] w-[24px] shrink-0 items-center justify-center rounded-[6px] text-[14px] hover:bg-black/5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
-            title="项目操作"
-            aria-label="项目操作"
-            draggable={false}
-            onClick={openPrimaryMenu}
-          >
-            <Icon name="ellipsis" size="normal" style={{ color: "rgba(0,0,0,0.6)" }} />
-          </button>
+          <Tooltip placement="top" gutter={3} arrow value="更多操作" contentClass="make-voice-tooltip make-sidebar-more-tooltip" class="shrink-0">
+            <button
+              type="button"
+              ref={(el) => { menuButton = el }}
+              class={`flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-[6px] text-[14px] transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 ${
+                primaryMenuOpen()
+                  ? "bg-[rgba(10,89,247,0.08)] opacity-100"
+                  : "opacity-0 hover:bg-[rgba(0,0,0,0.05)]"
+              }`}
+              aria-label="项目操作"
+              draggable={false}
+              onClick={openPrimaryMenu}
+            >
+              <svg
+                viewBox="0 0 16 16"
+                width="16"
+                height="16"
+                fill="none"
+                aria-hidden="true"
+                style={{ width: "16px", height: "16px", display: "block", "flex-shrink": "0" }}
+              >
+                <circle cx="3.33337402" cy="8" r="0.875" fill={primaryMenuOpen() ? "rgb(10,89,247)" : "rgb(119,119,119)"} />
+                <circle cx="8" cy="8" r="0.875" fill={primaryMenuOpen() ? "rgb(10,89,247)" : "rgb(119,119,119)"} />
+                <circle cx="12.666626" cy="8" r="0.875" fill={primaryMenuOpen() ? "rgb(10,89,247)" : "rgb(119,119,119)"} />
+              </svg>
+            </button>
+          </Tooltip>
         </Show>
         <button
           type="button"
@@ -2405,31 +2439,42 @@ export function MakeSidebarV2(props: { scope?: V2Scope; routeBase?: string; show
       showProjectInfo={props.showProjectInfo ?? true}
       showMemoryEntry
       newButtonText="新建对话"
+      newButtonIconSrc={publicBrushSvg}
       onNewClick={newSession}
       listScrollRef={(el) => {
         searchScroll = el
       }}
       headerExtra={() => (
-        <div class="flex flex-col gap-2">
-          <div class="flex items-center gap-1 px-1">
+        <div class="mb-2 flex flex-col gap-2">
+          <div class="flex items-center gap-2 px-1">
             <button
               type="button"
-              class="flex h-[30px] min-w-0 flex-1 items-center gap-2 rounded-[8px] px-2 text-left text-[12px] hover:bg-black/5 disabled:opacity-40"
+              class="flex h-[32px] min-w-0 flex-1 items-center gap-[6px] rounded-[8px] px-2 text-left text-[12px] hover:bg-black/5 disabled:opacity-40"
               style={{ color: "rgba(0,0,0,0.9)" }}
               disabled={busy()}
               onClick={() => void addProject()}
             >
-              <Icon name="folder-add-left" size="normal" class="shrink-0" />
+              <img
+                src={folderBadgePlusSvg}
+                alt=""
+                draggable={false}
+                style={{ width: "16px", height: "16px", "flex-shrink": "0" }}
+              />
               <span class="truncate">新建本地文件夹</span>
             </button>
-            <span aria-hidden="true" style={{ width: "1px", height: "14px", background: "rgba(0,0,0,0.1)", "flex-shrink": "0" }} />
+            <span aria-hidden="true" style={{ width: "1px", height: "16px", background: "rgba(0, 0, 0, 0.1)", "flex-shrink": "0" }} />
             <button
               type="button"
-              class="flex h-[30px] shrink-0 items-center gap-2 rounded-[8px] px-2 text-left text-[12px] hover:bg-black/5"
+              class="flex h-[32px] min-w-0 flex-1 items-center gap-2 rounded-[8px] px-2 text-left text-[12px] hover:bg-black/5"
               style={{ color: "rgba(0,0,0,0.9)" }}
               onClick={() => navigate("/schedule")}
             >
-              <IconScheduleClock size={20} class="shrink-0" />
+              <img
+                src={alarmSvg}
+                alt=""
+                draggable={false}
+                style={{ width: "16px", height: "16px", "flex-shrink": "0" }}
+              />
               <span class="truncate">定时任务</span>
             </button>
             <Show when={SESSION_SEARCH_ENABLED}>
