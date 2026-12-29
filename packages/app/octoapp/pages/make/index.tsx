@@ -186,6 +186,7 @@ import { getFileIcon as getFileKindIcon } from "./icons/file-type-icons"
 import { persistTabChanges, tabToOutputCard } from "./utils/tab-persistence"
 import { saveSessionTabs, loadSessionTabs } from "./utils/tab-state-store"
 import { keepMountedRowIndices } from "./utils/keep-mounted-rows"
+import { createExpandedTurnRows } from "./utils/expanded-turn-rows"
 import { modelBlockSeconds, modelBlockTimerActive } from "./utils/model-block-timer"
 import { scanDesignPlanFromMessages, isPlanConfirmed } from "./utils/design-plan-scanner"
 import { scanStrategyFields, EMPTY_STRATEGY_FORM, type StrategyFormData } from "./utils/strategy-form-scanner"
@@ -3497,18 +3498,8 @@ const sessionMessagesLoaded = createMemo(() => {
     }
     return rows
   })
-  // 虚拟列表只挂可见行；用户展开过详情的轮次滚动离屏时保持挂载，回来不丢展开状态。
-  const [expandedTurnRows, setExpandedTurnRows] = createSignal<Set<string>>(new Set())
-  const setTurnExpanded = (key: string, expanded: boolean) => {
-    setExpandedTurnRows((prev) => {
-      if (expanded === prev.has(key)) return prev
-      const next = new Set(prev)
-      if (expanded) next.add(key)
-      else next.delete(key)
-      return next
-    })
-  }
-  createEffect(on(() => params.id, () => setExpandedTurnRows(new Set<string>())))
+  // 虚拟列表只挂可见行；用户展开主详情的轮次滚动离屏时保持挂载，回来不丢展开状态。
+  const { rows: expandedTurnRows, setTurnExpanded } = createExpandedTurnRows(() => params.id)
   const keepMountedRows = createMemo(() =>
     keepMountedRowIndices(timelineRows(), expandedTurnRows()),
   )

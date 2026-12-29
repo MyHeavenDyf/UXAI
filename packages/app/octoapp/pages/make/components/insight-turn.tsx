@@ -886,14 +886,16 @@ export function InsightTurn(props: {
     return true
   })
 
-  // 虚拟列表会卸载离屏行：只要轮次内有用户展开的内容，就通知父级保持该行挂载，
-  // 避免滚动离开后回来时展开状态被重置。
-  const hasExpandedContent = createMemo(
-    () =>
-      detailsExpanded() ||
-      !!singleSubtask()?.open ||
-      Object.values(subtaskExpandState).some(Boolean) ||
-      Object.values(toolGroupExpanded).some(Boolean),
+  // 虚拟列表会卸载离屏行：顶层主轮次只按主执行详情是否展开决定是否保持挂载。
+  // 工具分组、子任务等内部展开状态在轮次仍挂载时继续保留；主详情收起后不再作为常驻依据，
+  // 避免隐藏的历史展开状态（含单任务继承值）长期占住虚拟列表。
+  const hasExpandedContent = createMemo(() =>
+    props.collapsibleDetails
+      ? processOpen()
+      : detailsExpanded() ||
+        !!singleSubtask()?.open ||
+        Object.values(subtaskExpandState).some(Boolean) ||
+        Object.values(toolGroupExpanded).some(Boolean),
   )
   createEffect(
     on(

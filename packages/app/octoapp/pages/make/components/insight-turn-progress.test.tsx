@@ -1,17 +1,24 @@
 import { expect, test } from "bun:test"
 import { plugin } from "bun"
 import solid from "vite-plugin-solid"
-import { createComponent, createSignal } from "solid-js"
+import { createComponent, createMemo, createSignal } from "solid-js"
 import { render } from "solid-js/web"
 import { createStore } from "solid-js/store"
+import { Virtualizer } from "virtua/solid"
 import type { Message } from "@opencode-ai/sdk/v2"
 import type { DeltaLogEntry, OutputCard } from "./insight-turn"
+import { createExpandedTurnRows } from "../utils/expanded-turn-rows"
+import { keepMountedRowIndices } from "../utils/keep-mounted-rows"
 
 const transform = solid({ hot: false }).transform
 if (typeof transform !== "function") throw new Error("Solid transform is unavailable")
 plugin({
   name: "insight-turn-progress-test",
   setup(build) {
+    build.onLoad({ filter: /\.(svg|png)$/ }, (args) => ({
+      contents: `export default ${JSON.stringify(args.path)}`,
+      loader: "js",
+    }))
     build.onLoad({ filter: /\.tsx$/ }, async (args) => {
       const result: unknown = await Reflect.apply(transform, undefined, [await Bun.file(args.path).text(), args.path])
       if (!result || typeof result !== "object" || !("code" in result) || typeof result.code !== "string")
@@ -43,6 +50,59 @@ mock.module("../lib/electron-api", () => ({
 const { InsightTurn } = await import("./insight-turn")
 const { DataProvider, DialogProvider, FileComponentProvider } = await import("@opencode-ai/ui/context")
 const { MarkedProvider } = await import("@opencode-ai/ui/context/marked")
+
+class FakeResizeObserver {
+  static instances: FakeResizeObserver[] = []
+  private targets = new Set<Element>()
+  constructor(private callback: ResizeObserverCallback) {
+    FakeResizeObserver.instances.push(this)
+  }
+  observe(target: Element) {
+    this.targets.add(target)
+  }
+  unobserve(target: Element) {
+    this.targets.delete(target)
+  }
+  disconnect() {
+    this.targets.clear()
+  }
+  static reset() {
+    FakeResizeObserver.instances = []
+  }
+  static flush(height: number) {
+    for (const observer of FakeResizeObserver.instances) {
+      const entries = [...observer.targets].map((target) => ({
+        target,
+        contentRect: { width: 800, height, top: 0, left: 0, bottom: height, right: 800, x: 0, y: 0 },
+      }))
+      observer.callback(
+        entries as unknown as ResizeObserverEntry[],
+        observer as unknown as ResizeObserver,
+      )
+    }
+  }
+}
+
+function installVirtualizerDom() {
+  const offsetParent = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetParent")
+  Object.defineProperty(HTMLElement.prototype, "offsetParent", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return this.parentElement ?? document.body
+    },
+  })
+  const globalObserver = globalThis.ResizeObserver
+  const windowObserver = (window as unknown as { ResizeObserver?: unknown }).ResizeObserver
+  globalThis.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver
+  ;(window as unknown as { ResizeObserver: unknown }).ResizeObserver = FakeResizeObserver
+  return () => {
+    globalThis.ResizeObserver = globalObserver
+    if (windowObserver === undefined) delete (window as unknown as { ResizeObserver?: unknown }).ResizeObserver
+    else (window as unknown as { ResizeObserver: unknown }).ResizeObserver = windowObserver
+    if (offsetParent) Object.defineProperty(HTMLElement.prototype, "offsetParent", offsetParent)
+    else delete (HTMLElement.prototype as unknown as { offsetParent?: unknown }).offsetParent
+  }
+}
 
 const parentSessionID = "ses_parent"
 const childSessionID = "ses_child"
@@ -1634,7 +1694,51 @@ test("internal task descriptions fall back to a generic progress label", async (
   }
 })
 
-test("expanded details are reported so the virtualized row can stay mounted", async () => {
+test("single task inheritance does not keep the row mounted after all details collapse", async () => {
+  const states: boolean[] = []
+  const { data, secondTask } = makeSequentialTaskData()
+  const mounted = mount("", {
+    data,
+    collapsibleDetails: true,
+    onExpandedChange: (expanded) => states.push(expanded),
+  })
+  try {
+    await Bun.sleep(10)
+    expect(states.at(-1)).toBe(false)
+    const details = mounted.container.querySelector<HTMLButtonElement>('[data-turn-progress="toggle"]')
+    expect(details).not.toBeNull()
+    details!.click()
+    await Bun.sleep(0)
+    expect(states.at(-1)).toBe(true)
+
+    mounted.setStore("part", parentAssistantID, 1, secondTask)
+    await Bun.sleep(20)
+    const firstHeader = mounted.container.querySelector<HTMLButtonElement>(
+      '[data-subtask-key="call_task_first"] button[aria-expanded]',
+    )
+    const secondHeader = mounted.container.querySelector<HTMLButtonElement>(
+      '[data-subtask-key="call_task_second"] button[aria-expanded]',
+    )
+    expect(firstHeader?.getAttribute("aria-expanded")).toBe("true")
+    expect(secondHeader?.getAttribute("aria-expanded")).toBe("false")
+
+    firstHeader!.click()
+    await Bun.sleep(0)
+    expect(firstHeader!.getAttribute("aria-expanded")).toBe("false")
+    expect(states.at(-1)).toBe(true)
+
+    details!.click()
+    await Bun.sleep(0)
+    // 主详情收起后，单任务继承的展开值不能再阻止虚拟列表回收该行。
+    expect(states.at(-1)).toBe(false)
+  } finally {
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("main details controls keep-mounted and tool group selection survives collapse while mounted", async () => {
   const states: boolean[] = []
   const mounted = mount("", {
     data: makeParentToolData(),
@@ -1653,16 +1757,21 @@ test("expanded details are reported so the virtualized row can stay mounted", as
     const group = mounted.container.querySelector<HTMLButtonElement>("[data-tool-group-toggle]")
     expect(group).not.toBeNull()
     group!.click()
-    details!.click()
-    await Bun.sleep(0)
-    // 主详情收起，但工具分组仍保持展开：该行仍需保持挂载。
+    expect(group!.getAttribute("aria-expanded")).toBe("true")
     expect(states.at(-1)).toBe(true)
 
     details!.click()
     await Bun.sleep(0)
+    // 主详情收起，内部工具分组选择仍然保留，但不再要求虚拟列表保持该行挂载。
+    expect(states.at(-1)).toBe(false)
+
+    details!.click()
+    await Bun.sleep(0)
+    expect(states.at(-1)).toBe(true)
     const restored = mounted.container.querySelector<HTMLButtonElement>("[data-tool-group-toggle]")
     expect(restored).not.toBeNull()
-    restored!.click()
+    expect(restored!.getAttribute("aria-expanded")).toBe("true")
+
     details!.click()
     await Bun.sleep(0)
     expect(states.at(-1)).toBe(false)
@@ -1670,5 +1779,123 @@ test("expanded details are reported so the virtualized row can stay mounted", as
     mounted.observer.disconnect()
     mounted.dispose()
     mounted.container.remove()
+  }
+})
+
+test("expanded main details survive an offscreen scroll in the real virtualizer", async () => {
+  const data = makeParentToolData()
+  const [store] = createStore<TestData>(data)
+  const rows = Array.from({ length: 20 }, (_, index) => `t:${index}`)
+  const states: boolean[] = []
+  const scroll = document.createElement("div")
+  scroll.style.height = "480px"
+  scroll.style.overflow = "auto"
+  document.body.append(scroll)
+  FakeResizeObserver.reset()
+  const restoreDom = installVirtualizerDom()
+  const dispose = render(() => {
+    const { rows: expandedRows, setTurnExpanded } = createExpandedTurnRows(() => parentSessionID)
+    const keepMounted = createMemo(() => keepMountedRowIndices(rows.map((key) => ({ key })), expandedRows()))
+    return createComponent(DialogProvider, {
+      get children() {
+        return createComponent(FileComponentProvider, {
+          component: () => null,
+          get children() {
+            return createComponent(MarkedProvider, {
+              nativeParser: async (markdown: string) => `<p>${markdown}</p>`,
+              get children() {
+                return createComponent(DataProvider, {
+                  data: store as never,
+                  directory: "/tmp",
+                  get children() {
+                    return createComponent(Virtualizer, {
+                      data: rows,
+                      itemSize: 480,
+                      overscan: 0,
+                      get keepMounted() {
+                        return keepMounted()
+                      },
+                      children: (row: string) => {
+                        if (row !== "t:0") {
+                          const placeholder = document.createElement("div")
+                          placeholder.setAttribute("data-row", row)
+                          placeholder.textContent = row
+                          return placeholder
+                        }
+                        return createComponent(InsightTurn, {
+                          sessionID: parentSessionID,
+                          messageID: parentUserID,
+                          status: { type: "idle" } as never,
+                          active: false,
+                          mainSessionID: parentSessionID,
+                          childSessionIDs: [childSessionID],
+                          collapsibleDetails: true,
+                          onExpandedChange: (expanded: boolean) => {
+                            states.push(expanded)
+                            setTurnExpanded("t:0", expanded)
+                          },
+                          onOpenResult: () => {},
+                          onFormSubmit: () => {},
+                        })
+                      },
+                    })
+                  },
+                })
+              },
+            })
+          },
+        })
+      },
+    })
+  }, scroll)
+  try {
+    await Bun.sleep(0)
+    FakeResizeObserver.flush(480)
+    await Bun.sleep(0)
+    const turnSelector = `[data-turn-id="${parentUserID}"]`
+    expect(scroll.querySelector(turnSelector)).not.toBeNull()
+
+    const details = scroll.querySelector<HTMLButtonElement>('[data-turn-progress="toggle"]')
+    expect(details).not.toBeNull()
+    details!.click()
+    await Bun.sleep(0)
+    expect(states.at(-1)).toBe(true)
+    const group = scroll.querySelector<HTMLButtonElement>("[data-tool-group-toggle]")
+    expect(group).not.toBeNull()
+    group!.click()
+    expect(group!.getAttribute("aria-expanded")).toBe("true")
+
+    scroll.scrollTop = 480 * 15
+    scroll.dispatchEvent(new Event("scroll"))
+    await Bun.sleep(0)
+    // 主详情持续展开：滚动离屏后该轮次仍被保持挂载。
+    expect(scroll.querySelector(turnSelector)).not.toBeNull()
+    expect(scroll.querySelector('[data-turn-progress="toggle"]')?.getAttribute("aria-expanded")).toBe("true")
+
+    scroll.scrollTop = 0
+    scroll.dispatchEvent(new Event("scroll"))
+    await Bun.sleep(0)
+    expect(scroll.querySelector('[data-turn-progress="toggle"]')?.getAttribute("aria-expanded")).toBe("true")
+    expect(scroll.querySelector("[data-tool-group-toggle]")?.getAttribute("aria-expanded")).toBe("true")
+
+    scroll.querySelector<HTMLButtonElement>('[data-turn-progress="toggle"]')!.click()
+    await Bun.sleep(0)
+    expect(states.at(-1)).toBe(false)
+    scroll.scrollTop = 480 * 15
+    scroll.dispatchEvent(new Event("scroll"))
+    await Bun.sleep(0)
+    // 主详情收起后允许虚拟列表回收，不再因隐藏的工具分组选择而常驻。
+    expect(scroll.querySelector(turnSelector)).toBeNull()
+    expect(scroll.querySelector('[data-row="t:15"]')).not.toBeNull()
+
+    scroll.scrollTop = 0
+    scroll.dispatchEvent(new Event("scroll"))
+    await Bun.sleep(0)
+    expect(scroll.querySelector(turnSelector)).not.toBeNull()
+    expect(scroll.querySelector('[data-turn-progress="toggle"]')?.getAttribute("aria-expanded")).toBe("false")
+  } finally {
+    dispose()
+    scroll.remove()
+    restoreDom()
   }
 })

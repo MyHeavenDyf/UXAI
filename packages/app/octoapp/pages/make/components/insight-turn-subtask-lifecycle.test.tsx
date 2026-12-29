@@ -13,6 +13,10 @@ if (typeof transform !== "function") throw new Error("Solid transform is unavail
 plugin({
   name: "insight-turn-subtask-lifecycle-test",
   setup(build) {
+    build.onLoad({ filter: /\.(svg|png)$/ }, (args) => ({
+      contents: `export default ${JSON.stringify(args.path)}`,
+      loader: "js",
+    }))
     build.onLoad({ filter: /\.tsx$/ }, async (args) => {
       const result: unknown = await Reflect.apply(transform, undefined, [await Bun.file(args.path).text(), args.path])
       if (!result || typeof result !== "object" || !("code" in result) || typeof result.code !== "string")
