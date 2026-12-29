@@ -679,6 +679,7 @@ function mount(
     hasPermissionRequest?: boolean
     blockTime?: number
     onExpandedChange?: (expanded: boolean) => void
+    elapsedText?: string
   } = {},
 ) {
   const [store, setStore] = createStore<TestData>(options.data ?? makeData(initialText, options.reasoning))
@@ -746,6 +747,7 @@ function mount(
                         hasQuestionRequest: options.hasQuestionRequest,
                         hasPermissionRequest: options.hasPermissionRequest,
                         blockTime: options.blockTime,
+                        elapsedText: options.elapsedText,
                         onExpandedChange: options.onExpandedChange,
                         onOpenResult: options.onOpenResult ?? (() => {}),
                         onFormSubmit: options.onFormSubmit ?? (() => {}),
@@ -777,6 +779,24 @@ function markTaskDone(data: TestData) {
     taskStatus: "complete",
   }
 }
+
+test("running task main row shows current step and elapsed time", async () => {
+  const data = makeData("子任务结果正文")
+  const mounted = mount("", { data, collapsibleDetails: true, elapsedText: "12秒" })
+  try {
+    await Bun.sleep(10)
+    const main = mounted.container.querySelector<HTMLElement>("[data-turn-progress]")
+    expect(main).not.toBeNull()
+    expect(main!.textContent ?? "").toContain("流式报告")
+    expect(main!.textContent ?? "").toContain("生成中")
+    expect(main!.textContent ?? "").toContain("已执行 12秒")
+    expect(main!.textContent ?? "").toContain("运行中")
+  } finally {
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
 
 test("single task main row opens child process without a second header", async () => {
   const data = makeData("子任务结果正文")
@@ -1536,7 +1556,7 @@ test("user skill tool calls without ids get a local unique identity", async () =
   }
 })
 
-test("parent and child reasoning are attributed and child report precedes parent summary", async () => {
+test("parent and child reasoning are attributed and parent summary precedes child report", async () => {
   const data = makeData("子报告", true)
   markTaskDone(data)
   data.session_status[childSessionID] = { type: "idle" }
@@ -1569,7 +1589,42 @@ test("parent and child reasoning are attributed and child report precedes parent
     expect(body).toContain("流式报告")
     expect(body).not.toContain("思考过程")
     expect(body.indexOf("子报告")).toBeGreaterThan(-1)
-    expect(body.indexOf("父总结")).toBeGreaterThan(body.indexOf("子报告"))
+    expect(body.indexOf("父总结")).toBeLessThan(body.indexOf("子报告"))
+  } finally {
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("parent summary stays above child artifact cards", async () => {
+  const data = makeData(
+    '子报告 <artifact title="子产物.html" type="html"><div>child artifact</div></artifact>',
+    true,
+  )
+  markTaskDone(data)
+  data.session_status[childSessionID] = { type: "idle" }
+  data.part[parentAssistantID] = [
+    ...data.part[parentAssistantID],
+    {
+      id: "prt_parent_summary_artifact",
+      messageID: parentAssistantID,
+      sessionID: parentSessionID,
+      type: "text",
+      text: "父总结",
+    },
+  ]
+  const mounted = mount("", { data, collapsibleDetails: true })
+  try {
+    await Bun.sleep(10)
+    const details = mounted.container.querySelector<HTMLButtonElement>('[data-turn-progress="toggle"]')
+    expect(details).not.toBeNull()
+    details!.click()
+    await Bun.sleep(10)
+    const body = mounted.container.textContent ?? ""
+    expect(body).toContain("父总结")
+    expect(body).toContain("子产物.html")
+    expect(body.indexOf("父总结")).toBeLessThan(body.indexOf("子产物.html"))
   } finally {
     mounted.observer.disconnect()
     mounted.dispose()

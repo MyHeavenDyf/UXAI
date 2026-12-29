@@ -56,3 +56,5 @@ analysis/
 codegraph/
 
 docs/testing/*
+
+.tmp/*

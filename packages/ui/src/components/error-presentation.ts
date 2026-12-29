@@ -5,6 +5,7 @@ import {
   isNetworkErrorCode,
   isTimeoutErrorCode,
   preferredBusinessText,
+  sanitizeErrorText,
   type BusinessReason,
   type ErrorSignal,
 } from "@opencode-ai/core/error-business"
@@ -181,12 +182,7 @@ function genericPartialMessage(parts: readonly unknown[]) {
   return "模型响应中断，请重试。"
 }
 
-function businessMessage(
-  reason: BusinessReason,
-  text: string,
-  signal: ErrorSignal,
-  hasContent: boolean,
-) {
+function canonicalBusinessMessage(reason: BusinessReason, hasContent: boolean) {
   switch (reason) {
     case "minute_limit":
       return hasContent ? "已超出每分钟请求限制，请稍后继续。" : "已超出每分钟请求限制，请稍后重试。"
@@ -196,11 +192,6 @@ function businessMessage(
       return "已达到今日使用上限，请切换模型或稍后再试。"
     case "monthly_limit":
       return "已达到每月调用上限，请稍后重试或切换模型。"
-    case "rate_limit": {
-      const safe = preferredBusinessText(signal) || (CHINESE_PATTERN.test(text) ? text : "")
-      if (safe) return /[。.!！?？]$/.test(safe) ? safe : `${safe}，请稍后重试。`
-      return "当前请求受到频率限制，请稍后重试。"
-    }
     case "concurrency_limit":
       return "当前并发请求已达上限，请稍后重试。"
     case "quota":
@@ -232,8 +223,34 @@ function businessMessage(
     case "busy":
       return "当前模型服务繁忙，请稍后重试。"
     case "business":
-      return preferredBusinessText(signal) || "请求未能完成，请稍后重试。"
+      return "请求未能完成，请稍后重试。"
   }
+  return "请求未能完成，请稍后重试。"
+}
+
+function businessMessage(
+  reason: BusinessReason,
+  text: string,
+  signal: ErrorSignal,
+  hasContent: boolean,
+  matchedText?: string,
+) {
+  if (reason === "rate_limit") {
+    const safe = preferredBusinessText(signal) || (CHINESE_PATTERN.test(text) ? text : "")
+    if (safe) return /[。.!！?？]$/.test(safe) ? safe : `${safe}，请稍后重试。`
+    return "当前请求受到频率限制，请稍后重试。"
+  }
+  if (reason === "business") return preferredBusinessText(signal) || "请求未能完成，请稍后重试。"
+  const canonical = canonicalBusinessMessage(reason, hasContent)
+  // 模型/服务端已经给出可读原因时，以它为主并补上内置文案中的处理建议；
+  // 响应体里的 error.message 会在 resolveErrorPresentation 中直接覆盖为原文。
+  if (matchedText && CHINESE_PATTERN.test(matchedText)) {
+    const hint = canonical.includes("，") ? canonical.slice(canonical.indexOf("，") + 1) : ""
+    const already = hint && matchedText.includes(hint.replace(/[。.!！?？]+$/, ""))
+    if (!hint || already) return matchedText
+    return `${matchedText.replace(/[。.!！?？]+$/, "")}，${hint}`
+  }
+  return canonical
 }
 
 function actionFor(reason: ErrorReason, hasContent: boolean): ErrorAction {
@@ -283,19 +300,50 @@ function resolveBusiness(
   text: string,
   signal: ErrorSignal,
   parts: readonly unknown[],
+  matchedText?: string,
 ): ErrorResolution {
   const hasContent = hasReusableContent(parts)
   const level: ErrorPresentation = isTemporaryReason(reason) ? "partial" : "fatal"
   return {
     level,
     reason,
-    message: businessMessage(reason, text, signal, hasContent),
+    message: businessMessage(reason, text, signal, hasContent, matchedText),
     action: actionFor(reason, hasContent),
     retryAt: signal.retryAt,
   }
 }
 
-export function resolveErrorPresentation(input: {
+function record(value: unknown) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined
+  return value as Record<string, unknown>
+}
+
+/** 模型侧响应体中的 error.message（兼容 data.error.message），原样用于提示。 */
+function providerErrorMessage(error: ErrorLike | null | undefined) {
+  if (!error) return undefined
+  const raw = error.data?.responseBody ?? error.responseBody
+  const parsed =
+    typeof raw === "string"
+      ? (() => {
+          try {
+            return JSON.parse(raw) as unknown
+          } catch {
+            return undefined
+          }
+        })()
+      : raw
+  const body = record(parsed)
+  if (!body) return undefined
+  const candidates = [record(body.error)?.message, record(record(body.data)?.error)?.message]
+  for (const candidate of candidates) {
+    if (typeof candidate !== "string") continue
+    const text = sanitizeErrorText(candidate)
+    if (text) return text
+  }
+  return undefined
+}
+
+function resolveErrorPresentationBase(input: {
   error?: ErrorLike | null
   parts?: readonly unknown[]
   active?: boolean
@@ -324,6 +372,16 @@ export function resolveErrorPresentation(input: {
   }
 
   if (name === "ProviderAuthError") {
+    const business = classifyBusinessError(error, { receivedAt: input.errorTime ?? 0 })
+    if (business && business.source !== "fallback") {
+      return resolveBusiness(
+        business.reason,
+        business.text,
+        business.signal,
+        parts,
+        business.matchedText,
+      )
+    }
     return resolveBusiness("auth_login", "", extractErrorSignal(error, { receivedAt: input.errorTime ?? 0 }), parts)
   }
   if (name === "ContextOverflowError") {
@@ -338,7 +396,7 @@ export function resolveErrorPresentation(input: {
 
   const business = classifyBusinessError(error, { receivedAt: input.errorTime ?? 0 })
   if (business && business.source !== "fallback") {
-    return resolveBusiness(business.reason, business.text, business.signal, parts)
+    return resolveBusiness(business.reason, business.text, business.signal, parts, business.matchedText)
   }
 
   const recovery = recoveryStatus(parts)
@@ -486,6 +544,23 @@ export function isDeterministicError(error: ErrorLike | null | undefined) {
   if (signal.codes.some(isNetworkErrorCode) || signal.codes.some(isTimeoutErrorCode)) return false
   if (business) return isDeterministicBusinessReason(business.reason)
   return false
+}
+
+export function resolveErrorPresentation(input: {
+  error?: ErrorLike | null
+  parts?: readonly unknown[]
+  active?: boolean
+  statusType?: string
+  /** 首次收到该错误的时间（毫秒）。用于把 Retry-After 秒数固定为绝对恢复时间。 */
+  errorTime?: number
+}): ErrorResolution {
+  const resolution = resolveErrorPresentationBase(input)
+  const message = providerErrorMessage(input.error)
+  if (!message) return resolution
+  if (resolution.reason === "aborted" || resolution.reason === "recovering" || resolution.reason === "tool_unknown") {
+    return resolution
+  }
+  return { ...resolution, message }
 }
 
 export function classifyErrorPresentation(input: {

@@ -41,6 +41,8 @@ export type BusinessClassification = {
   reason: BusinessReason
   /** Safe, user-readable text from the error (may be empty for canonical-only reasons). */
   text: string
+  /** The exact upstream text that evidenced the reason, when classification came from text. */
+  matchedText?: string
   /** Which evidence decided the reason; HTTP status alone is intentionally weak. */
   source: "code" | "text" | "status" | "fallback"
   signal: ErrorSignal
@@ -496,10 +498,6 @@ const STRONG_CODE_REASONS: Record<string, BusinessReason> = {
   account_frozen: "account_frozen",
   account_suspended: "account_frozen",
   invalid_api_key: "auth_key",
-  invalid_token: "auth_key",
-  unauthorized: "auth_login",
-  login_expired: "auth_login",
-  session_expired: "auth_login",
   content_filter: "content",
   content_policy_violation: "content",
   safety_block: "content",
@@ -528,6 +526,10 @@ const WEAK_CODE_REASONS: Record<string, BusinessReason> = {
   overloaded: "busy",
   authentication_error: "auth_login",
   auth_failed: "auth_login",
+  unauthorized: "auth_login",
+  invalid_token: "auth_key",
+  login_expired: "auth_login",
+  session_expired: "auth_login",
   model_unavailable: "model_unavailable",
   usage_not_included: "model_unavailable",
   insufficient_permissions: "permission",
@@ -546,7 +548,7 @@ const MINUTE_PATTERN =
 const RATE_PATTERN = /每秒请求数|每秒.*(?:超限|限制)|当前请求受到频率限制|频率限制|rate[_ -]?limit|too[_ -]?many[_ -]?requests|throttl/i
 const CONCURRENCY_PATTERN = /并发.*(?:上限|限制|超限|达到)|concurrency[\s\S]{0,24}?limit|too many concurrent/i
 const PERMISSION_PATTERN =
-  /无使用权限|无权限|没有权限|权限不足|暂无.*权限|未授权|access denied|not allowed|not permitted|(?:no|not)\s+(?:access|permission|permitted|allowed)[\s\S]{0,60}?model|model[\s\S]{0,60}?(?:access|permission)/i
+  /无使用权限|无权限|没有权限|权限不足|暂无.*权限|未授权|无权(?:访问|使用|调用)?|(?:没有|无)[^，。；;]{0,16}?权限|access denied|not allowed|not permitted|no permission|permission denied|not authorized|do(?:es)? not have (?:access|permission)|do(?:es)?n't have (?:access|permission)|(?:no|not)\s+(?:access|permission|permitted|allowed)[\s\S]{0,60}?model|model[\s\S]{0,60}?(?:access|permission)/i
 const MODEL_UNAVAILABLE_PATTERN =
   /当前模型未开通|模型未开通|当前租户未开通|租户.*未开通|服务未开通|未开通此服务|未订阅|not subscribed|model[\s\S]{0,30}?(?:not available|not enabled|not activated|not open)/i
 const MAINTENANCE_PATTERN = /正在维护|维护中|系统维护|服务维护|maintenance|under maintenance/i
@@ -586,12 +588,12 @@ const TEXT_PATTERNS: [BusinessReason, RegExp][] = [
   ["invalid_request", INVALID_PATTERN],
 ]
 
-function reasonFromTexts(texts: string[]): BusinessReason | undefined {
+function reasonFromTexts(texts: string[]): { reason: BusinessReason; text: string } | undefined {
   // Texts are already ordered inner/most-specific first. Do not let a generic
   // outer message win just because its category appears earlier in the table.
   for (const text of texts) {
     for (const [reason, pattern] of TEXT_PATTERNS) {
-      if (pattern.test(text)) return reason
+      if (pattern.test(text)) return { reason, text }
     }
   }
   return undefined
@@ -628,11 +630,14 @@ export function classifyBusinessError(
   const codeReasons = signal.codes.map((code) => reasonFromCode(code))
   const strongCode = codeReasons.find((item) => item.strong && item.reason)?.reason
   const weakCode = codeReasons.find((item) => !item.strong && item.reason)?.reason
-  const textReason = reasonFromTexts(signal.texts)
+  const textMatch = reasonFromTexts(signal.texts)
+  const textReason = textMatch?.reason
   const status = statusReason(signal, signal.texts)
 
   // Priority: explicit specific business code > explicit trusted business text >
   // generic structured code > HTTP status / technical signals > fallback.
+  // Generic auth/login codes are weak so a concrete model-permission message
+  // wins instead of being reported as an expired login.
   const reason = strongCode ?? textReason ?? weakCode ?? status
   const source: BusinessClassification["source"] = strongCode
     ? "code"
@@ -649,7 +654,14 @@ export function classifyBusinessError(
     }
     return null
   }
-  return { reason, text: signal.texts[0] ?? "", source, signal }
+  const matchedText = textMatch && textMatch.reason === reason ? textMatch.text : undefined
+  return {
+    reason,
+    text: signal.texts[0] ?? "",
+    ...(matchedText ? { matchedText } : {}),
+    source,
+    signal,
+  }
 }
 
 const DETERMINISTIC_REASONS = new Set<BusinessReason>([

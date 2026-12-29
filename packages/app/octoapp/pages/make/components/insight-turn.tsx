@@ -257,6 +257,8 @@ type SubtaskInfo = {
   hasToolError: boolean
   hasProcess: boolean
   hasReasoning: boolean
+  /** 运行中子任务当前所处阶段；仅在可判定时提供。 */
+  stepLabel?: string
 }
 
 /** 由任务自身终态与子会话消息派生的运行状态；运行中的任务跳过终态错误扫描。 */
@@ -287,7 +289,14 @@ function deriveSubtaskRuntime(
     info.childUserMessages.length > 0
       ? processFlagsInMessages(info.childMessages, partsOf)
       : { hasProcess: false, hasReasoning: false }
-  return { active, hasToolError, hasProcess: flags.hasProcess, hasReasoning: flags.hasReasoning }
+  const stepLabel = info.status === "running" ? currentAssistantStep(info.childMessages, partsOf) : undefined
+  return {
+    active,
+    hasToolError,
+    hasProcess: flags.hasProcess,
+    hasReasoning: flags.hasReasoning,
+    stepLabel,
+  }
 }
 
 /** 稳定任务结构：只由父轮 task 工具调用派生，不依赖子会话流式正文。 */
@@ -386,6 +395,32 @@ function ProgressStatusBadge(props: { label: string; tone: ProgressTone }): JSX.
   )
 }
 
+/** 主行右侧的补充信息：当前步骤、已执行时间与主状态徽标。 */
+function TurnProgressMeta(props: {
+  stepLabel?: string
+  elapsedText?: string
+  statusLabel?: string
+  tone?: ProgressTone
+}): JSX.Element {
+  return (
+    <>
+      <Show when={props.stepLabel}>
+        <span class="shrink-0 text-[11px]" style={{ color: "var(--octo-text-secondary)" }}>
+          {props.stepLabel}…
+        </span>
+      </Show>
+      <Show when={props.elapsedText}>
+        <span class="shrink-0 text-[11px] tabular-nums" style={{ color: "var(--octo-text-disabled)" }}>
+          已执行 {props.elapsedText}
+        </span>
+      </Show>
+      <Show when={props.statusLabel && props.tone}>
+        <ProgressStatusBadge label={props.statusLabel!} tone={props.tone!} />
+      </Show>
+    </>
+  )
+}
+
 function artifactProseText(text: string): string {
   const parser = createArtifactParser()
   let prose = ""
@@ -476,7 +511,7 @@ function hasUnresolvedToolErrorInParts(parts: readonly unknown[]): boolean {
   })
 }
 
-function deriveStatusLabel(parts: Array<{ type: string; text?: string }>): string {
+function deriveStatusLabel(parts: readonly { type: string; text?: string }[]): string {
   const toolParts = parts.filter((p) => p.type === "tool")
   const hasRunningTool = toolParts.some((p) => {
     const state = (p as Record<string, unknown>).state as Record<string, unknown> | undefined
@@ -494,6 +529,21 @@ function deriveStatusLabel(parts: Array<{ type: string; text?: string }>): strin
   }
   if (toolParts.length > 0) return "生成中"
   return "运行中"
+}
+
+/** 当前运行中 assistant 消息的阶段；已完成的旧消息不能代表正在执行的步骤。 */
+function currentAssistantStep(
+  messages: Message[],
+  partsOf: (messageID: string) => readonly { type: string; text?: string }[] | undefined,
+): string | undefined {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]
+    if (message.role !== "assistant") continue
+    if ((message as { summary?: unknown }).summary === true) continue
+    if (typeof message.time?.completed === "number") continue
+    return deriveStatusLabel(partsOf(message.id) ?? [])
+  }
+  return undefined
 }
 
 function WaitingPill(props: {
@@ -1644,6 +1694,7 @@ export function InsightTurn(props: {
           get hasToolError() { return runtime().hasToolError },
           get hasProcess() { return runtime().hasProcess },
           get hasReasoning() { return runtime().hasReasoning },
+          get stepLabel() { return runtime().stepLabel },
         }
         return { info, dispose }
       })
@@ -1703,15 +1754,6 @@ export function InsightTurn(props: {
   )
   const canExpandTurnDetails = createMemo(
     () => hasParentProcess() || subtaskProgress().hasProcess,
-  )
-
-  // 有子任务成果时，主回复应排在子任务报告之后阅读；普通无子任务对话保持原顺序。
-  const childResultsFirst = createMemo(() =>
-    subtasks().some(
-      (task) =>
-        task.status !== "running" &&
-        (task.textParts.length > 0 || task.artifactOutputs.length > 0 || task.childUserMessages.length > 0),
-    ),
   )
 
   const turnProgress = createMemo(() => {
@@ -1784,7 +1826,19 @@ export function InsightTurn(props: {
             : primary === "running" || primary === "recovering"
               ? "running"
               : undefined
-    return { primary, label, statusLabel, tone, activeCount: progress.activeCount }
+    // 运行中的子任务会派生出更具体的阶段；与主状态重复时不再展示第二遍。
+    const activeStep = subtasks()
+      .filter((task) => task.status === "running" || task.active)
+      .map((task) => task.stepLabel)
+      .find((step): step is string => step === "执行工具中" || step === "深度思考中" || step === "生成中")
+    const stepCandidate =
+      primary === "running"
+        ? activeStep ?? (showGenerating() ? deriveStatusLabel(assistantParts()) : undefined)
+        : undefined
+    const stepLabel = stepCandidate && stepCandidate !== statusLabel ? stepCandidate : undefined
+    const elapsedText =
+      primary === "running" || primary === "recovering" ? props.elapsedText : undefined
+    return { primary, label, statusLabel, tone, stepLabel, elapsedText, activeCount: progress.activeCount }
   })
 
   const showTurnProgressRow = createMemo(
@@ -2422,7 +2476,7 @@ export function InsightTurn(props: {
     }
   })
 
-  // 父轮次最终正文：有子任务成果时渲染在子任务报告之后，其余场景保持原位置。
+  // 父轮次最终正文：始终排在执行过程和产物卡片之前，避免正文落在产物卡片下方。
   const renderParentProse = () => (
     <Show when={proseSegments().length > 0}>
       <div
@@ -2686,9 +2740,12 @@ export function InsightTurn(props: {
                 <span class="flex-1 min-w-0 truncate" style={{ color: "var(--octo-text-primary)", "font-weight": 500 }}>
                   {turnProgress().label}
                 </span>
-                <Show when={turnProgress().statusLabel && turnProgress().tone}>
-                  <ProgressStatusBadge label={turnProgress().statusLabel!} tone={turnProgress().tone!} />
-                </Show>
+                <TurnProgressMeta
+                  stepLabel={turnProgress().stepLabel}
+                  elapsedText={turnProgress().elapsedText}
+                  statusLabel={turnProgress().statusLabel}
+                  tone={turnProgress().tone}
+                />
               </div>
             }
           >
@@ -2711,9 +2768,12 @@ export function InsightTurn(props: {
               <span class="flex-1 min-w-0 truncate" style={{ color: "var(--octo-text-primary)", "font-weight": 500 }}>
                 {turnProgress().label}
               </span>
-              <Show when={turnProgress().statusLabel && turnProgress().tone}>
-                <ProgressStatusBadge label={turnProgress().statusLabel!} tone={turnProgress().tone!} />
-              </Show>
+              <TurnProgressMeta
+                stepLabel={turnProgress().stepLabel}
+                elapsedText={turnProgress().elapsedText}
+                statusLabel={turnProgress().statusLabel}
+                tone={turnProgress().tone}
+              />
             </button>
           </Show>
         </div>
@@ -2758,8 +2818,8 @@ export function InsightTurn(props: {
         </Show>
       </Show>
 
-      {/* AI 文字回复：有子任务成果时排到子任务报告之后 */}
-      <Show when={!childResultsFirst()}>{renderParentProse()}</Show>
+      {/* AI 文字回复：排在子任务报告和产物卡片之前 */}
+      {renderParentProse()}
 
       {/* 工具调用区域 */}
       <Show when={skillToolCalls().length > 0 || otherToolCalls().length > 0 || subtasks().length > 0}>
@@ -3117,9 +3177,6 @@ export function InsightTurn(props: {
         )}
       </For>
 
-      {/* 有子任务成果时：父轮次最终正文排在子任务报告/产物之后 */}
-      <Show when={childResultsFirst()}>{renderParentProse()}</Show>
-
       {/* 中断提示 — 始终在最底部 */}
       <Show when={isAborted()}>
         <div data-slot="session-turn-compaction">
@@ -3230,8 +3287,8 @@ export function InsightTurn(props: {
         }}
       </For>
 
-      {/* 已执行时间 — 仅在最新 turn 有生成中卡片时显示 */}
-      <Show when={showGenerating() && stableStreamingCards().length > 0 && props.elapsedText}>
+      {/* 已执行时间 — 主行不显示时兜底，避免与主行重复 */}
+      <Show when={showGenerating() && !showTurnProgressRow() && props.elapsedText}>
         <div class="mx-3">
           <span class="text-xs tabular-nums" style={{ color: "#6e737a" }}>
             已执行 {props.elapsedText}

@@ -108,6 +108,49 @@ describe("error-business structured extraction", () => {
     expect(detail?.reason).toBe("daily_limit")
   })
 
+  test("generic unauthorized code does not hide explicit model permission text", () => {
+    const result = classifyBusinessError(
+      {
+        name: "APIError",
+        data: {
+          statusCode: 401,
+          responseBody: JSON.stringify({
+            error: { code: "unauthorized", message: "当前账号没有使用该模型的权限" },
+          }),
+        },
+      },
+      { receivedAt },
+    )
+    expect(result?.reason).toBe("permission")
+    expect(result?.matchedText).toBe("当前账号没有使用该模型的权限")
+
+    const english = classifyBusinessError(
+      {
+        name: "APIError",
+        data: {
+          statusCode: 401,
+          message: "You do not have permission to access this model",
+        },
+      },
+      { receivedAt },
+    )
+    expect(english?.reason).toBe("permission")
+
+    const sessionExpired = classifyBusinessError(
+      {
+        name: "APIError",
+        data: {
+          statusCode: 401,
+          responseBody: JSON.stringify({
+            error: { code: "session_expired", message: "当前账号没有使用该模型的权限" },
+          }),
+        },
+      },
+      { receivedAt },
+    )
+    expect(sessionExpired?.reason).toBe("permission")
+  })
+
   test("extracts metadata causeCode and failureCategory for converted provider errors", () => {
     const signal = extractErrorSignal({
       name: "APIError",

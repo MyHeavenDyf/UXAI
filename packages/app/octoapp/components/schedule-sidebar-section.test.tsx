@@ -87,7 +87,7 @@ function task(id: string, extra: Partial<ScheduleTask> = {}): ScheduleTask {
 //   2. 映射指向已删除任务的会话不分类(闹钟入口也不该出现)
 //   3. 普通会话仍留在「最近」
 // pages 提供时走分页 fetchSessionPage(服务端分页路径),否则整页 fetchSessions。
-async function scheduleSidebarHarness(sessions: Session[], pages?: Session[][]) {
+async function scheduleSidebarHarness(sessions: Session[], pages?: Session[][], options?: { scheduleHooks?: number }) {
   const url = `http://schedule-${crypto.randomUUID()}.test`
   const events = createGlobalEmitter<{ [key: string]: SDKEvent }>()
   const calls: string[] = []
@@ -156,7 +156,8 @@ async function scheduleSidebarHarness(sessions: Session[], pages?: Session[][]) 
   const unmount = render(
     () => {
       // 真实 hook:目录固定 /test(等价于 insight/make 侧栏传入的 projectDir)
-      const { isScheduledSession } = useScheduleSessions(() => "/test")
+      const hooks = Array.from({ length: options?.scheduleHooks ?? 1 }, () => useScheduleSessions(() => "/test"))
+      const { isScheduledSession } = hooks[0]
       return createComponent(AgentSidebar, {
         directory: "/test",
         agentFilter: "octo_insight",
@@ -226,6 +227,17 @@ test("定时执行会话落「定时任务」分区,普通会话留在「最近�
     // hook 的两类数据源都被拉取
     expect(value.calls).toContain("history")
     expect(value.calls).toContain("list")
+  } finally {
+    value.dispose()
+  }
+})
+
+test("多个组件共享同目录的定时任务索引时只请求一次 schedule.list/history", async () => {
+  const value = await scheduleSidebarHarness([sidebarSession("ses_regular")], undefined, { scheduleHooks: 2 })
+  try {
+    await Bun.sleep(50)
+    expect(value.calls.filter((call) => call === "list").length).toBe(1)
+    expect(value.calls.filter((call) => call === "history").length).toBe(1)
   } finally {
     value.dispose()
   }
