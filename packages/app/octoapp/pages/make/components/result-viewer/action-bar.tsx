@@ -296,6 +296,7 @@ function CanvasEditDropdown(props: {
   workspaceKind?: import("@/context/server").WorkspaceKind
   observedUrlsGetter?: () => string[]
     onFilesRefresh?: () => void
+    iframeElementGetter?: () => HTMLIFrameElement | undefined
     disabled?: boolean
    }): JSX.Element {
   const [open, setOpen] = createSignal(false)
@@ -341,6 +342,7 @@ function CanvasEditDropdown(props: {
         extractCodeBlock,
         observedUrlsGetter: props.observedUrlsGetter,
         usePixsoTransport,
+        iframeElementGetter: props.iframeElementGetter,
         sdkDirectory: props.sdkDirectory,
         workspaceKind: props.workspaceKind,
         onFilesRefresh: props.onFilesRefresh,
@@ -426,6 +428,9 @@ function CanvasEditDropdown(props: {
     </div>
   )
 }
+
+/** 「可用性检查」调用的技能名:须与技能 SKILL.md 的 name 或技能文件夹名逐字一致,否则不会命中技能命令 */
+const USABILITY_SKILL = "任务驱动可用性检查"
 
 function AssessmentDropdown(props: { tab: ResultTab; skillConfig?: SkillConfig; disabled?: boolean; onActivate?: () => void }): JSX.Element {
   // 主对话回复中(props.disabled)沿用原规则整个按钮不可点。DMG 评审进行中只禁用「DMG预审」这一项
@@ -530,7 +535,7 @@ function AssessmentDropdown(props: { tab: ResultTab; skillConfig?: SkillConfig; 
     ))
   }
 
-  /** 以 @ 技能方式发送评估请求（二级 presetSkills 项；DMG预审 已改走 startDmgReview）*/
+  /** 以 @ 技能方式发送评估请求（二级 presetSkills 项与一级「可用性检查」共用；DMG预审 已改走 startDmgReview）*/
   const sendAssessment = async (skillName: string) => {
     const fileKey = props.tab.filePath ?? ""
     const filePath = fileKey.replace(/\\/g, "/")
@@ -609,6 +614,13 @@ function AssessmentDropdown(props: { tab: ResultTab; skillConfig?: SkillConfig; 
                 </Show>
                 <button type="button" class="octo-assessment-item" disabled>
                   <span class="octo-assessment-item-text">美学评估</span>
+                </button>
+                <button
+                  type="button"
+                  class={`octo-assessment-item${selectedSkill() === USABILITY_SKILL ? " octo-assessment-item--selected" : ""}`}
+                  onClick={() => handleSkillClick({ label: USABILITY_SKILL })}
+                >
+                  <span class="octo-assessment-item-text">可用性检查</span>
                 </button>
                 <Show when={expanded()}>
                   <div class="octo-assessment-secondary">
@@ -767,6 +779,7 @@ export function ActionBar(props: {
     skillConfig?: SkillConfig
     onAssessmentActivate?: () => void
     postMessageToIframe?: (data: unknown) => void
+    iframeElementGetter?: () => HTMLIFrameElement | undefined
     onFilesRefresh?: () => void
     disabled?: boolean
   }): JSX.Element {
@@ -1142,6 +1155,7 @@ export function ActionBar(props: {
               workspaceKind={props.workspaceKind}
               observedUrlsGetter={props.observedResourceUrls}
               onFilesRefresh={props.onFilesRefresh}
+              iframeElementGetter={props.iframeElementGetter}
             />
           )}
           {showAssessment() && (

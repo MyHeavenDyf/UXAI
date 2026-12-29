@@ -1241,7 +1241,9 @@ export const SessionRoutes = lazy(() =>
             }
             if (!SessionContinue.resumable(messages)) return last
             const prompt = yield* SessionPrompt.Service
-            return yield* prompt.loop({ sessionID }, taskIdentity(headers))
+            const interaction = headers["x-octo-interaction"] === "manual" ? "manual" : undefined
+            // continue:错误中断时会先注入「分析错误并重做」的合成指令再续跑(prompt.continue)
+            return yield* prompt.continue({ sessionID }, taskIdentity(headers), interaction)
           }),
         )
         return c.json(result)

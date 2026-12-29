@@ -6,7 +6,7 @@ import { ProjectID } from "@/project/schema"
 import { MessageID, SessionID } from "@/session/schema"
 import { PermissionTable } from "@/session/session.sql"
 import { Database } from "@/storage/db"
-import { eq } from "drizzle-orm"
+import { eq, sql } from "drizzle-orm"
 import { zod } from "@/util/effect-zod"
 import * as Log from "@opencode-ai/core/util/log"
 import { withStatics } from "@/util/schema"
@@ -163,9 +163,26 @@ export const layer = Layer.effect(
     const bus = yield* Bus.Service
     const state = yield* InstanceState.make<State>(
       Effect.fn("Permission.state")(function* (ctx) {
-        const row = Database.use((db) =>
-          db.select().from(PermissionTable).where(eq(PermissionTable.project_id, ctx.project.id)).get(),
-        )
+        // 当 Octo 与官方 opencode 用到同一个库文件时(文件名见 storage/db.ts 的 getChannelPath,
+        // 也可能由 OPENCODE_DB 指定),官方新版(anomalyco/opencode#30287)会把 permission 表
+        // 重建成一条规则一行的新结构,不再有 data 列,直接查询会报 `no such column: "data"`,
+        // 导致需要权限检查的工具(含 MCP)在执行前就失败。所以先判断:
+        // - 有 data 列:照旧读取已保存的授权;
+        // - 没有 data 列(含整张表不存在):跳过查询,按「没有已保存的授权」处理。不会因此
+        //   自动放行,后续仍按 ruleset 判定 allow / deny / ask。同时记一条 warning,带上库
+        //   路径和现有列,用来区分官方升级、迁移异常、表丢失、用错库文件。
+        // 这里是每个项目实例的初始化,只执行一次,不会每次调用工具都记日志。
+        const row = Database.use((db) => {
+          const columns = db.all<{ name: string }>(sql`PRAGMA table_info(permission)`).map((column) => column.name)
+          if (columns.includes("data"))
+            return db.select().from(PermissionTable).where(eq(PermissionTable.project_id, ctx.project.id)).get()
+          log.warn("incompatible permission table schema", {
+            path: Database.Path,
+            tableExists: columns.length > 0,
+            columns,
+          })
+          return undefined
+        })
         const state = {
           pending: new Map<PermissionID, PendingEntry>(),
           approved: row?.data ?? [],

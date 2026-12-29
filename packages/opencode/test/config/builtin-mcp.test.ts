@@ -38,10 +38,12 @@ describe("Agent MCP Binding", () => {
     })
 
     test("direct-pass whitelist keys match the tool key prefix convention", () => {
-      // 工具 key 形如 {sanitizedServerName}_{toolName},连字符保留
+      // 工具 key 形如 {sanitizedServerName}_{toolName},连字符保留。
+      // octo-d2c(design)与 uxr-tool(insight)都在直传白名单;pixso 未入(工具数多,保持 defer)。
       const key = "octo-d2c_get_design_data"
       expect([...BuiltinMCP.BUILTIN_DIRECT_MCP].some((name) => key.startsWith(sanitize(name) + "_"))).toBe(true)
-      expect([...BuiltinMCP.BUILTIN_DIRECT_MCP].some((name) => "uxr-tool_run_usability_analysis".startsWith(sanitize(name) + "_"))).toBe(false)
+      expect([...BuiltinMCP.BUILTIN_DIRECT_MCP].some((name) => "uxr-tool_run_usability_analysis".startsWith(sanitize(name) + "_"))).toBe(true)
+      expect([...BuiltinMCP.BUILTIN_DIRECT_MCP].some((name) => "pixso_create_shape".startsWith(sanitize(name) + "_"))).toBe(false)
     })
   })
 

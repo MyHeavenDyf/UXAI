@@ -103,12 +103,31 @@ test("仅推送 Insight 主会话的最终回复，重复 idle、切换账号和
   h.idle(session.id)
   h.idle(session.id)
   await Bun.sleep(0)
-  expect(h.frames).toEqual([{ action: "send", account: "demo", ctx: { ...ctx, sessionTitle: session.title }, text: "结论" }])
+  expect(h.frames).toEqual([{ action: "send", account: "demo", ctx: { ...ctx, sessionTitle: session.title, ip: "" }, text: "结论" }])
   localStorage.setItem("userInfo", JSON.stringify({ account: "other" }))
   await h.handle("旧账号的消息", ctx)
   stopAssistantService()
   await h.handle("停服", ctx)
   expect(h.prompts).toHaveLength(0)
+})
+
+test("定时任务等本次补存结束再读取消息，不消费其他任务的完成事件或重复 idle", async () => {
+  const items = [user, reply]
+  const h = setup(items)
+  h.emit({ type: "schedule.run.session", id: "s", properties: { sessionID: session.id, taskID: "task", runID: "run" } })
+  const finish = (runID: string) => h.emit({
+    type: "schedule.run.finished", id: runID, properties: { taskID: "task", runID, status: "success" },
+  })
+  h.idle(session.id)
+  h.idle(session.id)
+  finish("other")
+  await Bun.sleep(0)
+  expect(h.frames).toEqual([])
+  items[1] = { ...reply, parts: [{ type: "text", text: "补存完成" } as Part] }
+  finish("run")
+  finish("run")
+  await Bun.sleep(0)
+  expect(h.frames.map(frame => frame.text)).toEqual(["补存完成"])
 })
 
 test("WeLink 续聊只发给原目录的 Insight 主会话", async () => {
@@ -143,7 +162,9 @@ test("本轮正文先发，再发归档成功的链接，失败项和非白名�
       status: "completed", metadata: { filepath: session.directory + "/.octo/" + session.id + "/outputs/" + name },
     },
   }))
-  const h = setup([user, { ...reply, parts: [...reply.parts, ...writes] }])
+  const items = [user, reply]
+  const h = setup(items)
+  h.emit({ type: "schedule.run.session", id: "start", properties: { sessionID: session.id, taskID: "task", runID: "run" } })
   const uploads: string[] = []
   Object.defineProperty(window, "api", { configurable: true, value: {
     fileExists: async () => true,
@@ -163,6 +184,10 @@ test("本轮正文先发，再发归档成功的链接，失败项和非白名�
   await Bun.sleep(1100)
   h.idle(session.id)
   h.idle(session.id)
+  await Bun.sleep(0)
+  expect(uploads).toEqual([])
+  items[1] = { ...reply, parts: [...reply.parts, ...writes] }
+  h.emit({ type: "schedule.run.finished", id: "finish", properties: { taskID: "task", runID: "run", status: "success" } })
   for (let i = 0; i < 200 && uploads.length < 2; i++) await Bun.sleep(5)
   expect(h.frames).toHaveLength(0)
   h.ready()

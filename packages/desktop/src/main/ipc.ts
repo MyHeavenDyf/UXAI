@@ -9,6 +9,7 @@ import { dirname, extname, join, basename, resolve as resolvePath, sep, isAbsolu
 import { homedir, tmpdir, networkInterfaces } from "node:os"
 import { pathToFileURL, fileURLToPath } from "node:url"
 import archiver from "archiver"
+import { shellPath } from "shell-path"
 // jk-j60099994-replace-with-dyf-bridge-ipc-import-jsonc-start
 import { applyEdits, modify } from "jsonc-parser"
 // jk-j60099994-replace-with-dyf-bridge-ipc-import-jsonc-end
@@ -32,6 +33,7 @@ process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0"
 
 import type {
   AuthStartupState,
+  UpdateIssue,
   InitStep,
   StartLoginResult,
   ServerReadyData,
@@ -57,11 +59,10 @@ import { previewDistDir, getUploadsDir, setUploadsDir } from "./preview-server"
 import { pipelineRequest } from "../network/pipelineRequest"
 import { codeToHtml } from "./page-capture"
 import { landingName } from "./landing-name"
+import { checkScheduledFolder, saveSessionResource, shareScheduledDownloads } from "./schedule-resources"
 import { ensureSaveDialogExtension, saveDialogFiltersFor } from "./save-dialog-path"
 import { toExactArrayBuffer } from "./buffer-slice"
 import { importSharedSession, inspectSharedSession, prepareSharedSession } from "./shared-session"
-// jk-j60099994-replace-with-dyf-bridge-ipc-import-qrcode-start
-// jk-j60099994-replace-with-dyf-bridge-ipc-import-qrcode-end
 
 const pickerFilters = (ext?: string[]) => {
   if (!ext || ext.length === 0) return undefined
@@ -214,9 +215,9 @@ type Deps = {
   resolveAppPath: (appName: string) => Promise<string | null>
   loadingWindowComplete: () => void
   runUpdater: (alertOnFail: boolean) => Promise<void> | void
-  checkUpdate: () => Promise<{ updateAvailable: boolean; version?: string; releaseNotes?: string; forceUpdate?: boolean }>
+  checkUpdate: () => Promise<{ updateAvailable: boolean; version?: string; releaseNotes?: string; forceUpdate?: boolean; failed?: boolean }>
   checkUpdateReadiness: () => Promise<{ ready: boolean; reason?: string }>
-  installUpdate: () => Promise<void> | void
+  installUpdate: () => Promise<UpdateIssue | undefined>
   setBackgroundColor: (color: string) => void
   // jk-j60099994-replace-with-ipc-2-start
   startLogin: () => Promise<StartLoginResult>
@@ -249,6 +250,35 @@ function readZipComment(zipPath: string): string {
   const commentLen = buf.readUInt16LE(eocdOffset + 20)
   if (commentLen === 0) return ""
   return buf.subarray(eocdOffset + 22, eocdOffset + 22 + commentLen).toString("utf-8")
+}
+
+// 「拉取/提交代码」git 可执行文件解析。main/index.ts 对 process.env.PATH 的
+// shellPath 修正是 fire-and-forget,App 启动早期赶不上;打包版经 Finder/Dock 启动时
+// PATH 仅 launchd 的 /usr/bin:/bin:/usr/sbin:/sbin,Homebrew git 永远找不到——
+// 典型表现是 DesignFilesPanel 切 Session 时 git remote -v 报 spawn git ENOENT。
+// 首次调用等待一次 shell PATH(2s 超时兜底)并顺序探测常见安装位置,结果缓存。
+let gitExecutablePromise: Promise<string | undefined> | undefined
+
+function gitExecutable(): Promise<string | undefined> {
+  gitExecutablePromise ??= (async () => {
+    try {
+      const pathFromShell = await Promise.race([
+        shellPath(),
+        new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 2000)),
+      ])
+      if (pathFromShell) process.env.PATH = pathFromShell
+    } catch {
+      // shell 不可达:退回当前 PATH
+    }
+    for (const cmd of ["git", "/usr/bin/git", "/opt/homebrew/bin/git", "/usr/local/bin/git"]) {
+      const found = await new Promise<boolean>((resolve) => {
+        execFile(cmd, ["--version"], { windowsHide: true }, (err) => resolve(!err))
+      })
+      if (found) return cmd
+    }
+    return undefined
+  })()
+  return gitExecutablePromise
 }
 
 export function registerIpcHandlers(deps: Deps) {
@@ -543,6 +573,20 @@ export function registerIpcHandlers(deps: Deps) {
     const en0 = entries.find((e) => e.name === "en0" && e.family === "IPv4") ?? entries.find((e) => e.name === "en0")
     const ipv4 = entries.find((e) => e.family === "IPv4")
     return (en0 ?? ipv4 ?? entries[0])?.mac ?? null
+  })
+
+  // 设备当前网卡 IPv4 地址（需求 §send 帧 ctx.ip）：与 get-mac-address 同款网卡偏好
+  // （en0 IPv4 优先 → en0 → 任一 IPv4 网卡）取该网卡的 IPv4 地址；拿不到返回 null。
+  // 新增独立 IPC 而非改 get-mac-address 返回结构——避免破坏 desktop/renderer 版本
+  // 错配时的 preload 契约。
+  ipcMain.handle("get-ip-address", () => {
+    const entries = Object.entries(networkInterfaces()).flatMap(([name, infos]) =>
+      (infos ?? [])
+        .filter((info) => !info.internal && info.family === "IPv4" && info.address)
+        .map((info) => ({ name, address: info.address })),
+    )
+    const en0 = entries.find((e) => e.name === "en0") ?? entries[0]
+    return en0?.address ?? null
   })
 
   // shell.showItemInFolder 返回 void,路径不存在时静默 no-op —— 用户从磁盘改名/移走文件后
@@ -878,14 +922,24 @@ export function registerIpcHandlers(deps: Deps) {
       if (typeof rest[0] !== "string" || !allowed.has(rest[0])) {
         throw new Error(`GIT_ARGS_REJECTED: ${JSON.stringify(args)}`)
       }
+      if (!existsSync(cwd)) {
+        // Node 对「cwd 不存在」与「二进制不存在」都报 spawn ENOENT,先校验 cwd 避免误诊
+        log.error("[octo:git] cwd missing", { cwd })
+        throw new Error(`GIT_CWD_MISSING: ${cwd}`)
+      }
+      const gitBin = await gitExecutable()
+      if (!gitBin) {
+        log.error("[octo:git] git executable not found", { cwd })
+        throw new Error("GIT_NOT_FOUND: git 可执行文件未找到，请安装 git 后重试")
+      }
       return await new Promise((resolve, reject) => {
         execFile(
-          "git",
+          gitBin,
           args,
           { cwd, encoding: "utf-8", windowsHide: true, maxBuffer: 10 * 1024 * 1024 },
           (err, stdout, stderr) => {
             if (err && typeof err.code !== "number") {
-              log.error("[octo:git] spawn failed", { cwd, args: args.join(" "), reason: err.message })
+              log.error("[octo:git] spawn failed", { git: gitBin, cwd, args: args.join(" "), code: err.code, reason: err.message })
               reject(err)
               return
             }
@@ -896,15 +950,14 @@ export function registerIpcHandlers(deps: Deps) {
     },
   )
 
-  ipcMain.handle(
-    "download-resource-to-temp",
+  const download = shareScheduledDownloads(
     async (
-      _event: IpcMainInvokeEvent,
       url: string,
       namespace: string,
       filename: string,
       baseDir?: string,
       sessionId?: string,
+      scheduled = false,
     ) => {
       // 拒绝类失败响亮报错(SPEC-INS-026 §4.1):含分隔符 / `..` 的名字不静默改名。渲染端按
       // LANDING_NAME_REJECTED 前缀识别为「重试无用」,toast 提示并保留原链接供手动下载。
@@ -927,6 +980,7 @@ export function registerIpcHandlers(deps: Deps) {
       // 内存快路径的键带上 dir(已含 sessionId):Map 是模块级、跨会话共享,只按 URI 记会让「同一 URI 被
       // 会话 A、B 分别引用」时 B 命中 A 的落点、指向 A 的会话目录。带 dir 前缀后,Map 成为「本会话清单」的
       // 忠实缓存,与持久清单答案一致(纯提速、无跨会话 alias)。
+      if (scheduled) await checkScheduledFolder(dir, MATERIALIZED_MANIFEST)
       const cacheKey = `${dir}::${namespace}`
 
       // 幂等 ①:进程内快路径。命中且文件仍在 → 复用,绝不 re-fetch/覆盖。
@@ -941,9 +995,9 @@ export function registerIpcHandlers(deps: Deps) {
       // 幂等 ②:磁盘持久清单(跨重启/重装存活,#90)。同样按 URI 命中、且落地文件仍在 → 复用并回填内存 Map。
       if (persistent) {
         const entry = readMaterializedManifest(dir)[namespace]
-        if (entry?.file) {
+        if (entry?.file && (!scheduled || (basename(entry.file) === entry.file && !entry.file.startsWith(".")))) {
           const abs = join(dir, entry.file)
-          if (existsSync(abs)) {
+          if (existsSync(abs) && (!scheduled || (await lstat(abs)).isFile())) {
             materializedByNamespace.set(cacheKey, abs)
             console.log("[octo:worktree] result-materialize", {
               filename: safeName,
@@ -956,11 +1010,13 @@ export function registerIpcHandlers(deps: Deps) {
         }
       }
 
-      // 未命中 → 落盘。撞名仍走 collisionFreePath(两个不同 URI 撞同名各留一份,不 alias),再把 URI→文件名 写回清单。
-      const destPath = collisionFreePath(dir, safeName)
+      // 会话目录可能在下载期间由 Worker 补存同名文件。只有临时目录沿用原选名时机。
+      const destination = persistent ? undefined : collisionFreePath(dir, safeName)
       // net.fetch 走 Chromium 网络栈,理由同 download-resource;失败落 main.log(electron-log),
       // 裸 console.log 进不了 main.log,内网远程排障只有这份文件可看。
-      const res = await net.fetch(url).catch((err: unknown) => {
+      const res = await net.fetch(url, scheduled ? {
+        credentials: "omit", redirect: "error", signal: AbortSignal.timeout(30_000),
+      } : undefined).catch((err: unknown) => {
         const reason = describeNetworkError(err)
         log.error("[octo:worktree] result-materialize-failed", { url, filename: safeName, sessionId, reason })
         throw new Error(`下载失败: ${reason} (${url})`)
@@ -976,7 +1032,9 @@ export function registerIpcHandlers(deps: Deps) {
         throw new Error(`下载失败: HTTP ${res.status} ${res.statusText} (${url})`)
       }
       const buf = Buffer.from(await res.arrayBuffer())
-      await writeFile(destPath, buf)
+      if (scheduled) await checkScheduledFolder(dir, MATERIALIZED_MANIFEST)
+      const destPath = destination ?? await saveSessionResource(dir, safeName, buf)
+      if (destination) await writeFile(destination, buf)
       materializedByNamespace.set(cacheKey, destPath)
       if (persistent) recordMaterialized(dir, namespace, basename(destPath))
       console.log("[octo:worktree] result-materialize", {
@@ -987,6 +1045,9 @@ export function registerIpcHandlers(deps: Deps) {
       })
       return destPath
     },
+  )
+  ipcMain.handle("download-resource-to-temp", (_event, url, namespace, filename, directory, sessionID) =>
+    download(url, namespace, filename, directory, sessionID),
   )
 
   ipcMain.handle("write-file-buffer", async (_event: IpcMainInvokeEvent, path: string, buffer: ArrayBuffer) => {
@@ -1530,8 +1591,6 @@ export function registerIpcHandlers(deps: Deps) {
       }
     },
   )
-  // jk-j60099994-replace-with-dyf-bridge-ipc-handlers-start
-  // jk-j60099994-replace-with-dyf-bridge-ipc-handlers-end
 
   ipcMain.handle("html-to-pdf", async (_event: IpcMainInvokeEvent, html: string) => {
     const win = new BrowserWindow({
@@ -2128,6 +2187,8 @@ export function registerIpcHandlers(deps: Deps) {
 
   // 查找topixso文件夹
   ipcMain.handle("get-topixso-dir", () => topixsoDir)
+  return (directory: string, sessionID: string, uri: string, name: string) =>
+    download(uri, uri, name, directory, sessionID, true)
 }
 
 export function sendSqliteMigrationProgress(win: BrowserWindow, progress: SqliteMigrationProgress) {

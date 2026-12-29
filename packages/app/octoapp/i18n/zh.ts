@@ -1084,8 +1084,6 @@ export const dict = {
   "project.switch.missingSelection.description": "该项目还没有设置产品/版本，请点击左上角的项目卡片补充。",
   "project.selection.unset": "未设置产品/版本",
 
-  // jk-j60099994-replace-with-dyf-bridge-i18n-zh-start
-  // jk-j60099994-replace-with-dyf-bridge-i18n-zh-end
 
   "settings.permissions.title": "权限",
   "settings.permissions.description": "控制服务器默认可以使用哪些工具。",

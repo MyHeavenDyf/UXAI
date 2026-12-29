@@ -72,7 +72,7 @@ export function historicalStudioStyleModel(input: {
   task_type?: string
   request?: unknown
 }) {
-  if (input.capability !== "image.generate" && input.capability !== "image.fusion") return
+  if (input.capability !== "image.generate" && input.capability !== "image.fusion" && input.capability !== "image.layer-separation") return
   const request = record(input.request)
   const task = record(request.task)
   const provider = record(task.request ?? request)
@@ -89,7 +89,7 @@ export function historicalStudioStyleModel(input: {
 }
 
 export function historicalStudioModelUnavailableMessage(input: Parameters<typeof historicalStudioStyleModel>[0], models: readonly StudioStyleModelConfig[] = STUDIO_STYLE_MODEL_CONFIG) {
-  if (input.capability !== "image.generate" && input.capability !== "image.fusion") return
+  if (input.capability !== "image.generate" && input.capability !== "image.fusion" && input.capability !== "image.layer-separation") return
   const routed = routedStyleModel(input)
   const routeError = routed && studioModelUnavailableMessage(routed, models)
   if (routeError) return routeError

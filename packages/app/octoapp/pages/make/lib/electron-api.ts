@@ -114,6 +114,8 @@ export type DesktopApi = {
   // jk-j60099994-replace-with-60062650-octoapp-make-electron-api-1-start
   /** 设备当前网卡 MAC 地址(个人助手 WS init 帧,需求 create-make-auto-push §6):非回环网卡,macOS 优先 en0;拿不到返回 null(渲染层不启动服务) */
   getMacAddress?: () => Promise<string | null>
+  /** 设备当前网卡 IPv4 地址(个人助手 send 帧 ctx.ip,需求 create-make-auto-push §send ctx):同款网卡偏好;拿不到返回 null(ctx 注入空串兜底) */
+  getIpAddress?: () => Promise<string | null>
   // jk-j60099994-replace-with-60062650-octoapp-make-electron-api-1-end
   onDownloadSavePath?: (cb: (info: {
     url: string

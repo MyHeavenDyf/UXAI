@@ -11,8 +11,7 @@ import { buildChipDeclaration, buildChipTemplate, buildToolGate } from "../store
 import { PRESET_PROMPTS } from "../store/preset-prompts"
 import { formatUploadsForPrompt, formatMentionedFilesForPrompt, formatDispatchNote, parseUploadedFiles } from "../lib/upload"
 import { assembleInsightParts, decideInlineStrategy, INLINE_BUDGET, SINGLE_DOC_LIMIT } from "./build-prompt-parts"
-import { artifactTrackingExtra } from "./artifact-tracking"
-import { currentAccount, currentUserId } from "./account"
+import { buildInsightPromptExtra } from "./prompt-extra"
 import { formatPromptLocalDocuments, resolvePromptLocalDocuments } from "./prompt-local-files"
 import { containsProductAssetPath, prepareAssetReferences } from "./asset-references"
 import type { sendQueuedItem } from "./queue-drain"
@@ -29,7 +28,7 @@ function sender(api: { readFileBuffer: (path: string) => Promise<ArrayBuffer> })
     INSIGHT_AGENT, Identifier, buildChipDeclaration, buildChipTemplate, buildToolGate, octoLog, octoLogLazy, octoWarn,
     formatUploadsForPrompt, formatMentionedFilesForPrompt, formatDispatchNote,
     assembleInsightParts, decideInlineStrategy, INLINE_BUDGET, SINGLE_DOC_LIMIT,
-    artifactTrackingExtra, currentAccount, currentUserId, formatPromptLocalDocuments, resolvePromptLocalDocuments,
+    buildInsightPromptExtra, formatPromptLocalDocuments, resolvePromptLocalDocuments,
     containsProductAssetPath, prepareAssetReferences, getDesktopApi: () => api, showToast: (toast: unknown) => toasts.push(toast),
   }
   const source = ts.createSourceFile("queue-drain.ts", readFileSync(new URL("./queue-drain.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true)

@@ -3,6 +3,7 @@ import type { StudioGenerationRestorationInput } from "@opencode-ai/core/studio-
 export type StudioCapability =
   | "image.generate"
   | "video.generate"
+  | "image.layer-separation"
   | "image.upscale"
   | "image.cutout"
   | "image.inpaint"
@@ -55,6 +56,16 @@ export type StudioGenerationRequest = {
   extra?: Record<string, unknown>
 }
 
+export type StudioGenerationLayer = {
+  image: string
+  zIndex: number
+  size?: string
+  outputFormat?: string
+  boundingBox?: { absolute?: number[]; normalized?: number[] }
+  name?: string
+  description?: string
+}
+
 export type StudioGenerationResult = {
   id: string
   sessionID?: string
@@ -71,7 +82,7 @@ export type StudioGenerationResult = {
   taskId?: string
   model: string
   styleModel?: string
-  aspectRatio: StudioAspectRatio
+  aspectRatio: StudioAspectRatio | "auto"
   width?: number
   height?: number
   isCustom?: boolean
@@ -79,6 +90,8 @@ export type StudioGenerationResult = {
   duration?: string
   videoQualityMode?: "480" | "720" | "1080" | "4k"
   images: StudioImage[]
+  // 图层分离任务拆分出的素材图层（底图在 images 里，其余图层按 zIndex 排列）
+  layers?: StudioGenerationLayer[]
   // 生成任务持久化的参考图 URL（含视频首尾帧），编辑能力不返回，用于资产库置入预填。
   referenceImageUrls?: string[]
   progress?: number
@@ -100,6 +113,8 @@ export type StudioAsset = {
   name: string
   mime: string
   dataUrl: string
+  width?: number
+  height?: number
 }
 
 export type StudioMode = "preview" | "hd" | "cutout" | "inpaint" | "outpaint"

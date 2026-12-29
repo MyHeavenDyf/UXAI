@@ -8,6 +8,7 @@ import {
   ASSISTANT_GREETING_TEXT,
   ASSISTANT_SEND_TEXT_MAX,
   assistantGreet,
+  assistantHandlerFor,
   assistantSend,
   assistantSubscribe,
   assistantUnbind,
@@ -26,8 +27,10 @@ import {
   classifyUnbindResult,
   currentAccount,
   extractInitPhase,
+  isMakeCtxAgent,
   mapCtxAgent,
   readAssistantPhase,
+  registerAssistantHandler,
   splitSendText,
   startAssistantService,
   stopAssistantService,
@@ -227,11 +230,20 @@ describe("§7 连接状态机协议（create / register / phase）", () => {
     expect(buildUnbindFrame()).toEqual({ action: "unbind" })
   })
 
-  test("mapCtxAgent：octo_make → octo_design（需求方契约），其余透传", () => {
-    expect(mapCtxAgent("octo_make")).toBe("octo_design")
-    expect(mapCtxAgent("octo_design")).toBe("octo_design")
+  test("mapCtxAgent：octo_make/octo_design → Design（需求方契约演进），其余透传", () => {
+    expect(mapCtxAgent("octo_make")).toBe("Design")
+    expect(mapCtxAgent("octo_design")).toBe("Design")
+    expect(mapCtxAgent("Design")).toBe("Design")
     expect(mapCtxAgent("octo_insight")).toBe("octo_insight")
     expect(mapCtxAgent("")).toBe("")
+  })
+
+  test("isMakeCtxAgent：回声兼容三值（Design/octo_make/octo_design），其余 false", () => {
+    expect(isMakeCtxAgent("Design")).toBe(true)
+    expect(isMakeCtxAgent("octo_make")).toBe(true)
+    expect(isMakeCtxAgent("octo_design")).toBe(true)
+    expect(isMakeCtxAgent("octo_insight")).toBe(false)
+    expect(isMakeCtxAgent("")).toBe(false)
   })
 
   test("classifyUnbindResult：当且仅当 ok===true 成功；非 unbind_result/畸形 → undefined", () => {
@@ -307,6 +319,48 @@ class FakeSocket extends EventTarget {
     this.dispatchEvent(new Event("close"))
   }
 }
+
+describe("assistantSend ctx.ip 注入（需求 §send ctx：机器属性连接层补齐）", () => {
+  const ctxOf = () => ({ sessionId: "s1", sessionTitle: "t", agent: "octo_make" })
+  const startWith = (ip?: string) => {
+    const socket = new FakeSocket()
+    startAssistantService({
+      account: "user01",
+      mac: "01:23:45:67:89:ab",
+      ...(ip !== undefined ? { ip } : {}),
+      openWebUrl: () => {},
+      onFatalError: () => {},
+      onMessage: () => {},
+      socketFactory: (() => socket) as unknown as (url: string) => WebSocket,
+    })
+    socket.open()
+    socket.receive({ type: "init_result", status: "ready" })
+    return socket
+  }
+  const sentCtxs = (socket: FakeSocket) =>
+    socket.sentFrames.filter((f) => f.action === "send").map((f) => f.ctx)
+
+  test("opts.ip → 帧 ctx 自动带 ip（域侧 ctx 零改动）", () => {
+    const socket = startWith("10.1.2.3")
+    expect(assistantSend(ctxOf(), "hi")).toEqual({ accepted: true })
+    expect(sentCtxs(socket)).toEqual([{ ...ctxOf(), ip: "10.1.2.3" }])
+    stopAssistantService()
+  })
+
+  test("opts 无 ip → 注入空串兜底（字段恒在）", () => {
+    const socket = startWith(undefined)
+    expect(assistantSend(ctxOf(), "hi")).toEqual({ accepted: true })
+    expect(sentCtxs(socket)).toEqual([{ ...ctxOf(), ip: "" }])
+    stopAssistantService()
+  })
+
+  test("发送方显式 ctx.ip → 尊重不覆盖", () => {
+    const socket = startWith("10.1.2.3")
+    expect(assistantSend({ ...ctxOf(), ip: "192.168.0.9" }, "hi")).toEqual({ accepted: true })
+    expect(sentCtxs(socket)).toEqual([{ ...ctxOf(), ip: "192.168.0.9" }])
+    stopAssistantService()
+  })
+})
 
 describe("assistantSubscribe / send 回执（集成用例）", () => {
   const start = (socket: FakeSocket) =>
@@ -386,7 +440,7 @@ describe("assistantSubscribe / send 回执（集成用例）", () => {
     stopAssistantService()
   })
 
-  test("assistantGreet：ACTIVE 后发送欢迎语（ctx sessionId 置空 → 回声走新建 session 分支；agent 出站映射 octo_design）", () => {
+  test("assistantGreet：ACTIVE 后发送欢迎语（ctx sessionId 置空 → 回声走新建 session 分支；agent 出站映射 Design）", () => {
     const socket = new FakeSocket()
     start(socket)
     activate(socket)
@@ -395,7 +449,7 @@ describe("assistantSubscribe / send 回执（集成用例）", () => {
     expect(last?.action).toBe("send")
     expect(last?.text).toBe(ASSISTANT_GREETING_TEXT)
     expect((last?.ctx as Record<string, unknown> | undefined)?.sessionId).toBe("")
-    expect((last?.ctx as Record<string, unknown> | undefined)?.agent).toBe("octo_design")
+    expect((last?.ctx as Record<string, unknown> | undefined)?.agent).toBe("Design")
     stopAssistantService()
   })
 
@@ -426,5 +480,59 @@ describe("assistantSubscribe / send 回执（集成用例）", () => {
     expect(assistantSend({ sessionId: "s1", sessionTitle: "t", agent: "octo_make" }, "queued text")).toEqual({ accepted: true })
     expect(socket.sentFrames.filter((f) => f.action === "send").length).toBe(0)
     stopAssistantService()
+  })
+})
+
+describe("registerAssistantHandler（agent 级分发注册表：独占 + 多值 + unreg）", () => {
+  // 注册表是模块级单例——用例间必须 unreg 清场，防泄漏到其他用例
+  const handlerA = () => {}
+  const handlerB = () => {}
+
+  test("注册成功返回 unreg 函数，查表命中", () => {
+    const unreg = registerAssistantHandler("octo_insight", handlerA)
+    expect(typeof unreg).toBe("function")
+    expect(assistantHandlerFor("octo_insight")).toBe(handlerA)
+    if (typeof unreg === "function") unreg()
+    expect(assistantHandlerFor("octo_insight")).toBeUndefined()
+  })
+
+  test("独占：同 agent 二次注册拒绝（返回 false，原 handler 不被覆盖）", () => {
+    const unreg = registerAssistantHandler("octo_insight", handlerA)
+    expect(registerAssistantHandler("octo_insight", handlerB)).toBe(false)
+    expect(assistantHandlerFor("octo_insight")).toBe(handlerA)
+    if (typeof unreg === "function") unreg()
+  })
+
+  test("多值注册（Make 域历史兼容键）；部分键被占 → 整组拒绝、无残留", () => {
+    const keep = registerAssistantHandler("Design", handlerA)
+    expect(registerAssistantHandler(["Design", "octo_make", "octo_design"], handlerB)).toBe(false)
+    expect(assistantHandlerFor("Design")).toBe(handlerA)
+    expect(assistantHandlerFor("octo_make")).toBeUndefined()
+    if (typeof keep === "function") keep()
+
+    const multi = registerAssistantHandler(["Design", "octo_make", "octo_design"], handlerB)
+    expect(typeof multi).toBe("function")
+    expect(assistantHandlerFor("octo_design")).toBe(handlerB)
+    if (typeof multi === "function") multi()
+    expect(assistantHandlerFor("Design")).toBeUndefined()
+  })
+
+  test("unreg 身份校验：只清自己注册的条目（不误清他人的所有权）", () => {
+    const first = registerAssistantHandler("octo_insight", handlerA)
+    const second = registerAssistantHandler("octo_insight", handlerB)
+    expect(second).toBe(false) // 独占拒绝，second 无 unreg 权
+    if (typeof first === "function") first() // 只有注册成功者能清
+    const again = registerAssistantHandler("octo_insight", handlerB)
+    expect(typeof again).toBe("function")
+    if (typeof again === "function") again()
+  })
+
+  test("非函数 handler 拒绝（返回 false）", () => {
+    expect(registerAssistantHandler("x", undefined as unknown as () => void)).toBe(false)
+    expect(assistantHandlerFor("x")).toBeUndefined()
+  })
+
+  test("未注册 agent 查表 miss（Runner 走默认丢弃路径）", () => {
+    expect(assistantHandlerFor("unknown-agent")).toBeUndefined()
   })
 })

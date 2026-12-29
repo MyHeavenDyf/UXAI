@@ -23,6 +23,7 @@ interface ToolbarProps {
   onBatchDelete: () => void
   showDelete?: boolean
   gitEnabled?: () => boolean
+  gitMissing?: () => boolean
   gitBusy?: () => "pull" | "commit" | null
   onGitPull?: () => void
   onGitPush?: () => void
@@ -42,6 +43,8 @@ export function DesignFilesToolbar(props: ToolbarProps): JSX.Element {
   const pullRunning = createMemo(() => props.gitBusy?.() === "pull")
   const pushRunning = createMemo(() => props.gitBusy?.() === "commit")
   const gitDisabled = createMemo(() => !showGitButtons() || !props.gitEnabled?.() || props.gitBusy?.() != null)
+  // gitDisabled 的两种真因提示不同:机器上没找到 git 二进制 vs 不是代码仓/未关联远程
+  const gitHint = () => (props.gitMissing?.() ? "未检测到 Git，请安装后重试" : "当前工作区不是代码仓或未关联远程仓库")
 
   const filterButtonText = createMemo(() => {
     const filterSize = props.fileStore.store.kindFilter.size
@@ -278,7 +281,7 @@ export function DesignFilesToolbar(props: ToolbarProps): JSX.Element {
               color: gitDisabled() ? "#C9C9C9" : "rgba(0, 0, 0, 0.9)",
               cursor: pullRunning() ? "progress" : gitDisabled() ? "not-allowed" : "pointer",
             }}
-            title={!props.gitEnabled?.() ? "当前工作区不是代码仓或未关联远程仓库" : undefined}
+            title={!props.gitEnabled?.() ? gitHint() : undefined}
           >
             <Show when={pullRunning()} fallback={<Icon name="download" size="small" style={{ width: "16px", height: "16px", "flex-shrink": "0" }} />}>
               <Spinner class="size-[16px]" />
@@ -297,7 +300,7 @@ export function DesignFilesToolbar(props: ToolbarProps): JSX.Element {
               color: gitDisabled() ? "#C9C9C9" : "rgba(0, 0, 0, 0.9)",
               cursor: pushRunning() ? "progress" : gitDisabled() ? "not-allowed" : "pointer",
             }}
-            title={!props.gitEnabled?.() ? "当前工作区不是代码仓或未关联远程仓库" : undefined}
+            title={!props.gitEnabled?.() ? gitHint() : undefined}
           >
             <Show when={pushRunning()} fallback={<Icon name="upload" size="small" style={{ width: "16px", height: "16px", "flex-shrink": "0" }} />}>
               <Spinner class="size-[16px]" />

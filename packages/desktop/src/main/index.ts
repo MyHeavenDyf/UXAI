@@ -7,7 +7,7 @@ import { homedir, tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { getCACertificates, setDefaultCACertificates } from "node:tls"
 import type { DownloadItem, Event, WebContents } from "electron"
-import { app, BrowserWindow, dialog, nativeTheme, powerMonitor, session, systemPreferences } from "electron"
+import { app, autoUpdater as electronUpdater, BrowserWindow, dialog, nativeTheme, powerMonitor, session, systemPreferences } from "electron"
 import pkg from "electron-updater"
 import semver from "semver"
 import {shellPath} from "shell-path"
@@ -46,9 +46,9 @@ app.setAppUserModelId(appId)
 app.setPath("userData", onboardingTestRoot ? join(onboardingTestRoot, "desktop") : join(app.getPath("appData"), appId))
 if (onboardingTestRoot) app.setPath("sessionData", join(onboardingTestRoot, "session"))
 const logger = initLogging()
-const { autoUpdater } = pkg
+const autoUpdater = process.platform === "win32" ? new WindowsUpdater() : pkg.autoUpdater
 
-import type { InitStep, ServerReadyData, SqliteMigrationProgress, WslConfig } from "../preload/types"
+import type { UpdateProgress, InitStep, ServerReadyData, SqliteMigrationProgress, WslConfig } from "../preload/types"
 import { checkAppExists, resolveAppPath, wslPath } from "./apps"
 import { CHANNEL, UPDATER_ENABLED } from "./constants"
 // jk-j60099994-replace-with-index-1-start
@@ -73,6 +73,7 @@ import { isProxyConfigV2, proxyConfigFile, readProxyConfig, maskProxyUrl } from 
 import { isProxyEncryptionAvailable } from "./proxy-secret"
 import { migrateProxyConfigToV2, resolveProxyEnv } from "./proxy-resolve"
 import { normalizeReleaseNotes } from "./normalize-release-notes"
+import { WindowsUpdater } from "./windows-updater"
 import { checkUpdateReadiness } from "./update-readiness"
 import { createMenu } from "./menu"
 import { setUploadsDir, startPreviewServer } from "./preview-server"
@@ -409,6 +410,7 @@ async function initialize(storage: DesktopStorage) {
         onStdout: (message) => logger.log("sidecar stdout", { message }),
         onStderr: (message) => logger.warn("sidecar stderr", { message }),
         onExit: handleSidecarExit,
+        onScheduleResource: (directory, sessionID, uri, name) => downloadScheduleResource(directory, sessionID, uri, name),
       },
     )
   startSidecarFn = startSidecar
@@ -528,7 +530,15 @@ function wireMenu() {
   createMenu({
     trigger: (id) => mainWindow && sendMenuCommand(mainWindow, id),
     checkForUpdates: () => {
-      void checkForUpdates(true)
+      void checkForUpdates(true).catch((error) => {
+        logger.error("menu update failed", error)
+        dialog.showMessageBoxSync({
+          type: "warning",
+          title: "软件更新",
+          message: "暂时无法完成更新，请稍后再试。",
+          buttons: ["知道了"],
+        })
+      })
     },
     reload: () => mainWindow?.reload(),
     relaunch: () => {
@@ -540,7 +550,7 @@ function wireMenu() {
   })
 }
 
-registerIpcHandlers({
+const downloadScheduleResource = registerIpcHandlers({
   killSidecar: () => killSidecar(),
   awaitInitialization: async (sendStep) => {
     sendStep(initStep)
@@ -762,6 +772,10 @@ function serializeError(error: unknown) {
   return { message: String(error) }
 }
 
+function sendUpdateProgress(progress: UpdateProgress) {
+  BrowserWindow.getAllWindows().forEach((win) => win.webContents.send("update-download-progress", progress))
+}
+
 function setupAutoUpdater() {
   if (!UPDATER_ENABLED) return
   autoUpdater.logger = logger
@@ -771,7 +785,7 @@ function setupAutoUpdater() {
   autoUpdater.autoDownload = false
   autoUpdater.autoInstallOnAppQuit = false
   autoUpdater.on("download-progress", (progress) => {
-    BrowserWindow.getAllWindows().forEach((win) => win.webContents.send("update-download-progress", progress.percent))
+    sendUpdateProgress(progress.percent)
   })
   logger.log("auto updater configured", {
     channel: autoUpdater.channel,
@@ -845,26 +859,50 @@ async function checkUpdate(download = false) {
   }
 }
 
-async function installUpdate() {
+async function installUpdate(): Promise<import("../preload/types").UpdateIssue | undefined> {
   const before = await updateReadiness()
-  if (!before.ready) throw new Error(before.reason)
+  if (!before.ready) return "busy"
   if (!downloadedUpdateVersion && availableUpdateVersion) {
     logger.log("downloading update before install", { version: availableUpdateVersion })
-    await downloadUpdate(availableUpdateVersion)
+    sendUpdateProgress(0)
+    const downloaded = await downloadUpdate(availableUpdateVersion).then(() => true).catch((error: unknown) => {
+      logger.error("update download failed", error)
+      return false
+    })
+    if (!downloaded) return "download"
   }
   if (!downloadedUpdateVersion) {
     logger.log("install update skipped", {
       reason: "no downloaded update ready",
     })
-    return
+    return "unknown"
   }
   logger.log("installing downloaded update", {
     version: downloadedUpdateVersion,
   })
+  sendUpdateProgress("checking")
   const after = await updateReadiness()
-  if (!after.ready) throw new Error(after.reason)
-  await killSidecar()
-  autoUpdater.quitAndInstall(true, true)
+  if (!after.ready) return "busy"
+  sendUpdateProgress("installing")
+  if (autoUpdater instanceof WindowsUpdater) {
+    const started = await autoUpdater.launchInstaller().then(() => true).catch((error: unknown) => {
+      logger.error("update install failed", error)
+      if (!autoUpdater.hasInstaller) downloadedUpdateVersion = undefined
+      return false
+    })
+    if (!started) return "install"
+    await killSidecar().catch((error: unknown) => logger.error("sidecar shutdown failed", error))
+    electronUpdater.emit("before-quit-for-update")
+    app.quit()
+    return
+  }
+  return killSidecar().then(() => {
+    autoUpdater.quitAndInstall(true, true)
+    return undefined
+  }).catch((error: unknown) => {
+    logger.error("update install failed", error)
+    return "install" as const
+  })
 }
 
 function updateReadiness() {
@@ -884,9 +922,10 @@ async function checkForUpdates(alertOnFail: boolean) {
       logger.log("no update decision", { reason: "update check failed" })
       if (!alertOnFail) return
       await dialog.showMessageBox({
-        type: "error",
-        message: "Update check failed.",
-        title: "Update Error",
+        type: "warning",
+        message: "暂时无法检查更新，请稍后再试。",
+        title: "检查更新",
+        buttons: ["知道了"],
       })
       return
     }
@@ -895,17 +934,18 @@ async function checkForUpdates(alertOnFail: boolean) {
     if (!alertOnFail) return
     await dialog.showMessageBox({
       type: "info",
-      message: "You're up to date.",
-      title: "No Updates",
+      message: "当前已是最新版本。",
+      title: "检查更新",
+      buttons: ["知道了"],
     })
     return
   }
 
   const response = await dialog.showMessageBox({
     type: "info",
-    message: `Update ${result.version ?? ""} downloaded. Restart now?`,
-    title: "Update Ready",
-    buttons: ["Restart", "Later"],
+    message: `新版本（${result.version}）已下载，现在重启应用完成更新吗？`,
+    title: "软件更新",
+    buttons: ["立即重启", "以后再说"],
     defaultId: 0,
     cancelId: 1,
   })
@@ -914,13 +954,23 @@ async function checkForUpdates(alertOnFail: boolean) {
     restartNow: response.response === 0,
   })
   if (response.response === 0) {
-    await installUpdate().catch(async (error: unknown) => {
+    const issue = await installUpdate().catch((error: unknown) => {
+      logger.error("update failed", error)
+      return "unknown" as const
+    })
+    if (issue) {
       await dialog.showMessageBox({
         type: "warning",
-        title: "暂时无法更新",
-        message: error instanceof Error ? error.message : "请稍后重试更新。",
+        title: "软件更新",
+        message: {
+          busy: "还有任务正在进行，等任务结束后就可以更新了。",
+          download: "更新包下载未完成，请检查网络后重试。",
+          install: "更新包已下载，请稍后再试。",
+          unknown: "暂时无法完成更新，请稍后再试。",
+        }[issue],
+        buttons: ["知道了"],
       })
-    })
+    }
   }
 }
 

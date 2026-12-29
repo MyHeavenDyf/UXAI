@@ -19,7 +19,7 @@ export function createMenu(deps: Deps) {
       submenu: [
         { role: "about" },
         {
-          label: "Check for Updates...",
+          label: "检查更新…",
           enabled: UPDATER_ENABLED,
           click: () => deps.checkForUpdates(),
         },

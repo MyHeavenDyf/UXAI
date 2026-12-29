@@ -282,6 +282,29 @@ describe("session fork (branch)", () => {
     ),
   )
 
+  // SPEC-DES-014:修改会话同样整体复制,不按截止线截断(分支里的卡片靠元数据里的 owner 识别为只读)
+  it.live(
+    "copies detached octo_critic_fix sessions whole when started before the cutoff",
+    provideTmpdirInstance((dir) =>
+      Effect.gen(function* () {
+        const session = yield* Session.Service
+        const info = yield* session.create({ agent: "octo_make" })
+        const user1 = yield* user(info.id)
+        yield* assistant(info.id, user1.id, dir)
+        const fix = yield* session.create({ parentID: info.id, agent: "octo_critic_fix" })
+        const fixPrompt = yield* user(fix.id, "octo_critic_fix")
+        yield* assistant(fix.id, fixPrompt.id, dir)
+        const user2 = yield* user(info.id)
+        yield* assistant(fix.id, fixPrompt.id, dir)
+
+        const forked = yield* session.fork({ sessionID: info.id, messageID: user2.id })
+        const kids = yield* session.children(forked.id)
+        expect(kids.map((kid) => kid.agent)).toEqual(["octo_critic_fix"])
+        expect(yield* session.messages({ sessionID: kids[0]!.id })).toHaveLength(3)
+      }),
+    ),
+  )
+
   it.live(
     "forks the full tree (children included) when branching from the last turn",
     provideTmpdirInstance((dir) =>
