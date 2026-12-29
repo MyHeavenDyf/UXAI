@@ -56,4 +56,25 @@ describe("trimSessions", () => {
       "root-2",
     ])
   })
+
+  test("keeps the session being viewed and its children no matter how old", () => {
+    const now = 100_000_000
+    const old = now - 50_000_000
+    const list = [
+      session({ id: "a-new", created: now }),
+      session({ id: "b-viewing", created: old }),
+      session({ id: "c-old", created: old }),
+      session({ id: "child-of-old", parentID: "c-old", created: old }),
+      session({ id: "child-of-viewing", parentID: "b-viewing", created: old }),
+    ]
+
+    const active = new Set(["b-viewing"])
+    expect(trimSessions(list, { limit: 1, permission: {}, active, now }).map((x) => x.id)).toEqual([
+      "a-new",
+      "b-viewing",
+      "child-of-viewing",
+    ])
+    // 已经在保留范围内的不重复
+    expect(trimSessions(list, { limit: 3, permission: {}, active, now }).map((x) => x.id)).toHaveLength(5)
+  })
 })

@@ -30,9 +30,10 @@ import {
 } from "./global-sync/bootstrap"
 import { createChildStoreManager } from "./global-sync/child-store"
 import { abortActiveSessionRequests } from "./global-sync/abort-active-sessions"
+import { activeSessions } from "./global-sync/active-sessions"
 import { applyDirectoryEvent, applyGlobalEvent, cleanupDroppedSessionCaches } from "./global-sync/event-reducer"
 import { clearSessionPrefetchDirectory } from "./global-sync/session-prefetch"
-import { estimateRootSessionTotal, loadRootSessionsWithFallback } from "./global-sync/session-load"
+import { estimateRootSessionTotal, loadRootSessionsWithFallback, mergeLoadedSessions } from "./global-sync/session-load"
 import { trimSessions } from "./global-sync/session-trim"
 import type { ProjectMeta } from "./global-sync/types"
 import { SESSION_RECENT_LIMIT } from "./global-sync/types"
@@ -359,6 +360,7 @@ function createGlobalSync() {
       const next = trimSessions(store.session, {
         limit: store.limit,
         permission: store.permission,
+        active: activeSessions(directory),
       })
       if (next.length !== store.session.length) {
         setStore("session", reconcile(next, { key: "id" }))
@@ -402,11 +404,16 @@ function createGlobalSync() {
                 .filter((s) => !s.time?.archived)
                 .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
               const limit = store.limit
-              const childSessions = store.session.filter((s) => !!s.parentID)
-              const sessions = trimSessions([...nonArchived, ...childSessions], {
-                limit,
-                permission: store.permission,
+              const active = activeSessions(directory)
+              const merged = mergeLoadedSessions({
+                loaded: nonArchived,
+                current: store.session,
+                active,
+                count: (x.data ?? []).length,
+                limit: x.limit,
+                limited: x.limited,
               })
+              const sessions = trimSessions(merged, { limit, permission: store.permission, active })
               batch(() => {
                 setStore(
                   "sessionTotal",

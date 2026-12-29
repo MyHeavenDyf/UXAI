@@ -13,6 +13,7 @@ import { useGlobalSync } from "./global-sync"
 import { useGlobalSDK } from "./global-sdk"
 import { useSDK } from "./sdk"
 import type { Message, Part, Session } from "@opencode-ai/sdk/v2/client"
+import { activeSessions } from "./global-sync/active-sessions"
 import { SESSION_CACHE_LIMIT, dropSessionCaches, pickSessionCacheEvictions } from "./global-sync/session-cache"
 import { diffs as list, message as clean } from "@/utils/diffs"
 import { createSessionMetaLoader } from "./global-sync/session-meta"
@@ -231,15 +232,6 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
     const optimistic = new Map<string, Map<string, OptimisticItem>>()
     const maxDirs = 30
     const seen = new Map<string, Set<string>>()
-    // active 保护"用户正在看"的会话,与 busy 保护同一套 preserve 机制。
-    const activeSessions = new Map<string, Set<string>>()
-    const activeFor = (directory: string) => {
-      const existing = activeSessions.get(directory)
-      if (existing) return existing
-      const created = new Set<string>()
-      activeSessions.set(directory, created)
-      return created
-    }
     const [meta, setMeta] = createStore({
       limit: {} as Record<string, number>,
       cursor: {} as Record<string, string | undefined>,
@@ -375,9 +367,9 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
     const touch = (directory: string, setStore: Setter, sessionID: string) => {
       // LRU 驱逐同样不能删 busy session 的缓存(streaming 中被驱逐会出现与
       // trim cleanup 相同的 InsightTurn 清空问题),此处传入 preserve 保护。
-      // active(正在浏览)的会话同样保护——见 activeSessions 注册表。
+      // active(正在浏览)的会话同样保护——见 global-sync/active-sessions.ts。
       const [store] = globalSync.child(directory, { bootstrap: false })
-      const active = activeFor(directory)
+      const active = activeSessions(directory)
       const preserve = Object.keys(store.session_status).filter(
         (sid) => store.session_status[sid]?.type === "busy" || active.has(sid),
       )
@@ -774,7 +766,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
         },
         // 活动会话登记:浏览中的会话免疫 LRU 驱逐(off 时移除)。页面 effect 挂载/清理时成对调用。
         setActive(sessionID: string, on: boolean, directory = sdk.directory) {
-          const active = activeFor(directory)
+          const active = activeSessions(directory)
           if (on) active.add(sessionID)
           else active.delete(sessionID)
         },
