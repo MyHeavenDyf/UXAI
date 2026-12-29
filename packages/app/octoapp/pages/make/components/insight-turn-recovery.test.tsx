@@ -303,6 +303,7 @@ test("child report stays expanded when the parent only has pre-dispatch narratio
       time: { start: 1, end: 2 },
     },
   })
+  const childReport = '完整技术报告正文 <artifact title="报告.html" type="html"><div>报告</div></artifact>'
   for (const finalText of ["", "已完成"]) {
     const parentAssistantID = "msg_parent_assistant"
     const messages: Message[] = [
@@ -316,7 +317,7 @@ test("child report stays expanded when the parent only has pre-dispatch narratio
         : []),
       user("msg_child_user", childSessionID, "写完整报告"),
       assistant("msg_child_assistant", "msg_child_user", childSessionID, [
-        text("p_child_report", "msg_child_assistant", childSessionID, "完整技术报告正文"),
+        text("p_child_report", "msg_child_assistant", childSessionID, childReport),
       ]),
     ]
     const mounted = mount({
@@ -338,13 +339,14 @@ test("child report stays expanded when the parent only has pre-dispatch narratio
           }),
         ],
         msg_child_assistant: [
-          text("p_child_report", "msg_child_assistant", childSessionID, "完整技术报告正文"),
+          text("p_child_report", "msg_child_assistant", childSessionID, childReport),
         ],
       },
     })
     try {
       const body = mounted.container.textContent ?? ""
       expect(body).toContain("完整技术报告正文")
+      expect(body).toContain("报告.html")
     } finally {
       mounted.dispose()
       mounted.container.remove()
@@ -356,6 +358,7 @@ test("child report stays expanded when the parent only has pre-dispatch narratio
 test("collapsed child turn stays mounted so artifact auto-save and delivery effects still run", () => {
   const taskInput = { description: "技术报告", prompt: "写完整报告", subagent_type: "octo_code" }
   const parentAssistantID = "msg_parent_assistant"
+  const childReport = "完整技术报告正文"
   const messages: Message[] = [
     user("msg_root", sessionID, "生成技术报告"),
     assistant(parentAssistantID, "msg_root", sessionID, [
@@ -392,7 +395,7 @@ test("collapsed child turn stays mounted so artifact auto-save and delivery effe
     ]),
     user("msg_child_user", childSessionID, "写完整报告"),
     assistant("msg_child_assistant", "msg_child_user", childSessionID, [
-      text("p_child_report", "msg_child_assistant", childSessionID, "完整技术报告正文"),
+      text("p_child_report", "msg_child_assistant", childSessionID, childReport),
     ]),
   ]
   const mounted = mount({
@@ -439,7 +442,7 @@ test("collapsed child turn stays mounted so artifact auto-save and delivery effe
         }),
       ],
       msg_child_assistant: [
-        text("p_child_report", "msg_child_assistant", childSessionID, "完整技术报告正文"),
+        text("p_child_report", "msg_child_assistant", childSessionID, childReport),
       ],
     },
   })
@@ -451,7 +454,7 @@ test("collapsed child turn stays mounted so artifact auto-save and delivery effe
     for (let node = turns[1]?.parentElement; node && node !== mounted.container; node = node.parentElement) {
       if (node.style.display === "none") hidden = true
     }
-    expect(hidden).toBe(true)
+    expect(hidden).toBe(false)
   } finally {
     mounted.dispose()
     mounted.container.remove()

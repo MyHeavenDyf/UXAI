@@ -1,0 +1,144 @@
+import { expect, test } from "bun:test"
+import { plugin } from "bun"
+import solid from "vite-plugin-solid"
+import { createComponent, createSignal } from "solid-js"
+import { render } from "solid-js/web"
+import type { ToolCallInfo, ToolCallStatus } from "./tool-call-card"
+
+const transform = solid({ hot: false }).transform
+if (typeof transform !== "function") throw new Error("Solid transform is unavailable")
+plugin({
+  name: "tool-call-card-test",
+  setup(build) {
+    build.onLoad({ filter: /\.tsx$/ }, async (args) => {
+      const result: unknown = await Reflect.apply(transform, undefined, [await Bun.file(args.path).text(), args.path])
+      if (!result || typeof result !== "object" || !("code" in result) || typeof result.code !== "string")
+        throw new Error("Solid component could not be compiled")
+      return { contents: result.code, loader: "ts" }
+    })
+  },
+})
+
+const { ToolCallGroupCard, toolGroupStatus } = await import("./tool-call-card")
+
+function call(id: string, status: ToolCallStatus = "done", name = "bash"): ToolCallInfo {
+  return { id, name, status, input: { command: `cmd-${id}` } }
+}
+
+function calls(count: number, status: ToolCallStatus = "done", prefix = "call"): ToolCallInfo[] {
+  return Array.from({ length: count }, (_, index) => call(`${prefix}-${index}`, status))
+}
+
+test("tool group status counts success, failure, running and cancelled separately", () => {
+  expect(toolGroupStatus(calls(19))).toMatchObject({ label: "19 成功", tone: "done" })
+  expect(toolGroupStatus([...calls(18), call("failed", "error")])).toMatchObject({
+    label: "18 成功 · 1 失败",
+    tone: "warning",
+  })
+  expect(toolGroupStatus([...calls(17), call("failed", "error"), call("running", "running")])).toMatchObject({
+    label: "运行中 · 1 失败",
+    tone: "running",
+  })
+  expect(toolGroupStatus([...calls(18), call("running", "running")])).toMatchObject({
+    label: "运行中",
+    tone: "running",
+  })
+  expect(toolGroupStatus(calls(19, "error"))).toMatchObject({ label: "19 失败", tone: "danger" })
+  expect(toolGroupStatus([...calls(18), call("cancelled", "cancelled")])).toMatchObject({
+    label: "18 成功 · 1 已取消",
+    tone: "muted",
+  })
+})
+
+test("expanded tool group keeps identity and open state when calls update", async () => {
+  const [current, setCurrent] = createSignal(calls(19, "running"))
+  const container = document.createElement("div")
+  document.body.append(container)
+  const dispose = render(
+    () =>
+      createComponent(ToolCallGroupCard, {
+        get calls() {
+          return current()
+        },
+      }),
+    container,
+  )
+  try {
+    const toggle = container.querySelector<HTMLButtonElement>("[data-tool-group-toggle]")
+    expect(toggle).not.toBeNull()
+    expect(toggle!.getAttribute("aria-expanded")).toBe("false")
+    toggle!.click()
+    expect(toggle!.getAttribute("aria-expanded")).toBe("true")
+    expect(container.querySelectorAll("[data-tool-call-id]").length).toBe(19)
+    const rows = Array.from(container.querySelectorAll("[data-tool-call-id]"))
+
+    // 19 -> 20 条，且 running 变为 done/error；分组与条目节点都应复用、展开状态保持。
+    setCurrent(
+      Array.from({ length: 20 }, (_, index) =>
+        call(`call-${index}`, index === 0 ? "done" : index === 1 ? "error" : "running"),
+      ),
+    )
+    await Bun.sleep(0)
+    expect(container.querySelector("[data-tool-group-toggle]")).toBe(toggle)
+    expect(toggle!.getAttribute("aria-expanded")).toBe("true")
+    expect(container.querySelectorAll("[data-tool-call-id]").length).toBe(20)
+    const nextRows = Array.from(container.querySelectorAll("[data-tool-call-id]"))
+    expect(nextRows.slice(0, 19).every((node, index) => node === rows[index])).toBe(true)
+
+    // 用户主动收起后，新增调用不能自动展开。
+    toggle!.click()
+    expect(toggle!.getAttribute("aria-expanded")).toBe("false")
+    setCurrent(calls(21, "done"))
+    await Bun.sleep(0)
+    expect(container.querySelector("[data-tool-group-toggle]")).toBe(toggle)
+    expect(toggle!.getAttribute("aria-expanded")).toBe("false")
+  } finally {
+    dispose()
+    container.remove()
+  }
+})
+
+test("non-contiguous same-family groups stay independent", async () => {
+  const [current, setCurrent] = createSignal([
+    call("bash-1", "running"),
+    call("bash-2", "running"),
+    call("read-1", "done", "read"),
+    call("bash-3", "running"),
+    call("bash-4", "running"),
+  ])
+  const container = document.createElement("div")
+  document.body.append(container)
+  const dispose = render(
+    () =>
+      createComponent(ToolCallGroupCard, {
+        get calls() {
+          return current()
+        },
+      }),
+    container,
+  )
+  try {
+    const first = container.querySelector<HTMLButtonElement>('[data-tool-group-key="bash:bash-1"] [data-tool-group-toggle]')
+    const second = container.querySelector<HTMLButtonElement>('[data-tool-group-key="bash:bash-3"] [data-tool-group-toggle]')
+    expect(first).not.toBeNull()
+    expect(second).not.toBeNull()
+    expect(container.querySelector('[data-tool-group-key="bash:bash-2"]')).toBeNull()
+
+    first!.click()
+    expect(first!.getAttribute("aria-expanded")).toBe("true")
+    expect(second!.getAttribute("aria-expanded")).toBe("false")
+
+    second!.click()
+    expect(first!.getAttribute("aria-expanded")).toBe("true")
+    expect(second!.getAttribute("aria-expanded")).toBe("true")
+
+    // 同类型分组追加调用后各自保持展开。
+    setCurrent([...current(), call("bash-5", "done")])
+    await Bun.sleep(0)
+    expect(container.querySelector('[data-tool-group-key="bash:bash-1"] [data-tool-group-toggle]')?.getAttribute("aria-expanded")).toBe("true")
+    expect(container.querySelector('[data-tool-group-key="bash:bash-3"] [data-tool-group-toggle]')?.getAttribute("aria-expanded")).toBe("true")
+  } finally {
+    dispose()
+    container.remove()
+  }
+})

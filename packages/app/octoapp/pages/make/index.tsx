@@ -185,6 +185,9 @@ import { parseAllArtifactsFromText, dedupeArtifactCards } from "./utils/artifact
 import { getFileIcon as getFileKindIcon } from "./icons/file-type-icons"
 import { persistTabChanges, tabToOutputCard } from "./utils/tab-persistence"
 import { saveSessionTabs, loadSessionTabs } from "./utils/tab-state-store"
+import { keepMountedRowIndices } from "./utils/keep-mounted-rows"
+import { createExpandedTurnRows } from "./utils/expanded-turn-rows"
+import { modelBlockSeconds, modelBlockTimerActive } from "./utils/model-block-timer"
 import { scanDesignPlanFromMessages, isPlanConfirmed } from "./utils/design-plan-scanner"
 import { scanStrategyFields, EMPTY_STRATEGY_FORM, type StrategyFormData } from "./utils/strategy-form-scanner"
 import { useMakeCommands } from "./use-make-commands"
@@ -2647,6 +2650,19 @@ const sessionMessagesLoaded = createMemo(() => {
     return false
   })
 
+  // 当前主轮次是否有待用户处理的权限请求/等待授权。阻塞计时与提示都要排除这段等待。
+  const permissionRequest = createMemo<PermissionRequest | undefined>(() => {
+    return sessionPermissionRequest(sync.data.session, sync.data.permission, params.id, (item) => {
+      return !permission.autoResponds(item, sdk.directory)
+    })
+  })
+
+  const permissionWaiting = createMemo<PermissionRequest | undefined>(() => {
+    return sessionPermissionRequest(sync.data.session, sync.data.permission, params.id, (item) => {
+      return permission.waiting(item, sdk.directory)
+    })
+  })
+
   // ── 阻塞检测计时器 ────────────────────────────────────────────
   const [lastDeltaTime, setLastDeltaTime] = createSignal(Date.now())
   const [blockTime, setBlockTime] = createSignal(0)
@@ -2657,7 +2673,13 @@ const sessionMessagesLoaded = createMemo(() => {
   let blockTimer: ReturnType<typeof setInterval> | undefined
   createEffect(() => {
     const hasQuestion = sessionQuestionRequest(sync.data.session, sync.data.question, params.id)
-    if (effectiveBusy() && !hasQuestion) {
+    const hasPermission = !!permissionRequest() || !!permissionWaiting()
+    const active = modelBlockTimerActive({
+      busy: effectiveBusy(),
+      waitingForQuestion: !!hasQuestion,
+      waitingForPermission: hasPermission,
+    })
+    if (active) {
       setLastDeltaTime(Date.now())
       blockTimer = setInterval(() => {
         const childActive = [...childSessionIDs()].some((id) => sync.data.session_status[id]?.type === "busy")
@@ -2667,8 +2689,7 @@ const sessionMessagesLoaded = createMemo(() => {
           return
         }
         setToolStale(hasRunningTool())
-        const blockedMs = Date.now() - lastDeltaTime()
-        setBlockTime(blockedMs > 3000 ? Math.floor(blockedMs / 1000) : 0)
+        setBlockTime(modelBlockSeconds({ now: Date.now(), lastDeltaTime: lastDeltaTime() }))
       }, 1000)
     } else {
       if (blockTimer) { clearInterval(blockTimer); blockTimer = undefined }
@@ -3477,6 +3498,11 @@ const sessionMessagesLoaded = createMemo(() => {
     }
     return rows
   })
+  // 虚拟列表只挂可见行；用户展开主详情的轮次滚动离屏时保持挂载，回来不丢展开状态。
+  const { rows: expandedTurnRows, setTurnExpanded } = createExpandedTurnRows(() => params.id)
+  const keepMountedRows = createMemo(() =>
+    keepMountedRowIndices(timelineRows(), expandedTurnRows()),
+  )
   let timelineVirtualizer: VirtualizerHandle | undefined
   
 
@@ -7918,18 +7944,6 @@ const sessionMessagesLoaded = createMemo(() => {
     if (request) handleQuestionAsked(request)
   }))
 
-  const permissionRequest = createMemo<PermissionRequest | undefined>(() => {
-    return sessionPermissionRequest(sync.data.session, sync.data.permission, params.id, (item) => {
-      return !permission.autoResponds(item, sdk.directory)
-    })
-  })
-
-  const permissionWaiting = createMemo<PermissionRequest | undefined>(() => {
-    return sessionPermissionRequest(sync.data.session, sync.data.permission, params.id, (item) => {
-      return permission.waiting(item, sdk.directory)
-    })
-  })
-
   const [permissionResponding, setPermissionResponding] = createSignal(false)
 
   const decidePermission = (response: "once" | "always" | "reject") => {
@@ -8485,6 +8499,7 @@ onPreview={(url) => {
                           overscan={8}
                           itemSize={480}
                           scrollRef={vp}
+                          keepMounted={keepMountedRows()}
                           ref={(handle) => { timelineVirtualizer = handle }}
                         >
                           {(row) => {
@@ -8500,9 +8515,12 @@ onPreview={(url) => {
                                   messageID={msg.id}
                                   status={sync.data.session_status[messageSessionID] ?? sessionStatus()}
                                   active={sessionActive(sync.data.session_status[messageSessionID])}
+                                  sessionStatusReady={sync.data.sessionStatusReady}
                                   mainSessionID={params.id}
                                   childSessionIDs={[...childSessionIDs()]}
                                   hideUserBubble={isHiddenTaskPromptMessage(msg, params.id)}
+                                  collapsibleDetails
+                                  onExpandedChange={(expanded) => setTurnExpanded(row.key, expanded)}
                                   elapsedText={elapsedText()}
                                   blockTime={blockTime()}
                                   onAbort={halt}
@@ -8520,6 +8538,7 @@ onPreview={(url) => {
                                 onCompact={() => confirmCompactContext(messageSessionID)}
                                 onCompactSession={(sessionID) => confirmCompactContext(sessionID)}
                                 hasQuestionRequest={!!questionRequest()}
+                                hasPermissionRequest={!!permissionRequest() || !!permissionWaiting()}
                                 hasRunningTool={hasRunningTool() && !toolStale()}
                                 onFilesRefresh={() => {
                                   setFilesRefreshKey(k => k + 1)

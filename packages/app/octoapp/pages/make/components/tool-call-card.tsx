@@ -1,14 +1,18 @@
-import { createMemo, createSignal, Show, For, type JSX } from "solid-js"
+import { createMemo, createRoot, createSignal, For, Index, onCleanup, Show, type JSX } from "solid-js"
+import type { ToolCallStatus } from "../utils/tool-interruption"
 
-export type ToolCallStatus = "running" | "done" | "error"
+export type { ToolCallStatus }
 
 export type ToolCallInfo = {
+  /** 原始工具调用 part 的稳定身份（优先 part.id / callID），分组与渲染复用都依赖它。 */
+  id: string
   name: string
   status: ToolCallStatus
   input?: Record<string, unknown>
   output?: string
   filePath?: string
   displayName?: string
+  exitCode?: number
 }
 
 type ToolFamily = "write" | "edit" | "read" | "bash" | "glob" | "grep" | "search" | "task" | "skill" | "other"
@@ -40,6 +44,53 @@ const FAMILY_LABEL: Record<ToolFamily, string> = {
   other: "工具调用",
 }
 
+export type ToolGroupTone = "running" | "done" | "warning" | "danger" | "muted"
+
+export type ToolGroupStatus = {
+  label: string
+  tone: ToolGroupTone
+  pulse: boolean
+}
+
+/**
+ * 工具分组的执行统计。单个工具失败不能覆盖整组状态：
+ * 仍在运行优先体现运行中，混合成功/失败使用轻量 warning。
+ */
+export function toolGroupStatus(calls: readonly ToolCallInfo[]): ToolGroupStatus {
+  let done = 0
+  let error = 0
+  let running = 0
+  let cancelled = 0
+  let interrupted = 0
+  let unknown = 0
+  for (const call of calls) {
+    if (call.status === "done") done++
+    else if (call.status === "error") error++
+    else if (call.status === "cancelled") cancelled++
+    else if (call.status === "interrupted") interrupted++
+    else if (call.status === "unknown") unknown++
+    else running++
+  }
+  const failures = [
+    error > 0 ? `${error} 失败` : "",
+    interrupted > 0 ? `${interrupted} 已中断` : "",
+    unknown > 0 ? `${unknown} 结果未确认` : "",
+    cancelled > 0 ? `${cancelled} 已取消` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ")
+  if (running > 0) return { label: failures ? `运行中 · ${failures}` : "运行中", tone: "running", pulse: true }
+  if ((error > 0 || interrupted > 0 || unknown > 0) && done > 0) {
+    return { label: `${done} 成功 · ${failures}`, tone: "warning", pulse: false }
+  }
+  if (error > 0) return { label: failures, tone: "danger", pulse: false }
+  if (interrupted > 0 || unknown > 0) return { label: failures, tone: "warning", pulse: false }
+  if (cancelled > 0 && done > 0) return { label: `${done} 成功 · ${failures}`, tone: "muted", pulse: false }
+  if (cancelled > 0) return { label: failures, tone: "muted", pulse: false }
+  if (done > 0) return { label: `${done} 成功`, tone: "done", pulse: false }
+  return { label: "运行中", tone: "running", pulse: true }
+}
+
 function StatusBadge(props: { status: ToolCallStatus; extraStyle?: JSX.CSSProperties }): JSX.Element {
   const cfg = createMemo(() => {
     switch (props.status) {
@@ -47,6 +98,12 @@ function StatusBadge(props: { status: ToolCallStatus; extraStyle?: JSX.CSSProper
         return { bg: "rgba(10, 89, 247, 0.08)", color: "#0a59f7", label: "运行中", pulse: true }
       case "done":
         return { bg: "rgba(227, 249, 238, 1)", color: "rgba(0, 205, 94, 1)", label: "完成", pulse: false }
+      case "cancelled":
+        return { bg: "rgba(0,0,0,0.05)", color: "rgba(0,0,0,0.6)", label: "已取消", pulse: false }
+      case "interrupted":
+        return { bg: "rgba(234,179,8,0.12)", color: "#a16207", label: "已中断", pulse: false }
+      case "unknown":
+        return { bg: "rgba(234,179,8,0.12)", color: "#a16207", label: "结果未确认", pulse: false }
       case "error":
         return { bg: "rgba(0,0,0,0.05)", color: "rgba(0,0,0,0.6)", label: "错误", pulse: false }
     }
@@ -64,31 +121,68 @@ function StatusBadge(props: { status: ToolCallStatus; extraStyle?: JSX.CSSProper
   )
 }
 
-function SingleToolCard(props: { call: ToolCallInfo }): JSX.Element {
-  const family = createMemo(() => toolFamily(props.call.name))
+function GroupStatusBadge(props: { calls: readonly ToolCallInfo[] }): JSX.Element {
+  const cfg = createMemo(() => toolGroupStatus(props.calls))
+  const style = createMemo(() => {
+    switch (cfg().tone) {
+      case "running":
+        return { background: "rgba(59,130,246,0.1)", color: "#3b82f6" }
+      case "done":
+        return { background: "rgba(227, 249, 238, 1)", color: "rgba(0, 205, 94, 1)" }
+      case "warning":
+        return { background: "rgba(234,179,8,0.12)", color: "#a16207" }
+      case "danger":
+        return { background: "rgba(239,68,68,0.08)", color: "#dc2626" }
+      case "muted":
+        return { background: "rgba(156,163,175,0.1)", color: "#6b7280" }
+    }
+  })
+  return (
+    <span
+      class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium"
+      style={{ background: style().background, color: style().color, "border-radius": "4px" }}
+    >
+      {cfg().pulse && (
+        <span class="w-1.5 h-1.5 rounded-full animate-pulse" style={{ background: style().color }} />
+      )}
+      {cfg().label}
+    </span>
+  )
+}
+
+function SingleToolCard(props: { call: () => ToolCallInfo }): JSX.Element {
+  const family = createMemo(() => toolFamily(props.call().name))
   const label = createMemo(() => FAMILY_LABEL[family()])
   const summary = createMemo(() => {
-    const input = props.call.input
+    const input = props.call().input
     if (!input) return ""
-    if (props.call.filePath) return props.call.filePath.split(/[/\\]/).pop() ?? props.call.filePath
+    if (props.call().filePath) return props.call().filePath!.split(/[/\\]/).pop() ?? props.call().filePath!
     if (typeof input.command === "string") return input.command.length > 60 ? input.command.slice(0, 60) + "…" : input.command
     if (typeof input.pattern === "string") return input.pattern
     if (typeof input.query === "string") return input.query
-    
+
     // 技能调用：优先使用 displayName
-    if (props.call.displayName) return props.call.displayName
+    if (props.call().displayName) return props.call().displayName!
     if (typeof input.name === "string") return input.name
-    
+
     return ""
   })
   const tooltipText = createMemo(() => {
-    const input = props.call.input
-    if (props.call.filePath) return props.call.filePath
-    if (typeof input?.command === "string") return input.command
-    return undefined
+    const input = props.call().input
+    const base = props.call().filePath
+      ? props.call().filePath
+      : typeof input?.command === "string"
+        ? input.command
+        : undefined
+    const exit =
+      props.call().status === "error" && props.call().exitCode !== undefined
+        ? `退出码 ${props.call().exitCode}`
+        : undefined
+    return [base, exit].filter(Boolean).join("\n") || undefined
   })
   return (
     <div
+      data-tool-call-id={props.call().id}
       class="mx-3 px-4 py-2 flex items-center gap-2 text-xs"
       style={{
         "border-radius": "var(--octo-radius-md)",
@@ -103,12 +197,13 @@ function SingleToolCard(props: { call: ToolCallInfo }): JSX.Element {
           {summary()}
         </span>
       </Show>
-      <StatusBadge status={props.call.status} extraStyle={{ "margin-left": "auto" }} />
+      <StatusBadge status={props.call().status} extraStyle={{ "margin-left": "auto" }} />
     </div>
   )
 }
 
 type GroupedToolCalls = {
+  key: string
   family: ToolFamily
   calls: ToolCallInfo[]
 }
@@ -121,23 +216,30 @@ function groupByFamily(calls: ToolCallInfo[]): GroupedToolCalls[] {
     if (last && last.family === f) {
       last.calls.push(call)
     } else {
-      groups.push({ family: f, calls: [call] })
+      // 分组身份 = family + 该组首个稳定工具调用 id：不连续的同类型分组天然独立，
+      // 追加调用/状态更新不会改变已有分组身份。
+      groups.push({ key: `${f}:${call.id}`, family: f, calls: [call] })
     }
   }
   return groups
 }
 
-function ToolGroupCard(props: { group: GroupedToolCalls }): JSX.Element {
+function ToolGroupCard(props: {
+  group: GroupedToolCalls
+  expandedGroups?: Record<string, boolean>
+  onGroupToggle?: (key: string, open: boolean) => void
+}): JSX.Element {
   const isSingle = createMemo(() => props.group.calls.length === 1)
-  const [open, setOpen] = createSignal(false)
-
-  const allDone = createMemo(() => props.group.calls.every((c) => c.status === "done"))
-  const hasError = createMemo(() => props.group.calls.some((c) => c.status === "error"))
-  const overallStatus = createMemo((): ToolCallStatus => {
-    if (hasError()) return "error"
-    if (allDone()) return "done"
-    return "running"
-  })
+  const [localOpen, setLocalOpen] = createSignal(false)
+  const open = () => {
+    if (props.expandedGroups) return props.expandedGroups[props.group.key] ?? false
+    return localOpen()
+  }
+  const toggle = () => {
+    const next = !open()
+    if (props.onGroupToggle) props.onGroupToggle(props.group.key, next)
+    else setLocalOpen(next)
+  }
 
   const label = createMemo(() => FAMILY_LABEL[props.group.family])
 
@@ -147,11 +249,14 @@ function ToolGroupCard(props: { group: GroupedToolCalls }): JSX.Element {
       fallback={
         <div
           class="mx-3"
+          data-tool-group-key={props.group.key}
           style={{ "border-radius": "var(--octo-radius-md)" }}
         >
           <button
             type="button"
-            onClick={() => setOpen(!open())}
+            data-tool-group-toggle
+            onClick={toggle}
+            aria-expanded={open()}
             class="w-full px-4 py-2 flex items-center gap-2 text-xs text-left"
             style={{
               background: "var(--octo-surface-page)",
@@ -162,7 +267,7 @@ function ToolGroupCard(props: { group: GroupedToolCalls }): JSX.Element {
             <span style={{ color: "var(--octo-text-secondary)" }}>{label()}</span>
             <span style={{ color: "var(--octo-text-primary)" }}>x{props.group.calls.length}</span>
             <span class="flex-1" />
-            <StatusBadge status={overallStatus()} />
+            <GroupStatusBadge calls={props.group.calls} />
             <svg
               width="12" height="12" viewBox="0 0 12 12" fill="none"
               style={{ transform: open() ? "rotate(90deg)" : "rotate(0deg)", transition: "transform 0.15s", color: "var(--octo-text-disabled)" }}
@@ -172,25 +277,70 @@ function ToolGroupCard(props: { group: GroupedToolCalls }): JSX.Element {
           </button>
           <Show when={open()}>
             <div class="mt-2 flex flex-col gap-2">
-              <For each={props.group.calls}>
+              {/* Index 按位置复用 DOM 节点：调用对象更新/追加时不会重建已展开的条目 */}
+              <Index each={props.group.calls}>
                 {(call) => <SingleToolCard call={call} />}
-              </For>
+              </Index>
             </div>
           </Show>
         </div>
       }
     >
-      <SingleToolCard call={props.group.calls[0]} />
+      <Index each={props.group.calls}>
+        {(call) => <SingleToolCard call={call} />}
+      </Index>
     </Show>
   )
 }
 
-export function ToolCallGroupCard(props: { calls: ToolCallInfo[] }): JSX.Element {
-  const groups = createMemo(() => groupByFamily(props.calls))
+export function ToolCallGroupCard(props: {
+  calls: ToolCallInfo[]
+  expandedGroups?: Record<string, boolean>
+  onGroupToggle?: (key: string, open: boolean) => void
+}): JSX.Element {
+  const specs = createMemo(() => groupByFamily(props.calls))
+  const specsByKey = createMemo(() => new Map(specs().map((spec) => [spec.key, spec])))
+  // 稳定分组对象 + 独立响应式数据：同一 key 的分组只创建一次，工具状态/新增调用
+  // 只更新该分组自己的 calls，<For> 不会重挂载分组组件、丢失展开状态。
+  const views = new Map<string, { group: GroupedToolCalls; dispose: () => void }>()
+  const groups = createMemo(() => {
+    const currentSpecs = specs()
+    const activeKeys = new Set(currentSpecs.map((spec) => spec.key))
+    for (const [key, view] of views) {
+      if (activeKeys.has(key)) continue
+      view.dispose()
+      views.delete(key)
+    }
+    return currentSpecs.map((spec) => {
+      const existing = views.get(spec.key)
+      if (existing) return existing.group
+      const view = createRoot((dispose) => {
+        const current = createMemo(() => specsByKey().get(spec.key) ?? spec)
+        const group: GroupedToolCalls = {
+          get key() { return spec.key },
+          get family() { return current().family },
+          get calls() { return current().calls },
+        }
+        return { group, dispose }
+      })
+      views.set(spec.key, view)
+      return view.group
+    })
+  })
+  onCleanup(() => {
+    for (const view of views.values()) view.dispose()
+    views.clear()
+  })
   return (
     <div class="flex flex-col" style={{ gap: "8px" }}>
       <For each={groups()}>
-        {(group) => <ToolGroupCard group={group} />}
+        {(group) => (
+          <ToolGroupCard
+            group={group}
+            expandedGroups={props.expandedGroups}
+            onGroupToggle={props.onGroupToggle}
+          />
+        )}
       </For>
     </div>
   )
