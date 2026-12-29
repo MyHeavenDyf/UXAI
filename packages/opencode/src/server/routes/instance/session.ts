@@ -10,6 +10,7 @@ import { previewSession, PreviewPage } from "@/session/share-preview"
 import { MessageV2 } from "@/session/message-v2"
 import { SessionPrompt } from "@/session/prompt"
 import { SessionContinue } from "@/session/continue"
+import { SessionInterrupted } from "@/session/interrupted"
 import { ModelRouting } from "@/session/model-routing"
 import {
   authGenerationFromHeaders,
@@ -907,12 +908,15 @@ export const SessionRoutes = lazy(() =>
             Effect.gen(function* () {
               const session = yield* Session.Service
               yield* session.get(sessionID)
+              // 硬杀/重启留下的 pending/running 工具 part 在读取前收尾，避免历史轮次一直显示运行中。
+              yield* SessionInterrupted.recoverSession(sessionID)
               return yield* session.messages({ sessionID })
             }),
           )
           return c.json(messages)
         }
 
+        await runRequest("SessionRoutes.messages.recover", c, SessionInterrupted.recoverSession(sessionID))
         const page = await MessageV2.page({
           sessionID,
           limit: query.limit,
