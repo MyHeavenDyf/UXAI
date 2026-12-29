@@ -7869,6 +7869,11 @@ const sessionMessagesLoaded = createMemo(() => {
             card = { ...card, content: new TextDecoder().decode(buf) }
             contentLoadedFromFile = true
             octoLog("[MakePage] Loaded from file (desktop):", filePath)
+          } else {
+            // 双通道都读不到内容,且 Step -0.5 的落盘轮询已结束 → 判定文件不存在
+            // (涉及文件引用的产物可能已被用户/外部删除)→ 渲染层显示「文件不存在」占位。
+            // 存在但内容为空的文件不会误判:空 ArrayBuffer 是 truthy,上方 if (buf) 已置 loaded。
+            card = { ...card, fileMissing: true }
           }
         }
       }

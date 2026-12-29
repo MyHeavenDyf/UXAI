@@ -19,6 +19,7 @@ export type ResultTab = {
   createdAt: Date
   lastActivatedAt?: number
   fromAttachment?: boolean  // 会话区点击附件打开 → 隐藏历史按钮
+  fileMissing?: boolean     // 打开时磁盘上读不到内容 → 显示「文件不存在」占位(而非空白)
 }
 
 // ★ 用 createStore + produce 替代 createSignal:
@@ -46,6 +47,7 @@ export function createTabStore(options?: TabStoreOptions) {
         s[idx].content = card.content
         s[idx].title = card.title
         s[idx].artifactIdentifier = card.artifactIdentifier ?? s[idx].artifactIdentifier
+        s[idx].fileMissing = card.fileMissing ?? false
         s[idx].lastActivatedAt = Date.now()
         return
       }
@@ -63,6 +65,7 @@ export function createTabStore(options?: TabStoreOptions) {
         createdAt: card.createdAt,
         lastActivatedAt: Date.now(),
         fromAttachment: card.fromAttachment,
+        fileMissing: card.fileMissing,
       })
     }))
     setActiveId(card.id)
