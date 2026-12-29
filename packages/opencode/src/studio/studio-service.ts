@@ -410,7 +410,7 @@ function buildSubmittingAssistantText(input: StudioGenerationRequest) {
 }
 
 function submittingPromptRefine(input: StudioGenerationRequest): StudioPromptRefineResult {
-  if (input.board) return promptPassthroughRefine(input)
+  if (input.board || shouldPassthroughReferenceImagePrompt(input)) return promptPassthroughRefine(input)
   const prompt = input.effectivePrompt?.trim() || input.refinedPrompt?.trim() || buildEffectivePrompt(input)
   return {
     assistantText: buildSubmittingAssistantText(input),

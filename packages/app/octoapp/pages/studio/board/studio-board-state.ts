@@ -27,6 +27,9 @@ export type {
 } from "@opencode-ai/core/studio-board"
 export type BoardResults = Record<string, StudioGenerationResult>
 
+// Keep older documents with longer titles readable until the user renames the card.
+export const BOARD_CARD_TITLE_LIMIT = 100
+
 export function boardCardSize(width?: number, height?: number) {
   if (
     typeof width !== "number" ||

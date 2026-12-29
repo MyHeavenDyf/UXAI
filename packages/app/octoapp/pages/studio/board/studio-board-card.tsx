@@ -1,9 +1,8 @@
 import { createEffect, createMemo, on, Show } from "solid-js"
 import { createStore } from "solid-js/store"
-import { BOARD_TITLE_LIMIT } from "@opencode-ai/core/studio-board"
 import {
+  BOARD_CARD_TITLE_LIMIT,
   boardDisplayedMedia,
-  boardFailed,
   boardMedia,
   boardRebootable,
   boardCardSize,
@@ -23,8 +22,7 @@ export function StudioBoardCardView(props: {
   selected: boolean
   locked: boolean
   editingBlocked: boolean
-  historyCover: boolean
-  failureSuppressed: boolean
+  showFailure: boolean
   rebootBlocked: boolean
   mediaURL: (value?: string) => string | undefined
   onOperate: (action: "cancel" | "reboot") => void
@@ -44,9 +42,7 @@ export function StudioBoardCardView(props: {
   zoom?: number
 }) {
   const current = () => props.results[props.card.currentGenerationID ?? ""]
-  const hasFailure = () =>
-    !props.operation && (!!props.submissionError || (!props.failureSuppressed && boardFailed(current())))
-  const showFailure = () => !props.historyCover && hasFailure()
+  const showFailure = () => props.showFailure
   const needsRefresh = () => props.operation === "unknown" || (!props.operation && current()?.status === "abnormal")
   const cancellable = () => !props.operation && ["creating", "queued", "running"].includes(current()?.status ?? "")
   const operationLabel = () =>
@@ -78,8 +74,9 @@ export function StudioBoardCardView(props: {
   )
   const rename = () => {
     if (!media.renaming) return
-    const title = media.title.trim().slice(0, BOARD_TITLE_LIMIT)
     setMedia("renaming", false)
+    if (media.title === props.card.title) return
+    const title = media.title.trim().slice(0, BOARD_CARD_TITLE_LIMIT)
     if (title && title !== props.card.title) props.onRename?.(title)
   }
   let element!: HTMLElement
@@ -143,10 +140,13 @@ export function StudioBoardCardView(props: {
           }}
         >
           <span class="studio-board-card-icon" aria-hidden="true" />
-          <Show when={media.renaming} fallback={props.card.title}>
+          <Show
+            when={media.renaming}
+            fallback={<span class="studio-board-card-name" title={props.card.title}>{props.card.title}</span>}
+          >
             <input
               aria-label="节点名称"
-              maxlength={BOARD_TITLE_LIMIT}
+              maxlength={BOARD_CARD_TITLE_LIMIT}
               value={media.title}
               onInput={(event) => setMedia("title", event.currentTarget.value)}
               onBlur={rename}

@@ -47,6 +47,7 @@ export function StudioBoardResults(props: {
       })),
       state.contentWidth || undefined,
       state.fullscreen ? 18 : 8,
+      props.card.kind === "video",
     ),
   )
   const placements = createMemo(() =>

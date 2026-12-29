@@ -8,7 +8,10 @@ import { StudioGenerationTable } from "@/studio/studio-generation.sql"
 import { createGeneration, getGeneration } from "@/studio/studio-service"
 import { provideTestInstance, tmpdir } from "../fixture/fixture"
 
-test("doodle edit forwards the coordinate prompt from effectivePrompt to the model", async () => {
+test.each([
+  { name: "ordinary reference image", doodleEdit: false },
+  { name: "doodle edit with coordinates", doodleEdit: true },
+])("$name ignores previous conversation context", async ({ doodleEdit }) => {
   const requests: { args?: { prompt?: string } }[] = []
   using upstream = Bun.serve({
     hostname: "127.0.0.1",
@@ -63,8 +66,8 @@ test("doodle edit forwards the coordinate prompt from effectivePrompt to the mod
         }).run(),
       )
       try {
-        const prompt = "@主体1这里放一个圆形的扫地机器人"
-        const effectivePrompt = "图1<bbox>500 0 999 500</bbox>这里放一个圆形的扫地机器人"
+        const prompt = doodleEdit ? "@主体1这里放一个圆形的扫地机器人" : "把扫地机器人改成白色"
+        const effectivePrompt = doodleEdit ? "图1<bbox>500 0 999 500</bbox>这里放一个圆形的扫地机器人" : undefined
         const accepted = await createGeneration({
           sessionID,
           capability: "image.generate",
@@ -75,13 +78,13 @@ test("doodle edit forwards the coordinate prompt from effectivePrompt to the mod
           detailTitle: prompt,
           effectivePrompt,
           referenceImages: ["data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="],
-          extra: { imageTool: "internel", doodleEdit: true, skipPromptRefine: true, resolution: "1K" },
+          extra: { imageTool: "internel", doodleEdit, studioContext: "上一轮是一只猫", resolution: "1K" },
         })
         const deadline = Date.now() + 5_000
         while (Date.now() < deadline && requests.length === 0) await Bun.sleep(25)
         expect(requests).toHaveLength(1)
-        expect(requests[0]?.args?.prompt).toBe(effectivePrompt)
-        expect((await getGeneration(accepted.id)).prompt).toBe(effectivePrompt)
+        expect(requests[0]?.args?.prompt).toBe(effectivePrompt ?? prompt)
+        expect((await getGeneration(accepted.id)).prompt).toBe(effectivePrompt ?? prompt)
         expect((await getGeneration(accepted.id)).displayPrompt).toBe(prompt)
         expect((await getGeneration(accepted.id)).detailPrompt).toBe(prompt)
       } finally {
@@ -92,4 +95,4 @@ test("doodle edit forwards the coordinate prompt from effectivePrompt to the mod
       }
     },
   })
-})
+}, 30_000)
