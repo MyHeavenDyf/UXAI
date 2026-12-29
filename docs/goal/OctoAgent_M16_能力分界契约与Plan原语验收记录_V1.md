@@ -56,11 +56,19 @@
 - 复验:boundary 三件套 10 pass / 0 fail;opencode typecheck exit 0;上一批组件测试与 question 套件结论不变。
 - 如实标注:**GUI 实机走查未做**(NativePlanReview 经组件测试与双 dock 接线验证,未在桌面端实机点过);批次验收仅覆盖自动化可达路径。
 
+### 第五批(T2:legacy 引擎冻结)
+
+- **存量统计**:`packages/opencode/script/legacy-inventory.ts`——映射按 engine 分桶 + 按 `hasActiveLegacyPlan` 逐 owner 扫描(含无映射的 pre-M13 计划属主);本机口径(`~/.local/share/opencode/opencode-local.db`):4 映射全 native、**0 活跃 legacy**;权威存量须在生产库采集。
+- **冻结守卫**:`test/runtime/m16-t2-legacy-freeze.test.ts` 4 pass——①`task-plan.ts` ≤ 2055 行(fix-only 封顶);②互斥表单一权威(`LEGACY_DENY`/`NATIVE_DENY` 仅 octo-runtime,host 零副本);③回滚开关语义(`OPENCODE_RUNTIME_NATIVE_AGENT=0` → 新根 legacy;深覆盖沿用 m13-engine);④inventory 脚本存在且文档化删除门槛。
+- 决策 **D-124**(冻结声明)入 `DECISIONS.md`;`CONTRACTS/capability-ownership.md` §3 更新为冻结口径。
+- 验证:m16-t2-legacy-freeze 4 pass / 0 fail;boundary 三件套 10 pass / 0 fail;opencode typecheck exit 0。
+- 代码行为零变更(纯新增脚本/测试/文档),冻结即时生效。
+
 ## 3. 未完成项(如实标注)
 
 - T1:**自动化 DoD 已闭环**(第四批);GUI 实机走查未做(桌面端真实点击验证 NativePlanReview)
-- T2(legacy 冻结):未开始(下一批次)
-- T3(事件面):未开始;board 变更 hook 探测列 T3 批次
+- T2:**已完成**(第五批,D-124);生产库权威存量待采集(删除条件之一)
+- T3(事件面):未开始(下一批次);board 变更 hook 探测列 T3 批次
 - T4:升级演练批(npm `0.4.0-rc.1` 矩阵)未执行;守护测试 CI 挂载未做;注入服务形状 schema 契约测试未写
 - 本机环境:solid DOM 测试需 `--conditions=browser`(全部 octoapp DOM 测试受影响,非本分支引入)
 - 每个后续实现批次验收时须复跑守护三件套(任务书 §4)

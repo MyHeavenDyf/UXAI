@@ -1703,6 +1703,18 @@
 - 验证：与 D-122 同批守护测试。
 - 残余：服务形状的显式 schema 契约测试未写，列入 T4 版本矩阵范围。
 
+### D-124 M16：legacy 引擎冻结（fix-only，用户裁决约束下执行）
+
+- 背景：任务书 V1.1 T2。native 已是新会话默认（D-121），双引擎并行维护成本高；`task-plan.ts`（2055 行，split 口径）需封顶。边界约束（D-122）不涉及本决策——legacy 全在隔离层内。
+- 结论：
+  - **冻结**：legacy 路径只修不增；新能力一律只做 native 侧；
+  - **回滚路径保留**：`OPENCODE_RUNTIME_NATIVE_AGENT=0`（语义回归在 `m13-engine.test.ts`）；**删除条件** = 生产库 `script/legacy-inventory.ts` 报告 `activeLegacySessions = 0` 且 DSH 发布正式版；
+  - **互斥表单一权威**：`LEGACY_DENY`/`NATIVE_DENY` 仅在 `octo-runtime/index.js` 定义，host 侧零副本（`m16-t2-legacy-freeze.test.ts` 断言）；
+  - **行数封顶**：`task-plan.ts` ≤ 2055 行，由 `m16-t2-legacy-freeze.test.ts` 回归断言；超限须在 DECISIONS 显式豁免并说明为何不能落在 native 侧。
+- 影响：新增 `packages/opencode/script/legacy-inventory.ts`（存量统计：映射按 engine 分桶 + 按 `hasActiveLegacyPlan` 逐 owner 扫描，含无映射的 pre-M13 计划属主）与 `test/runtime/m16-t2-legacy-freeze.test.ts` 四条守卫。
+- 验证：m16-t2-legacy-freeze 4 pass / 0 fail；本机口径 inventory（`~/.local/share/opencode/opencode-local.db`）：4 映射全 native、0 活跃 legacy；boundary 三件套 10 pass；opencode typecheck exit 0。
+- 残余：**生产机器的权威存量未采集**（须在生产库跑 inventory 后方可评估删除）；T4 升级演练后复核冻结条件。
+
 ## 待决策
 
 | 编号 | 决策 | 依赖 | 期限 |

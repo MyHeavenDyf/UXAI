@@ -22,9 +22,9 @@
 
 DSH 不直连模型 API:其 LLM 调用经 `octo-model-bridge` 转回 Octo Provider 栈,工具经 `octo-tool-bridge` 走 Octo ToolRegistry,MCP 经 `octo-mcp-bridge` 代理(含 OAuth 凭据)。理由:Octo Provider 栈是唯一权威(凭据、状态灯、provider 插件、`directory+provider+model` 路由);DSH 为黑盒(边界宪章),把凭据塞进黑盒违反隔离方向。代价(回环一跳、DSH 升级双侧重验)由版本矩阵管控。
 
-## 3. 引擎互斥(过渡期)
+## 3. 引擎互斥(过渡期,已冻结)
 
-`SessionEngine = native | legacy`(`engine.ts`):native 引擎下 DSH 拥有 Goal/Teams/Subagent/Jobs,产品只观察;legacy 保留产品 TaskPlan 为步骤权威。工具可见性按引擎互斥(`LEGACY_DENY`/`NATIVE_DENY`,定义在 `octo-runtime`)。M16-T2 冻结 legacy(只修不增);回滚开关 `OPENCODE_RUNTIME_NATIVE_AGENT=0` 保留至 DSH 正式版。
+`SessionEngine = native | legacy`(`engine.ts`):native 引擎下 DSH 拥有 Goal/Teams/Subagent/Jobs,产品只观察;legacy 保留产品 TaskPlan 为步骤权威。工具可见性按引擎互斥(`LEGACY_DENY`/`NATIVE_DENY`,**单一权威定义在 `octo-runtime/index.js`**,host 侧零副本)。**legacy 自 M16-T2 起冻结为 fix-only(D-124)**:新能力只做 native 侧,`task-plan.ts` 行数封顶 2055;回滚开关 `OPENCODE_RUNTIME_NATIVE_AGENT=0` 保留,删除条件见 D-124。
 
 ## 4. 变更规则
 
