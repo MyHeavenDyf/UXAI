@@ -1,3 +1,7 @@
+import { refineFailureDetails } from "./studio-prompt-refine-failure"
+import { selectRefineModel } from "./studio-text-model"
+import { isMeaninglessStudioPromptRefineText, readPromptRefineLLMStream } from "./studio-prompt-refine-parser"
+export { isMeaninglessStudioPromptRefineText } from "./studio-prompt-refine-parser"
 import { boardTemplateContent } from "@opencode-ai/core/studio-board-template"
 import { effectiveStyleTemplate, styleTemplatePromptPayload, templateFixedImages, StudioGenerationRestorationInput } from "@opencode-ai/core/studio-style-template"
 import { InternalCreateRejectedError, InternalCreateUnknownError, InternalRebootRejectedError } from "@/tool/internel_image_generate"
@@ -411,7 +415,9 @@ function buildSubmittingAssistantText(input: StudioGenerationRequest) {
 
 function submittingPromptRefine(input: StudioGenerationRequest): StudioPromptRefineResult {
   if (input.board || shouldPassthroughReferenceImagePrompt(input)) return promptPassthroughRefine(input)
-  const prompt = input.effectivePrompt?.trim() || input.refinedPrompt?.trim() || buildEffectivePrompt(input)
+  const prompt = shouldRefineWithLLM(input)
+    ? input.prompt.trim()
+    : input.effectivePrompt?.trim() || input.refinedPrompt?.trim() || input.prompt.trim()
   return {
     assistantText: buildSubmittingAssistantText(input),
     refinedPrompt: prompt,
@@ -446,23 +452,8 @@ function stripUndefined(value: unknown): unknown {
   )
 }
 
-function studioContext(input: StudioGenerationRequest) {
-  const value = input.extra?.studioContext
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined
-}
-
-function buildEffectivePrompt(input: StudioGenerationRequest) {
-  if (input.capability === "image.layer-separation") return input.prompt
-  const context = studioContext(input)
-  if (!context) return input.prompt
-  return `延续上一轮画面：${context}。${input.prompt}`
-}
-
 function generationPrompt(input: StudioGenerationRequest) {
-  const effectivePrompt = (input as StudioGenerationPromptInput).effectivePrompt
-  return typeof effectivePrompt === "string" && effectivePrompt.trim().length > 0
-    ? effectivePrompt.trim()
-    : buildEffectivePrompt(input)
+  return input.effectivePrompt?.trim() || input.prompt.trim()
 }
 
 function fallbackDetailTitle(input: StudioGenerationRequest) {
@@ -516,12 +507,6 @@ function previousEffectivePrompt(previous?: StudioGenerationRecord) {
   )
 }
 
-function buildEffectivePromptFromPrevious(input: StudioGenerationRequest, previous?: StudioGenerationRecord) {
-  const previousPrompt = previousEffectivePrompt(previous)
-  if (!previousPrompt) return buildEffectivePrompt(input)
-  return `延续上一轮画面：${previousPrompt}。${input.prompt}`
-}
-
 function promptPassthroughRefine(input: StudioGenerationRequest): StudioPromptRefineResult {
   const prompt = input.effectivePrompt?.trim() || input.prompt.trim()
   return {
@@ -532,24 +517,10 @@ function promptPassthroughRefine(input: StudioGenerationRequest): StudioPromptRe
   }
 }
 
-function promptRefineFallback(
-  input: StudioGenerationRequest,
-  previous?: StudioGenerationRecord,
-): StudioPromptRefineResult {
-  const regenerateText = input.displayPrompt?.trim() === "再次生成"
-  const restoredPrompt = input.effectivePrompt?.trim() || input.refinedPrompt?.trim()
-  const effectivePrompt =
-    restoredPrompt || (regenerateText ? input.prompt : buildEffectivePromptFromPrevious(input, previous))
+function promptRefineFallback(input: StudioGenerationRequest) {
+  const effectivePrompt = input.prompt.trim()
   return {
-    assistantText: regenerateText
-      ? "好的，我会按当前结果的配置重新生成。"
-      : shouldRefineWithLLM(input)
-        ? input.capability === "video.generate"
-          ? "好的，我会根据你的描述创作视频。"
-          : input.sourceImage
-            ? "好的，我会基于当前画面继续创作。"
-            : "好的，我会根据你的描述创作画面。"
-        : buildSubmittingAssistantText(input),
+    assistantText: buildSubmittingAssistantText(input),
     refinedPrompt: effectivePrompt,
     effectivePrompt,
     fallback: true,
@@ -753,66 +724,11 @@ function promptRefineInput(input: StudioGenerationRequest, previous?: StudioGene
   }
 }
 
-const promptRefineSchema = z.object({
-  assistantText: z.string().min(1),
-  refinedPrompt: z.string().min(1),
-})
-
-function parsePromptRefineText(text: string) {
-  const trimmed = text.trim()
-  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)?.[1]
-  const objectStart = trimmed.indexOf("{")
-  const objectEnd = trimmed.lastIndexOf("}")
-  const candidates = [
-    trimmed,
-    fenced,
-    objectStart >= 0 && objectEnd > objectStart ? trimmed.slice(objectStart, objectEnd + 1) : undefined,
-  ].filter((item): item is string => Boolean(item))
-  for (const item of candidates) {
-    try {
-      const parsed = promptRefineSchema.safeParse(JSON.parse(item))
-      if (parsed.success) return parsed.data
-    } catch {
-      continue
-    }
-  }
-}
-
-function completePromptRefineResult(parsed: z.infer<typeof promptRefineSchema>): StudioPromptRefineResult {
-  return {
-    ...parsed,
-    effectivePrompt: parsed.refinedPrompt,
-  }
-}
-
-export function isMeaninglessStudioPromptRefineText(value?: string) {
-  const normalized = value?.trim().toLowerCase()
-  if (!normalized) return true
-  if (["null", "undefined", "none", "n/a", "na"].includes(normalized)) return true
-  return /^[\s.。…·、,，;；:：!！?？~～_\-]+$/.test(normalized)
-}
-
-function studioPromptRefineInvalidFields(result: StudioPromptRefineResult) {
-  return [
-    ...(isMeaninglessStudioPromptRefineText(result.refinedPrompt) ? ["refinedPrompt"] : []),
-    ...(isMeaninglessStudioPromptRefineText(result.assistantText) ? ["assistantText"] : []),
-  ]
-}
-
 export function normalizeStudioPromptRefineResult(
   input: StudioGenerationRequest,
   result: StudioPromptRefineResult,
 ): StudioPromptRefineResult {
-  if (isMeaninglessStudioPromptRefineText(result.refinedPrompt)) {
-    const prompt = input.prompt.trim()
-    return {
-      assistantText: buildSubmittingAssistantText(input),
-      refinedPrompt: prompt,
-      effectivePrompt: prompt,
-      fallback: true,
-      raw: result.raw,
-    }
-  }
+  if (isMeaninglessStudioPromptRefineText(result.refinedPrompt)) return { ...promptRefineFallback(input), raw: result.raw }
   return {
     ...result,
     assistantText: isMeaninglessStudioPromptRefineText(result.assistantText)
@@ -845,10 +761,6 @@ const STUDIO_PROMPT_REFINE_AGENT_PROMPT =
   "You are a Studio prompt refinement assistant. Follow the task instructions exactly."
 const STUDIO_DETAIL_TITLE_AGENT_PROMPT =
   "You are a Studio title refinement assistant. Follow the task instructions exactly."
-
-class StudioPromptRefineParsed {
-  constructor(readonly result: StudioPromptRefineResult) {}
-}
 
 function studioPromptRefineAgent(agent: Agent.Info | undefined): Agent.Info {
   return {
@@ -887,51 +799,6 @@ async function getStudioDetailTitleAgent() {
   return studioDetailTitleAgent(agent)
 }
 
-function readPromptRefineLLMStream(stream: Stream.Stream<LLM.Event, unknown>, startedAt: number) {
-  return Effect.gen(function* () {
-    let text = ""
-    let abortReason: string | undefined
-    let finishReason: string | undefined
-    const result = yield* stream.pipe(
-      Stream.runForEach((part) => {
-        if (part.type === "error") return Effect.fail(part.error)
-        if (part.type === "abort") {
-          return Effect.sync(() => {
-            abortReason = typeof part.reason === "string" ? part.reason : undefined
-          })
-        }
-        if (part.type === "finish") {
-          return Effect.sync(() => {
-            finishReason = part.finishReason
-          })
-        }
-        if (part.type !== "text-delta") return Effect.void
-        return Effect.sync(() => {
-          text += part.text
-          return parsePromptRefineText(text)
-        }).pipe(
-          Effect.flatMap((parsed) =>
-            parsed ? Effect.fail(new StudioPromptRefineParsed(completePromptRefineResult(parsed))) : Effect.void,
-          ),
-        )
-      }),
-      Effect.as(undefined as StudioPromptRefineResult | undefined),
-      Effect.catchIf(
-        (error) => error instanceof StudioPromptRefineParsed,
-        (error) => Effect.succeed(error.result),
-      ),
-    )
-    if (result) return result
-    const parsed = parsePromptRefineText(text)
-    if (parsed) return completePromptRefineResult(parsed)
-    return yield* Effect.fail(
-      new Error(
-        `Studio prompt refine did not return valid JSON. timedOut=false elapsed=${Date.now() - startedAt} finishReason=${finishReason ?? "unknown"} abortReason=${abortReason ?? "unknown"} raw=${promptRefineTextPreview(text)}`,
-      ),
-    )
-  })
-}
-
 function studioToolInput(request: StudioGenerationPromptInput, promptRefine: StudioPromptRefineResult) {
   return {
     capability: request.capability,
@@ -964,8 +831,9 @@ const IMAGE_PROMPT_REFINE_SYSTEM = [
   "- assistantText 不超过 40 个中文字。",
   "- refinedPrompt 只描述要生成的画面内容。",
   "- refinedPrompt 不超过 300 个中文字。",
-  "- 输出必须是单个 JSON object，不要 markdown，不要代码块，不要解释文字。",
-  "- 只输出 JSON。",
+  "- 正文必须独立完整，直接写出要保留的视觉元素，不要用“延续上一轮画面”等指代替代描述。",
+  "- 只输出以下两个同级标签，正文在前，不要属性、代码块、JSON 或解释。",
+  "<refinedPrompt>完整生成描述</refinedPrompt><assistantText>简短回复</assistantText>",
 ].join("\n")
 
 const VIDEO_PROMPT_REFINE_SYSTEM = [
@@ -983,8 +851,9 @@ const VIDEO_PROMPT_REFINE_SYSTEM = [
   "- assistantText 不超过 40 个中文字。",
   "- refinedPrompt 只描述要生成的视频内容。",
   "- refinedPrompt 不超过 300 个中文字。",
-  "- 输出必须是单个 JSON object，不要 markdown，不要代码块，不要解释文字。",
-  "- 只输出 JSON。",
+  "- 正文必须独立完整，直接写出要保留的视觉元素，不要用“延续上一轮画面”等指代替代描述。",
+  "- 只输出以下两个同级标签，正文在前，不要属性、代码块、JSON 或解释。",
+  "<refinedPrompt>完整生成描述</refinedPrompt><assistantText>简短回复</assistantText>",
 ].join("\n")
 
 function promptRefineSystem(input: StudioGenerationRequest) {
@@ -1000,9 +869,10 @@ async function refineStudioPrompt(
   if (session.studio_mode === "board") return promptPassthroughRefine(input)
   if (shouldPassthroughEditorPrompt(input)) return promptPassthroughRefine(input)
   if (shouldPassthroughReferenceImagePrompt(input)) return promptPassthroughRefine(input)
+  if (!shouldRefineWithLLM(input)) return promptPassthroughRefine(input)
+  const startedAt = Date.now()
   const sessionID = SessionID.zod.parse(session.id)
-  const previous = lastSuccessfulGeneration(sessionID)
-  if (!shouldRefineWithLLM(input)) return promptRefineFallback(input, previous)
+  let stage = "history"
   let timedOut = false
   const controller = new AbortController()
   const timeout = setTimeout(() => {
@@ -1011,18 +881,21 @@ async function refineStudioPrompt(
   }, PROMPT_REFINE_TIMEOUT_MS)
   const abortSignal = options?.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal
   try {
+    const previous = lastSuccessfulGeneration(sessionID)
+    stage = "model"
     const response = await studioPromptProviderRuntime.runPromise(
       (provider) =>
         Effect.gen(function* () {
           const config = yield* Effect.promise(() => studioPromptConfigRuntime.runPromise((service) => service.get()))
-          const enabledModels = studioPromptRefineEnabledModels(input)
-          const selected = yield* selectStudioTextModel(
+          const selected = yield* selectRefineModel(
             provider,
-            session,
             new Set(config.disabled_providers ?? []),
-            enabledModels,
+            input.promptRefineModels,
+            session.model ?? undefined,
+            config.small_model,
           )
-          const resolved = yield* provider.getModel(selected.providerID, selected.modelID)
+          const resolved = selected.model
+          stage = "request"
           const agent = yield* Effect.promise(() => getStudioPromptRefineAgent())
           const system = [promptRefineSystem(input)]
           const userContent = JSON.stringify(promptRefineInput(input, previous), null, 2)
@@ -1033,8 +906,8 @@ async function refineStudioPrompt(
             time: { created: Date.now() },
             agent: "octo_studio",
             model: {
-              providerID: selected.providerID,
-              modelID: selected.modelID,
+              providerID: resolved.providerID,
+              modelID: resolved.id,
             },
           }
           const streamInput: LLM.StreamInput = {
@@ -1056,14 +929,12 @@ async function refineStudioPrompt(
           }
           console.log("[studio.service] prompt refine model", {
             sessionID: session.id,
-            selectionSource: selected.source,
-            selectedProviderID: selected.providerID,
-            selectedModelID: selected.modelID,
+            selectionTier: selected.tier,
             resolvedProviderID: resolved.providerID,
             resolvedModelID: resolved.id,
             apiID: resolved.api.id,
             apiNpm: resolved.api.npm,
-            enabledModelCount: enabledModels?.size,
+            candidateCount: selected.count,
           })
           console.log("[studio.service] prompt refine llm stream", {
             sessionID: session.id,
@@ -1080,7 +951,7 @@ async function refineStudioPrompt(
           return {
             result: yield* Effect.promise(() =>
               studioPromptLLMRuntime.runPromise(
-                (llm) => readPromptRefineLLMStream(llm.stream(streamInput), Date.now()),
+                (llm) => readPromptRefineLLMStream(llm.stream(streamInput)),
                 { signal: abortSignal },
               ),
             ),
@@ -1090,27 +961,24 @@ async function refineStudioPrompt(
         }),
       { signal: abortSignal },
     )
-    const invalidFields = studioPromptRefineInvalidFields(response.result)
-    if (invalidFields.length > 0) {
-      console.warn("[studio.service] prompt refine meaningless output", {
-        sessionID: session.id,
-        capability: input.capability,
-        providerID: response.providerID,
-        modelID: response.modelID,
-        invalidFields,
-        assistantTextLength: response.result.assistantText.length,
-        refinedPromptLength: response.result.refinedPrompt.length,
-      })
-    }
+    console.log("[studio.service] prompt refine parsed", {
+      sessionID: session.id,
+      providerID: response.providerID,
+      modelID: response.modelID,
+      protocol: response.result.protocol,
+      defaultReply: isMeaninglessStudioPromptRefineText(response.result.assistantText),
+      elapsedMs: Date.now() - startedAt,
+    })
     return normalizeStudioPromptRefineResult(input, { ...response.result, raw: response.result })
   } catch (error) {
-    if (options?.signal?.aborted || (isAbortError(error) && !timedOut)) throw error
+    if (options?.signal?.aborted) throw error
     console.warn("[studio.service] prompt refine failed", {
       sessionID: session.id,
       capability: input.capability,
-      error,
+      elapsedMs: Date.now() - startedAt,
+      ...refineFailureDetails(error, stage, timedOut),
     })
-    return promptRefineFallback(input, previous)
+    return promptRefineFallback(input)
   } finally {
     clearTimeout(timeout)
   }

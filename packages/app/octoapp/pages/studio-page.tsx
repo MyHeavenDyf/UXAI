@@ -78,7 +78,6 @@ import type {
   StudioMode,
 } from "./studio/types"
 import {
-  buildStudioConversationContext,
   buildStudioDisplayPrompt,
   buildStudioInputImages,
   buildStudioTurns,
@@ -4859,14 +4858,6 @@ function StudioPageContent() {
         ...(nextCapability === "video.generate" ? { generateAudio: videoGenerateAudio() } : {}),
       }),
     })
-    const studioContext = overrides?.useRestoredInputs
-      ? ""
-      : params.id
-        ? buildStudioConversationContext({
-            messages: dataStore.message[params.id] ?? [],
-            parts: dataStore.part,
-          })
-        : ""
     const generationExtra = {
       ...(nextCapability === "image.layer-separation"
         ? {
@@ -4877,7 +4868,6 @@ function StudioPageContent() {
         }
         : {}),
       ...(overrides?.extra ?? {}),
-      ...(studioContext ? { studioContext } : {}),
       ...(Object.keys(mentionImages).length ? { mentionImages } : {}),
       ...(nextCapability === "image.generate" && referenceImages.length && !overrides?.referenceImages
         ? { referenceImageNames: assets().map((a) => a.name) }

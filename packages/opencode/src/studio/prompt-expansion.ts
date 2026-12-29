@@ -7,7 +7,7 @@ import { LLM } from "@/session/llm"
 import type { Agent } from "@/agent/agent"
 import type { MessageV2 } from "@/session/message-v2"
 import { ModelID, ProviderID } from "@/provider/schema"
-import { modelsApiCatalog } from "@/plugin/model-headers"
+import { textModelCandidates } from "./studio-text-model"
 import { expansionOutputContext } from "./prompt-expansion-context"
 import { logExpansionOutput, logRecommendationFailure, recommendationLogIDs, type ExpansionOutputDiagnostics } from "./prompt-recommendation-log"
 import { RecommendationError, type Submission, type ExpansionInput } from "./prompt-recommendation-schema"
@@ -15,22 +15,6 @@ import { RecommendationError, type Submission, type ExpansionInput } from "./pro
 const providerRuntime = makeRuntime(Provider.Service, Provider.defaultLayer)
 const configRuntime = makeRuntime(Config.Service, Config.defaultLayer)
 const llmRuntime = makeRuntime(LLM.Service, LLM.defaultLayer)
-const expansionCatalogProvider = z.object({
-  models: z.record(
-    z.string(),
-    z.object({
-      modalities: z
-        .object({ input: z.array(z.string()).optional(), output: z.array(z.string()).optional() })
-        .optional(),
-      capabilities: z
-        .object({
-          input: z.object({ text: z.boolean().optional(), image: z.boolean().optional() }).optional(),
-          output: z.object({ text: z.boolean().optional() }).optional(),
-        })
-        .optional(),
-    }),
-  ),
-})
 export type ExpansionServices = { provider: Provider.Interface; config: Config.Interface; llm?: LLM.Interface }
 export type ExpansionPreview = {
   start: (attempt: 1 | 2) => Effect.Effect<void, unknown>
@@ -324,57 +308,19 @@ export async function selectExpansionModel(
   const select = (provider: Provider.Interface) =>
     Effect.gen(function* () {
       const connected = yield* provider.list()
-      const catalog = Object.values(connected).some((item) => item.source === "remote")
-        ? yield* Effect.promise(modelsApiCatalog)
-        : undefined
-      // Remote catalog conversion loses the distinction between absent and explicitly false capabilities.
-      // Apply the same text defaults as the frontend only to this expansion's model copy.
-      const expansionModel = (model: Provider.Model) => {
-        if (connected[model.providerID]?.source !== "remote") return model
-        const parsed = expansionCatalogProvider.safeParse(catalog?.[model.providerID])
-        const declaration = parsed.success ? parsed.data.models[model.id] : undefined
-        if (!declaration) return model
-        return {
-          ...model,
-          capabilities: {
-            ...model.capabilities,
-            input: {
-              ...model.capabilities.input,
-              text: declaration.modalities?.input?.includes("text") ?? declaration.capabilities?.input?.text ?? true,
-              image:
-                declaration.modalities?.input?.includes("image") ?? declaration.capabilities?.input?.image ?? false,
-            },
-            output: {
-              ...model.capabilities.output,
-              text: declaration.modalities?.output?.includes("text") ?? declaration.capabilities?.output?.text ?? true,
-            },
-          },
-        }
-      }
-      const candidates = input.availableModels.filter(
-        (candidate, index, all) =>
-          all.findIndex((item) => item.providerID === candidate.providerID && item.modelID === candidate.modelID) ===
-          index,
-      )
-      const preferred = candidates.find(
-        (item) => item.providerID === current?.providerID && item.modelID === current?.id,
-      )
-      const ordered = preferred ? [preferred, ...candidates.filter((item) => item !== preferred)] : candidates
-      const eligible = ordered.flatMap((candidate) => {
-        const model = connected[ProviderID.make(candidate.providerID)]?.models[ModelID.make(candidate.modelID)]
-        if (!model || disabled.has(candidate.providerID)) return []
-        const normalized = expansionModel(model)
-        if (!normalized.capabilities.input.text || !normalized.capabilities.output.text) return []
-        if (input.images.length > 0 && !normalized.capabilities.input.image) return []
-        return [{ candidate, model: normalized }]
-      })
+      const pool = yield* textModelCandidates(connected, disabled, input.availableModels)
+      const eligible = pool.eligible.filter((item) => !input.images.length || item.model.capabilities.input.image)
+      const preferred = eligible.find((item) =>
+        item.candidate.providerID === current?.providerID && item.candidate.modelID === current.id,
+      )?.candidate
+      eligible.sort((a, b) => Number(b.candidate === preferred) - Number(a.candidate === preferred))
       // Input requirements take precedence over the session's model preference.
       const selected =
         input.images.length > 0
           ? eligible[0]
           : (eligible.find((item) => !item.model.capabilities.input.image) ?? eligible[0])
       if (!selected) return yield* Effect.fail(new RecommendationError("NO_ELIGIBLE_MODEL", 503))
-      const model = expansionModel(
+      const model = pool.normalize(
         yield* provider.getModel(
           ProviderID.make(selected.candidate.providerID),
           ModelID.make(selected.candidate.modelID),
@@ -389,7 +335,7 @@ export async function selectExpansionModel(
         resolvedModelID: model.id,
         apiID: model.api.id,
         apiNpm: model.api.npm,
-        candidateCount: candidates.length,
+        candidateCount: pool.count,
         imageCount: input.images.length,
       })
       yield* provider.getLanguage(model)

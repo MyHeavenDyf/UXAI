@@ -832,21 +832,6 @@ export function latestStudioTurn(input: { messages: Message[]; parts: Record<str
   return turns[turns.length - 1]
 }
 
-export function buildStudioTurnSummary(turn: StudioTurnData) {
-  return turn.result?.prompt || turn.userText
-}
-
-export function buildStudioConversationContext(input: {
-  messages: Message[]
-  parts: Record<string, Part[]>
-  fallback?: StudioTurnFallback
-}) {
-  const turns = buildStudioTurns(input)
-  const lastSuccessful = [...turns].reverse().find((turn) => (turn.result?.images.length ?? 0) > 0)
-  if (!lastSuccessful) return ""
-  return buildStudioTurnSummary(lastSuccessful)
-}
-
 export function buildStudioDisplayPrompt(text: string) {
   return extractUserDemand(text).split("\n")[0]?.trim() || "新建对话"
 }

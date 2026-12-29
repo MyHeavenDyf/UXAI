@@ -1,3 +1,4 @@
+import path from "node:path"
 import { Log } from "@opencode-ai/core/util/log"
 import { expect } from "bun:test"
 import { Server } from "@/server/server"
@@ -118,6 +119,9 @@ it.live("expansion handles missing remote text declarations without changing the
                 undefined,
                 services,
               )
+            const before = structuredClone((await active.runPromise(
+              attach(services.provider.getModel(ProviderID.make("gateway"), ModelID.make("text"))),
+            )).capabilities)
             const selected = await select(["vision", "text"])
             expect(String(selected.id)).toBe("text")
             expect(selected.capabilities.input.text).toBe(true)
@@ -148,8 +152,7 @@ it.live("expansion handles missing remote text declarations without changing the
             const shared = await active.runPromise(
               attach(services.provider.getModel(ProviderID.make("gateway"), ModelID.make("text"))),
             )
-            expect(shared.capabilities.input.text).toBe(false)
-            expect(shared.capabilities.output.text).toBe(false)
+            expect(shared.capabilities).toEqual(before)
           } finally {
             await active.dispose()
             configureModelsApi({ source: "local" })
@@ -486,9 +489,7 @@ it.live(
               expect(files.map((file) => file.mime).sort()).toEqual(["image/png", "image/webp"])
               await Promise.all(
                 files.map(async (file) => {
-                  expect(file.url.startsWith(`${instance.directory}/.octo/${initialized.sessionID}/uploads/`)).toBe(
-                    true,
-                  )
+                  expect(path.dirname(file.url)).toBe(path.join(instance.directory, ".octo", initialized.sessionID, "uploads"))
                   expect(await Bun.file(file.url).exists()).toBe(true)
                 }),
               )

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import type { Message, Part } from "@opencode-ai/sdk/v2/client"
 import { getDefaultDimensions, getModelResolutionKey, isStudioGenerationStatusRegression, studioGenerationTitle, studioResultCardStatus, isPromptExpansionGeneration, studioRegenerationExtra } from "./studio-shared"
-import { buildStudioConversationContext, buildStudioTurns, parseToolMedia, parseToolImages, parseToolVideos } from "./turns"
+import { buildStudioTurns, parseToolMedia, parseToolImages, parseToolVideos } from "./turns"
 import type { StudioGenerationResult } from "./types"
 
 test("keeps imported local originals in legacy image and video outputs", () => {
@@ -960,57 +960,6 @@ describe("buildStudioTurns", () => {
     expect(turns[0].toolTitle).toBe("图片创建失败")
     expect(turns[0].result?.status).toBe("create_failed")
     expect(turns[0].result?.error).toBe("最多支持同时进行3个生成任务")
-  })
-
-  test("builds a continuity summary from the latest completed turn", () => {
-    const m1 = userMessage("msg_1")
-    const a1 = assistantMessage("msg_2", 1, m1.id)
-
-    const summary = buildStudioConversationContext({
-      messages: [m1, a1],
-      parts: {
-        [m1.id]: [textPart("p_1", m1.id, "生成一张卡通小猫的图")],
-        [a1.id]: [
-          textPart("p_2", a1.id, "保持可爱风格，背景更明亮"),
-          toolPart("p_3", a1.id, JSON.stringify({ images: ["https://example.com/one.png"] }), "jimeng_image_generate", {
-            prompt: "生成一张卡通小猫的图",
-            effectivePrompt: "一张可爱的卡通小猫插画，背景明亮，整体风格温暖",
-          }),
-        ],
-      },
-    })
-
-    expect(summary).toBe("一张可爱的卡通小猫插画，背景明亮，整体风格温暖")
-    expect(summary).not.toContain("上一轮助手说明")
-    expect(summary).not.toContain("3:4")
-    expect(summary).not.toContain("https://example.com/one.png")
-  })
-
-  test("uses the last successful generation when the latest turn is not completed", () => {
-    const m1 = userMessage("msg_1", 1)
-    const a1 = assistantMessage("msg_2", 2, m1.id)
-    const m2 = userMessage("msg_3", 3)
-    const a2 = assistantMessage("msg_4", 4, m2.id)
-
-    const summary = buildStudioConversationContext({
-      messages: [m1, a1, m2, a2],
-      parts: {
-        [m1.id]: [textPart("p_1", m1.id, "生成一张卡通小猫的图")],
-        [a1.id]: [
-          textPart("p_2", a1.id, "第一轮完成"),
-          toolPart("p_3", a1.id, JSON.stringify({ images: ["https://example.com/one.png"] }), "jimeng_image_generate", {
-            prompt: "生成一张卡通小猫的图",
-            effectivePrompt: "一张可爱的卡通小猫插画，背景明亮，整体风格温暖",
-          }),
-        ],
-        [m2.id]: [textPart("p_4", m2.id, "把它改成夜景")],
-        [a2.id]: [runningToolPart("p_5", a2.id)],
-      },
-    })
-
-    expect(summary).toBe("一张可爱的卡通小猫插画，背景明亮，整体风格温暖")
-    expect(summary).not.toContain("https://example.com/one.png")
-    expect(summary).not.toContain("把它改成夜景")
   })
 
   test("marks internel tool results with the internel provider", () => {

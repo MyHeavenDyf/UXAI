@@ -10,8 +10,11 @@ import { provideTestInstance, tmpdir } from "../fixture/fixture"
 
 test.each([
   { name: "ordinary reference image", doodleEdit: false },
+  { name: "video reference image", doodleEdit: false, video: true },
+  { name: "video first frame", doodleEdit: false, video: true, frame: "firstFrame" },
+  { name: "video last frame", doodleEdit: false, video: true, frame: "lastFrame" },
   { name: "doodle edit with coordinates", doodleEdit: true },
-])("$name ignores previous conversation context", async ({ doodleEdit }) => {
+])("$name ignores previous conversation context", async ({ doodleEdit, video, frame }) => {
   const requests: { args?: { prompt?: string } }[] = []
   using upstream = Bun.serve({
     hostname: "127.0.0.1",
@@ -68,17 +71,19 @@ test.each([
       try {
         const prompt = doodleEdit ? "@主体1这里放一个圆形的扫地机器人" : "把扫地机器人改成白色"
         const effectivePrompt = doodleEdit ? "图1<bbox>500 0 999 500</bbox>这里放一个圆形的扫地机器人" : undefined
+        const image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
         const accepted = await createGeneration({
           sessionID,
-          capability: "image.generate",
-          styleModel: "seedream-5-pro",
+          capability: video ? "video.generate" : "image.generate",
+          styleModel: video ? undefined : "seedream-5-pro",
           prompt,
           displayPrompt: prompt,
           detailPrompt: prompt,
           detailTitle: prompt,
           effectivePrompt,
-          referenceImages: ["data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="],
-          extra: { imageTool: "internel", doodleEdit, studioContext: "上一轮是一只猫", resolution: "1K" },
+          referenceImages: frame ? [] : [image],
+          promptRefineModels: [],
+          extra: { ...(frame ? { [frame]: image } : {}), imageTool: "internel", doodleEdit, studioContext: "上一轮是一只猫", resolution: "1K" },
         })
         const deadline = Date.now() + 5_000
         while (Date.now() < deadline && requests.length === 0) await Bun.sleep(25)

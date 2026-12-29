@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import type { Message, Part } from "@opencode-ai/sdk/v2/client"
 import { isExpansionPreview, isExpansionReasoning, expansionPreviewParts, mergePromptPart } from "./studio-prompt-state"
-import { buildStudioTurns, buildStudioConversationContext } from "./turns"
+import { buildStudioTurns } from "./turns"
 
 const guide = {
   id: "guide",
@@ -86,7 +86,6 @@ test("recommendations retain proper parents, tags and input attachments without 
   expect(turns[0].recommendation?.kind).toBe("guide")
   expect(turns[1].recommendation?.tags).toEqual(["场景：城市"])
   expect(turns[1].inputImages).toHaveLength(1)
-  expect(buildStudioConversationContext(input)).toBe("")
   const hidden = { ...guide, metadata: { studioPromptRecommendation: { ...guide.metadata.studioPromptRecommendation, visible: false } } }
   expect(buildStudioTurns({ ...input, parts: { ...input.parts, a1: [hidden] } }).map((turn) => turn.id)).toEqual(["u2"])
   const dismissed = { ...guide, metadata: { studioPromptRecommendation: { ...guide.metadata.studioPromptRecommendation, status: "dismissed", revision: 2 } } }
