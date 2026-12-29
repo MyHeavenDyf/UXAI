@@ -485,6 +485,7 @@ function mount(
     messageID?: string
     hasQuestionRequest?: boolean
     hasPermissionRequest?: boolean
+    onExpandedChange?: (expanded: boolean) => void
   } = {},
 ) {
   const [store, setStore] = createStore<TestData>(options.data ?? makeData(initialText, options.reasoning))
@@ -550,6 +551,7 @@ function mount(
                         collapsibleDetails: options.collapsibleDetails,
                         hasQuestionRequest: options.hasQuestionRequest,
                         hasPermissionRequest: options.hasPermissionRequest,
+                        onExpandedChange: options.onExpandedChange,
                         onOpenResult: options.onOpenResult ?? (() => {}),
                         onChildSession: options.onChildSession,
                         projectDir: options.projectDir,
@@ -1108,5 +1110,44 @@ test("internal task descriptions fall back to a generic progress label", async (
       mounted.dispose()
       mounted.container.remove()
     }
+  }
+})
+
+test("expanded details are reported so the virtualized row can stay mounted", async () => {
+  const states: boolean[] = []
+  const mounted = mount("", {
+    data: makeParentToolData(),
+    collapsibleDetails: true,
+    onExpandedChange: (expanded) => states.push(expanded),
+  })
+  try {
+    await Bun.sleep(10)
+    expect(states.at(-1)).toBe(false)
+    const details = mounted.container.querySelector<HTMLButtonElement>('[data-turn-progress="toggle"]')
+    expect(details).not.toBeNull()
+    details!.click()
+    await Bun.sleep(0)
+    expect(states.at(-1)).toBe(true)
+
+    const group = mounted.container.querySelector<HTMLButtonElement>("[data-tool-group-toggle]")
+    expect(group).not.toBeNull()
+    group!.click()
+    details!.click()
+    await Bun.sleep(0)
+    // 主详情收起，但工具分组仍保持展开：该行仍需保持挂载。
+    expect(states.at(-1)).toBe(true)
+
+    details!.click()
+    await Bun.sleep(0)
+    const restored = mounted.container.querySelector<HTMLButtonElement>("[data-tool-group-toggle]")
+    expect(restored).not.toBeNull()
+    restored!.click()
+    details!.click()
+    await Bun.sleep(0)
+    expect(states.at(-1)).toBe(false)
+  } finally {
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
   }
 })

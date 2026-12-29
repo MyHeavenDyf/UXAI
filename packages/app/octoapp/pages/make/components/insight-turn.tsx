@@ -9,7 +9,7 @@ import { Markdown } from "@opencode-ai/ui/markdown"
 import { MessageDivider, unwrapMetaTool } from "@opencode-ai/ui/message-part"
 import { Button } from "@opencode-ai/ui/button"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
-import { createEffect, createMemo, createResource, createRoot, createSignal, on, onCleanup, Show, For, Index, type JSX } from "solid-js"
+import { createEffect, createMemo, createResource, createRoot, createSignal, on, onCleanup, Show, For, Index, untrack, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
 import { IconCardTable, IconCardMindmap, IconCardJson, IconCardFile, IconCardMarkdown, IconCardHtml, IconCardDeck, IconCardSvg, IconCardReact, IconCardDiagram, IconUndo, IconTrash, IconEdit, IconWarn, IconCopy, IconCheckmark, IconRedo } from "../icons"
 import branchIcon from "../icons/branch.svg"
@@ -812,6 +812,8 @@ export function InsightTurn(props: {
   collapsibleDetails?: boolean
   /** 父任务卡传入的受控展开值，仅用于 embedded 子轮次。 */
   detailsOpen?: boolean
+  /** 轮次内任意执行详情被用户展开时通知父级，供虚拟列表保持该行挂载。 */
+  onExpandedChange?: (expanded: boolean) => void
   /** 主会话下的子任务子会话 id 集合:回退面板的产物清单要预告子任务落盘文件(仅主 turn 使用) */
   childSessionIDs?: string[]
   canRevert?: boolean
@@ -859,6 +861,23 @@ export function InsightTurn(props: {
     if (props.collapsibleDetails) return detailsExpanded()
     return true
   })
+
+  // 虚拟列表会卸载离屏行：只要轮次内有用户展开的内容，就通知父级保持该行挂载，
+  // 避免滚动离开后回来时展开状态被重置。
+  const hasExpandedContent = createMemo(
+    () =>
+      detailsExpanded() ||
+      Object.values(subtaskExpandState).some(Boolean) ||
+      Object.values(toolGroupExpanded).some(Boolean),
+  )
+  createEffect(
+    on(
+      hasExpandedContent,
+      (expanded) => {
+        untrack(() => props.onExpandedChange?.(expanded))
+      },
+    ),
+  )
 
   const userText = createMemo(() => {
     const parts = partStore?.[props.messageID] ?? []

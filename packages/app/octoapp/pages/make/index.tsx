@@ -185,6 +185,7 @@ import { parseAllArtifactsFromText, dedupeArtifactCards } from "./utils/artifact
 import { getFileIcon as getFileKindIcon } from "./icons/file-type-icons"
 import { persistTabChanges, tabToOutputCard } from "./utils/tab-persistence"
 import { saveSessionTabs, loadSessionTabs } from "./utils/tab-state-store"
+import { keepMountedRowIndices } from "./utils/keep-mounted-rows"
 import { scanDesignPlanFromMessages, isPlanConfirmed } from "./utils/design-plan-scanner"
 import { scanStrategyFields, EMPTY_STRATEGY_FORM, type StrategyFormData } from "./utils/strategy-form-scanner"
 import { useMakeCommands } from "./use-make-commands"
@@ -3477,6 +3478,21 @@ const sessionMessagesLoaded = createMemo(() => {
     }
     return rows
   })
+  // 虚拟列表只挂可见行；用户展开过详情的轮次滚动离屏时保持挂载，回来不丢展开状态。
+  const [expandedTurnRows, setExpandedTurnRows] = createSignal<Set<string>>(new Set())
+  const setTurnExpanded = (key: string, expanded: boolean) => {
+    setExpandedTurnRows((prev) => {
+      if (expanded === prev.has(key)) return prev
+      const next = new Set(prev)
+      if (expanded) next.add(key)
+      else next.delete(key)
+      return next
+    })
+  }
+  createEffect(on(() => params.id, () => setExpandedTurnRows(new Set<string>())))
+  const keepMountedRows = createMemo(() =>
+    keepMountedRowIndices(timelineRows(), expandedTurnRows()),
+  )
   let timelineVirtualizer: VirtualizerHandle | undefined
   
 
@@ -8485,6 +8501,7 @@ onPreview={(url) => {
                           overscan={8}
                           itemSize={480}
                           scrollRef={vp}
+                          keepMounted={keepMountedRows()}
                           ref={(handle) => { timelineVirtualizer = handle }}
                         >
                           {(row) => {
@@ -8504,6 +8521,7 @@ onPreview={(url) => {
                                   childSessionIDs={[...childSessionIDs()]}
                                   hideUserBubble={isHiddenTaskPromptMessage(msg, params.id)}
                                   collapsibleDetails
+                                  onExpandedChange={(expanded) => setTurnExpanded(row.key, expanded)}
                                   elapsedText={elapsedText()}
                                   blockTime={blockTime()}
                                   onAbort={halt}
