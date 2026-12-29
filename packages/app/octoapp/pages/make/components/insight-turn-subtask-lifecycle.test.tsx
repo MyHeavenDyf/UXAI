@@ -486,6 +486,7 @@ function mount(
     onHtmlArtifactSaved?: (card: OutputCard, filePath: string, sessionID: string) => void
     active?: boolean
     status?: { type: string }
+    sessionStatusReady?: boolean
     deltaLog?: DeltaLogEntry[]
   } = {},
 ) {
@@ -547,6 +548,7 @@ function mount(
                         get messageID() { return view().messageID },
                         status: (options.status ?? { type: "idle" }) as never,
                         active: options.active ?? false,
+                        sessionStatusReady: options.sessionStatusReady,
                         get mainSessionID() { return view().mainSessionID },
                         get childSessionIDs() { return view().childSessionIDs },
                         collapsibleDetails: options.collapsibleDetails,

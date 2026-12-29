@@ -25,7 +25,6 @@ import { SessionCompaction } from "@/session/compaction"
 import { MessageV2 } from "@/session/message-v2"
 import { SessionPrompt } from "@/session/prompt"
 import { SessionContinue } from "@/session/continue"
-import { SessionInterrupted } from "@/session/interrupted"
 import { ModelRouting } from "@/session/model-routing"
 import { SessionRevert } from "@/session/revert"
 import { SessionRunState } from "@/session/run-state"
@@ -243,8 +242,6 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
         hasBefore: !!ctx.query.before,
       })
       yield* SessionError.mapStorageNotFound(session.get(ctx.params.sessionID))
-      // 硬杀/重启留下的 pending/running 工具 part 在读取前收尾，避免历史轮次一直显示运行中。
-      yield* SessionInterrupted.recoverSession(ctx.params.sessionID)
       if (ctx.query.limit === undefined || ctx.query.limit === 0) {
         const result = yield* session.messages({ sessionID: ctx.params.sessionID }, { traceId })
         const totalMs = elapsedMs(startedAt)

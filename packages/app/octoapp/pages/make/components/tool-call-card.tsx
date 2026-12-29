@@ -1,6 +1,7 @@
 import { createMemo, createRoot, createSignal, For, Index, onCleanup, Show, type JSX } from "solid-js"
+import type { ToolCallStatus } from "../utils/tool-interruption"
 
-export type ToolCallStatus = "running" | "done" | "error" | "cancelled"
+export type { ToolCallStatus }
 
 export type ToolCallInfo = {
   /** 原始工具调用 part 的稳定身份（优先 part.id / callID），分组与渲染复用都依赖它。 */
@@ -60,21 +61,30 @@ export function toolGroupStatus(calls: readonly ToolCallInfo[]): ToolGroupStatus
   let error = 0
   let running = 0
   let cancelled = 0
+  let interrupted = 0
+  let unknown = 0
   for (const call of calls) {
     if (call.status === "done") done++
     else if (call.status === "error") error++
     else if (call.status === "cancelled") cancelled++
+    else if (call.status === "interrupted") interrupted++
+    else if (call.status === "unknown") unknown++
     else running++
   }
   const failures = [
     error > 0 ? `${error} 失败` : "",
+    interrupted > 0 ? `${interrupted} 已中断` : "",
+    unknown > 0 ? `${unknown} 结果未确认` : "",
     cancelled > 0 ? `${cancelled} 已取消` : "",
   ]
     .filter(Boolean)
     .join(" · ")
   if (running > 0) return { label: failures ? `运行中 · ${failures}` : "运行中", tone: "running", pulse: true }
-  if (error > 0 && done > 0) return { label: `${done} 成功 · ${failures}`, tone: "warning", pulse: false }
+  if ((error > 0 || interrupted > 0 || unknown > 0) && done > 0) {
+    return { label: `${done} 成功 · ${failures}`, tone: "warning", pulse: false }
+  }
   if (error > 0) return { label: failures, tone: "danger", pulse: false }
+  if (interrupted > 0 || unknown > 0) return { label: failures, tone: "warning", pulse: false }
   if (cancelled > 0 && done > 0) return { label: `${done} 成功 · ${failures}`, tone: "muted", pulse: false }
   if (cancelled > 0) return { label: failures, tone: "muted", pulse: false }
   if (done > 0) return { label: `${done} 成功`, tone: "done", pulse: false }
@@ -90,6 +100,10 @@ function StatusBadge(props: { status: ToolCallStatus; extraStyle?: JSX.CSSProper
         return { bg: "rgba(227, 249, 238, 1)", color: "rgba(0, 205, 94, 1)", label: "完成", pulse: false }
       case "cancelled":
         return { bg: "rgba(0,0,0,0.05)", color: "rgba(0,0,0,0.6)", label: "已取消", pulse: false }
+      case "interrupted":
+        return { bg: "rgba(234,179,8,0.12)", color: "#a16207", label: "已中断", pulse: false }
+      case "unknown":
+        return { bg: "rgba(234,179,8,0.12)", color: "#a16207", label: "结果未确认", pulse: false }
       case "error":
         return { bg: "rgba(0,0,0,0.05)", color: "rgba(0,0,0,0.6)", label: "错误", pulse: false }
     }

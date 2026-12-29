@@ -44,7 +44,8 @@ import { octoInfo, octoWarn } from "@/utils/octo-log"
 import { parseUploadedFiles } from "../../insight/lib/upload"
 import { ExpandableBubble } from "@/components/expandable-bubble"
 
-import { ToolCallGroupCard, type ToolCallInfo, type ToolCallStatus } from "./tool-call-card"
+import { ToolCallGroupCard, type ToolCallInfo } from "./tool-call-card"
+import { resolveToolStatus, type ToolStatusContext } from "../utils/tool-interruption"
 import { FileOpsSummary } from "./file-ops-summary"
 import { getFileIcon } from "../icons/file-type-icons"
 import { kindFromMime, mimeFromFilename } from "./attachment-bar"
@@ -439,30 +440,9 @@ function toolCallIdentity(
   return `part:${messageID}:${position}`
 }
 
-function toolPartStatus(part: Record<string, unknown>): ToolCallStatus {
-  const state = part.state as Record<string, unknown> | undefined
-  if (!state) return "running"
-  const stateStatus = state.status as string | undefined
-  const metadata = state.metadata as Record<string, unknown> | undefined
-  const isCancelled = isCancelledToolPart(part)
-  const isErrorFromStatus = stateStatus === "error" && !isCancelled
-  const exit = metadata?.exit
-  const isErrorFromMetadata =
-    (typeof exit === "number" && exit !== 0) ||
-    exit === null ||
-    metadata?.timedOut === true
-  const isError = isErrorFromStatus || isErrorFromMetadata
-  // 工具调用结束不等于命令执行成功：completed + 非零退出/超时/中止仍应标为异常。
-  if (isCancelled) return "cancelled"
-  if (isError) return "error"
-  if (stateStatus === "completed") return "done"
-  return "running"
-}
-
 function isCancelledToolPart(part: Record<string, unknown>): boolean {
   const state = part.state as Record<string, unknown> | undefined
-  if (state?.status === "error" &&
-    (state.error === "Cancelled" || state.error === "Tool execution aborted")) return true
+  if (state?.status === "error" && state.error === "Cancelled") return true
   const metadata = state?.metadata as Record<string, unknown> | undefined
   return metadata?.aborted === true
 }
@@ -480,7 +460,15 @@ function hasUnresolvedToolErrorInParts(parts: readonly unknown[]): boolean {
   const lastTool = parts[lastToolIndex] as Record<string, unknown>
   if (/task/i.test(toolPartName(lastTool))) return false
   if (isCancelledToolPart(lastTool)) return false
-  if (toolPartStatus(lastTool) !== "error") return false
+  const state = lastTool.state as Record<string, unknown> | undefined
+  const metadata = state?.metadata as Record<string, unknown> | undefined
+  if (
+    resolveToolStatus({
+      stateStatus: typeof state?.status === "string" ? state.status : undefined,
+      stateError: typeof state?.error === "string" ? state.error : undefined,
+      metadata,
+    }) !== "error"
+  ) return false
   // 最后一次工具失败后没有后续有效正文：视为尚未被解释/恢复的失败。
   return !parts.slice(lastToolIndex + 1).some((value) => {
     const part = value as Record<string, unknown> | undefined
@@ -798,6 +786,8 @@ export function InsightTurn(props: {
   messageID: string
   status: SessionStatus
   active: boolean
+  /** 目录级 session_status 快照是否已加载；未加载时不能把 idle 当作真实空闲。 */
+  sessionStatusReady?: boolean
   elapsedText?: string
   blockTime?: number
   onAbort?: () => void
@@ -1078,6 +1068,34 @@ export function InsightTurn(props: {
     return msgs[msgs.length - 1].id
   })
 
+  const toolStatusContext = (
+    message: AssistantMessage,
+    extra?: Pick<ToolStatusContext, "childActive" | "hasNewerTaskCall">,
+  ): ToolStatusContext => ({
+    assistantCompleted: message.time?.completed !== undefined,
+    isLatestTurn: isLatestTurn(),
+    isLatestAssistantMessage: message.id === latestAssistantMessageID(),
+    sessionStatus: props.status.type,
+    sessionStatusReady: props.sessionStatusReady === true,
+    waiting: waitingForQuestion() || waitingForPermission(),
+    retrying: props.status.type === "retry",
+    messageAborted: (message as { error?: { name?: string } }).error?.name === "MessageAbortedError",
+    ...extra,
+  })
+
+  const toolEntries = createMemo(() => {
+    const entries: Array<{ part: Record<string, unknown>; message: AssistantMessage; index: number }> = []
+    let index = 0
+    for (const message of assistantMsgs()) {
+      if ((message as { summary?: unknown }).summary === true) continue
+      for (const part of partStore?.[message.id] ?? []) {
+        if (part.type === "tool") entries.push({ part: part as Record<string, unknown>, message, index })
+        index++
+      }
+    }
+    return entries
+  })
+
   const errorTime = createMemo(() => {
     const last = assistantMsgs().at(-1)
     return last?.time?.completed ?? last?.time?.created
@@ -1210,12 +1228,9 @@ export function InsightTurn(props: {
 
   // ── NEW: tool calls ──
   const toolCalls = createMemo((): ToolCallInfo[] => {
-    const parts = assistantParts()
     const skillData = props.skillConfig?.skill
-    
-    return parts.flatMap((p, index): ToolCallInfo[] => {
-      if (p.type !== "tool") return []
-      const raw = p as Record<string, unknown>
+
+    return toolEntries().flatMap(({ part: raw, message, index }): ToolCallInfo[] => {
       const id = toolCallIdentity(raw, props.messageID, index, (messageID) => partStore?.[messageID])
       const state = raw.state as Record<string, unknown> | undefined
       if (!state) return [{ id, name: "unknown", status: "running" as const }]
@@ -1239,7 +1254,12 @@ export function InsightTurn(props: {
       return [{
         id,
         name: toolName,
-        status: toolPartStatus(raw),
+        status: resolveToolStatus({
+          stateStatus: typeof state.status === "string" ? state.status : undefined,
+          stateError: typeof state.error === "string" ? state.error : undefined,
+          metadata,
+          context: toolStatusContext(message),
+        }),
         input: input ?? undefined,
         output: hasOutput ? (state.output as string) : undefined,
         filePath: filePath || undefined,
@@ -1329,12 +1349,22 @@ export function InsightTurn(props: {
   // P1: 任务结构（key/callID/subSessionID/...）只依赖父轮 task 工具调用。
   // 子会话流式正文不再进入这里，父任务列表与每个任务的稳定对象引用保持不变。
   const subtaskSpecs = createMemo((): SubtaskSpec[] => {
-    const parts = assistantParts()
-    const specs: SubtaskSpec[] = []
+    const candidates: Array<{
+      index: number
+      message: AssistantMessage
+      key: string
+      callID: string
+      taskDescription: string
+      subSessionID?: string
+      childMessageID?: string
+      state: Record<string, unknown>
+      metadata?: Record<string, unknown>
+      output: string
+      timeStart?: number
+      timeEnd?: number
+    }> = []
     const seen = new Set<string>()
-    for (const p of parts) {
-      if (p.type !== "tool") continue
-      const raw = p as Record<string, unknown>
+    for (const { part: raw, message, index } of toolEntries()) {
       const state = raw.state as Record<string, unknown> | undefined
       if (!state) continue
       const input = state.input as Record<string, unknown> | undefined
@@ -1349,31 +1379,61 @@ export function InsightTurn(props: {
       const childMessageID = typeof metadata?.childMessageID === "string" ? metadata.childMessageID : undefined
       const time = state.time as { start?: number; end?: number } | undefined
       const output = typeof state.output === "string" ? (state.output as string) : ""
-      const status = taskDisplayStatus({
-        stateStatus: typeof state.status === "string" ? state.status : undefined,
-        stateError: typeof state.error === "string" ? state.error : undefined,
-        metadata,
-        output,
-      })
       const taskDescription =
         typeof input.description === "string" && input.description.trim() ? input.description : "子任务"
       const key = callID || `${subSessionID || "task"}:${childMessageID ?? time?.start ?? taskDescription}`
       if (seen.has(key)) continue
       seen.add(key)
-      specs.push({
+      candidates.push({
+        index,
+        message,
         key,
         callID,
         taskDescription,
-        subSessionID: subSessionID ?? "",
+        subSessionID,
         childMessageID,
-        status,
+        state,
+        metadata,
         output,
         timeStart: time?.start,
         timeEnd: time?.end,
-        completedAt: getToolEndTime(state),
       })
     }
-    return specs
+
+    const lastIndexByChild = new Map<string, number>()
+    for (const candidate of candidates) {
+      if (!candidate.subSessionID) continue
+      lastIndexByChild.set(candidate.subSessionID, candidate.index)
+    }
+
+    return candidates.map((candidate): SubtaskSpec => {
+      const childStatus = candidate.subSessionID
+        ? data.store.session_status[candidate.subSessionID]?.type
+        : undefined
+      return {
+        key: candidate.key,
+        callID: candidate.callID,
+        taskDescription: candidate.taskDescription,
+        subSessionID: candidate.subSessionID ?? "",
+        childMessageID: candidate.childMessageID,
+        status: taskDisplayStatus({
+          stateStatus: typeof candidate.state.status === "string" ? candidate.state.status : undefined,
+          stateError: typeof candidate.state.error === "string" ? candidate.state.error : undefined,
+          metadata: candidate.metadata,
+          output: candidate.output,
+          context: toolStatusContext(candidate.message, {
+            childActive: childStatus === "busy" || childStatus === "retry",
+            hasNewerTaskCall:
+              !!candidate.subSessionID &&
+              (lastIndexByChild.get(candidate.subSessionID) ?? candidate.index) > candidate.index,
+          }),
+        }),
+        output: candidate.output,
+        timeStart: candidate.timeStart,
+        timeEnd: candidate.timeEnd,
+        completedAt: getToolEndTime(candidate.state),
+      }
+    })
   })
 
   function subtaskInfoOf(spec: SubtaskSpec): SubtaskInfo {
@@ -1627,6 +1687,7 @@ export function InsightTurn(props: {
       hasError: items.some((item) => item.task.status === "error" || item.hasToolError),
       hasPartial: items.some((item) => item.task.status === "partial"),
       hasUnknown: items.some((item) => item.task.status === "unknown"),
+      hasInterrupted: items.some((item) => item.task.status === "interrupted"),
       hasCancelled: items.some((item) => item.task.status === "cancelled"),
     }
   })
@@ -1662,6 +1723,7 @@ export function InsightTurn(props: {
     const currentError = errorPresentation() === "fatal" || hasUnresolvedToolError()
     const partial = errorPresentation() === "partial" || progress.hasPartial
     const unknown = progress.hasUnknown
+    const interrupted = progress.hasInterrupted
     const cancelled = progress.hasCancelled || isAborted()
     const running = showGenerating() || progress.hasRunning
     const primary = waiting
@@ -1678,9 +1740,11 @@ export function InsightTurn(props: {
                 ? "partial"
                 : unknown
                   ? "unknown"
-                  : cancelled
-                    ? "cancelled"
-                    : "done"
+                  : interrupted
+                    ? "interrupted"
+                    : cancelled
+                      ? "cancelled"
+                      : "done"
     const single = subtasks().length === 1 ? subtasks()[0] : undefined
     const label =
       single && primary !== "done"
@@ -1701,19 +1765,21 @@ export function InsightTurn(props: {
               ? "部分完成"
               : primary === "unknown"
                 ? "状态未知"
-                : primary === "cancelled"
-                  ? "已中止"
-                  : primary === "running"
-                    ? subtasks().length === 0
-                      ? deriveStatusLabel(assistantParts())
-                      : "运行中"
-                    : undefined
+                : primary === "interrupted"
+                  ? "已中断"
+                  : primary === "cancelled"
+                    ? "已中止"
+                    : primary === "running"
+                      ? subtasks().length === 0
+                        ? deriveStatusLabel(assistantParts())
+                        : "运行中"
+                      : undefined
     const tone: ProgressTone | undefined =
       primary === "waiting" || primary === "partial"
         ? "warning"
         : primary === "error"
           ? "danger"
-          : primary === "unknown" || primary === "cancelled"
+          : primary === "unknown" || primary === "interrupted" || primary === "cancelled"
             ? "muted"
             : primary === "running" || primary === "recovering"
               ? "running"
@@ -2814,6 +2880,11 @@ export function InsightTurn(props: {
                             状态未知
                           </span>
                         </Show>
+                        <Show when={t().status === "interrupted"}>
+                          <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium" style={{ background: "rgba(234,179,8,0.12)", color: "#a16207" }}>
+                            已中断
+                          </span>
+                        </Show>
                         <Show when={t().status === "cancelled"}>
                           <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium" style={{ background: "rgba(156,163,175,0.1)", color: "#6b7280" }}>
                             已中止
@@ -2861,6 +2932,7 @@ export function InsightTurn(props: {
                                   messageID={childMsg.id}
                                   status={childStatus()}
                                   active={childActive()}
+                                  sessionStatusReady={props.sessionStatusReady}
                                   mainSessionID={props.mainSessionID}
                                   hideUserBubble
                                   embedded

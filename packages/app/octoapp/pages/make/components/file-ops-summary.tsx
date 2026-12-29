@@ -25,7 +25,7 @@ export function deriveFileOps(calls: ToolCallInfo[]): FileOpEntry[] {
     const existing = map.get(call.filePath)
     if (existing) {
       if (!existing.ops.includes(op)) existing.ops.push(op)
-      if (call.status === "error" || call.status === "cancelled") existing.status = "error"
+      if (call.status === "error" || call.status === "cancelled" || call.status === "interrupted" || call.status === "unknown") existing.status = "error"
       else if (call.status === "running" && existing.status !== "error") existing.status = "running"
     } else {
       map.set(call.filePath, {

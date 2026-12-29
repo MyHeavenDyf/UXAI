@@ -1,7 +1,8 @@
 import type { Message } from "@opencode-ai/sdk/v2/client"
 import type { PartLike } from "./visible-message"
+import { resolveToolStatus, type ToolStatusContext } from "./tool-interruption"
 
-export type TaskDisplayStatus = "running" | "done" | "partial" | "unknown" | "error" | "cancelled"
+export type TaskDisplayStatus = "running" | "done" | "partial" | "unknown" | "interrupted" | "error" | "cancelled"
 
 export type TaskResult = {
   status?: string
@@ -76,13 +77,19 @@ export function taskDisplayStatus(input: {
   stateError?: string
   metadata?: Record<string, unknown>
   output?: string
+  context?: ToolStatusContext
 }): TaskDisplayStatus {
-  if (input.stateStatus === "error") {
-    return input.stateError === "Cancelled" || input.stateError === "Tool execution aborted"
-      ? "cancelled"
-      : "error"
-  }
-  if (input.stateStatus !== "completed") return "running"
+  const base = resolveToolStatus({
+    stateStatus: input.stateStatus,
+    stateError: input.stateError,
+    metadata: input.metadata,
+    context: input.context,
+  })
+  if (base === "running") return "running"
+  if (base === "cancelled") return "cancelled"
+  if (base === "interrupted") return "interrupted"
+  if (base === "unknown") return "unknown"
+  if (base === "error") return "error"
   const metadata = input.metadata ?? {}
   const result = taskResultOf(input.output)
   const taskStatus = typeof metadata.taskStatus === "string" ? metadata.taskStatus : undefined

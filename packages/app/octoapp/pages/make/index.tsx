@@ -8515,6 +8515,7 @@ onPreview={(url) => {
                                   messageID={msg.id}
                                   status={sync.data.session_status[messageSessionID] ?? sessionStatus()}
                                   active={sessionActive(sync.data.session_status[messageSessionID])}
+                                  sessionStatusReady={sync.data.sessionStatusReady}
                                   mainSessionID={params.id}
                                   childSessionIDs={[...childSessionIDs()]}
                                   hideUserBubble={isHiddenTaskPromptMessage(msg, params.id)}

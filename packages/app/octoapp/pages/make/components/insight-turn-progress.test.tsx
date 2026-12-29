@@ -672,6 +672,7 @@ function mount(
     onHtmlArtifactSaved?: (card: OutputCard, filePath: string, sessionID: string) => void
     active?: boolean
     status?: { type: string }
+    sessionStatusReady?: boolean
     deltaLog?: DeltaLogEntry[]
     messageID?: string
     hasQuestionRequest?: boolean
@@ -738,6 +739,7 @@ function mount(
                         get messageID() { return view().messageID },
                         status: (options.status ?? { type: "idle" }) as never,
                         active: options.active ?? false,
+                        sessionStatusReady: options.sessionStatusReady,
                         get mainSessionID() { return view().mainSessionID },
                         get childSessionIDs() { return view().childSessionIDs },
                         collapsibleDetails: options.collapsibleDetails,
@@ -1607,6 +1609,197 @@ test("cancelled tool keeps its own semantic instead of a failure", async () => {
     const body = mounted.container.textContent ?? ""
     expect(body).toContain("1 成功 · 1 已取消")
     expect(body).not.toContain("失败")
+  } finally {
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("reopened historical running tool is shown as interrupted without rewriting its part", async () => {
+  const data = makeData("")
+  data.message[parentSessionID] = [
+    parentUser,
+    { ...parentAssistant, time: { created: 2, completed: 3 } } as unknown as Message,
+  ]
+  data.part[parentAssistantID] = [
+    {
+      id: "prt_stale_running",
+      messageID: parentAssistantID,
+      sessionID: parentSessionID,
+      type: "tool",
+      tool: "bash",
+      callID: "call_stale_running",
+      state: { status: "running", input: { command: "sleep 10" }, time: { start: 1 } },
+    },
+  ]
+  data.session_status[parentSessionID] = { type: "idle" }
+  data.session_status[childSessionID] = { type: "idle" }
+  const mounted = mount("", { data, collapsibleDetails: true, sessionStatusReady: true })
+  try {
+    await Bun.sleep(10)
+    const details = mounted.container.querySelector<HTMLButtonElement>('[data-turn-progress="toggle"]')
+    expect(details).not.toBeNull()
+    details!.click()
+    await Bun.sleep(10)
+    const row = mounted.container.querySelector('[data-tool-call-id="prt_stale_running"]')
+    expect(row).not.toBeNull()
+    expect(row!.textContent ?? "").toContain("结果未确认")
+    expect(row!.textContent ?? "").not.toContain("运行中")
+    const stored = mounted.store.part[parentAssistantID][0] as { state: { status: string } }
+    expect(stored.state.status).toBe("running")
+  } finally {
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("running child task is not marked interrupted after the status snapshot loads", async () => {
+  const data = makeData("")
+  data.session_status[parentSessionID] = { type: "idle" }
+  data.session_status[childSessionID] = { type: "busy" }
+  const mounted = mount("", { data, sessionStatusReady: true })
+  try {
+    await Bun.sleep(10)
+    const card = mounted.container.querySelector('[data-subtask-key="call_task_stream"]')
+    expect(card).not.toBeNull()
+    expect(card!.textContent ?? "").toContain("运行中")
+    expect(card!.textContent ?? "").not.toContain("状态未知")
+    expect(card!.textContent ?? "").not.toContain("已中断")
+  } finally {
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("reused child session keeps the old task historical while the new task runs", async () => {
+  const data = makeData("")
+  data.part[parentAssistantID] = [
+    taskToolPart({
+      id: "prt_reuse_old",
+      callID: "call_reuse_old",
+      description: "旧任务",
+      sessionID: childSessionID,
+      childMessageID: childUserID,
+      status: "running",
+      taskStatus: "pending",
+      time: { start: 1 },
+    }),
+    taskToolPart({
+      id: "prt_reuse_new",
+      callID: "call_reuse_new",
+      description: "新任务",
+      sessionID: childSessionID,
+      childMessageID: childUserID,
+      status: "running",
+      taskStatus: "pending",
+      time: { start: 2 },
+    }),
+  ]
+  data.session_status[parentSessionID] = { type: "idle" }
+  data.session_status[childSessionID] = { type: "busy" }
+  const mounted = mount("", { data, sessionStatusReady: true })
+  try {
+    await Bun.sleep(10)
+    const oldCard = mounted.container.querySelector('[data-subtask-key="call_reuse_old"]')
+    const newCard = mounted.container.querySelector('[data-subtask-key="call_reuse_new"]')
+    expect(oldCard).not.toBeNull()
+    expect(newCard).not.toBeNull()
+    expect(oldCard!.textContent ?? "").toContain("状态未知")
+    expect(oldCard!.textContent ?? "").not.toContain("运行中")
+    expect(newCard!.textContent ?? "").toContain("运行中")
+  } finally {
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("abnormal interruption metadata is not shown as user cancellation", async () => {
+  const data = makeData("")
+  data.message[parentSessionID] = [
+    parentUser,
+    { ...parentAssistant, time: { created: 2, completed: 3 } } as unknown as Message,
+  ]
+  data.part[parentAssistantID] = [
+    {
+      id: "prt_abnormal",
+      messageID: parentAssistantID,
+      sessionID: parentSessionID,
+      type: "tool",
+      tool: "bash",
+      callID: "call_abnormal",
+      state: {
+        status: "error",
+        error: "Tool execution aborted",
+        input: { command: "sleep 10" },
+        metadata: { interrupted: true, resultUnknown: true },
+        time: { start: 1, end: 2 },
+      },
+    },
+  ]
+  data.session_status[parentSessionID] = { type: "idle" }
+  data.session_status[childSessionID] = { type: "idle" }
+  const mounted = mount("", { data, collapsibleDetails: true, sessionStatusReady: true })
+  try {
+    await Bun.sleep(10)
+    const details = mounted.container.querySelector<HTMLButtonElement>('[data-turn-progress="toggle"]')
+    expect(details).not.toBeNull()
+    details!.click()
+    await Bun.sleep(10)
+    const row = mounted.container.querySelector('[data-tool-call-id="prt_abnormal"]')
+    expect(row).not.toBeNull()
+    expect(row!.textContent ?? "").toContain("结果未确认")
+    expect(row!.textContent ?? "").not.toContain("已取消")
+  } finally {
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("user-aborted assistant message keeps tool cancellation semantics", async () => {
+  const data = makeData("")
+  data.message[parentSessionID] = [
+    parentUser,
+    {
+      ...parentAssistant,
+      time: { created: 2, completed: 3 },
+      error: { name: "MessageAbortedError", data: { message: "aborted" } },
+    } as unknown as Message,
+  ]
+  data.part[parentAssistantID] = [
+    {
+      id: "prt_user_aborted",
+      messageID: parentAssistantID,
+      sessionID: parentSessionID,
+      type: "tool",
+      tool: "bash",
+      callID: "call_user_aborted",
+      state: {
+        status: "error",
+        error: "Tool execution aborted",
+        input: { command: "sleep 10" },
+        metadata: { interrupted: true, resultUnknown: true },
+        time: { start: 1, end: 2 },
+      },
+    },
+  ]
+  data.session_status[parentSessionID] = { type: "idle" }
+  data.session_status[childSessionID] = { type: "idle" }
+  const mounted = mount("", { data, collapsibleDetails: true, sessionStatusReady: true })
+  try {
+    await Bun.sleep(10)
+    const details = mounted.container.querySelector<HTMLButtonElement>('[data-turn-progress="toggle"]')
+    expect(details).not.toBeNull()
+    details!.click()
+    await Bun.sleep(10)
+    const row = mounted.container.querySelector('[data-tool-call-id="prt_user_aborted"]')
+    expect(row).not.toBeNull()
+    expect(row!.textContent ?? "").toContain("已取消")
+    expect(row!.textContent ?? "").not.toContain("结果未确认")
   } finally {
     mounted.observer.disconnect()
     mounted.dispose()
