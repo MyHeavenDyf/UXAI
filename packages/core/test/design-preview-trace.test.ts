@@ -21,3 +21,15 @@ test("skill events retain the resource library identifier and correlate aliases 
   expect(sanitizeDesignTrace(event)).toEqual(event)
   expect(JSON.stringify(event)).not.toContain("private")
 })
+
+test("read failure diagnostics admit categories only, never an exception, path or design code", () => {
+  const event = {
+    stage: "tool.end", tool: "read", target: "index", pathSource: "design",
+    outcome: "failure", reason: "file_not_found", errno: "ENOENT",
+  } as const
+  const filePath = "D:\\project\\.octo\\secret01\\index.html"
+  expect(sanitizeDesignTrace({ ...event, filePath, error: "File not found: " + filePath })).toEqual(event)
+  for (const key of ["target", "targetKey", "pathSource", "reason", "errno"]) {
+    expect(sanitizeDesignTrace({ ...event, [key]: filePath })).toBeUndefined()
+  }
+})

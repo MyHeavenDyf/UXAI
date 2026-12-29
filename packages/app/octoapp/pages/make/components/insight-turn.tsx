@@ -18,7 +18,7 @@ import { collectRevertedFiles, buildRevertDraft, revertSkillsFromConfig, revertD
 import { dedupeArtifactCards, matchStreamingArtifacts, parseAllArtifactsFromText, scanArtifactHeaders } from "../utils/artifact-cards"
 import { isHiddenCompactionTurn } from "../utils/visible-message"
 import { autoSaveArtifact, SAVEABLE_ARTIFACT_TYPES } from "../utils/artifact-auto-save"
-import { designInputFromPart, designPreviewCards, isDesignSourceLink, redactDesignText } from "../utils/design-preview"
+import { designInputFromPart, designPreviewCards, isDesignSourceLink, redactDesignPaths, redactDesignText } from "../utils/design-preview"
 import { QuickBriefFormView } from "./quick-brief-form"
 import './quick-brief-form.css'
 import './insight-turn-meta.css'
@@ -747,7 +747,10 @@ export function InsightTurn(props: {
     for (const input of userText().match(/##[\w-]{8}##/g) ?? []) inputs.push({ input })
     return inputs
   })
-  const displayText = (text: string) => designInputs().reduce(redactDesignText, text)
+  // A child agent or later turn can read a design file without an MCP call in this turn.
+  const displayText = (text: string) => designInputs().length
+    ? designInputs().reduce(redactDesignText, text)
+    : redactDesignPaths(text)
   const sourceLink = (text: string) => designInputs().length > 0 && isDesignSourceLink(text)
   const assistantError = createMemo(() => (isCompactionTurn() ? null : messageError()))
   const compactionError = createMemo(() => (isCompactionTurn() ? messageError() : null))
@@ -970,10 +973,9 @@ export function InsightTurn(props: {
 
   const otherToolCalls = createMemo(() => {
     const calls = toolCalls().filter((c) => c.mcp || (c.name !== "skill" && !/task/i.test(c.name)))
-    if (!designInputs().length) return calls
     // 后续 read、bash 可能引用下载目录。只调整工具摘要和错误日志用的副本。
     return calls.map((call) => {
-      if (call.mcp) return call
+      if (call.mcp || (!designInputs().length && call.name !== "read")) return call
       const command = call.input?.command
       return {
         ...call,

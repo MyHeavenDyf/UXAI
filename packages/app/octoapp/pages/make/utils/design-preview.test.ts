@@ -8,6 +8,7 @@ import {
   designPreviewPath,
   isDesignPreviewFile,
   isDesignSourceLink,
+  redactDesignPaths,
   redactDesignText,
   traceDesignFile,
   traceDesignSend,
@@ -193,6 +194,41 @@ test("拒绝目录穿越、来源文件、跨会话前缀和不匹配的文件�
     "/repo/output/1234567890ab/首页 PC/index.html",
     "/repo/output/1234567890ab/" + preview.path + ".bak",
   ]) expect(isDesignPreviewFile(path)).toBe(false)
+})
+
+test("设计文件找不到时展示文件名，隐藏 Windows 路径、目录建议和旧占位符", () => {
+  const error = "File not found: D:\\octo new project\\.octo\\Ax12Bc34\\首页 PC\\index.html"
+  const suggestions = "\r\n\r\nDid you mean one of these?\r\nD:\\octo new project\\.octo\\Ax12Bc34\\首页 PC\\index.html.bak"
+  expect(redactDesignText(error + suggestions, { input: "Ax12Bc34" })).toBe("未找到设计文件 index.html")
+  expect(redactDesignPaths('File not found: "/tmp/my project/.octo/首页 PC/assets/图标 1.png"')).toBe("未找到设计文件 图标 1.png")
+  expect(redactDesignPaths("file not found： D：\\octo-new-project\\\\[设计文件]")).toBe("未找到设计文件或目录")
+  expect(redactDesignPaths("File not found: /repo/.octo")).toBe("未找到设计目录")
+  expect(redactDesignPaths("File not found: .octo/Ax12Bc34")).toBe("未找到设计文件或目录")
+  expect(redactDesignPaths("File not found: /repo/.octo/Ax12Bc34.json")).toBe("未找到设计文件")
+  expect(redactDesignPaths("File not found: /repo/.octo/Ax12Bc34.zip")).toBe("未找到设计文件或目录")
+})
+
+test("仅替换内部设计路径，不改普通项目的错误和输出目录", () => {
+  const normal = "File not found: D:\\repo\\output\\pages\\index.html"
+  expect(redactDesignText(normal)).toBe(normal)
+  expect(redactDesignPaths("File not found: /repo/.octo-backup/page.html")).toBe("File not found: /repo/.octo-backup/page.html")
+  expect(redactDesignPaths("cat /repo/.octo/Ax12Bc34/index.html && cat /repo/output/page.html"))
+    .toBe("cat 设计文件 index.html && cat /repo/output/page.html")
+  expect(redactDesignText("打开 `D:\\my repo\\.octo\\首页 PC\\index.html`，读取 /repo/.octo/Ax12Bc34/assets/logo.png。"))
+    .toBe("打开 `设计文件 index.html`，读取 设计文件 logo.png。")
+  expect(redactDesignPaths("D:\\octo-new-project\\.octo\\Ax12Bc34\\index.html")).toBe("设计文件 index.html")
+  expect(redactDesignPaths(JSON.stringify({ file: "D:\\project\\.octo\\首页 PC\\screenshot.png" })))
+    .toBe(JSON.stringify({ file: "设计文件 screenshot.png" }))
+  expect(redactDesignPaths("未找到设计文件 index.html")).toBe("未找到设计文件 index.html")
+})
+
+test("后续设计稿结果和任务查询中不展示 fileKey 或 DesignGit 分享码", () => {
+  for (const key of ["Ax12Bc34", "Ac12Bd34Ef56Gh78", "_Ac12Bd34Ef56Gh78"]) {
+    const source = key.startsWith("_") ? `DesignGit 分享码 (sc=${key})` : `fileKey ${key}`
+    expect(redactDesignText(`${source}\n${key}.zip`, { task: "input:alias" })).not.toContain(key)
+    expect(redactDesignText(JSON.stringify({ input: key }), { input: key })).not.toContain(key)
+    expect(redactDesignText(`文件 ${key}.zip`, { task: "input:" + key })).not.toContain(key)
+  }
 })
 
 test("展示文案隐藏原始设计目录和口令，保留可读信息与真实调用参数", () => {

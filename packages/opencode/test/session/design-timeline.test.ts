@@ -1,7 +1,9 @@
 import { channel } from "node:diagnostics_channel"
 import { afterEach, beforeEach, expect, test } from "bun:test"
+import { Cause, Effect, Exit, PlatformError } from "effect"
 import { sanitizeDesignTrace, type DesignTraceEvent } from "@opencode-ai/core/design-preview-trace"
 import { DesignTimeline } from "@/session/design-timeline"
+import { ToolCalls } from "@/tracking/calls"
 
 const events: DesignTraceEvent[] = []
 const raw: unknown[] = []
@@ -144,6 +146,70 @@ test("retries restart first response timing and close stranded calls even on can
     summary: { retries: 1, modelRequests: 2, maxFirstMs: 14, tools: 4, failures: 4 },
   })
   expect(JSON.stringify(events)).not.toContain("private")
+})
+
+test("read errors retain the original exception and only report safe diagnostics through either tool path", async () => {
+  const turn = new DesignTimeline.Turn(root, 0, undefined, () => 10)
+  const input = {
+    messageID: "read-diagnostics",
+    sessionID: "s",
+    callID: "direct",
+    tool: "read",
+    args: { filePath: "D:\\octo-new-project\\.octo\\secret01\\index.html" },
+  }
+  const step = new DesignTimeline.Step(turn, input.messageID, 1, 0)
+  const error = new Error("File not found: " + input.args.filePath + "\n\nDid you mean one of these?\nprivate.html")
+  const result = await Effect.runPromiseExit(ToolCalls.observe(input, Effect.die(error)))
+  expect(Exit.isFailure(result) && Cause.squash(result.cause)).toBe(error)
+  ToolCalls.settled(input, undefined, error)
+  const denied = PlatformError.systemError({
+    module: "FileSystem",
+    method: "stat",
+    _tag: "PermissionDenied",
+    cause: Object.assign(new Error("private"), { code: "EACCES" }),
+  })
+  ToolCalls.settled(
+    { ...input, callID: "deferred", tool: "execute_tool", args: { tool_name: "read", params: input.args } },
+    undefined,
+    denied,
+  )
+  step.close()
+  turn.end("success")
+  const results = events.filter((e) => e.stage === "tool.end")
+  expect(results).toMatchObject([
+    { tool: "read", target: "index", pathSource: "design", deferred: false, outcome: "failure", reason: "file_not_found" },
+    { tool: "read", target: "index", pathSource: "design", deferred: true, reason: "permission_denied", errno: "EACCES" },
+  ])
+  expect(results[0].targetKey).toBe(results[1].targetKey)
+  expect(JSON.stringify(raw)).not.toMatch(/private|secret01|\.octo|octo-new-project|File not found/)
+})
+
+test("read failure details respect validation failures, permission outcomes and cancellation", () => {
+  const turn = new DesignTimeline.Turn(root, 0, undefined, () => 10)
+  const step = new DesignTimeline.Step(turn, "read-status", 1, 0)
+  step.reject("invalid")
+  for (const [id, outcome, code] of [
+    ["invalid", "failure", "ENOENT"],
+    ["blocked", "denied", undefined],
+    ["cancel", "cancelled", "ENOENT"],
+    ["missing", "failure", "ENOENT"],
+    ["directory", "failure", "ENOTDIR"],
+    ["unknown", "failure", "secret01"],
+  ] as const) {
+    step.start(id, "read", { filePath: ".octo/secret01/index.html" })
+    step.end(id, undefined, outcome, Object.assign(new Error("private"), { code }))
+  }
+  step.close()
+  turn.end("success")
+  expect(events.filter((e) => e.stage === "tool.end").map((e) => [e.reason, e.errno])).toEqual([
+    ["invalid_request", undefined],
+    ["permission_denied", undefined],
+    [undefined, undefined],
+    ["file_not_found", "ENOENT"],
+    ["not_directory", "ENOTDIR"],
+    ["read_failed", "OTHER"],
+  ])
+  expect(JSON.stringify(raw)).not.toMatch(/private|secret01|\.octo/)
 })
 
 test("shell timeout and abort are distinct, repeat guards stay observable after settlement", () => {

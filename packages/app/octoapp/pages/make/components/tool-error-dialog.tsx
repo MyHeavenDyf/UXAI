@@ -4,7 +4,7 @@ import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { createSignal, For, Show } from "solid-js"
 import { ToolDiagnostics } from "../../../components/tool-diagnostics"
 import { getDesktopApi } from "../lib/electron-api"
-import { DESIGN_DATA_TOOL, redactDesignText } from "../utils/design-preview"
+import { DESIGN_DATA_TOOL, redactDesignPaths, redactDesignText } from "../utils/design-preview"
 import type { ToolCallInfo } from "./tool-call-card"
 
 type Entry = { name: string; context: string; blocks: { label?: string; text: string }[] }
@@ -59,6 +59,7 @@ function errorText(call: ToolCallInfo) {
 }
 
 function displayText(call: ToolCallInfo, text: string) {
+  if (call.name === "read") return redactDesignPaths(text)
   return call.name === DESIGN_DATA_TOOL ? redactDesignText(text, call.input) : text
 }
 

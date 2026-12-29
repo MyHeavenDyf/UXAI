@@ -239,7 +239,7 @@ export class Step {
       })
   }
 
-  end(id: string, result?: unknown, status?: string) {
+  end(id: string, result?: unknown, status?: string, error?: unknown) {
     const call = this.running.get(id)
     if (!call) return
     const value = record(result)
@@ -270,7 +270,11 @@ export class Step {
       exitCode,
       outputBytes: typeof value.output === "string" ? Buffer.byteLength(value.output) : undefined,
       truncated: metadata.truncated === true || undefined,
-      reason: this.invalid.has(id) ? "invalid_request" : undefined,
+      ...(this.invalid.has(id)
+        ? { reason: "invalid_request" }
+        : call.fields.tool !== "read"
+          ? {}
+          : DesignAction.readFailure(outcome, error)),
     })
   }
 

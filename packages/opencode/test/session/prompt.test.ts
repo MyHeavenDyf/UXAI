@@ -832,6 +832,33 @@ it.live("design timeline separates a model retry from file and shell operations"
   30_000,
 )
 
+it.live("missing design reads keep the actual path for the agent and only safe fields in the timeline", () =>
+  provideTmpdirServer(
+    Effect.fnUntraced(function* ({ dir, llm }) {
+      const events = yield* collectDesignEvents()
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const chat = yield* sessions.create({ permission: [{ permission: "*", pattern: "*", action: "allow" }] })
+      const filePath = path.join(dir, ".octo", "AbCd1234", "首页 PC", "index.html")
+      yield* llm.tool("read", { filePath })
+      yield* llm.text("done")
+      yield* withToolSearch(prompt.prompt({
+        sessionID: chat.id, agent: "build", model: ref,
+        parts: [{ type: "text", text: "传送口令 ##AbCd1234##" }],
+      }))
+      const parts = (yield* sessions.messages({ sessionID: chat.id })).flatMap((message) => message.parts)
+      const read = parts.find((part) => part.type === "tool" && part.tool === "execute_tool")
+      expect(read).toMatchObject({ state: { status: "error", error: expect.stringContaining("File not found: " + filePath) } })
+      expect(events.find((e) => e.stage === "tool.end")).toMatchObject({
+        tool: "read", deferred: true, target: "index", pathSource: "design", outcome: "failure", reason: "file_not_found",
+      })
+      expect(JSON.stringify(events)).not.toMatch(/\.octo|首页 PC|AbCd1234|index\.html|File not found/)
+    }),
+    { git: true, config: providerCfg },
+  ),
+  30_000,
+)
+
 it.live("static loop returns assistant text through local provider", () =>
   provideTmpdirServer(
     Effect.fnUntraced(function* ({ llm }) {
@@ -3568,7 +3595,7 @@ const withToolSearch = <A, E, R>(self: Effect.Effect<A, E, R>) =>
   })
 
 itMcp.live(
-  "Octo bare input survives delegation, imports converted HTML and restores deferred tools",
+  "Octo bare input survives delegation and both agents stop at the persisted HTML preview",
   () =>
     provideTmpdirServer(
       Effect.fnUntraced(function* ({ dir, llm }) {
@@ -3587,19 +3614,18 @@ itMcp.live(
           yield* llm.tool("task", { description: "import design", prompt: "获取设计数据，生成 HTML", subagent_type: "octo_design" })
           // The failing trace had projectRoot only. Confirm the parent turn supplies the omitted key.
           yield* llm.tool(designTool, { projectRoot: dir, downloadOnly: true })
-          yield* llm.tool("search_tools", { query: "select:read" })
-          yield* llm.tool("read", { filePath })
-          yield* llm.text("imported")
-          yield* llm.text("done")
-          yield* prompt.prompt({
+          const text = "d4Sc9e87 获取设计数据，生成html"
+          const reply = yield* prompt.prompt({
             sessionID: chat.id, agent: "octo_make", model: ref,
-            parts: [{ type: "text", text: `[Workspace]: ${dir}\n已有文件 old1file\n---\n\nd4Sc9e87 获取设计数据，生成html`,
-              metadata: { octoDesignScope: "project" } }],
+            parts: [{ type: "text", text: `[Workspace]: ${dir}\r\n已有文件 old1file\r\n---\r\n\r\n${text}`,
+              metadata: { octoDesignScope: "project", displayText: text } }],
           })
+          expect(reply.info).toMatchObject({ role: "assistant", finish: "stop", cost: 0 })
+          expect(reply.parts).toMatchObject([{ type: "text", text: "设计稿已导入，HTML 预览已就绪。" }])
+          expect((yield* prompt.loop({ sessionID: chat.id })).info.id).toBe(reply.info.id)
           const inputs = yield* llm.inputs
-          expect(inputs).toHaveLength(6)
+          expect(inputs).toHaveLength(2)
           expect(inputs[1]).toMatchObject({ tool_choice: "required", tools: [{ function: { name: designTool } }] })
-          expect(JSON.stringify(inputs[2].tools)).toContain("execute_tool")
           const [child] = yield* sessions.children(chat.id)
           const parts = (yield* sessions.messages({ sessionID: child.id })).flatMap((msg) => msg.parts)
           const done = parts.filter((p): p is CompletedToolPart => p.type === "tool" && p.state.status === "completed")
@@ -3610,17 +3636,66 @@ itMcp.live(
           expect(yield* Effect.promise(() => Bun.file(path.join(dir, preview.path)).text())).toBe("fixture HTML")
           expect(yield* Effect.promise(() => Bun.file(path.join(dir, path.dirname(preview.path), "assets/icon.svg")).text())).toBe("<svg/>")
           expect(download?.state.output).not.toMatch(/\.octo|d4Sc9e87/)
-          const read = done.find((p) => p.tool === "execute_tool")
-          expect(read?.state.input).toMatchObject({ tool_name: "read", params: { filePath } })
-          expect(read?.state.output).toContain("fixture HTML")
+          expect(done).toHaveLength(1)
+          expect(events.filter((e) => e.stage === "preview.complete")).toMatchObject([
+            { child: true, preview: preview.id }, { child: false, preview: preview.id },
+          ])
           expect(events.filter((e) => e.stage === "mcp.execute")).toMatchObject([
-            { input: "bare", inputCorrected: true, hasRoot: true },
+            { input: "bare", inputCorrected: true, hasRoot: true, previewOnly: true },
           ])
           expect(events.find((e) => e.stage === "mcp.result")).toMatchObject({
             resultKind: "converted", hasTitle: true, hasList: true, hasIndex: true,
           })
-          expect(events.find((e) => e.stage === "turn.end")?.summary).toMatchObject({ mcps: 1, failures: 0, reads: 1 })
+          expect(events.find((e) => e.stage === "turn.end")?.summary)
+            .toMatchObject({ modelRequests: 2, tools: 2, mcps: 1, failures: 0, reads: 0, commands: 0, skills: 0 })
           expect(JSON.stringify(events)).not.toMatch(/d4Sc9e87|订单详情|fixture HTML/)
+        }))
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+itMcp.live(
+  "Octo preview continues for explicit edits, attachments and incomplete imports",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ dir, llm }) {
+        yield* withToolSearch(Effect.gen(function* () {
+          const events = yield* collectDesignEvents()
+          const prompt = yield* SessionPrompt.Service
+          const sessions = yield* Session.Service
+          const chat = yield* sessions.create({
+            title: "Preview boundaries", permission: [{ permission: "*", pattern: "*", action: "allow" }],
+          })
+          const metadata = { octoDesignScope: "project" }
+          const text = "d4Sc9e87 获取设计数据，生成html"
+          const filePath = path.join(dir, ".octo", "订单详情", "index.html")
+          // The manifest mentions index.html but no file exists. Let the agent handle the failure.
+          yield* llm.tool(designTool, { projectRoot: dir, input: "d4Sc9e87" })
+          yield* llm.text("preview unavailable")
+          const failed = yield* prompt.prompt({
+            sessionID: chat.id, agent: "octo_design", model: ref, parts: [{ type: "text", text, metadata }],
+          })
+          expect(failed.parts).toContainEqual(expect.objectContaining({ type: "text", text: "preview unavailable" }))
+          yield* Effect.promise(() => Bun.write(filePath, "fixture HTML"))
+          for (const parts of [
+            [{ type: "text", text: text + "，按原稿把按钮改成蓝色", metadata }],
+            [{ type: "text", text, metadata }, { type: "text", synthetic: true, text: "[附件]\n- 需求.txt: ./需求.txt" }],
+          ] as const) {
+            yield* llm.tool(designTool, { projectRoot: dir, input: "d4Sc9e87" })
+            yield* llm.tool("search_tools", { query: "select:read" })
+            yield* llm.tool("read", { filePath })
+            yield* llm.text("continued")
+            const reply = yield* prompt.prompt({ sessionID: chat.id, agent: "octo_design", model: ref, parts })
+            expect(reply.parts).toContainEqual(expect.objectContaining({ type: "text", text: "continued" }))
+          }
+          expect(events.filter((event) => event.stage === "import.ready")).toHaveLength(2)
+          expect(events.filter((event) => event.stage === "preview.complete")).toHaveLength(0)
+          expect(events.filter((event) => event.stage === "mcp.execute").map((event) => event.previewOnly))
+            .toEqual([true, false, false])
+          expect(events.filter((event) => event.stage === "tool.end" && event.tool === "read"))
+            .toMatchObject([{ deferred: true, outcome: "success" }, { deferred: true, outcome: "success" }])
         }))
       }),
       { git: true, config: providerCfg },
@@ -3643,7 +3718,6 @@ itMcp.live(
         yield* Effect.promise(() => Bun.write(path.join(dir, ".octo", "AbCd1234", "index.html"), "fixture"))
         yield* llm.tool("skill", { name: "octoAgentDesignResourceLibrary" })
         yield* llm.tool(designTool, { projectRoot: dir })
-        yield* llm.text("done")
         yield* prompt.prompt({ sessionID: chat.id, agent: "octo_make", model: ref,
           parts: [{ type: "text", text: "##AbCd1234##", metadata }] })
         yield* llm.tool(designTool, { projectRoot: dir })
@@ -3712,7 +3786,7 @@ itMcp.live(
         yield* Effect.promise(() => Bun.write(path.join(dir, ".octo", "AbCd1234", "index.html"), "project"))
         for (const metadata of [{ octoDesignScope: "project" }, undefined]) {
           yield* llm.tool(designTool, { input: "AbCd1234", projectRoot: dir })
-          yield* llm.text("done")
+          if (!metadata) yield* llm.text("done")
           yield* prompt.prompt({
             sessionID: chat.id,
             agent: "octo_make",
@@ -3748,10 +3822,10 @@ itMcp.live(
         const turns = events.filter((e) => e.stage === "turn.end")
         expect(turns).toHaveLength(2)
         expect(turns[0].turn).not.toBe(turns[1].turn)
-        for (const turn of turns) {
-          expect(turn.summary).toMatchObject({ modelRequests: 2, tools: 1, mcps: 1, polls: 0 })
+        for (const [i, turn] of turns.entries()) {
+          expect(turn.summary).toMatchObject({ modelRequests: i + 1, tools: 1, mcps: 1, polls: 0 })
           const requests = events.filter((e) => e.turn === turn.turn && e.stage === "model.first")
-          expect(requests.map((e) => e.response)).toEqual(["tool", "text"])
+          expect(requests.map((e) => e.response)).toEqual(i === 0 ? ["tool"] : ["tool", "text"])
         }
         expect(JSON.stringify(events)).not.toContain("AbCd1234")
         expect(JSON.stringify(events)).not.toContain(dir)
@@ -3776,8 +3850,6 @@ itMcp.live(
         yield* Effect.promise(() => Bun.write(path.join(dir, ".octo", "AbCd1234", "index.html"), "<p>page</p>"))
         yield* llm.tool("task", { description: "import design", prompt: "##AbCd1234##", subagent_type: "octo_design" })
         yield* llm.tool(designTool, { input: "##AbCd1234##", projectRoot: dir })
-        yield* llm.text("imported")
-        yield* llm.text("done")
         yield* prompt.prompt({
           sessionID: chat.id,
           agent: "octo_make",
@@ -3794,11 +3866,11 @@ itMcp.live(
         expect(tool?.state.output).not.toContain("AbCd1234")
         const file = path.join(dir, ".octo", chat.id, "outputs", preview.path)
         expect(yield* Effect.promise(() => Bun.file(file).text())).toBe("<p>page</p>")
-        expect(yield* llm.calls).toBe(4)
+        expect(yield* llm.calls).toBe(2)
         const turns = events.filter((e) => e.stage === "turn.end")
         expect(turns).toMatchObject([{
           session: traceKey(chat.id),
-          summary: { modelRequests: 4, tools: 2, tasks: 1, mcps: 1, polls: 1 },
+          summary: { modelRequests: 2, tools: 2, tasks: 1, mcps: 1, polls: 1 },
         }])
         const task = events.find((e) => e.stage === "tool.start" && e.tool === "task")
         expect(task?.call).toBeTruthy()

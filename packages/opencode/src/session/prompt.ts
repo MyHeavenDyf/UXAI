@@ -240,22 +240,49 @@ const DESIGN_TOOL = "octo-d2c_get_design_data"
 type DesignTurn = {
   preview?: Pick<OctoDesignPreview, "sessionID" | "scope"> & { messageID: string; directory: string }
   transfer?: { input: string; attempted: boolean; standalone: boolean; html: boolean }
+  completedChild?: { sessionID: SessionID; preview: string }
 }
 type DesignContext = DesignTurn | OctoDesignPreview["scope"]
 
 // Derive the source once from the actual user message. Never infer it from an agent's task
 // description, an earlier turn, the workspace path or the existing artifact inventory.
-function designTransfer(parts: PromptInput["parts"], agent: string, skills: string[]): DesignTurn["transfer"] {
+function designTransfer(request: PromptInput, agent: string, skills: string[]): DesignTurn["transfer"] {
   if (agent !== "octo_make" && agent !== "octo_design") return undefined
-  const text = parts.flatMap((part) => {
-    if (part.type !== "text" || part.synthetic || part.ignored) return []
-    return [part.text.replace(/^\[(?:Workspace|Artifact Folder)\]:[^\n]*\n[\s\S]*?\n---\r?\n/, "")]
-  }).join("\n")
+  const clean = (value: string) => value.replace(/[\u200b\ufeff]/g, "").replace(/\r\n/g, "\n").replace(/  +/g, " ").trim()
+  const messages = request.parts.filter((part) => part.type === "text" && !part.synthetic && !part.ignored)
+  const part = messages[0]
+  if (messages.length !== 1 || part?.type !== "text") return undefined
+  const text = clean(part.text).replace(/^\[(?:Workspace|Artifact Folder)\]:[^\n]*\n(?:[\s\S]*?\n)?---[ \t]*\n/, "").trim()
+  // Never take a code from display metadata alone or discard a separate user instruction.
+  const visible = part.metadata?.displayText
+  if (typeof visible === "string" && visible.trim() && clean(visible) !== text) return undefined
   const input = DesignInput.detect(text)
   if (!input) return undefined
-  const standalone = !skills.length && !parts.some((part) => part.type === "file" || part.type === "agent" ||
-    (part.type === "text" && (/^\[Resource Library\]\s*$/m.test(part.text) || part.metadata?.command)))
+  // Make sends non-image attachments as synthetic text. Never finish a request that
+  // also has an attachment, an explicit skill, a command or a structured response.
+  const standalone = !skills.length && request.format?.type !== "json_schema" && !request.parts.some((part) =>
+    part.type !== "text" || part.metadata?.command || part.metadata?.designSystem ||
+    (part.synthetic && part.text.trim()) || /^\[Resource Library\]\s*$/m.test(part.text))
   return { input, attempted: false, standalone, html: /html/i.test(text.replaceAll(input, "")) }
+}
+
+// Only a persisted HTML tool result for this turn is a delivery receipt. A screenshot,
+// a mention of index.html, an earlier session's preview or a failed task cannot end it.
+function deliveredPreview(turn: DesignTurn, message: MessageV2.WithParts) {
+  if (!turn.preview || !turn.transfer?.standalone || !turn.transfer.attempted) return undefined
+  const tools = message.parts.filter((part) => part.type === "tool")
+  if (tools.some((part) => part.state.status !== "completed")) return undefined
+  for (const part of tools) {
+    if (part.state.status !== "completed") continue
+    const metadata = part.state.metadata
+    if (part.tool === "task" && turn.completedChild && message.info.sessionID === turn.preview.sessionID &&
+      metadata.sessionId === turn.completedChild.sessionID) return turn.completedChild.preview
+    if (part.tool !== DESIGN_TOOL || metadata.mcpIsError) continue
+    const preview = record(metadata.octoDesignPreview)
+    if (preview.kind === "html" && preview.sessionID === turn.preview.sessionID && preview.scope === turn.preview.scope &&
+      typeof preview.id === "string") return preview.id
+  }
+  return undefined
 }
 
 function designScope(parts: PromptInput["parts"] = []) {
@@ -1122,6 +1149,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 report?.({
                   stage: "mcp.execute", input: DesignTrace.inputKind(record(args)), hasRoot: record(args).projectRoot !== undefined,
                   inputCorrected: initial ? requestedArgs?.input !== args.input : undefined,
+                  previewOnly: designTool ? !!(design && transfer?.standalone) : undefined,
                 })
                 const invoke = (params: Record<string, unknown>, attempt = 1) => {
                   const started = performance.now()
@@ -2851,7 +2879,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         if (typeof design === "object") {
           designTurns.set(message.info.id, design)
         } else if (!session.parentID) {
-          const transfer = designTransfer(input.parts, message.info.agent, activated)
+          const transfer = designTransfer(input, message.info.agent, activated)
           const preview = design && { scope: design, directory: session.directory, sessionID: session.id, messageID: message.info.id }
           if (transfer || preview) designTurns.set(message.info.id, { preview, transfer })
         }
@@ -2919,6 +2947,34 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           const lastAssistantMsg = msgs.findLast(
             (msg) => msg.info.role === "assistant" && msg.info.id === lastAssistant?.id,
           )
+          // Finish both the design agent and its delegating Make turn before another
+          // model dispatch. Keep the original tool message intact for history/replay.
+          const design = designTurns.get(lastUser.id)
+          if (step > 0 && design && lastAssistantMsg && lastAssistant?.parentID === lastUser.id &&
+            !lastAssistant.error && (lastAssistant.agent === "octo_design" || lastAssistant.agent === "octo_make") &&
+            lastAssistant.finish && ["tool-calls", "stop", "unknown"].includes(lastAssistant.finish)) {
+            const preview = deliveredPreview(design, lastAssistantMsg)
+            if (preview) {
+              const now = Date.now()
+              const id = MessageID.ascending()
+              yield* sessions.updateMessage({
+                id, sessionID, parentID: lastUser.id, role: "assistant",
+                agent: lastAssistant.agent, mode: lastAssistant.mode, path: lastAssistant.path,
+                modelID: lastAssistant.modelID, providerID: lastAssistant.providerID, variant: lastAssistant.variant,
+                cost: 0, tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+                time: { created: now, completed: now }, finish: "stop",
+              })
+              yield* sessions.updatePart({
+                id: PartID.ascending(), messageID: id, sessionID, type: "text",
+                text: "设计稿已导入，HTML 预览已就绪。", time: { start: now, end: now },
+              })
+              if (session.parentID && session.parentID === design.preview?.sessionID) {
+                design.completedChild = { sessionID, preview }
+              }
+              timelines.get(lastUser.id)?.emit({ stage: "preview.complete", preview, kind: "html" })
+              break
+            }
+          }
           // Some providers return "stop" even when the assistant message contains tool calls.
           // Keep the loop running so tool results can be sent back to the model.
           // Skip provider-executed tool parts — those were fully handled within the

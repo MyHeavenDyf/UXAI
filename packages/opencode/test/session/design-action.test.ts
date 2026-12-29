@@ -19,6 +19,23 @@ test("classifies file operations and links repeated targets without recording na
   expect(JSON.stringify(first)).not.toMatch(/private|secret01|\.octo|\.html/)
 })
 
+test("read targets distinguish source files, preview copies and literal placeholders across platforms", () => {
+  for (const [filePath, pathSource, target] of [
+    ["D:\\octo-new-project\\.octo\\secret01\\index.html", "design", "index"],
+    ["D:\\octo-new-project\\\\[设计文件]", "placeholder", "other"],
+    [".octo/secret01/page.json", "design", "json"],
+    [".octo/secret01/assets/logo.png", "design", "asset"],
+    ["D:\\octo-new-project\\output\\secret01\\style.css", "project_output", "style"],
+    ["/private/.octo/ses_secret01/outputs/page/index.html", "session_output", "index"],
+    ["/private/.octo-backup/secret01/logo.png", "other", "image"],
+  ]) {
+    const result = describe("read", { filePath })
+    expect(result).toMatchObject({ tool: "read", target, pathSource })
+    expect(describe("execute_tool", { tool_name: "read", params: { filePath } })).toEqual(result)
+    expect(JSON.stringify(result)).not.toMatch(/secret01|private|\.octo|设计文件|octo-new-project/)
+  }
+})
+
 test("labels common shell commands on macOS and Windows without outputting credentials", () => {
   for (const [command, action] of [
     ["ls -la", "list"],

@@ -1,9 +1,9 @@
 import { createHmac, randomBytes } from "node:crypto"
-import { traceKey, type DesignTraceEvent } from "@opencode-ai/core/design-preview-trace"
+import { traceErrno, traceKey, type DesignTraceEvent } from "@opencode-ai/core/design-preview-trace"
 import { record } from "@/tracking/facts"
 
 type Summary = Required<Pick<DesignTraceEvent, "tool">> &
-  Pick<DesignTraceEvent, "action" | "target" | "targetKey" | "toolKey">
+  Pick<DesignTraceEvent, "action" | "target" | "targetKey" | "pathSource" | "toolKey">
 
 // Paths and shell arguments may contain credentials. Correlate repeats only within this process.
 const secret = randomBytes(32)
@@ -11,8 +11,7 @@ function targetKey(value: string) {
   return value ? "k_" + createHmac("sha256", secret).update(value).digest("hex").slice(0, 7) : undefined
 }
 
-function target(value: string) {
-  const file = value.replaceAll("\\", "/").toLowerCase()
+function target(file: string, read: boolean) {
   if (!file) return undefined
   if (/(?:^|\/)skill\.md$/.test(file)) return "skill"
   if (/(?:^|\/)index\.html?$/.test(file)) return "index"
@@ -21,9 +20,45 @@ function target(value: string) {
   if (/\.(?:html?|xhtml)$/.test(file)) return "html"
   if (/\.(?:png|jpe?g|gif|svg|webp|avif|ico)$/.test(file)) return "image"
   if (/\.(?:[cm]?[jt]sx?|py|sh|ps1|bat|cmd)$/.test(file)) return "script"
+  if (read && file.endsWith(".json")) return "json"
+  if (read && /\.(?:css|scss|less)$/.test(file)) return "style"
   if (/(?:^|\/)outputs?(?:\/|$)/.test(file)) return "output"
   if (/(?:^|\/)\.octo(?:\/|$)/.test(file)) return "design"
   return "other"
+}
+
+// Keep the location separate from the file type. A literal UI placeholder in a tool
+// argument is distinct from a real source path that will be redacted later by the UI.
+function pathSource(file: string) {
+  if (!file) return undefined
+  if (/(?:^|\/)\[设计文件\](?:\/|$)/.test(file)) return "placeholder"
+  if (/(?:^|\/)\.octo\/ses_[\w-]+\/outputs(?:\/|$)/.test(file)) return "session_output"
+  if (/(?:^|\/)\.octo(?:\/|$)/.test(file)) return "design"
+  if (/(?:^|\/)output(?:\/|$)/.test(file)) return "project_output"
+  return "other"
+}
+
+// ReadTool reports missing files in its own message. The filesystem may instead
+// return a Node error or an Effect PlatformError with the Node error as its cause.
+export function readFailure(
+  outcome: DesignTraceEvent["outcome"],
+  error: unknown,
+): Pick<DesignTraceEvent, "reason" | "errno"> {
+  if (outcome === "denied") return { reason: "permission_denied" }
+  if (outcome !== "failure") return {}
+  const info = record(error)
+  const tag = record(info.reason)._tag
+  const errno = traceErrno(error) ?? traceErrno(info.cause)
+  const message = typeof error === "string" ? error : typeof info.message === "string" ? info.message : ""
+  if (errno === "ENOTDIR") return { reason: "not_directory", errno }
+  if (errno === "EACCES" || errno === "EPERM" || tag === "PermissionDenied") {
+    return { reason: "permission_denied", errno }
+  }
+  if (errno === "ENOENT" || tag === "NotFound" || /^file not found[:：]/i.test(message)) {
+    return { reason: "file_not_found", errno }
+  }
+  if (message.startsWith("The read tool was called with invalid arguments:")) return { reason: "invalid_request" }
+  return { reason: "read_failed", errno }
 }
 
 // A best-effort label for the leading command, never its arguments or the model's description.
@@ -84,7 +119,13 @@ export function describe(tool: string, input: unknown, group?: "builtin" | "plug
     const path = typeof file === "string" ? file : ""
     const pattern = name === "glob" ? args.pattern : name === "grep" ? args.include : undefined
     const value = typeof pattern === "string" ? path + "/" + pattern : path
-    return { tool: name, target: target(value), targetKey: targetKey(value) }
+    const normalized = value.replace(/[/\\]+/g, "/").toLowerCase()
+    return {
+      tool: name,
+      target: target(normalized, name === "read"),
+      targetKey: targetKey(value),
+      pathSource: name === "read" ? pathSource(normalized) : undefined,
+    }
   }
   if (name === "apply_patch") return { tool: "edit" }
   if (

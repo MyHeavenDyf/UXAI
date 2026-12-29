@@ -112,19 +112,48 @@ export function isDesignSourceLink(link: string) {
   return /(?:^|[/\\])\.octo[/\\](?!ses_[\w-]+[/\\]outputs[/\\])[\w-]{8}(?:[/\\]|$)/i.test(path)
 }
 
+// 目录和压缩包可能直接以口令命名。只保留常见设计文件的文件名，隐藏工作区前缀。
+function designFileLabel(path: string) {
+  const file = path.split(/[/\\]/).at(-1) ?? ""
+  if (!file || /^\.octo$/i.test(file)) return "设计目录"
+  if (!/^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,79}\.(?:html?|css|m?js|json|png|jpe?g|gif|svg|webp|avif|ico|woff2?|ttf)$/iu.test(file))
+    return "设计文件或目录"
+  // 后续轮次可能拿不到原始口令，文件名疑似设计码时不展示。
+  if (/(?:^|[ ._-])(?:[\w-]{8}|[\w-]{16}|_[\da-z]{16})(?=[ ._-])/i.test(file)) return "设计文件"
+  return `设计文件 ${file}`
+}
+
+const designMarker = /\.octo(?![\w.-])|\[设计文件\]/i
+const designPath = /(?:(?:[a-z][:：]|\.{1,2})?[/\\](?:[^:：]*?[/\\])?)?(?:\.octo(?![\w.-])|\[设计文件\])(?:[/\\](?:[^/\\:：]*[/\\])*[^\s/\\:：]*)?/gi
+const missingFile = /file not found[ \t]*[:：][ \t]*([^\r\n]+)(?:\r?\n\r?\nDid you mean one of these\?(?:\r?\n[^\r\n]+){1,3})?/gi
+
+export function redactDesignPaths(text: string) {
+  if (!designMarker.test(text)) return text
+  // read 报错第一行是完整路径，后面可能附带相邻文件建议。先处理整行，保留文件名中的空格。
+  return text
+    .replace(missingFile, (message, value: string) => {
+      const path = value.trim().replace(/^[`"']|[`"']$/g, "")
+      return /(?:^|[/\\])(?:\.octo|\[设计文件\])(?:[/\\]|$)/i.test(path) ? "未找到" + designFileLabel(path) : message
+    })
+    // 工具摘要、命令和 MCP 清单中也会出现路径，包括 JSON 转义后的反斜杠。
+    .replace(/[^\r\n`"'<>|&;，。；）)]+/g, (part) => designMarker.test(part) ? part.replace(designPath, designFileLabel) : part)
+}
+
 // 口令也会以裸值出现在 taskId、压缩包名和返回的文件清单中。只改显示副本，保留原始入参供调用和轮询。
+const designCode = /^(?:[\w-]{8}|[\w-]{16}|_[a-z\d]{16})$/i
+const labeledCode = /((?:分享口令|传送口令|设计稿口令|fileKey|sc=|input:)\s*[:：]?\s*)([\w-]{8}|[\w-]{16}|_[a-z\d]{16})(?![\w-])/gi
+
 export function redactDesignText(text: string, input?: Record<string, unknown>) {
   const raw = typeof input?.input === "string" ? input.input.trim() : ""
   const task = typeof input?.task === "string" ? input.task.trim() : ""
   // 自定义 saveName 时，task 是别名，实际口令以 MCP 返回的来源字段为准。
   const code = raw.match(/##([\w-]{8})##/)?.[1]
-    ?? raw.match(/^[\w-]{8}$/)?.[0]
-    ?? text.match(/分享口令\s*[:：]?\s*([\w-]{8})(?![\w-])/)?.[1]
-    ?? task.match(/^input:([\w-]{8})$/)?.[1]
-  const masked = text
+    ?? raw.match(designCode)?.[0]
+    ?? text.matchAll(labeledCode).next().value?.[2]
+    ?? (task.startsWith("input:") ? task.slice(6).match(designCode)?.[0] : undefined)
+  const masked = redactDesignPaths(text)
     .replace(/##[\w-]{8}##/g, "***")
-    .replace(/((?:分享口令|设计稿口令|input:)\s*[:：]?\s*)[\w-]{8}(?![\w-])/gi, "$1***")
-    .replace(/\.octo\b(?:[/\\]+[^\s`"'<>|，。；）)\]]*)?/gi, "[设计文件]")
+    .replace(labeledCode, "$1***")
   return code ? masked.replaceAll(code, "***") : masked
 }
 

@@ -330,7 +330,11 @@ export function observe<A, E, R>(input: Input, effect: Effect.Effect<A, E, R>, s
           const trace = DesignTimeline.get(input.messageID)
           if (trace) {
             if (Exit.isSuccess(exit)) trace.end(input.callID, exit.value, signal?.aborted ? "cancelled" : undefined)
-            else trace.end(input.callID, undefined, failureStatus(Cause.squash(exit.cause), signal?.aborted || Cause.hasInterruptsOnly(exit.cause)))
+            else {
+              const error = Cause.squash(exit.cause)
+              const status = failureStatus(error, signal?.aborted || Cause.hasInterruptsOnly(exit.cause))
+              trace.end(input.callID, undefined, status, error)
+            }
           }
           const row = Database.use((db) =>
             db
@@ -359,7 +363,12 @@ export function observe<A, E, R>(input: Input, effect: Effect.Effect<A, E, R>, s
 // Called by the stream as a fallback for SDK validation/provider execution outside our wrapper.
 export function settled(input: Input, result?: unknown, error?: unknown, status?: string) {
   start(input)
-  DesignTimeline.get(input.messageID)?.end(input.callID, result, status ?? (error === undefined ? undefined : failureStatus(error)))
+  DesignTimeline.get(input.messageID)?.end(
+    input.callID,
+    result,
+    status ?? (error === undefined ? undefined : failureStatus(error)),
+    error,
+  )
   const row = Database.use((db) =>
     db
       .select()

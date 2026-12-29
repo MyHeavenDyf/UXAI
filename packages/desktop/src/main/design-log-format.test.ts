@@ -1,7 +1,28 @@
 import { expect, test } from "bun:test"
 import { formatDesignLog } from "./design-log-format"
 
+test("读取失败时区分设计源、输出和字面占位符，只显示安全分类", () => {
+  const event = {
+    stage: "tool.end", tool: "read", deferred: true, outcome: "failure",
+    target: "index", pathSource: "design", reason: "file_not_found", errno: "ENOENT",
+  }
+  const line = formatDesignLog({ ...event, filePath: "D:\\repo\\.octo\\PRIVATE1\\index.html", error: "##PRIVATE1##" })!
+  expect(JSON.parse(line)).toEqual({
+    ...event,
+    说明: "调用结束 · 通过 execute_tool · 读取 · index.html · 设计源目录 · 失败 · 文件或目录不存在 · ENOENT",
+  })
+  expect(formatDesignLog({ ...event, pathSource: "placeholder" })).toContain("路径含显示占位符")
+  expect(formatDesignLog({ ...event, pathSource: "project_output", target: "style", reason: "permission_denied", errno: "EACCES" }))
+    .toContain("样式表 · 项目输出目录 · 失败 · 没有读取权限 · EACCES")
+  expect(formatDesignLog({ ...event, pathSource: "session_output", target: "json", reason: "not_directory", errno: "ENOTDIR" }))
+    .toContain("JSON 文件 · 会话输出目录 · 失败 · 路径中的某一项不是目录 · ENOTDIR")
+  expect(formatDesignLog({ ...event, pathSource: "/repo/.octo/PRIVATE1" })).toBeUndefined()
+})
+
 test("记录口令补正和返回类型，区分列目录与设计稿转换", () => {
+  expect(formatDesignLog({ stage: "mcp.execute", previewOnly: true })).toContain("仅获取设计稿并预览")
+  expect(formatDesignLog({ stage: "mcp.execute", previewOnly: false })).toContain("常规任务")
+  expect(formatDesignLog({ stage: "preview.complete" })).toContain("HTML 预览已交付，结束本轮任务")
   expect(formatDesignLog({ stage: "mcp.execute", input: "bare", inputCorrected: true })).toContain("已按用户原文补正设计码")
   expect(formatDesignLog({ stage: "mcp.execute", input: "empty" })).toContain("未提供设计来源")
   expect(formatDesignLog({ stage: "mcp.result", resultKind: "inventory" })).toContain("本地文件列表")

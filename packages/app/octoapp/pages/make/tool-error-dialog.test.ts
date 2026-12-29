@@ -183,6 +183,26 @@ it("MCP 调用成功也能查看服务名、耗时、入参和返回，凭据已
   expect(text).not.toContain("secret-value")
 })
 
+it("读取设计文件失败的弹窗和导出使用相同提示，原调用不变", async () => {
+  const files: string[] = []
+  desktop({
+    saveFilePicker: async () => "/tmp/read-error.txt",
+    writeFileBuffer: async (_, bytes) => { files.push(new TextDecoder().decode(bytes)) },
+  })
+  const filePath = "D:\\octo-new-project\\.octo\\Ax12Bc34\\首页 PC\\index.html"
+  const call = { name: "read", input: { filePath }, status: "error", error: "File not found: " + filePath } as const
+  await mount([call])
+  buttons("查看日志")[0].click()
+  buttons("导出日志")[0].click()
+  await Bun.sleep(0)
+  for (const text of [dialog()?.textContent, files[0]]) {
+    expect(text).toContain("未找到设计文件 index.html")
+    expect(text).not.toMatch(/\.octo|Ax12Bc34|octo-new-project|\[设计文件\]/)
+  }
+  expect(call.error).toBe("File not found: " + filePath)
+  expect(call.input.filePath).toBe(filePath)
+})
+
 it("设计稿调用的详情、复制和导出均隐藏口令与原始下载目录", async () => {
   const copied: string[] = []
   const files: string[] = []
@@ -211,6 +231,7 @@ it("设计稿调用的详情、复制和导出均隐藏口令与原始下载目�
     await Bun.sleep(0)
     for (const text of [files[0], copied[0], dialog()?.textContent]) {
       expect(text).toContain("下载完成")
+      expect(text).toContain("设计文件 index.html")
       expect(text).not.toContain("Ax12Bc34")
       expect(text).not.toContain(".octo")
     }
