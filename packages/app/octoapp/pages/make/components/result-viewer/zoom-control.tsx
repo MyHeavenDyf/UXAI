@@ -17,17 +17,17 @@ export function ZoomControl(props: {
   return (
     <Show when={!props.hidden?.()}>
       <div class="octo-zoom-control">
-        <button type="button" title="缩小 Cmd −" onClick={() => step(-1)}>−</button>
+        <button type="button" data-tip="缩小 Cmd −" onClick={() => step(-1)}>−</button>
         <button
           type="button"
           class="zv"
-          title={`缩放 ${Math.round(props.zoom() * 100)}% · 点击回到 100%`}
+          data-tip={`缩放 ${Math.round(props.zoom() * 100)}% · 点击回到 100%`}
           onClick={() => props.onZoom(1)}
           onDblClick={() => props.onFit?.()}
         >
           {Math.round(props.zoom() * 100)}%
         </button>
-        <button type="button" title="放大 Cmd +" onClick={() => step(1)}>＋</button>
+        <button type="button" data-tip="放大 Cmd +" onClick={() => step(1)}>＋</button>
       </div>
     </Show>
   )

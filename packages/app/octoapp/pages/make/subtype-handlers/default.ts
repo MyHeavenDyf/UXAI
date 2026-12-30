@@ -6,6 +6,7 @@ import { getDesktopApi } from '../lib/electron-api'
 import { serializeEffects, type EffectEntry } from '../edit-mode/source-patches'
 import { iconColors } from '../components/model-edit-items/icon-data/icon-colors'
 import { relativePathToId, resolveRelativePath, getExt } from '../utils/history-store'
+import { localUrlToPath } from '../utils/resource-tracker'
 import { saveCanvasDownload } from './c2d-save'
 
 function formatHexWithAlpha(v: string): string {
@@ -549,7 +550,32 @@ function exportDeckAsPDF(content: string, title: string) {
 
 // ============ Handler 实现 ============
 
-const DEFAULT_HISTORY_FILES = ['.']
+const OBSERVED_SNAPSHOT_EXTS = new Set([
+  "css", "js", "mjs", "html", "htm", "json",
+  "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "avif", "svg", // 图片
+  "woff", "woff2", "ttf", "otf", "eot", // 字体
+])
+
+function observedCodeFiles(tab: ResultTab): string[] {
+  const filePath = tab.filePath || tab.absoluteFilePath
+  if (!filePath) return []
+  const dir = filePath.replace(/[/\\][^/\\]+$/, '').replace(/\\/g, "/")
+  const mainLower = filePath.replace(/\\/g, "/").toLowerCase()
+  const dirPrefix = dir.toLowerCase() + "/"
+  const out = new Set<string>()
+  for (const url of tab.observedUrls ?? []) {
+    const abs = localUrlToPath(url).replace(/\\/g, "/")
+    if (!abs) continue
+    const lower = abs.toLowerCase()
+    if (!lower.startsWith(dirPrefix)) continue 
+    if (lower === mainLower) continue // 主文件本身（'.' 已含）
+    const ext = abs.slice(abs.lastIndexOf(".") + 1).toLowerCase()
+    if (!OBSERVED_SNAPSHOT_EXTS.has(ext)) continue
+    // 长度截取：小写化不改变长度 → dir.length+1 处切出的相对路径保持原始大小写
+    out.add(abs.slice(dir.length + 1))
+  }
+  return Array.from(out)
+}
 
 const defaultHandler: SubtypeHandler = {
   name: '_default',
@@ -860,8 +886,8 @@ const defaultHandler: SubtypeHandler = {
 
   modelEditConfig: directModelEditConfig,
 
-  async onHistoryTrigger(_event, _ctx) {
-    return DEFAULT_HISTORY_FILES
+  async onHistoryTrigger(_event, ctx) {
+    return ['.', ...observedCodeFiles(ctx.tab)]
   },
 
   async applyVersionFiles(ctx, files) {
@@ -869,7 +895,7 @@ const defaultHandler: SubtypeHandler = {
     const api = getDesktopApi()
     if (!api?.copyFileTo || !api?.readFileBuffer || !tab.filePath) return
 
-    for (const rel of DEFAULT_HISTORY_FILES) {
+    for (const rel of ['.', ...observedCodeFiles(tab)]) {
       const id = relativePathToId(rel)
       const ext = getExt(resolveRelativePath(rel, tab.filePath))
       const versionFileName = id + ext

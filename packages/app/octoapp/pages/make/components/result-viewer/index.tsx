@@ -92,14 +92,15 @@ export function ResultViewer(props: {
   /** 画布直接编辑：撤销 / 重做（active tab） */
   onCanvasUndo?: () => void
   onCanvasRedo?: () => void
-  onCanvasManualSave?: () => void
+  onCanvasManualSave?: (name?: string) => void
+  onObservedUrls?: (tabId: string, urls: string[]) => void
   canUndo?: () => boolean
   canRedo?: () => boolean
   canvasDirtyCount?: () => number
   /** 关键节点前先保存（分享/下载/归档前 preSave，docs/07 二.4） */
   onPreCanvasSave?: () => Promise<unknown>
   /** 画布直接编辑：评论统计（ActionBar 评论 ▾ 数据源；HtmlRenderer 上抛） */
-  onCanvasCommentStats?: (stats: { total: number; unresolved: number; unread: number; allOpen: boolean; pinsHidden: boolean; pinsVisible: boolean; modeActive: boolean } | null) => void
+  onCanvasCommentStats?: (stats: { total: number; unresolved: number; unread: number; allOpen: boolean; modeActive: boolean } | null) => void
   sessionId?: string
   onOpenArtifact?: (card: OutputCard) => void
   viewMode: "tabs" | "files" | "plan"
@@ -213,7 +214,7 @@ export function ResultViewer(props: {
     zoom: 1,
     selection: null,
   })
-  const [canvasCommentStats, setCanvasCommentStats] = createSignal<{ total: number; unresolved: number; unread: number; allOpen: boolean; pinsHidden: boolean; pinsVisible: boolean; modeActive: boolean } | null>(null)
+  const [canvasCommentStats, setCanvasCommentStats] = createSignal<{ total: number; unresolved: number; unread: number; allOpen: boolean; modeActive: boolean } | null>(null)
   /** 当前激活 tab 是否启用画布直接编辑（阶段一仅 _default） */
   const canvasEditing = createMemo(() => isCanvasEditingEnabled(activeTab()?.subtype))
   const toggleInteractionMode = () => setCanvasState("interactionMode", canvasState.interactionMode === "edit" ? "play" : "edit")
@@ -273,10 +274,12 @@ export function ResultViewer(props: {
   //   注意:effect 在 memo 之后跑,disposePrototypeSession 调用时 iframe 已销毁,
   //   buildSubtypeCtx 的 postMessageToIframe 用 ?. 防御(见下方)。
   const MAX_MOUNTED_HTML_TABS = 5
+  const isCanvasEditableLocalHtml = (t: ResultTab) =>
+    t.type === "local-file" && isCanvasEditingEnabled(t.subtype) && /\.html?$/i.test(t.title || "")
   const mountedHtmlTabIds = createMemo(() => {
     const activeId = props.activeId
     const htmlTabs = props.tabs
-      .filter(t => t.type === "html")
+      .filter(t => t.type === "html" || isCanvasEditableLocalHtml(t))
       .sort((a, b) => (b.lastActivatedAt ?? 0) - (a.lastActivatedAt ?? 0))
     const result = new Set<string>()
     for (const t of htmlTabs) {
@@ -917,7 +920,7 @@ archiving={featureMutex.state.archiving}
                     <Match when={tabType === "json"}>
                       <JsonRenderer content={tab.content} />
                     </Match>
-<Match when={tabType === "html"}>
+<Match when={tabType === "html" || (tabType === "local-file" && isCanvasEditableLocalHtml(tab))}>
 <Show when={mountedHtmlTabIds().has(tabId)} fallback={<div class="flex-1 min-h-0" />}>
 <HtmlRenderer
                             content={tab.content}
@@ -949,6 +952,7 @@ archiving={featureMutex.state.archiving}
                             onCanvasUndo={props.onCanvasUndo}
                             onCanvasRedo={props.onCanvasRedo}
                             onCanvasManualSave={props.onCanvasManualSave}
+                            onObservedUrls={(urls) => props.onObservedUrls?.(tabId, urls)}
                             canvasDirtyCount={props.canvasDirtyCount}
                             tabActive={isActive()}
                             onCanvasCommentStats={(s) => { setCanvasCommentStats(s); props.onCanvasCommentStats?.(s) }}

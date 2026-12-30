@@ -19,6 +19,7 @@ export type ResultTab = {
   createdAt: Date
   lastActivatedAt?: number
   fromAttachment?: boolean  // 会话区点击附件打开 → 隐藏历史按钮
+  observedUrls?: string[]
 }
 
 // ★ 用 createStore + produce 替代 createSignal:
@@ -88,6 +89,7 @@ export function createTabStore(options?: TabStoreOptions) {
         subtype: extractSubtypeFromFilename(params.title),
         content: "",
         absoluteFilePath: params.absoluteFilePath,
+        filePath: params.absoluteFilePath,
         createdAt: params.createdAt,
         lastActivatedAt: Date.now(),
       })
@@ -129,6 +131,14 @@ export function createTabStore(options?: TabStoreOptions) {
       const idx = s.findIndex(t => t.id === id)
       if (idx >= 0) s[idx].content = content
     }))
+  }
+
+  function updateTabObservedUrls(id: string, urls: string[]) {
+    setTabsStore(produce((s: ResultTab[]) => {
+      const idx = s.findIndex(t => t.id === id)
+      if (idx >= 0) s[idx].observedUrls = urls
+    }))
+    notify()
   }
 
   function renameTabByPath(oldPath: string, newPath: string, newTitle: string) {
@@ -191,7 +201,7 @@ export function createTabStore(options?: TabStoreOptions) {
     notify()
   }
 
-  return { tabs, activeId, activate, openTab, openLocalFileTab, closeTab, updateTabContent, addTabSilently, renameTabByPath, reset, restoreTabs }
+  return { tabs, activeId, activate, openTab, openLocalFileTab, closeTab, updateTabContent, updateTabObservedUrls, addTabSilently, renameTabByPath, reset, restoreTabs }
 }
 
 export type TabStore = ReturnType<typeof createTabStore>

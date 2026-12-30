@@ -108,6 +108,8 @@ export function localUrlToPath(url: string): string {
     const m = rest.match(/^([A-Za-z])\/(.*)$/)
     if (m) {
       rest = `${m[1].toUpperCase()}:/${m[2]}`
+    } else if (!rest.startsWith("/")) {
+      rest = "/" + rest
     }
   } else {
     return ""

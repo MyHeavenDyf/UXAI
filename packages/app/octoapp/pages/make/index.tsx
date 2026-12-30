@@ -1326,6 +1326,8 @@ const sessionMessagesLoaded = createMemo(() => {
           }
         }
       } else if (e.type === "session.next.step.ended") {
+        // docs/07：模型轮版本标注「Octo · 修改摘要」——结算前注入本轮回复摘要
+        historyController.setAgentTurnSummary(lastAssistantReplyText() ?? "")
         setFilesRefreshKey(k => k + 1)
         void historyController.onFileRefresh(tabStore.tabs(), { turnEnd: true })
       } else if (e.type === "session.idle") {
@@ -1333,6 +1335,7 @@ const sessionMessagesLoaded = createMemo(() => {
         // forceSettle 把 'turn' 模式 pending 的 settle 强制结算，记一条最终态；
         // 不再额外调 onFileRefresh（forceSettle 已包含完整结算，重复调会产生重复记录）
         userActionPending = false
+        historyController.setAgentTurnSummary(lastAssistantReplyText(e.properties.sessionID) ?? "")
         historyController.forceSettle(tabStore.tabs())
         setFilesRefreshKey(k => k + 1)
         // 画布直接编辑：@Octo 评论的回复写回线程（M7.7）——取该会话最后一条 assistant 回复
@@ -3603,13 +3606,14 @@ const sessionMessagesLoaded = createMemo(() => {
     setFilesRefreshKey: (updater) => setFilesRefreshKey(updater),
     isActiveTab: (id) => tabStore.activeId() === id,
     isUserActionPending: () => userActionPending,
-    onAgentContentApplied: (tabId, filePath, before, after) => agentTurnSink?.(tabId, before, after),
+    // 模型轮版本记录成功 → 版本还原型 EditOp（方案 A：整轮可撤，含外部 css/js）
+    onAgentTurnVersion: (tabId, versionId) => agentVersionSink?.(tabId, versionId),
   })
 
   // ── 画布直接编辑：操作步骤栈 + 自动保存调度（docs/07 §M0.2/M10.1）──────────────
   const [canvasEditTick, setCanvasEditTick] = createSignal(0)
-  /** agent 轮 sink（historyController 先于 editSession 创建——前向引用解环） */
-  let agentTurnSink: ((tabId: string, before: string, after: string) => void) | null = null
+  /** agent 轮版本 sink（historyController 先于 editSession 创建——前向引用解环） */
+  let agentVersionSink: ((tabId: string, versionId: string) => void) | null = null
   const editSession = createEditSession({
     // undo/redo 的写回：更新 tab → 写文件 → 刷 iframe（filesRefreshKey 递增触发 ?v= 重载）
     persist: async (tabId, content) => {
@@ -3631,6 +3635,10 @@ const sessionMessagesLoaded = createMemo(() => {
       } finally {
         historyController.endWrite(tab.id)
       }
+      // 写后推进 hash 基线（12/30）：endWrite 守卫只覆盖写盘瞬间，异步到达的 file.edited SSE
+      // 会把撤销/重做自己的写回误判为 agent 编辑（记假「Octo」版本 + 误弹 toast）。
+      // 其它写盘路径均如此收尾，此前唯独 persist 漏了。
+      if (tab.filePath) await historyController.syncFileHash(tab)
       setFilesRefreshKey((k) => k + 1)
     },
     recordVersion: async (tabId, meta) => {
@@ -3640,24 +3648,48 @@ const sessionMessagesLoaded = createMemo(() => {
       if (created) setCanvasEditTick((t) => t + 1)
       return created
     },
+    // 模型轮 EditOp 的整轮还原：undo → 本轮版本的前一版（轮前状态）；
+    // redo → 本轮版本自身。复用「回到此版本」的 switchVersion（全文件集还原 + 刷新）
+    restoreModelVersion: async (tabId, versionId, dir) => {
+      const tab = tabStore.tabs().find((t) => t.id === tabId)
+      if (!tab) throw new Error("找不到对应页面")
+      const list = await historyController.listVersions(tab)
+      const idx = list.findIndex((e) => e.id === versionId)
+      if (idx < 0) throw new Error("该轮的版本已被清理，无法整轮撤销")
+      const target = dir === "undo" ? list[idx + 1] : list[idx]
+      if (!target) throw new Error("没有更早的版本可回退")
+      await historyController.switchVersion(target, tab)
+    },
   })
-  // 模型一轮 = 一个 EditOp（onFileRefresh 写入 tab 时由 controller 上抛）
-  agentTurnSink = (tabId, before, after) => {
-    editSession.markModelTurn(tabId, before, after, "Octo 修改")
+  // 模型一轮 = 一个 EditOp（版本还原型；onFileRefresh 记录成功后由 controller 上抛 versionId）
+  agentVersionSink = (tabId, versionId) => {
+    editSession.markModelTurn(tabId, versionId, "Octo 修改")
     setCanvasEditTick((t) => t + 1)
   }
 
-  /** 画布撤销/重做（ActionBar + toast 用；回写后 tick 保持响应式） */
+  /** 画布撤销/重做（ActionBar + toast 用；回写后 tick 保持响应式）。
+   *  模型轮 EditOp 为版本还原型：undo 经 restoreModelVersion 还原本轮版本的
+   *  前一版（整轮含外部 css/js），redo 还原本轮版本自身。 */
   async function handleCanvasUndo() {
     const id = tabStore.activeId()
     if (!id) return
-    await editSession.undo(id)
+    try {
+      const op = await editSession.undo(id)
+      if (!op) showOctoToast({ title: "当前没有可撤销的操作" })
+    } catch (err) {
+      showOctoToast({ title: "撤销失败", description: err instanceof Error ? err.message : String(err), variant: "error" })
+    }
     setCanvasEditTick((t) => t + 1)
   }
   async function handleCanvasRedo() {
     const id = tabStore.activeId()
     if (!id) return
-    await editSession.redo(id)
+    try {
+      const op = await editSession.redo(id)
+      if (!op) showOctoToast({ title: "当前没有可重做的操作" })
+    } catch (err) {
+      showOctoToast({ title: "重做失败", description: err instanceof Error ? err.message : String(err), variant: "error" })
+    }
     setCanvasEditTick((t) => t + 1)
   }
   /** 手动保存（保存按钮 / Cmd+S / 版本面板）：dirty>0 存新版本（可命名）；dirty=0 且带名称 → 给最新版本命名 */
@@ -9123,7 +9155,8 @@ onPreview={(url) => {
                 onContentChange={handleContentChange}
                 onCanvasUndo={() => void handleCanvasUndo()}
                 onCanvasRedo={() => void handleCanvasRedo()}
-                onCanvasManualSave={() => void handleCanvasManualSave()}
+                onCanvasManualSave={(name) => void handleCanvasManualSave(name)}
+                onObservedUrls={(tabId, urls) => tabStore.updateTabObservedUrls(tabId, urls)}
                 canUndo={() => { canvasEditTick(); const id = tabStore.activeId(); return !!id && editSession.canUndo(id) }}
                 canRedo={() => { canvasEditTick(); const id = tabStore.activeId(); return !!id && editSession.canRedo(id) }}
                 canvasDirtyCount={() => { canvasEditTick(); const id = tabStore.activeId(); return id ? editSession.dirtyCount(id) : 0 }}

@@ -19,8 +19,8 @@ export interface HistoryControllerCallbacks {
    *  'turn' 模式在此期间只 coalesce 不记录，避免模型轮内多次写文件产生多条中间态版本，
    *  只在操作结束时记一条最终态 */
   isUserActionPending?: () => boolean
-  /** 画布直接编辑：agent 内容写入 tab 时上抛 before/after（editSession.markModelTurn 用） */
-  onAgentContentApplied?: (tabId: string, filePath: string, before: string, after: string) => void
+  /** 画布直接编辑：模型轮版本记录成功后上抛本轮版本 id */
+  onAgentTurnVersion?: (tabId: string, versionId: string) => void
 }
 
 export function removePersistedCurrentBySession(projectDir: string, sessionId: string): void {
@@ -95,7 +95,12 @@ export function createHistoryController(callbacks: HistoryControllerCallbacks) {
   }
 
   function isEligible(tab: ResultTab): boolean {
-    if (tab.type !== "html") return false
+    // 画布编辑可用的本地 HTML（设计文件面板打开）与产物 html 同等参与版本体系；
+    const localHtmlEligible =
+      tab.type === "local-file" &&
+      isCanvasEditingEnabled(tab.subtype) &&
+      /\.html?$/i.test(tab.title || "")
+    if (tab.type !== "html" && !localHtmlEligible) return false
     if (!tab.filePath) return false
     // fastui:// 是预览卡片的产物身份,不是磁盘文件(SPEC-DES-004)
     if (tab.filePath.startsWith("http") || tab.filePath.startsWith("fastui://")) return false
@@ -182,6 +187,24 @@ export function createHistoryController(callbacks: HistoryControllerCallbacks) {
 
     const entry = await historyStore.recordVersion(tab, actor, files, getSubtypeConfig(tab.subtype).history?.maxVersions)
     if (entry) {
+      if (actor === "agent") {
+        try {
+          const api = getDesktopApi()
+          const manifestPath = [entry.folderPath, "__manifest.json"].join("/")
+          let manifest: Record<string, unknown> = {}
+          try {
+            const buf = await api?.readFileBuffer?.(manifestPath)
+            if (buf) manifest = JSON.parse(new TextDecoder().decode(buf)) as Record<string, unknown>
+          } catch { /* 无旧 manifest 时新建 */ }
+          const summary = pendingAgentSummary.trim().slice(0, 60)
+          const next = { ...manifest, src: "octo", name: summary ? `Octo · ${summary}` : "Octo" }
+          const encoded = new TextEncoder().encode(JSON.stringify(next, null, 2))
+          await api?.writeFileBuffer?.(manifestPath, encoded.buffer.slice(encoded.byteOffset, encoded.byteOffset + encoded.byteLength) as ArrayBuffer)
+        } catch (err) {
+          console.warn("[history] agent version manifest write failed", err)
+        }
+        pendingAgentSummary = ""
+      }
       // 使进行中的 loadVersions/refreshVersions 失效（它们的快照可能不含本条记录）
       listGeneration++
       if (callbacks.isActiveTab(tab.id)) {
@@ -321,7 +344,8 @@ export function createHistoryController(callbacks: HistoryControllerCallbacks) {
       }
       if (versionHashes.length > 0 && versionHashes.join("|") === currentHash) return true
     }
-    return !!(await historyStore.recordVersion(tab, "agent", files))
+    const entry = await historyStore.recordVersion(tab, "agent", files)
+    return !!entry
   }
 
   /** 页面类型登记的关联文件(历史版本的记录范围);没有历史版本功能的类型返回 null */
@@ -401,6 +425,11 @@ export function createHistoryController(callbacks: HistoryControllerCallbacks) {
       } catch (err) {
         console.warn("[history] recordUserVersion manifest write failed", err)
       }
+      listGeneration++
+      if (callbacks.isActiveTab(tab.id)) {
+        const fresh = await historyStore.listVersions(tab)
+        callbacks.setVersionList(() => fresh)
+      }
     }
     return !!entry
   }
@@ -428,24 +457,28 @@ export function createHistoryController(callbacks: HistoryControllerCallbacks) {
 
   async function onTabOpen(tab: ResultTab, existingBefore: ResultTab | undefined): Promise<void> {
     if (!isEligible(tab)) return
+    const t: ResultTab =
+      tab.observedUrls?.length ? tab
+      : existingBefore?.observedUrls?.length ? { ...tab, observedUrls: existingBefore.observedUrls }
+      : tab
     const contentChanged = existingBefore && existingBefore.content !== tab.content
     if (!existingBefore) {
-      await trigger(tab, { type: "open", isNew: true }, "init")
+      await trigger(t, { type: "open", isNew: true }, "init")
     } else if (contentChanged) {
       // 内容变了但该文件无任何历史（首次 init 失败的残留场景）：建 init 作为首次快照，
       const existing = await historyStore.listVersions(tab)
       if (existing.length === 0) {
-        await trigger(tab, { type: "open", isNew: false }, "init")
+        await trigger(t, { type: "open", isNew: false }, "init")
       } else {
-        await trigger(tab, { type: "agent-update" }, "agent")
+        await trigger(t, { type: "agent-update" }, "agent")
       }
     } else {
       // 已有 tab 重开（内容未变）：无历史时补建 init；有历史时 trigger 内部查重跳过
-      await trigger(tab, { type: "open", isNew: false }, "init")
+      await trigger(t, { type: "open", isNew: false }, "init")
     }
-    const hash = await getTabFileSetHash(tab)
+    const hash = await getTabFileSetHash(t)
     if (hash) {
-      lastFileHash.set(tab.filePath!, hash)
+      lastFileHash.set(t.filePath!, hash)
     }
   }
 
@@ -466,6 +499,7 @@ export function createHistoryController(callbacks: HistoryControllerCallbacks) {
   let settleTimer: ReturnType<typeof setTimeout> | undefined
   let settleArmedAt: number | undefined
   const SETTLE_DELAY_MS = 1500
+  const turnStartContent = new Map<string, string>()
   const SETTLE_MAX_DEFER_MS = 300_000
 
   function scheduleSettle(tabs: ResultTab[]): void {
@@ -538,6 +572,7 @@ export function createHistoryController(callbacks: HistoryControllerCallbacks) {
             if (!buf) continue
             const fileContent = new TextDecoder().decode(buf)
             if (fileContent && fileContent !== tab.content) {
+              if (!turnStartContent.has(tab.id)) turnStartContent.set(tab.id, tab.content)
               callbacks.updateTabContent(tab.id, fileContent)
               callbacks.setFilesRefreshKey((k) => k + 1)
             }
@@ -554,12 +589,16 @@ export function createHistoryController(callbacks: HistoryControllerCallbacks) {
           if (!buf) continue
           const fileContent = new TextDecoder().decode(buf)
           if (!fileContent) continue
-          if (fileContent !== tab.content) {
+          const before = turnStartContent.get(tab.id) ?? tab.content
+          turnStartContent.delete(tab.id)
+          const mainHtmlChanged = before !== fileContent
+          if (mainHtmlChanged) {
+            // store 同步轮前快照（轮内已同步则幂等）
             callbacks.updateTabContent(tab.id, fileContent)
-            // 画布直接编辑：模型一轮 = 一个 EditOp（Cmd+Z 一步撤回整轮，docs/07 四.2）
-            callbacks.onAgentContentApplied?.(tab.id, tab.filePath!, tab.content, fileContent)
           }
-          await trigger(tab, { type: "agent-file-edit" }, "agent")
+          const entry = await trigger(tab, { type: "agent-file-edit" }, "agent")
+          // 模型轮记录成功 → 版本还原型 EditOp（整轮可撤，含外部 css/js——css-only 轮同样生效）
+          if (entry && isCanvasEditingTab(tab)) callbacks.onAgentTurnVersion?.(tab.id, entry.id)
           callbacks.setFilesRefreshKey((k) => k + 1)
         }
       } while (refreshQueued)
@@ -641,8 +680,14 @@ export function createHistoryController(callbacks: HistoryControllerCallbacks) {
     callbacks.setVersionList(() => list)
   }
 
+  let pendingAgentSummary = ""
+  function setAgentTurnSummary(text: string) {
+    pendingAgentSummary = (text || "").trim()
+  }
+
   return {
     trigger,
+    setAgentTurnSummary,
     switchVersion,
     restoreFilesBefore,
     recordInitIfNeeded,

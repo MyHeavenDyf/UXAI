@@ -30,7 +30,7 @@ export interface VersionFile {
 }
 
 const MAX_VERSIONS = 50
-const SKIP_TYPES = ["image", "video", "audio", "pdf", "svg", "text", "local-file"]
+const SKIP_TYPES = ["image", "video", "audio", "pdf", "svg", "text"]
 /** 版本目录内的快照文件清单名；getVersionFiles 按 configFiles 映射文件名，不会命中它 */
 export const VERSION_MANIFEST_FILE = "__manifest.json"
 

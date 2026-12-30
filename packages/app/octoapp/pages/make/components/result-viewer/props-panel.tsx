@@ -123,14 +123,14 @@ export function PropsPanel(props: {
           <button type="button" class="pt on">属性</button>
           <span style={{ flex: "1" }} />
           <span class="text-[11px] color-[#8a90a0] truncate" style={{ "max-width": "140px" }} title={props.title()}>{props.title()}</span>
-          <button type="button" class="pclose" title="关闭（Esc）" onClick={() => props.onToggle()}>✕</button>
+          <button type="button" class="pclose" data-tip="关闭（Esc）" onClick={() => props.onToggle()}>✕</button>
         </div>
         <div class="pbody">
           {props.layerTree?.()}
           <Show
             when={!props.dynamic?.()}
             fallback={
-              <div style={{ padding: "16px 14px", display: "flex", "flex-direction": "column", gap: "10px" }}>
+              <div style={{ padding: "4px 2px", display: "flex", "flex-direction": "column", gap: "10px" }}>
                 <div style={{ display: "flex", "align-items": "center", "font-size": "13px", "font-weight": 600, color: "#1A1D26" }}>
                   <span class="octo-dyn-chip" style={{ height: "22px" }}>动态内容</span>
                 </div>
@@ -143,15 +143,17 @@ export function PropsPanel(props: {
           >
             <For each={props.config()}>
               {(group) => (
-                <div style={{ padding: group.title ? "8px 14px 4px" : "0 14px" }}>
+                <div class="model-edit-group">
                   <Show when={group.title}>
-                    <div style={{ "font-size": "12px", "font-weight": 600, color: "#1A1D26", "padding-bottom": "4px" }}>{group.title}</div>
+                    <div class="model-edit-group-title">{group.title}</div>
                   </Show>
-                  <For each={group.items}>
-                    {(item) => (
-                      <div>{renderConfigItem(item, () => getValue(item.key), (v) => setValue(item.key, v), props.colors?.() ?? [])}</div>
-                    )}
-                  </For>
+                  <div class="model-edit-group-body">
+                    <For each={group.items}>
+                      {(item) => (
+                        <div>{renderConfigItem(item, () => getValue(item.key), (v) => setValue(item.key, v), props.colors?.() ?? [])}</div>
+                      )}
+                    </For>
+                  </div>
                 </div>
               )}
             </For>

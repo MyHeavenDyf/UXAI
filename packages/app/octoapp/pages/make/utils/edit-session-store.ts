@@ -18,10 +18,12 @@ export type EditOp = {
   tabId: string
   /** 撤销 toast 与版本 items 用的摘要，如「排行项 · 填充 → 品牌蓝」 */
   label: string
-  /** 修改前完整 HTML（wrapHtmlContent 后的形态） */
+  /** 修改前完整 HTML（wrapHtmlContent 后的形态；手动编辑用） */
   before: string
   /** 修改后完整 HTML */
   after: string
+  /** 模型轮（版本还原型 EditOp）：本轮记录的版本 id */
+  modelVersionId?: string
   at: number
 }
 
@@ -48,6 +50,9 @@ export type EditSessionCallbacks = {
   recordVersion: (tabId: string, meta: RecordUserVersionArgs) => Promise<boolean>
   /** 按 tabId 取当前内容（undo 需要 before/after 之外的最新态时用） */
   getContent?: (tabId: string) => string | undefined
+  /** 模型轮 EditOp 的整轮还原（12/30 方案 A）：undo → 本轮版本的前一版（轮前状态）；
+   *  redo → 本轮版本自身。由 make/index 走 historyController.switchVersion（版本系统已有全文件集快照） */
+  restoreModelVersion?: (tabId: string, versionId: string, dir: "undo" | "redo") => Promise<void>
 }
 
 function genId(): string {
@@ -156,7 +161,13 @@ export function createEditSession(callbacks: EditSessionCallbacks) {
         void flushToVersion(tabId, "auto-idle").catch((err) => console.warn("[edit-session] auto-idle flush failed", err))
       }, IDLE_MS)
     }
-    await callbacks.persist(tabId, op.before)
+    // 模型轮：整轮还原（版本系统的全文件集——含外部 css/js）；手动编辑：主 HTML 快照回写
+    if (op.modelVersionId) {
+      if (!callbacks.restoreModelVersion) throw new Error("模型轮还原回调未接线")
+      await callbacks.restoreModelVersion(tabId, op.modelVersionId, "undo")
+    } else {
+      await callbacks.persist(tabId, op.before)
+    }
     return op
   }
 
@@ -166,17 +177,25 @@ export function createEditSession(callbacks: EditSessionCallbacks) {
     if (!op) return null
     s.undoStack.push(op)
     if (s.undoStack.length > MAX_OPS) s.undoStack.shift()
-    s.dirty += 1
-    s.recentLabels.push(op.label)
-    if (s.recentLabels.length > 20) s.recentLabels.shift()
-    await callbacks.persist(tabId, op.after)
+    if (!op.modelVersionId) {
+      s.dirty += 1
+      s.recentLabels.push(op.label)
+      if (s.recentLabels.length > 20) s.recentLabels.shift()
+    }
+    if (op.modelVersionId) {
+      await callbacks.restoreModelVersion?.(tabId, op.modelVersionId, "redo")
+    } else {
+      await callbacks.persist(tabId, op.after)
+    }
     return op
   }
 
-  /** 模型一轮 = 一个 EditOp（Cmd+Z 一次撤回整轮）；由 historyController 的 agent 记录路径回调 */
-  function markModelTurn(tabId: string, before: string, after: string, label: string): EditOp {
+  /** 模型一轮 = 一个 EditOp（Cmd+Z 一次撤回整轮，docs/07 四.2）。12/30 方案 A：版本还原型——
+   *  存本轮记录的版本 id，undo/redo 经 restoreModelVersion 整轮还原（外部 css/js 一并回退）；
+   *  此前的主 HTML before/after 形态撤不动 css-only 轮（改动全在外部文件时撤销毫无视觉效果） */
+  function markModelTurn(tabId: string, versionId: string, label: string): EditOp {
     const s = stateOf(tabId)
-    const full: EditOp = { id: genId(), tabId, label, before, after, at: Date.now() }
+    const full: EditOp = { id: genId(), tabId, label, before: "", after: "", modelVersionId: versionId, at: Date.now() }
     s.undoStack.push(full)
     if (s.undoStack.length > MAX_OPS) s.undoStack.shift()
     s.redoStack.length = 0

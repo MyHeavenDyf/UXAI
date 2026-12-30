@@ -22,8 +22,6 @@ export function CanvasToolbar(props: {
   onSetTool: (t: CanvasBottomTool) => void
   onAsk: () => void
   hidden?: () => boolean
-  /** ActionBar 评论图标（全部评论）激活——视作工具组一员：激活时底栏按钮全部显示未激活 */
-  commentActive?: () => boolean
 }): JSX.Element {
   return (
     <Show when={!props.hidden?.()}>
@@ -32,9 +30,9 @@ export function CanvasToolbar(props: {
           {(t) => (
             <button
               type="button"
-              title={t.title}
+              data-tip={t.title}
               aria-label={t.title}
-              classList={{ on: props.tool() === t.id && !props.commentActive?.() }}
+              classList={{ on: props.tool() === t.id }}
               onClick={() => props.onSetTool(t.id)}
             >
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -44,7 +42,7 @@ export function CanvasToolbar(props: {
           )}
         </For>
         <span class="dv" style={{ width: "1px", height: "18px", background: "#e6e8ee", margin: "0 4px" }} />
-        <button type="button" class="ask" title="问 Octo /" onClick={() => props.onAsk()}>
+        <button type="button" class="ask" data-tip="问 Octo /" onClick={() => props.onAsk()}>
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z" />
           </svg>

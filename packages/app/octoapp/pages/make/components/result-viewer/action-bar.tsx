@@ -758,8 +758,8 @@ export function ActionBar(props: {
     onManualSave?: (name?: string) => void
     /** 关键节点前先保存（docs/07 二.4）：分享/下载入口调用 */
     onPreSave?: () => Promise<unknown>
-    /** 画布直接编辑：评论统计（全部评论 ▾ 的徽标/菜单文案/图钉开关态数据源） */
-    commentStats?: () => { total: number; unresolved: number; unread: number; allOpen: boolean; pinsHidden: boolean; pinsVisible: boolean; modeActive: boolean } | null
+    /** 画布直接编辑：评论统计（全部评论 ▾ 的徽标与评论按钮激活态数据源） */
+    commentStats?: () => { total: number; unresolved: number; unread: number; allOpen: boolean; modeActive: boolean } | null
     viewport?: ViewportPreset
     palette?: PaletteId | null
     editing?: boolean
@@ -1005,7 +1005,6 @@ export function ActionBar(props: {
   const commentModeActive = () => !!commentStats()?.modeActive
   const commentCount = () => commentStats()?.total ?? 0
   const unresolvedCommentCount = () => commentStats()?.unresolved ?? 0
-  const pinsVisible = () => !!commentStats()?.pinsVisible
   createEffect(() => {
     if (props.interactionMode === "play") setCommentMenuOpen(false)
   })
@@ -1501,9 +1500,6 @@ export function ActionBar(props: {
                   <button type="button" style={{ border: 0, background: "none", "text-align": "left", padding: "9px 12px", "border-radius": "8px", "font-size": "13px", color: "#1A1D26", cursor: "pointer", display: "flex", "justify-content": "space-between", gap: "16px" }} onClick={() => { setCommentMenuOpen(false); window.dispatchEvent(new CustomEvent("octo:toggle-all-comments")) }}>
                     <span>显示全部评论</span>
                     <span style={{ color: "#8a90a0" }}>{commentCount() || ""}</span>
-                  </button>
-                  <button type="button" style={{ border: 0, background: "none", "text-align": "left", padding: "9px 12px", "border-radius": "8px", "font-size": "13px", color: "#1A1D26", cursor: "pointer" }} onClick={() => { setCommentMenuOpen(false); window.dispatchEvent(new CustomEvent("octo:toggle-comment-pins")) }}>
-                    {commentStats()?.pinsVisible ? "隐藏评论图钉" : "显示评论图钉"}
                   </button>
                 </div>
               </Show>

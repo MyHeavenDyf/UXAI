@@ -13,7 +13,6 @@ const SRC_LABELS: Record<string, { text: string; cls: string }> = {
 }
 
 function srcLabel(e: VersionEntry) {
-  if (e.named) return { text: "命名版本", cls: "vt-n" }
   if (e.src && SRC_LABELS[e.src]) return SRC_LABELS[e.src]
   if (e.actor === "agent") return { text: "Octo", cls: "vt-o" }
   if (e.actor === "init") return { text: "原始版本", cls: "vt-r" }
@@ -156,6 +155,9 @@ export function CanvasVersionPanel(props: {
                       <div style={{ display: "flex", gap: "6px", "align-items": "center", "flex-wrap": "wrap" }}>
                         <b style={{ "font-size": "12px", color: "#1a1d26" }}>{e.named ? "★ " : ""}{e.name ?? sl.text}</b>
                         <span class={`vt-tag ${sl.cls}`}>{sl.text}</span>
+                        <Show when={e.named}>
+                          <span class="vt-tag vt-n">命名版本</span>
+                        </Show>
                       </div>
                       <Show when={e.items && e.items.length > 0}>
                         <div style={{ color: "#8a90a0", "line-height": "1.6", "font-size": "11px", "overflow-wrap": "anywhere" }}>

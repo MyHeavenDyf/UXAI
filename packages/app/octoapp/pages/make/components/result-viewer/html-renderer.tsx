@@ -30,7 +30,7 @@ import { dirname, basename, joinPath } from "../../utils/references"
 import { hasExecutableScript, hasDocumentWrite, renderedDiffersFromSource } from "../../utils/is-static-html"
 import { attachCanvasKeymap } from "../../utils/canvas-keymap"
 import { sendTextToAgent } from "../../utils/agent-events"
-import type { VersionEntry } from "../../utils/history-store"
+import { relativePathToId, type VersionEntry } from "../../utils/history-store"
 import type { VersionPreviewPayload } from "./canvas-version-panel"
 import { SelectionOverlay, type HoverTargetLite, type CanvasBox } from "./selection-overlay"
 import { ContextToolbar } from "./context-toolbar"
@@ -194,13 +194,14 @@ export function HtmlRenderer(props: {
   /** 画布直接编辑：撤销（删除 toast 的「撤销」按钮用） */
   onCanvasUndo?: () => void
   onCanvasRedo?: () => void
-  onCanvasManualSave?: () => void
+  onCanvasManualSave?: (name?: string) => void
+  onObservedUrls?: (urls: string[]) => void
   /** 未保存修改计数（ask-bar 提示用） */
   canvasDirtyCount?: () => number
   /** 该 tab 是否激活（画布直接编辑的 window 事件与统计上抛仅激活 tab 响应） */
   tabActive?: boolean
   /** 画布直接编辑：评论统计上抛（ActionBar 评论 ▾ 的数据源） */
-  onCanvasCommentStats?: (stats: { total: number; unresolved: number; unread: number; allOpen: boolean; pinsHidden: boolean; pinsVisible: boolean; modeActive: boolean }) => void
+  onCanvasCommentStats?: (stats: { total: number; unresolved: number; unread: number; allOpen: boolean; modeActive: boolean }) => void
   /** 画布直接编辑：版本面板「回到此版本」确认后的切换（透传 make/index 的 handleHistorySwitch） */
   onHistorySwitch?: (entry: VersionEntry) => void
   viewport?: ViewportPreset
@@ -326,11 +327,15 @@ export function HtmlRenderer(props: {
   // 与 document.write 的判定缺口——解析期渲染必然造成 DOM ≠ 源码。
   const verifyStaticByDiff = async () => {
     try {
-      const snapshot = await getIframeSnapshot()
-      const clean = cleanBridgeContent(snapshot)
-      // 源码侧同样清理：旧版写回产物中的历史 bridge 残留若只清理快照一侧会导致恒不等 → 永久误判动态。
-      // 两侧对称清理后收敛：可剥的残留两侧都剥，剥不掉的两侧都留，比对自洽。
-      setPageDynamic(renderedDiffersFromSource(cleanBridgeContent(props.content), clean))
+      const source = cleanBridgeContent(props.content)
+      const first = cleanBridgeContent(await getIframeSnapshot())
+      if (!renderedDiffersFromSource(source, first)) {
+        setPageDynamic(false)
+        return
+      }
+      await new Promise((r) => setTimeout(r, 1000))
+      const second = cleanBridgeContent(await getIframeSnapshot())
+      setPageDynamic(renderedDiffersFromSource(source, second))
     } catch {
       setPageDynamic(true) // 验证异常 → 保守判动态（保存走 prompt 降级）
     }
@@ -348,7 +353,6 @@ export function HtmlRenderer(props: {
   const [canvasTool, setCanvasTool] = createSignal<"select" | "hand" | "comment">("select")
   const [zoomLevel, setZoomLevel] = createSignal(1)
   const [allCommentsOpen, setAllCommentsOpen] = createSignal(false)
-  const [pinsHidden, setPinsHidden] = createSignal(false)
   const [unreadComments, setUnreadComments] = createSignal<Set<string>>(new Set())
   let propsCommitTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -371,7 +375,7 @@ export function HtmlRenderer(props: {
       return 1
     }
   }
-  /** iframe 视口坐标 → 画布容器坐标（viewport scale / zoom / frame 偏移一并处理） */
+  /** iframe 视口坐标 → 画布容器坐标（viewport scale / zoom / frame 偏移一并处理）*/
   const toCanvas = (r: { x: number; y: number; width: number; height: number }): CanvasBox => {
     const iframe = iframeRef
     const host = containerRef
@@ -379,7 +383,7 @@ export function HtmlRenderer(props: {
     const ir = iframe.getBoundingClientRect()
     const cr = host.getBoundingClientRect()
     const s = canvasViewportScale()
-    return { left: ir.left - cr.left + r.x * s, top: ir.top - cr.top + r.y * s, width: r.width * s, height: r.height * s }
+    return { left: ir.left - cr.left + host.scrollLeft + r.x * s, top: ir.top - cr.top + host.scrollTop + r.y * s, width: r.width * s, height: r.height * s }
   }
 
   // 选中元素的 rect 追踪（od:track-rect → od:rect-update）
@@ -426,13 +430,14 @@ export function HtmlRenderer(props: {
     }
   })
 
-  // ── 图钉可见性（M7.3，12/29 调整）：仅评论工具（C）激活时显示，其它模式隐藏 ──
+  // ── 图钉可见性（12/30 用户决策）：评论工具激活显示 pin，关闭评论（切走工具）隐藏；
+  //    播放预览隐藏 ──
+  const pinsVisible = () => canvasTool() === "comment" && props.interactionMode !== "play"
   createEffect(() => {
     if (!props.canvasEditing) return
     const iframe = iframeRef
     if (!iframe) return
-    const visible = canvasTool() === "comment" && !pinsHidden() && props.interactionMode !== "play"
-    iframe.contentWindow?.postMessage({ type: "od:comment-pins-visible", visible }, "*")
+    iframe.contentWindow?.postMessage({ type: "od:comment-pins-visible", visible: pinsVisible() }, "*")
   })
   /** 推给 bridge 的评论数据：附加未读标记（_unread 为客户端态，不入库） */
   const pinsPayload = () => {
@@ -462,28 +467,15 @@ export function HtmlRenderer(props: {
       if (!props.tabActive) return
       setAllCommentsOpen((v) => !v)
     }
-    const onTogglePins = () => {
-      if (!props.tabActive) return
-      // 智能切换：可见 → 隐藏（保留拾取）；不可见 → 显示并进入评论模式（任何状态下点击都有可见效果）
-      const visible = canvasTool() === "comment" && !pinsHidden() && props.interactionMode !== "play"
-      if (visible) {
-        setPinsHidden(true)
-      } else {
-        setPinsHidden(false)
-        setCanvasTool("comment")
-      }
-    }
     const onToggleMode = () => {
       if (!props.tabActive) return
       // ActionBar 评论图标 = 评论拾取模式的工具开关（底栏工具组同款语义）
       setCanvasTool((v) => (v === "comment" ? "select" : "comment"))
     }
     window.addEventListener("octo:toggle-all-comments", onToggleAll)
-    window.addEventListener("octo:toggle-comment-pins", onTogglePins)
     window.addEventListener("octo:toggle-comment-mode", onToggleMode)
     onCleanup(() => {
       window.removeEventListener("octo:toggle-all-comments", onToggleAll)
-      window.removeEventListener("octo:toggle-comment-pins", onTogglePins)
       window.removeEventListener("octo:toggle-comment-mode", onToggleMode)
     })
   })
@@ -491,13 +483,14 @@ export function HtmlRenderer(props: {
   createEffect(() => {
     if (allCommentsOpen()) setPropsPanelOpen(false)
   })
-  // ActionBar 评论图标 ↔ 底部工具互斥（12/29 用户决策）：
-  // 全部评论面板打开 → 底部工具回到「选择」（无激活态）；底部工具激活（抓手/评论拾取）→ 关闭面板
+  // 全部评论 ↔ 评论工具（12/30 用户决策）：
+  // 面板打开 → 评论工具激活（ActionBar 评论按钮亮，底栏 select/hand 自然全灭）；
+  // 工具离开 comment（取消评论按钮/切底栏工具）→ 关闭面板；面板关闭（X/点外）不改变工具
   createEffect(() => {
-    if (allCommentsOpen()) setCanvasTool("select")
+    if (allCommentsOpen()) setCanvasTool("comment")
   })
   createEffect(() => {
-    if (canvasTool() !== "select") setAllCommentsOpen(false)
+    if (canvasTool() !== "comment") setAllCommentsOpen(false)
   })
   // 全部评论打开时批量检测评论目标元素是否已被删除（od:element-exists；free-pin（elementId 空）不检测）
   const [goneCommentElementIds, setGoneCommentElementIds] = createSignal<Set<string>>(new Set())
@@ -551,8 +544,6 @@ export function HtmlRenderer(props: {
       unresolved: all.filter((c) => !c.resolved).length,
       unread: unreadComments().size,
       allOpen: allCommentsOpen(),
-      pinsHidden: pinsHidden(),
-      pinsVisible: canvasTool() === "comment" && !pinsHidden() && props.interactionMode !== "play",
       modeActive: canvasTool() === "comment",
     })
   })
@@ -564,8 +555,7 @@ export function HtmlRenderer(props: {
       if (!props.tabActive) return
       const d = (e as CustomEvent<VersionPreviewPayload>).detail
       if (!d?.entry || !props.filePath) return
-      // 读版本文件原始内容 + 注入 <base>（相对资源解析回原产物目录——版本文件夹只有主文件快照），
-      // 不经 local: 协议（避免 bridge 注入预览页）
+    
       void (async () => {
         try {
           const api = getDesktopApi()
@@ -575,7 +565,20 @@ export function HtmlRenderer(props: {
             return
           }
           let doc = new TextDecoder().decode(buf)
-          const baseHref = `${pathToLocalUrl(dirname(props.filePath!))}/`
+          try {
+            const mBuf = await api?.readFileBuffer?.(`${d.entry.folderPath}/__manifest.json`)
+            const files = mBuf ? (JSON.parse(new TextDecoder().decode(mBuf)) as { files?: string[] }).files : undefined
+            for (const rel of files ?? []) {
+              if (!rel || rel === "." || rel === "./") continue
+              const lastSlash = Math.max(rel.lastIndexOf("/"), rel.lastIndexOf("\\"))
+              const lastDot = rel.lastIndexOf(".")
+              if (lastDot <= lastSlash) continue
+              const ext = rel.slice(lastDot + 1) // 与 recordVersion 的 id+ext 命名一致
+              const versionFile = `${relativePathToId(rel)}.${ext}`
+              doc = doc.split(`"${rel}"`).join(`"${versionFile}"`).split(`'${rel}'`).join(`'${versionFile}'`)
+            }
+          } catch { /* manifest 缺失/损坏：跳过重写，回退 base 指原目录的旧行为 */ }
+          const baseHref = `${pathToLocalUrl(d.entry.folderPath)}/`
           doc = /<head[^>]*>/i.test(doc)
             ? doc.replace(/<head[^>]*>/i, (m) => `${m}<base href="${baseHref}">`)
             : `<base href="${baseHref}">${doc}`
@@ -642,8 +645,10 @@ export function HtmlRenderer(props: {
     if (!canvasPan) return
     const el = containerRef
     if (!el) return
-    el.scrollLeft = canvasPan.sl - (e.clientX - canvasPan.x)
-    el.scrollTop = canvasPan.st - (e.clientY - canvasPan.y)
+    if (isZoomed()) {
+      el.scrollLeft = canvasPan.sl - (e.clientX - canvasPan.x)
+      el.scrollTop = canvasPan.st - (e.clientY - canvasPan.y)
+    }
   }
   const onCanvasPointerUp = () => {
     canvasPan = null
@@ -733,6 +738,14 @@ export function HtmlRenderer(props: {
     // 每次加载现测静态性：源码无可执行脚本 → 必然静态；有脚本 → 待 bridge 运行时判定
     // 静态性现测：无脚本 → 静态；document.write（解析期注入，observer 盲区）→ 必然动态；其余 → 待运行时判定
     setPageDynamic(hasExecutableScript(props.content) ? (hasDocumentWrite(props.content) ? true : null) : false)
+    // 子资源上报（延时两档：子资源在 document load 后陆续到达，1s 覆盖常规、4s 兜底慢加载）
+    const collect = () => {
+      if (!iframeRef) return
+      const urls = resourceTracker.getPaths(iframeRef)
+      if (urls.length > 0) props.onObservedUrls?.(urls)
+    }
+    setTimeout(collect, 1000)
+    setTimeout(collect, 4000)
     // fastui 预览:地址挂上之后的 load 才算真正出了页面(SPEC-DES-004 §3.6)
     if (fastuiName() !== null) fastuiPreview.frameLoaded(!!iframeRef.getAttribute("src"))
     if (!shouldUseExternalUrl()) resourceTracker.observe(iframeRef)
@@ -763,7 +776,7 @@ export function HtmlRenderer(props: {
     }
     // 画布直接编辑：重发图钉常显 + 图钉数据 + 评论拾取模式（iframe 重载后 bridge 是全新实例）
     if (props.canvasEditing) {
-      iframeRef.contentWindow?.postMessage({ type: "od:comment-pins-visible", visible: canvasTool() === "comment" && !pinsHidden() && props.interactionMode !== "play" }, "*")
+      iframeRef.contentWindow?.postMessage({ type: "od:comment-pins-visible", visible: pinsVisible() }, "*")
       iframeRef.contentWindow?.postMessage({ type: "od:comment-saved-pins", comments: pinsPayload() }, "*")
       if (canvasTool() === "comment") {
         iframeRef.contentWindow?.postMessage({ type: "od:comment-mode", enabled: true, independentPins: true }, "*")
@@ -1627,6 +1640,7 @@ createEffect(() => {
     const target = modelEditTarget()
     if (!target) return
     iframeRef?.contentWindow?.postMessage({ type: "od:move-element", elementId: target.dataOdId, dir }, "*")
+    iframeRef?.contentWindow?.postMessage({ type: "od:track-rect", elementId: target.dataOdId }, "*")
     void commitContent(`${target.label || target.tagName} ${dir === "up" ? "上移" : "下移"}`)
   }
   
@@ -1699,6 +1713,7 @@ createEffect(() => {
   
   // Keyboard shortcuts (Undo/Redo always available, Escape only in edit mode)
   createEffect(() => {
+    if (props.canvasEditing) return
     const handleKeyDown = (e: KeyboardEvent) => {
       // Ctrl+Z: Undo (global - always available when history exists)
       if ((e.ctrlKey || e.metaKey) && e.key === 'z' && !e.shiftKey) {
@@ -1734,6 +1749,7 @@ createEffect(() => {
   // Initialize history on mount (before any keyboard events)
   onMount(() => {
     initHistory(extractHtmlContent(props.content))
+    if (iframeRef && !shouldUseExternalUrl()) resourceTracker.observe(iframeRef)
     if (!shouldUseExternalUrl()) {
       props.observedUrlsGetter?.(() => iframeRef ? resourceTracker.getPaths(iframeRef) : [])
     }
@@ -1741,21 +1757,43 @@ createEffect(() => {
     props.iframeElementGetter?.(() => iframeRef)
   })
 
-  // 画布直接编辑：父级快捷键（iframe 焦点内的键由 bridge 转发 od:me-key 处理）
+  const zoomStepKey = (dir: 1 | -1) => setZoomLevel((z) => Math.max(0.25, Math.min(2, Math.round(z * (1 + dir * 0.08) * 100) / 100)))
   createEffect(() => {
     if (!props.canvasEditing) return
-    const el = containerRef
-    if (!el) return
     onCleanup(attachCanvasKeymap(
-      el,
+      window,
       {
         onToggleInteractionMode: () => props.onInteractionModeChange?.(),
         onUndo: () => props.onCanvasUndo?.(),
         onRedo: () => props.onCanvasRedo?.(),
         onManualSave: () => window.dispatchEvent(new CustomEvent("octo:version-open-save")),
         onEscape: () => props.onSelectionChange?.(null),
+        onSetTool: (t) => setCanvasTool(t),
+        onOpenAsk: () => setAskBarOpen(true),
+        onTogglePropsPanel: () => setPropsPanelOpen((v) => !v),
+        onEnter: () => {
+          const id = untrack(() => modelEditTarget())?.dataOdId
+          if (id) iframeRef?.contentWindow?.postMessage({ type: "od:select-descendant", elementId: id }, "*")
+        },
+        onDeleteSelection: () => {
+          if (untrack(() => modelEditTarget())) commitDeleteSelection()
+        },
+        onDuplicateSelection: () => commitDuplicateSelection(),
+        onMoveSelection: (dir) => commitMoveSelection(dir),
+        onZoomIn: () => zoomStepKey(1),
+        onZoomOut: () => zoomStepKey(-1),
+        onZoomReset: () => setZoomLevel(1),
       },
-      () => props.interactionMode !== "play" && !props.disabled,
+      (e) => {
+        if (!props.tabActive || props.disabled) return false
+        // 播放预览中仅 P（退出播放）可用——demo 同款 if(k==='p')…if(playing)return
+        if (props.interactionMode === "play") {
+          const key = e.key.toLowerCase()
+          const plain = !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey
+          if (!(plain && key === "p")) return false
+        }
+        return true
+      },
     ))
   })
 
@@ -2275,10 +2313,10 @@ createEffect(() => {
       return
     }
 
-    // 画布直接编辑：抓手拖拽平移（bridge 在 iframe 内已滚动文档；此处同步父容器——zoom>1 溢出时生效）
+    // 画布直接编辑：抓手拖拽平移（bridge 在 iframe 内已滚动文档；此处同步父容器——zoom>1 溢出时生效。
     if (d.type === "od:pan-delta" && props.canvasEditing) {
       const el = containerRef
-      if (el) {
+      if (el && isZoomed()) {
         el.scrollLeft += (d.dx || 0) as number
         el.scrollTop += (d.dy || 0) as number
       }
@@ -2303,6 +2341,22 @@ createEffect(() => {
         commitMoveSelection("down")
       } else if ((d.key === "d" || d.key === "D") && d.mod) {
         commitDuplicateSelection()
+      } else if ((d.key === "z" || d.key === "Z") && d.mod) {
+        // 12/30：bridge 扩展转发（iframe 焦点下的撤销/重做/保存/工具键）
+        if (d.shift) props.onCanvasRedo?.()
+        else props.onCanvasUndo?.()
+      } else if ((d.key === "y" || d.key === "Y") && d.mod) {
+        props.onCanvasRedo?.()
+      } else if ((d.key === "s" || d.key === "S") && d.mod) {
+        window.dispatchEvent(new CustomEvent("octo:version-open-save"))
+      } else if (!d.mod && !d.alt && !d.shift) {
+        const k = (d.key || "").toLowerCase()
+        if (k === "v") setCanvasTool("select")
+        else if (k === "h") setCanvasTool("hand")
+        else if (k === "c") setCanvasTool("comment")
+        else if (k === "p") props.onInteractionModeChange?.()
+        else if (k === "i") setPropsPanelOpen((v) => !v)
+        else if (d.key === "/") setAskBarOpen(true)
       }
       return
     }
@@ -3030,6 +3084,7 @@ return (
               selectionRect={() => trackedRect()}
               toCanvas={toCanvas}
               containerWidth={() => containerRef?.clientWidth ?? 800}
+              visibleRange={() => ({ top: containerRef?.scrollTop ?? 0, bottom: (containerRef?.scrollTop ?? 0) + (containerRef?.clientHeight ?? 600) })}
               postMessageToIframe={(data) => iframeRef?.contentWindow?.postMessage(data, "*")}
               commit={commitContent}
               onAsk={() => setAskBarOpen(true)}
@@ -3063,12 +3118,11 @@ return (
             <CanvasToolbar
               tool={canvasTool}
               onSetTool={(t) => {
-                // 点底栏任意工具（含再点 select）退出全部评论面板——评论图标与底栏同组互斥
+                // 工具切换离开 comment 时效应会关面板；这里手动关是「点当前工具信号不变」的兜底
                 setAllCommentsOpen(false)
                 setCanvasTool(t)
               }}
               onAsk={() => setAskBarOpen(true)}
-              commentActive={() => allCommentsOpen()}
             />
             <ZoomControl zoom={zoomLevel} onZoom={(z) => setZoomLevel(z)} />
             <OnboardingTip />

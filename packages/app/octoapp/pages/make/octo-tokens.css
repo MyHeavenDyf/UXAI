@@ -566,14 +566,57 @@
   background: var(--octo-shell-bg, #f2f4f8);
 }
 .octo-ctx-toolbar button.on {
-  background: #e6edff;
-  color: #2f6bff;
+  background: var(--octo-shell-bg, #f2f4f8);
 }
 .octo-ctx-toolbar .dv {
   width: 1px;
   height: 18px;
   background: #e6e8ee;
   margin: 0 3px;
+}
+
+
+.octo-ctx-toolbar [data-tip],
+.octo-canvas-toolbar [data-tip],
+.octo-zoom-control [data-tip],
+.octo-props-panel [data-tip] {
+  position: relative;
+}
+.octo-ctx-toolbar [data-tip]::after,
+.octo-canvas-toolbar [data-tip]::after,
+.octo-zoom-control [data-tip]::after,
+.octo-props-panel [data-tip]::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #1a1d26;
+  color: #fff;
+  font-size: 12px;
+  line-height: 1;
+  padding: 5px 8px;
+  border-radius: 6px;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.12s ease 0.35s, visibility 0s linear 0.35s;
+  z-index: 9;
+}
+.octo-ctx-toolbar [data-tip]::after,
+.octo-props-panel [data-tip]::after {
+  top: calc(100% + 8px);
+}
+.octo-canvas-toolbar [data-tip]::after,
+.octo-zoom-control [data-tip]::after {
+  bottom: calc(100% + 8px);
+}
+.octo-ctx-toolbar [data-tip]:hover::after,
+.octo-canvas-toolbar [data-tip]:hover::after,
+.octo-zoom-control [data-tip]:hover::after,
+.octo-props-panel [data-tip]:hover::after {
+  opacity: 1;
+  visibility: visible;
 }
 .octo-ctx-pop {
   position: absolute;
@@ -632,7 +675,7 @@
   position: absolute;
   right: 12px;
   top: 12px;
-  width: 300px;
+  width: 268px;
   max-height: calc(100% - 24px);
   background: #fff;
   border-radius: 12px;
@@ -686,7 +729,7 @@
 .octo-props-panel .pbody {
   flex: 1;
   overflow: auto;
-  padding-bottom: 10px;
+  padding: 12px;
 }
 
 /* 画布直接编辑：底部工具栏（canvas-toolbar.tsx）与缩放（zoom-control.tsx） */

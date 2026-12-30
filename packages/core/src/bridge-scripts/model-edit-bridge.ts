@@ -206,7 +206,7 @@ function me_runBridge() {
     else if (allText.trim() && el.children.length === 0) elementKind = 'text';
     else if (['label','button','span','p','div'].indexOf(tag) >= 0 && directText.trim()) elementKind = 'mixed';
     var styles = {};
-    var styleProps = ['fontFamily','fontSize','fontWeight','color','textAlign','lineHeight','letterSpacing','width','height','minHeight','gap','flexDirection','justifyContent','alignItems','backgroundColor','opacity','padding','paddingTop','paddingRight','paddingBottom','paddingLeft','margin','marginTop','marginRight','marginBottom','marginLeft','border','borderTopWidth','borderRightWidth','borderBottomWidth','borderLeftWidth','borderStyle','borderColor','borderRadius','boxShadow','filter','backdropFilter','backgroundImage','overflow','borderTopLeftRadius','borderTopRightRadius','borderBottomRightRadius','borderBottomLeftRadius','verticalAlign'];
+    var styleProps = ['fontFamily','fontSize','fontWeight','fontStyle','textDecoration','color','textAlign','lineHeight','letterSpacing','width','height','minHeight','gap','flexDirection','justifyContent','alignItems','backgroundColor','opacity','padding','paddingTop','paddingRight','paddingBottom','paddingLeft','margin','marginTop','marginRight','marginBottom','marginLeft','border','borderTopWidth','borderRightWidth','borderBottomWidth','borderLeftWidth','borderStyle','borderColor','borderRadius','boxShadow','filter','backdropFilter','backgroundImage','overflow','borderTopLeftRadius','borderTopRightRadius','borderBottomRightRadius','borderBottomLeftRadius','verticalAlign'];
     styleProps.forEach(function(p) { styles[p] = computed[p] || ''; });
     if (me_includeDocumentSelector) styles.display = computed.display || '';
     var attributes = {};
@@ -285,7 +285,10 @@ function me_runBridge() {
       el.removeEventListener('keydown', onKey);
       el.removeAttribute('contenteditable');
       el.removeAttribute('data-od-editing');
-      if (restored) el.textContent = before;
+      if (restored) {
+        el.textContent = before;
+        me_dynTakeRecords();
+      }
       var after = el.textContent || '';
       if (!restored && after.trim() !== before.trim()) {
         window.parent.postMessage({ type: 'od:me-text-commit', id: id, value: after, before: before }, '*');
@@ -333,7 +336,7 @@ function me_runBridge() {
     }
   }
 
-  // ── 键盘转发（Esc/Enter/Delete/Backspace/复制/移动，语义由父窗口决定）──
+  // ── 键盘转发（Esc/Enter/Delete/Backspace/复制/移动/撤销重做保存/工具键，语义由父窗口决定）──
   function me_handleKey(ev) {
     if (!me_enabled || me_editingText) return;
     var t = ev.target;
@@ -347,6 +350,11 @@ function me_runBridge() {
     if (ev.key === 'Escape' || ev.key === 'Enter' || ev.key === 'Delete' || ev.key === 'Backspace') fwd = true;
     else if (mod && ev.key.toLowerCase() === 'd') fwd = true;
     else if (ev.altKey && (ev.key === 'ArrowUp' || ev.key === 'ArrowDown')) fwd = true;
+    else if (mod && (ev.key.toLowerCase() === 'z' || ev.key.toLowerCase() === 'y' || ev.key.toLowerCase() === 's')) fwd = true;
+    else if (!mod && !ev.altKey && !ev.shiftKey) {
+      var k = ev.key.toLowerCase();
+      if (k === 'v' || k === 'h' || k === 'c' || k === 'p' || k === 'i' || ev.key === '/') fwd = true;
+    }
     if (!fwd) return;
     ev.preventDefault();
     window.parent.postMessage({ type: 'od:me-key', key: ev.key, mod: mod, alt: ev.altKey, shift: ev.shiftKey }, '*');
@@ -756,11 +764,20 @@ function me_runBridge() {
   function me_dynTakeRecords() {
     if (me_dynObserver) { try { me_dynObserver.takeRecords(); } catch (e) {} }
   }
+  function me_dynInEditing(m) {
+    if (!me_editingText) return false;
+    var t = m.target;
+    if (!t) return false;
+    var tEl = t.nodeType === 1 ? t : t.parentElement;
+    if (!tEl || !tEl.contains) return false;
+    return tEl === me_editingText || me_editingText.contains(tEl);
+  }
   function me_dynCheck(mutations) {
     if (me_dynDynamic) return;
     if (document.readyState === 'loading') return; // parser 追加的节点不算脚本行为
     for (var i = 0; i < mutations.length; i++) {
       var m = mutations[i];
+      if (me_dynInEditing(m)) continue;
       if (m.type === 'characterData') {
         if (!me_dynInBridgeSubtree(m.target)) { me_dynDynamic = true; break; }
         continue;
@@ -789,6 +806,7 @@ function me_runBridge() {
     // L2 共享防护：供其它 bridge 在自身"原地结构变更"后丢弃 records（可选链，检测未注入时无害）
     try { window.__odTakeDynamicRecords = me_dynTakeRecords; } catch (e) {}
     function me_dynVerdict() {
+      if (me_editingText) { setTimeout(me_dynVerdict, 1000); return; }
       if (!me_dynDynamic && !me_dynVerdictSent) {
         me_dynVerdictSent = true;
         me_dynReport(false);

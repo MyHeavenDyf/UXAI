@@ -125,10 +125,11 @@ describe("markModelTurn", () => {
   test("模型轮入 undo 栈但不增加 dirty", () => {
     const { session } = makeSession()
     session.recordOp("t1", { label: "手改", before: "v0", after: "v1" })
-    const turn = session.markModelTurn("t1", "v1", "v2", "Octo · 修改标题")
+    const turn = session.markModelTurn("t1", "ver-1", "Octo · 修改标题")
     expect(session.dirtyCount("t1")).toBe(1)
     expect(session.canUndo("t1")).toBe(true)
     expect(turn.label).toBe("Octo · 修改标题")
+    expect(turn.modelVersionId).toBe("ver-1")
   })
 })
 

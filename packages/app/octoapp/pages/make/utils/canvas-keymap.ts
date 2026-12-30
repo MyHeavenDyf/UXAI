@@ -52,15 +52,20 @@ const TOOL_KEYS: Record<string, CanvasBottomTool> = {
   c: "comment",
 }
 
+type KeymapTarget = {
+  addEventListener(type: "keydown", listener: (e: KeyboardEvent) => void): void
+  removeEventListener(type: "keydown", listener: (e: KeyboardEvent) => void): void
+}
+
 /**
  * 注册画布快捷键。返回 detach 函数。
- * @param target 监听目标（建议画布根元素；keydown 在冒泡阶段处理）
+ * @param target 监听目标（window：预览页激活态即生效；HTMLElement：仅焦点在内时生效）
  * @param handlers 各键位回调（缺省的键不处理）
- * @param enabled 返回 false 时忽略全部按键（如交互预览/模型回复锁定中）
+ * @param enabled 返回 false 时忽略该按键（按按键细粒度判定——如播放预览中仅 P 退出可用）
  */
-export function attachCanvasKeymap(target: HTMLElement, handlers: CanvasKeymapHandlers, enabled: () => boolean): () => void {
+export function attachCanvasKeymap(target: KeymapTarget, handlers: CanvasKeymapHandlers, enabled?: (e: KeyboardEvent) => boolean): () => void {
   const onKeyDown = (e: KeyboardEvent) => {
-    if (!enabled()) return
+    if (enabled && !enabled(e)) return
     if (isTypingTarget(e.target)) return
     const mod = e.metaKey || e.ctrlKey
     const key = e.key.toLowerCase()
