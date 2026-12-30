@@ -17,6 +17,7 @@ import { createArtifactParser, isTruncatedHtml, repairTruncatedHtml } from "../u
 import { splitOnQuestionForms, type FormSegment, type QuestionForm } from "../utils/question-form"
 import { collectRevertedFiles, buildRevertDraft, revertSkillsFromConfig, revertDocToClipboard, writeRichClipboard, type RevertDraftPart } from "../utils/restore-draft"
 import { dedupeArtifactCards, matchStreamingArtifacts, parseAllArtifactsFromText, scanArtifactHeaders } from "../utils/artifact-cards"
+import { designInputFromPart, isDesignSourceLink, redactDesignPaths, redactDesignText } from "../utils/design-preview"
 import {
   collectAssistantTurnSegments,
   collectRecoveryReplyText,
@@ -549,6 +550,7 @@ function currentAssistantStep(
 }
 
 function WaitingPill(props: {
+  redactText: (text: string) => string
   parts: Array<{ type: string; text?: string }>
   partStore: Record<string, { type: string; text?: string }[]>
   messageID: string
@@ -643,7 +645,7 @@ function WaitingPill(props: {
 
   const displayText = createMemo(() => {
     const { reasoning, artifact } = accumulatedText()
-    return reasoning || artifact
+    return props.redactText(reasoning || artifact)
   })
 
   return (
@@ -1098,6 +1100,16 @@ export function InsightTurn(props: {
   const turnAssistantParts = createMemo(() =>
     assistantMsgs().flatMap((message) => partStore?.[message.id] ?? []),
   )
+  const designInputs = createMemo(() => {
+    const inputs = turnAssistantParts().map(designInputFromPart).filter((input) => input !== undefined)
+    // 主代理转派时，实际工具调用在子会话中。主会话仍可能在回复里转述原口令。
+    for (const input of userText().match(/##[\w-]{8}##/g) ?? []) inputs.push({ input })
+    return inputs
+  })
+  const displayText = (text: string) => designInputs().length
+    ? designInputs().reduce(redactDesignText, text)
+    : redactDesignPaths(text)
+  const sourceLink = (text: string) => designInputs().length > 0 && isDesignSourceLink(text)
   const assistantError = createMemo(() => (isCompactionTurn() ? null : messageError()))
   const compactionError = createMemo(() => (isCompactionTurn() ? messageError() : null))
   const assistantParts = createMemo(() => {
@@ -1227,7 +1239,7 @@ export function InsightTurn(props: {
       const cleaned = patternAgentReasoningText(parts)
       if (cleaned) texts.push(cleaned)
     }
-    return texts
+    return texts.map(displayText)
   })
 
   const showGenerating = createMemo(() => props.active && isLatestTurn())
@@ -1296,6 +1308,9 @@ export function InsightTurn(props: {
       const metadata = state.metadata as Record<string, unknown> | undefined
       const exitCode = typeof metadata?.exit === "number" ? metadata.exit : undefined
       const toolName = toolPartName(raw)
+      const missingFile = toolName === "read" && typeof state.error === "string" && /^file not found[:：]/i.test(state.error)
+        ? displayText(state.error).split("\n")[0]
+        : undefined
 
       // 查找 displayName（仅对 skill 工具）
       let displayName: string | undefined
@@ -1315,6 +1330,7 @@ export function InsightTurn(props: {
         input: input ?? undefined,
         output: hasOutput ? (state.output as string) : undefined,
         filePath: filePath || undefined,
+        failureSummary: missingFile?.startsWith("未找到设计") ? missingFile : undefined,
         displayName,
         exitCode,
       }]
@@ -1354,9 +1370,19 @@ export function InsightTurn(props: {
     ...toolCalls().filter((c) => c.name === "skill"),
   ])
 
-  const otherToolCalls = createMemo(() =>
-    toolCalls().filter((c) => c.name !== "skill" && !/task/i.test(c.name))
-  )
+  const otherToolCalls = createMemo(() => {
+    // 只调整界面摘要，文件操作和预览仍使用真实路径。
+    const calls = toolCalls().filter((c) => c.name !== "skill" && !/task/i.test(c.name))
+    return calls.map((call) => {
+      if (!designInputs().length && call.name !== "read") return call
+      const command = call.input?.command
+      return {
+        ...call,
+        filePath: call.filePath && displayText(call.filePath),
+        input: typeof command === "string" ? { ...call.input, command: displayText(command) } : call.input,
+      }
+    })
+  })
 
   // 父轮次自身是否有可折叠的过程内容（思考、技能调用、非 task 工具）。
   const hasParentProcess = createMemo(
@@ -1394,7 +1420,7 @@ export function InsightTurn(props: {
     identifier: string | undefined,
     content: string,
   ): boolean {
-    return outputs.some((e) => (e.identifier || e.content) === (identifier || content))
+    return sourceLink(content) || outputs.some((e) => (e.identifier || e.content) === (identifier || content))
   }
 
   // ── NEW: subtask sessions (from Task tool calls) ──
@@ -1683,7 +1709,7 @@ export function InsightTurn(props: {
         const info: SubtaskInfo = {
           get key() { return spec.key },
           get callID() { return currentInfo().callID },
-          get taskDescription() { return currentInfo().taskDescription },
+          get taskDescription() { return displayText(currentInfo().taskDescription) },
           get subSessionID() { return currentInfo().subSessionID },
           get childMessageID() { return currentInfo().childMessageID },
           get status() { return currentInfo().status },
@@ -1886,7 +1912,7 @@ export function InsightTurn(props: {
       if (hasPatternMatch) return "已根据你的需求匹配到候选页面布局，请在上方选择最合适的典型页面模板。"
       return ""
     }
-    if (prose) return prose
+    if (prose) return displayText(prose)
     if (hasModuleList) return "已结合页面规范与业务需求生成模块列表，请在下方选择需要使用的模块模板。"
     if (hasPatternMatch) return "已根据你的需求匹配到候选页面布局，请在下方选择最合适的典型页面模板。"
     return ""
@@ -2041,7 +2067,7 @@ export function InsightTurn(props: {
     return calls
       .filter((c) =>
         (c.name.toLowerCase().includes("write") || c.name.toLowerCase().includes("edit"))
-        && c.filePath && c.status === "done"
+        && c.filePath && c.status === "done" && !sourceLink(c.filePath)
       )
       .map((c) => ({ path: c.filePath!, name: c.filePath!.split(/[/\\]/).pop()! }))
       .filter((f, i, arr) => arr.findIndex((x) => x.path === f.path) === i)
@@ -2188,7 +2214,7 @@ export function InsightTurn(props: {
       if (typeof textPart.text !== "string") continue
       const text = textPart.text.trim()
       if (text.length === 0) continue
-      const artifacts = parseAllArtifactsFromText(text)
+      const artifacts = parseAllArtifactsFromText(text).filter((card) => card.type !== "link" || !sourceLink(card.content))
       if (artifacts.length > 0) {
         const ts = getTextPartTime(textPart as Record<string, unknown>)
         // 同 identifier 迭代重发 / 同路径 link 重复输出 → 去重保留最后一次
@@ -3035,7 +3061,7 @@ export function InsightTurn(props: {
                             <Show when={t().textParts.length > 0}>
                               <div class="px-2.5 py-1.5 text-xs leading-relaxed" style={{ color: "var(--octo-text-secondary)", "user-select": "text" }}>
                                 <For each={t().textParts}>
-                                  {(text) => <div class="mb-1 whitespace-pre-wrap">{text}</div>}
+                                  {(text) => <div class="mb-1 whitespace-pre-wrap">{displayText(text)}</div>}
                                 </For>
                               </div>
                             </Show>
@@ -3065,9 +3091,9 @@ export function InsightTurn(props: {
                                             <img src={cardTypeIconSrc(artifact.type)} width={28} height={28} alt="" />
                                           </span>
                                           <div class="flex flex-col min-w-0 flex-1">
-                                            <span class="font-medium truncate" style={{ "font-size": "12px", "line-height": "22px", color: "rgb(25,25,25)" }}>{artifact.title}</span>
+                                            <span class="font-medium truncate" style={{ "font-size": "12px", "line-height": "22px", color: "rgb(25,25,25)" }}>{displayText(artifact.title)}</span>
                                             <div class="text-xs truncate" style={{ color: "rgb(25,25,25)", "line-height": "22px" }}>
-                                              {artifact.content.replace(/<[^>]+>/g, "").slice(0, 80)}{artifact.content.length > 80 ? "…" : ""}
+                                              {displayText(artifact.content.replace(/<[^>]+>/g, "")).slice(0, 80)}{artifact.content.length > 80 ? "…" : ""}
                                             </div>
                                           </div>
                                         </div>
@@ -3118,7 +3144,7 @@ export function InsightTurn(props: {
             when={assistantError()!.name === "ContextOverflowError"}
             fallback={
               <Show when={errorResolution().message}>
-                <div style={{ "user-select": "text" }}>{errorResolution().message}</div>
+                <div style={{ "user-select": "text" }}>{displayText(errorResolution().message)}</div>
               </Show>
             }
           >
@@ -3143,7 +3169,7 @@ export function InsightTurn(props: {
       <Show when={errorPresentation() === "partial"}>
         <SessionRecoveryNotice
           class="mx-3 mt-2"
-          message={errorResolution().message}
+          message={displayText(errorResolution().message)}
           retryAt={errorResolution().retryAt}
           actionLabel={noticeAction()?.label}
           onAction={noticeAction()?.onAction}
@@ -3154,7 +3180,7 @@ export function InsightTurn(props: {
       <For each={displayCards()}>
         {(capturedCard) => (
           <div
-            title={capturedCard.type === "link" ? capturedCard.content : undefined}
+            title={capturedCard.type === "link" ? displayText(capturedCard.content) : undefined}
             style={{
               "border-radius": "12px",
               padding: "16px 20px",
@@ -3175,7 +3201,7 @@ export function InsightTurn(props: {
                   <img src={cardTypeIconSrc(capturedCard.type)} width={28} height={28} alt="" />
                 </span>
                 <div class="flex flex-col min-w-0 flex-1" style={{ gap: "0" }}>
-                  <span class="truncate" style={{ color: "rgb(25,25,25)", "font-size": "14px", "line-height": "22px", "font-weight": 500 }}>{capturedCard.title}</span>
+                  <span class="truncate" style={{ color: "rgb(25,25,25)", "font-size": "14px", "line-height": "22px", "font-weight": 500 }}>{displayText(capturedCard.title)}</span>
                   <span style={{ color: "#777", "font-size": "12px", "line-height": "22px" }}>{formatTime(capturedCard.createdAt)}</span>
                 </div>
               </div>
@@ -3244,6 +3270,7 @@ export function InsightTurn(props: {
       {/* 生成中状态指示（embedded 子轮次、运行中子任务或已有父轮次入口时隐藏，避免重复） */}
       <Show when={canShowTurnStatus() && !suppressTurnPill()}>
         <WaitingPill
+          redactText={displayText}
           parts={assistantParts()}
           partStore={partStore}
           messageID={latestAssistantMessageID()}
@@ -3261,7 +3288,7 @@ export function InsightTurn(props: {
           const isPartial = genCard.content.length === 0
           return (
             <div
-              title={genCard.type === "link" ? genCard.content : undefined}
+              title={genCard.type === "link" ? displayText(genCard.content) : undefined}
               style={{
                 "border-radius": "12px",
                 padding: "16px 20px",
@@ -3276,7 +3303,7 @@ export function InsightTurn(props: {
                   <img src={cardTypeIconSrc(genCard.type)} width={28} height={28} alt="" />
                 </span>
                 <div class="flex flex-col min-w-0 flex-1" style={{ gap: "0" }}>
-                  <span class="truncate" style={{ color: "rgb(25,25,25)", "font-size": "14px", "line-height": "22px", "font-weight": 500 }}>{genCard.title}</span>
+                  <span class="truncate" style={{ color: "rgb(25,25,25)", "font-size": "14px", "line-height": "22px", "font-weight": 500 }}>{displayText(genCard.title)}</span>
                   <span style={{ color: "#777", "font-size": "12px", "line-height": "22px" }}>
                     {isPartial ? "等待内容…" : "生成中…"}
                   </span>

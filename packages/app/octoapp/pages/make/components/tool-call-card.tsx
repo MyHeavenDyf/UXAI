@@ -12,6 +12,7 @@ export type ToolCallInfo = {
   output?: string
   filePath?: string
   displayName?: string
+  failureSummary?: string
   exitCode?: number
 }
 
@@ -154,6 +155,8 @@ function SingleToolCard(props: { call: () => ToolCallInfo }): JSX.Element {
   const family = createMemo(() => toolFamily(props.call().name))
   const label = createMemo(() => FAMILY_LABEL[family()])
   const summary = createMemo(() => {
+    const failure = props.call().failureSummary
+    if (props.call().status === "error" && failure) return failure
     const input = props.call().input
     if (!input) return ""
     if (props.call().filePath) return props.call().filePath!.split(/[/\\]/).pop() ?? props.call().filePath!

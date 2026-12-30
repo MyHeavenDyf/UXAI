@@ -194,6 +194,7 @@ import { autoSaveArtifact, inferArtifactFilePath, sanitizeFilename, extractFileC
 import { parseAllArtifactsFromText, dedupeArtifactCards } from "./utils/artifact-cards"
 import { getFileIcon as getFileKindIcon } from "./icons/file-type-icons"
 import { persistTabChanges, tabToOutputCard } from "./utils/tab-persistence"
+import { createDesignPreviewListener } from "./utils/design-preview"
 import { saveSessionTabs, loadSessionTabs } from "./utils/tab-state-store"
 import { keepMountedRowIndices } from "./utils/keep-mounted-rows"
 import { createExpandedTurnRows } from "./utils/expanded-turn-rows"
@@ -399,6 +400,7 @@ function MakeContent() {
   const projectSelection = useProjectSelection()
   // 代码类型工作区:session 只隔离对话不隔离产物 (统一文件树:产物/上传落项目根,标注走 .octo/comments)
   const isProjectScope = () => workspaceKind() === "code"
+  const designMetadata = () => ({ octoDesignScope: isProjectScope() ? "project" : "session" } as const)
 
   // 评估状态上下文:assessment-state 按此推导评审文件路径与状态文件路径。
   
@@ -1318,11 +1320,24 @@ const sessionMessagesLoaded = createMemo(() => {
   // 切走了直接丢弃（基线已记录，用户可从文件面板手动打开）。
   const globalToolCallMap = new Map<string, { tool: string; path?: string }>()
   const pendingCodeArtifactTabs = new Map<string, Set<string>>()
+  const onDesignPreview = createDesignPreviewListener()
   const doneToolPaths = new Map<string, Set<string>>()
   createEffect(() => {
     const unsub = sdk.event.listen((evt) => {
       const e = evt.details
       const props = e.properties as Record<string, unknown> | undefined
+      if (e.type === "message.part.updated") {
+        const result = onDesignPreview(props?.part, params.id, sdk.directory)
+        if (result?.card) {
+          setFilesRefreshKey((k) => k + 1)
+          void handleOpenResult(result.card)
+          return
+        }
+        if (result?.warning) {
+          showOctoToast({ title: "设计稿已下载", description: result.warning })
+          return
+        }
+      }
       const eventSessionID = props?.sessionID as string | undefined
       if (!eventSessionID) return
 
@@ -4569,9 +4584,13 @@ const sessionMessagesLoaded = createMemo(() => {
             arguments: skillPrompt,
             agent: "octo_make",
             ...commandRequest,
-            parts: !prefixInjected && artifactFolderPrefix
-              ? [{ type: "text" as const, text: artifactFolderPrefix, synthetic: true }]
-              : undefined,
+            parts: [{
+              type: "text",
+              text: prefixInjected ? "" : artifactFolderPrefix,
+              synthetic: true,
+              ignored: prefixInjected,
+              metadata: designMetadata(),
+            }],
           })
           prefixInjected = true
         }
@@ -4585,7 +4604,7 @@ const sessionMessagesLoaded = createMemo(() => {
           agent: "octo_make",
           ...getModelRequest(modelKey),
           extra: MANUAL_INTERACTION,
-          parts: [{ type: "text", text: promptText, metadata: { displayText: cmd } }],
+          parts: [{ type: "text", text: promptText, metadata: { displayText: cmd, ...designMetadata() } }],
         })
       }
     } catch (err) {
@@ -6003,8 +6022,14 @@ const sessionMessagesLoaded = createMemo(() => {
           if (manifestPart) cmdParts.push(manifestPart)
 
           // 注入 artifact folder context（仅注入一次）
-          if (artifactFolderPrefix && !artifactFolderInjected) {
-            cmdParts.unshift({ type: "text", text: artifactFolderPrefix, synthetic: true })
+          if (artifactFolderPrefix) {
+            cmdParts.unshift({
+              type: "text",
+              text: artifactFolderInjected ? "" : artifactFolderPrefix,
+              synthetic: true,
+              ignored: artifactFolderInjected,
+              metadata: designMetadata(),
+            })
             artifactFolderInjected = true
           }
           
@@ -6080,7 +6105,11 @@ const sessionMessagesLoaded = createMemo(() => {
       const textPart: TextPartInput = {
         type: "text",
         text: promptText,
-        ...(displayText || designSystem ? { metadata: { ...(displayText ? { displayText } : {}), ...(designSystem ? { designSystem } : {}) } } : {}),
+        metadata: {
+          ...(artifactFolderPrefix ? designMetadata() : {}),
+          ...(displayText ? { displayText } : {}),
+          ...(designSystem ? { designSystem } : {}),
+        },
       }
       
       octoLog("[sendMessage] textPart:", textPart)
@@ -7693,6 +7722,7 @@ const sessionMessagesLoaded = createMemo(() => {
       tabStore.openTab({
         id: tabId,
         title: card.title,
+        sessionId: card.sessionId,
         type: inferredType,
         subtype: card.subtype,
         content: "",
