@@ -10,6 +10,7 @@ import {
   StudioLayerSeparationComposite,
 } from "./studio-layer-separation-composite"
 import { getStudioLayerPosition, setStudioLayerPosition, type StudioLayerPosition } from "./studio-layer-position"
+import { isStudioLayerHidden, setStudioLayerHidden } from "./studio-layer-visibility"
 import { createElementId, DOODLE_DEFAULTS, DOODLE_ZOOM, IMAGE_CONTAINER } from "./studio-doodle-edit-model"
 import { resolveStudioMediaUrl } from "./studio-media"
 import {
@@ -36,7 +37,10 @@ type LayerPositionMap = Record<string, StudioLayerPosition>
 
 function cloneLayerPositions(positions: LayerPositionMap): LayerPositionMap {
   return Object.fromEntries(
-    Object.entries(positions).map(([zIndex, position]) => [zIndex, { left: position.left, top: position.top }]),
+    Object.entries(positions).map(([zIndex, position]) => [
+      zIndex,
+      { left: position.left, top: position.top, width: position.width, height: position.height },
+    ]),
   )
 }
 
@@ -46,8 +50,28 @@ function layerPositionsEqual(left: LayerPositionMap, right: LayerPositionMap) {
   return keys.every((key) => {
     const a = left[key]
     const b = right[key]
-    return !!a && !!b && a.left === b.left && a.top === b.top
+    return (
+      !!a &&
+      !!b &&
+      a.left === b.left &&
+      a.top === b.top &&
+      (a.width ?? -1) === (b.width ?? -1) &&
+      (a.height ?? -1) === (b.height ?? -1)
+    )
   })
+}
+
+// 图层的一次撤销记录：各个图层的位置和大小，以及是否被删除（隐藏）
+type LayerSnapshot = { positions: LayerPositionMap; hidden: Record<string, boolean> }
+
+function layerHiddenEqual(left: Record<string, boolean>, right: Record<string, boolean>) {
+  const keys = Object.keys(left)
+  if (keys.length !== Object.keys(right).length) return false
+  return keys.every((key) => Boolean(left[key]) === Boolean(right[key]))
+}
+
+function layerSnapshotsEqual(left: LayerSnapshot, right: LayerSnapshot) {
+  return layerPositionsEqual(left.positions, right.positions) && layerHiddenEqual(left.hidden, right.hidden)
 }
 
 const TEXT_COLORS: readonly string[] = ["#ff1919", "#ffaf19", "#73ff19", "#197fff", "#191919", "#7f7f7f", "#ffffff"]
@@ -106,9 +130,9 @@ export function StudioLayerEditDialog(props: {
   let editingSnapshot: LayerEditText[] | undefined
   let historyPast: LayerEditText[][] = []
   let historyFuture: LayerEditText[][] = []
-  let layerDragSnapshot: LayerPositionMap | undefined
-  let layerHistoryPast: LayerPositionMap[] = []
-  let layerHistoryFuture: LayerPositionMap[] = []
+  let layerDragSnapshot: LayerSnapshot | undefined
+  let layerHistoryPast: LayerSnapshot[] = []
+  let layerHistoryFuture: LayerSnapshot[] = []
   const [zoom, setZoom] = createSignal<number>(DOODLE_ZOOM.default)
   // 弹框内拖动先记在草稿位置里，关闭弹框时再一次性提交到全局图层位置
   const [draftPositions, setDraftPositions] = createStore<Record<string, StudioLayerPosition>>({})
@@ -181,42 +205,67 @@ export function StudioLayerEditDialog(props: {
     const positions: LayerPositionMap = {}
     for (const [zIndex, fallback] of Object.entries(original)) {
       const position = draftPositions[zIndex] ?? getStudioLayerPosition(result.id, Number(zIndex)) ?? fallback
-      positions[zIndex] = { left: position.left, top: position.top }
+      positions[zIndex] = { left: position.left, top: position.top, width: position.width, height: position.height }
     }
     return positions
   }
   const canResetLayerPositions = createMemo(
-    () => !layerPositionsEqual(originalLayerPositions(), cloneLayerPositions(currentLayerPositions())),
+    () => !layerSnapshotsEqual({ positions: originalLayerPositions(), hidden: {} }, currentLayerSnapshot()),
   )
+
+  // 各个图层当前是否已被删除（隐藏）
+  function currentLayerHidden(): Record<string, boolean> {
+    const result = props.result
+    if (!result) return {}
+    const hidden: Record<string, boolean> = {}
+    for (const zIndex of Object.keys(originalLayerPositions())) {
+      if (isStudioLayerHidden(result.id, Number(zIndex))) hidden[zIndex] = true
+    }
+    return hidden
+  }
+
+  function currentLayerSnapshot(): LayerSnapshot {
+    return { positions: currentLayerPositions(), hidden: currentLayerHidden() }
+  }
 
   function syncLayerHistoryState() {
     setEditor({ layerCanUndo: layerHistoryPast.length > 0, layerCanRedo: layerHistoryFuture.length > 0 })
   }
 
-  function pushLayerHistory(snapshot: LayerPositionMap) {
-    layerHistoryPast = [...layerHistoryPast, snapshot]
+  function pushLayerHistory(snapshot: LayerSnapshot) {
+    layerHistoryPast = [...layerHistoryPast.slice(-49), snapshot]
     layerHistoryFuture = []
     syncLayerHistoryState()
   }
 
-  function applyLayerPositions(snapshot: LayerPositionMap) {
+  function applyLayerPositions(positions: LayerPositionMap) {
     const next: LayerPositionMap = {}
-    for (const [zIndex, position] of Object.entries(snapshot)) {
-      next[zIndex] = { left: position.left, top: position.top }
+    for (const [zIndex, position] of Object.entries(positions)) {
+      next[zIndex] = { left: position.left, top: position.top, width: position.width, height: position.height }
     }
     setDraftPositions(reconcile(next))
   }
 
+  function applyLayerSnapshot(snapshot: LayerSnapshot) {
+    const result = props.result
+    if (!result) return
+    applyLayerPositions(snapshot.positions)
+    // 每个图层的隐藏状态都按记录恢复：记录里没有的图层恢复为显示
+    for (const zIndex of Object.keys(snapshot.positions)) {
+      setStudioLayerHidden(result.id, Number(zIndex), Boolean(snapshot.hidden[zIndex]))
+    }
+  }
+
   function startLayerDrag() {
-    layerDragSnapshot = currentLayerPositions()
+    layerDragSnapshot = currentLayerSnapshot()
   }
 
   function endLayerDrag() {
     const snapshot = layerDragSnapshot
     layerDragSnapshot = undefined
     if (!snapshot) return
-    const current = currentLayerPositions()
-    if (layerPositionsEqual(snapshot, current)) return
+    // 拖动和缩放只改变位置和大小
+    if (layerPositionsEqual(snapshot.positions, currentLayerPositions())) return
     pushLayerHistory(snapshot)
   }
 
@@ -224,8 +273,8 @@ export function StudioLayerEditDialog(props: {
     const previous = layerHistoryPast[layerHistoryPast.length - 1]
     if (!previous) return
     layerHistoryPast = layerHistoryPast.slice(0, -1)
-    layerHistoryFuture = [currentLayerPositions(), ...layerHistoryFuture]
-    applyLayerPositions(previous)
+    layerHistoryFuture = [currentLayerSnapshot(), ...layerHistoryFuture]
+    applyLayerSnapshot(previous)
     syncLayerHistoryState()
   }
 
@@ -233,17 +282,27 @@ export function StudioLayerEditDialog(props: {
     const next = layerHistoryFuture[0]
     if (!next) return
     layerHistoryFuture = layerHistoryFuture.slice(1)
-    layerHistoryPast = [...layerHistoryPast, currentLayerPositions()]
-    applyLayerPositions(next)
+    layerHistoryPast = [...layerHistoryPast.slice(-49), currentLayerSnapshot()]
+    applyLayerSnapshot(next)
     syncLayerHistoryState()
   }
 
   function resetLayerPositions() {
-    const original = originalLayerPositions()
-    const current = currentLayerPositions()
-    if (layerPositionsEqual(original, current)) return
-    pushLayerHistory(cloneLayerPositions(current))
-    applyLayerPositions(original)
+    const original: LayerSnapshot = { positions: cloneLayerPositions(originalLayerPositions()), hidden: {} }
+    const current = currentLayerSnapshot()
+    if (layerSnapshotsEqual(original, current)) return
+    pushLayerHistory(current)
+    applyLayerSnapshot(original)
+  }
+
+  // 删除选中的图层（与涂鸦编辑里删除上传的图片相同）：图层被隐藏，不再出现在合成图里，可以用撤销恢复
+  function deleteSelectedLayer() {
+    const result = props.result
+    const zIndex = editor.selectedLayerZIndex
+    if (!result || zIndex === null || isStudioLayerHidden(result.id, zIndex)) return
+    pushLayerHistory(currentLayerSnapshot())
+    setStudioLayerHidden(result.id, zIndex, true)
+    setEditor("selectedLayerZIndex", null)
   }
 
   function cloneTexts(texts: readonly LayerEditText[] = editor.texts) {
@@ -481,7 +540,12 @@ export function StudioLayerEditDialog(props: {
     const result = props.result
     if (!result) return
     for (const [zIndex, position] of Object.entries(draftPositions)) {
-      setStudioLayerPosition(result.id, Number(zIndex), { left: position.left, top: position.top })
+      setStudioLayerPosition(result.id, Number(zIndex), {
+        left: position.left,
+        top: position.top,
+        width: position.width,
+        height: position.height,
+      })
     }
   }
 
@@ -604,6 +668,13 @@ export function StudioLayerEditDialog(props: {
         else redoLayerPositions()
         return
       }
+      // 删除键：删除选中的图层（与涂鸦编辑里删除上传的图片相同）。焦点在输入框里时由输入框自己处理
+      if (event.key === "Backspace" || event.key === "Delete") {
+        if (editable || editor.selectedLayerZIndex === null) return
+        event.preventDefault()
+        deleteSelectedLayer()
+        return
+      }
       if (textEditingDisabled()) return
       if (event.key !== "Backspace" && event.key !== "Delete") return
       if (editable || editor.editingTextId || !editor.selectedTextId) return
@@ -645,7 +716,7 @@ export function StudioLayerEditDialog(props: {
           role="dialog"
           aria-modal="true"
           aria-labelledby="studio-doodle-edit-title"
-          class="studio-doodle-edit-dialog"
+          class="studio-doodle-edit-dialog studio-layer-edit-dialog"
           onClick={(event) => event.stopPropagation()}
         >
           <header class="studio-doodle-edit-header">
@@ -674,7 +745,7 @@ export function StudioLayerEditDialog(props: {
                 if (!(target instanceof Element)) return
                 if (
                   target.closest(
-                    ".studio-layer-edit-text-item, .studio-layer-edit-text-input, .studio-layer-edit-text-toolbar, .studio-doodle-edit-zoom",
+                    ".studio-layer-separation-composite-handle, .studio-layer-edit-text-item, .studio-layer-edit-text-input, .studio-layer-edit-text-toolbar, .studio-doodle-edit-zoom",
                   )
                 ) return
                 const layerElement = target.closest(".studio-layer-separation-composite-layer")
@@ -731,6 +802,7 @@ export function StudioLayerEditDialog(props: {
                       sdkUrl={props.sdkUrl}
                       directory={props.directory}
                       layerDraggable={true}
+                      layerResizable={true}
                       allowLayerOverflow={true}
                       selectedLayerZIndex={editor.selectedLayerZIndex}
                       getLayerPosition={(zIndex) => draftPositions[String(zIndex)] ?? getStudioLayerPosition(result().id, zIndex)}

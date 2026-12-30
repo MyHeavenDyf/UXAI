@@ -84,6 +84,7 @@ import {
   buildStudioTurns,
   closestStudioAspectRatio,
   parseToolMedia,
+  studioPendingTurnDisplayID,
   type StudioTurnData,
 } from "./studio/turns"
 import { StudioSidebar } from "./studio/sidebar"
@@ -1449,7 +1450,12 @@ function StudioPageContent() {
           ...pendingEditorEntries().filter((turn) => !persisted.has(turn.editorEntryID!)),
         ]
           .sort((left, right) => left.createdAt - right.createdAt)
-          .map((turn, index, all) => ({ ...turn, isLatest: index === all.length - 1 }))
+          .map((turn, index, all) => {
+            const next = { ...turn, isLatest: index === all.length - 1 }
+            if (!pending) return next
+            const id = studioPendingTurnDisplayID(next, pending)
+            return id === next.id ? next : { ...next, id }
+          })
       }
       if (!pending) return mergeEditorEntries(next)
       const pendingUserText = pending.displayPrompt || pending.prompt
@@ -2695,6 +2701,15 @@ function StudioPageContent() {
     }
   }
 
+  function layerSeparationAssetError(asset: Pick<StudioAsset, "mime" | "dataUrl" | "width" | "height">) {
+    const options = { layerSeparation: true }
+    return studioImageExtensionError(mimeFromDataUrl(asset.dataUrl), options)
+      ?? studioImageDataSizeError(dataUrlByteSize(asset.dataUrl), options)
+      ?? (asset.width != null && asset.height != null
+        ? studioImageDimensionError(asset.width, asset.height, options)
+        : undefined)
+  }
+
   function imageUrlFilename(url: string): string | undefined {
     if (url.startsWith("data:")) return
     try {
@@ -2877,19 +2892,20 @@ function StudioPageContent() {
       return
     }
     const isJimeng = imageTool() === "jimeng"
-    const extensionError = studioImageExtensionError(asset.mime, { jimeng: isJimeng })
+    const checkOptions = { jimeng: isJimeng, layerSeparation: capability() === "image.layer-separation" }
+    const extensionError = studioImageExtensionError(asset.mime, checkOptions)
     if (extensionError) {
       showFloatingNotice("info", extensionError)
       return
     }
-    const sizeError = studioImageDataSizeError(dataUrlByteSize(asset.dataUrl), { jimeng: isJimeng })
+    const sizeError = studioImageDataSizeError(dataUrlByteSize(asset.dataUrl), checkOptions)
     if (sizeError) {
       showFloatingNotice("info", sizeError)
       return
     }
     const dimensions = await readStudioAssetDimensions(asset)
     if (!canRestore()) return
-    const dimensionError = studioImageDimensionError(dimensions.width, dimensions.height)
+    const dimensionError = studioImageDimensionError(dimensions.width, dimensions.height, checkOptions)
     if (dimensionError) {
       showFloatingNotice("info", dimensionError)
       return
@@ -2965,8 +2981,8 @@ function StudioPageContent() {
       showFloatingNotice("info", `上传失败：最多上传 ${limit} 张参考图。`)
       return
     }
-    const jimeng = { jimeng: imageTool() === "jimeng" }
-    const fileError = imageFiles.map((file) => studioImageFileError(file, jimeng)).find(Boolean)
+    const checkOptions = { jimeng: imageTool() === "jimeng", layerSeparation: capability() === "image.layer-separation" }
+    const fileError = imageFiles.map((file) => studioImageFileError(file, checkOptions)).find(Boolean)
     if (fileError) {
       showFloatingNotice("info", fileError)
       return
@@ -2975,7 +2991,7 @@ function StudioPageContent() {
     Promise.all(imageFiles.map((file) => readStudioAsset(file).then((asset) => readStudioAssetDimensions(asset).then((dimensions) => ({ asset, dimensions })))))
       .then((items) => {
         if (!canRestore()) return
-        const dimensionError = items.map((item) => studioImageDimensionError(item.dimensions.width, item.dimensions.height)).find(Boolean)
+        const dimensionError = items.map((item) => studioImageDimensionError(item.dimensions.width, item.dimensions.height, checkOptions)).find(Boolean)
         if (dimensionError) {
           showFloatingNotice("info", dimensionError)
           return
@@ -3231,7 +3247,14 @@ function StudioPageContent() {
       }
       if (value !== "video.generate") clearVideoFrames()
       if (value === "image.layer-separation") {
-        setAssets((items) => items.slice(0, 1))
+        const kept = assets().slice(0, 1)
+        const error = kept.map((item) => layerSeparationAssetError(item)).find(Boolean)
+        if (kept.length && error) {
+          setAssets([])
+          showFloatingNotice("info", error)
+        } else {
+          setAssets(kept)
+        }
         setPrompt("")
         // 切换到图层分离时清空自定义尺寸，避免带入其它模式
         setIsCustomStore(false)
@@ -4620,6 +4643,7 @@ function StudioPageContent() {
         sourceImage: current?.id === generation.id ? current.sourceImage : undefined,
         inputImages: current?.id === generation.id ? current.inputImages : undefined,
         mentionImages: current?.id === generation.id ? current.mentionImages : undefined,
+        displayTurnID: current?.id === generation.id ? current.displayTurnID : undefined,
         // Preserve custom size fields from current state — API response may not include them
         ...(current?.isCustom ? { isCustom: current.isCustom } : {}),
         ...(current?.width ? { width: current.width } : {}),
@@ -4650,6 +4674,7 @@ function StudioPageContent() {
       sourceImage: existing?.id === generation.id ? existing.sourceImage : undefined,
       inputImages: existing?.id === generation.id ? existing.inputImages : undefined,
       mentionImages: existing?.id === generation.id ? existing.mentionImages : undefined,
+      displayTurnID: existing?.id === generation.id ? existing.displayTurnID : undefined,
       ...(existing?.isCustom ? { isCustom: existing.isCustom } : {}),
       ...(existing?.width ? { width: existing.width } : {}),
       ...(existing?.height ? { height: existing.height } : {}),
@@ -4914,8 +4939,10 @@ function StudioPageContent() {
     setStudioWorkspaceOverlayOpen(false)
     if (!overrides?.useRestoredInputs && !fileManagerDetailView()) setSelectedResultId(undefined)
     if (fileManagerDetailView()) setFileManagerGenPending(true)
+    const pendingID = `studio_pending_${Date.now()}`
     setPendingResult({
-      id: `studio_pending_${Date.now()}`,
+      id: pendingID,
+      displayTurnID: pendingID,
       status: "creating",
       capability: nextCapability,
       prompt: overrides?.effectivePrompt ?? overrides?.refinedPrompt ?? text,
@@ -4982,15 +5009,11 @@ function StudioPageContent() {
         extra: generationExtra,
       })
       if (currentToken !== generationToken) return
+      // 只更新持久化后的 sourceImage，inputImages 保留提交时的内存地址：
+      // 生成中预览直接展示 inputImages，换成文件地址会让图片重新加载而闪烁
       setPendingResult((item) => item ? {
         ...item,
         sourceImage: persistedMedia.sourceImage ?? item.sourceImage,
-        inputImages: buildStudioInputImages({
-          capability: nextCapability,
-          referenceImages: persistedMedia.referenceImages,
-          sourceImage: persistedMedia.sourceImage,
-          extra: persistedMedia.extra,
-        }),
       } : item)
       const generation = await createStudioGeneration({
         sessionID,
@@ -5029,6 +5052,7 @@ function StudioPageContent() {
         inputImages: current?.inputImages ?? pendingInputImages,
         mentionImages: current?.mentionImages ?? mentionImages,
         hideUserBubble: current?.hideUserBubble,
+        displayTurnID: current?.displayTurnID,
         // Preserve custom size fields from current state — API response may not include them
         ...(current?.isCustom ? { isCustom: current.isCustom } : {}),
         ...(current?.width ? { width: current.width } : {}),
@@ -5212,6 +5236,7 @@ function StudioPageContent() {
                 sourceImage: current?.sourceImage,
                 inputImages: current?.inputImages,
                 mentionImages: current?.mentionImages,
+                displayTurnID: current?.displayTurnID,
                 // Preserve custom size fields from current state — API response may not include them
                 ...(current?.isCustom ? { isCustom: current.isCustom } : {}),
                 ...(current?.width ? { width: current.width } : {}),
@@ -5330,6 +5355,11 @@ function StudioPageContent() {
         return
       }
       const image = assets()[0]!
+      const imageError = layerSeparationAssetError(image)
+      if (imageError) {
+        showFloatingNotice("info", imageError)
+        return
+      }
       // 发送图层分离时保持图层分离模式，不切换到图片生成
       setCapability(studioCapabilityAfterSend("image.layer-separation"))
       void runGeneration({
@@ -5459,8 +5489,9 @@ function StudioPageContent() {
           src,
           left: position.left,
           top: position.top,
-          width: layer.width,
-          height: layer.height,
+          // 在图层编辑里缩放过的图层按缩放后的大小放进涂鸦编辑
+          width: position.width ?? layer.width,
+          height: position.height ?? layer.height,
           ...(layer.name ? { name: layer.name } : {}),
         }
       }),

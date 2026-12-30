@@ -8,6 +8,7 @@ import { SessionID } from "@/session/schema"
 import { PartTable, SessionTable } from "@/session/session.sql"
 import { StudioGenerationTable } from "./studio-generation.sql"
 import { StudioHistoryExcludedTable, StudioHistoryTable } from "./studio-history.sql"
+import { StudioMediaThumbnailTable } from "./studio-media-thumbnail.sql"
 import { resolveStudioVideoQualityMode } from "./image-provider"
 
 export type StudioHistoryMediaItem = {
@@ -40,6 +41,9 @@ export type StudioHistoryMediaItem = {
   videoQualityMode?: string
   toolAction?: string
   isCustom?: boolean
+  // 内部标记：来源图片是图层分离的上传原图时，重复物化/snapshot 不能覆盖浏览器已经回写的缩略图；
+  // 只有历史行展示的图片仍是同一张原图时才保留原缩略图状态。
+  preserveThumbnailWhenUrlMatches?: boolean
 }
 
 export type StudioHistorySort = "desc" | "asc"
@@ -168,17 +172,22 @@ function historyTextFields(result: Record<string, unknown> | undefined, input: u
   }
 }
 
-// 图层分离的「我的资产」展示发送前的上传原图，而不是拆出的底图：
+// 图层分离的首图在「我的资产」里显示发送前的上传原图，而不是拆出的底图：缩略图也从原图生成。
 // 发送前上传的参考图保存在 request.input.referenceImages[0]（旧记录可能用 sourceImage）。
 // 只使用仍然可访问的原图：本地文件路径要求文件存在（分享包导入等场景下引用可能已经失效）；
 // 数据地址不落库（体积大，列表接口会把它整段返回）。都不满足时回退到结果图片
-function layerSeparationOriginalImage(input: unknown) {
+export function layerSeparationOriginalImage(
+  input: unknown,
+  fileExists: (file: string) => boolean = existsSync,
+) {
   if (!input || typeof input !== "object" || Array.isArray(input)) return undefined
   const record = input as Record<string, unknown>
   const candidates = [Array.isArray(record.referenceImages) ? record.referenceImages[0] : undefined, record.sourceImage]
   const value = candidates.find((item): item is string => typeof item === "string" && Boolean(item) && !item.startsWith("data:"))
   if (!value) return undefined
-  return (path.isAbsolute(value) || path.win32.isAbsolute(value)) && !existsSync(value) ? undefined : value
+  if (path.isAbsolute(value) || path.win32.isAbsolute(value)) return fileExists(value) ? value : undefined
+  // 只接受可访问的本机绝对路径或远程 HTTP(S) 地址：相对路径/未知协议（如失效的分享引用）不作为展示来源
+  return /^https?:\/\//i.test(value) ? value : undefined
 }
 
 function extractMediaFromResult(
@@ -186,6 +195,7 @@ function extractMediaFromResult(
   sessionId: string,
   createdAt: number,
   input?: unknown,
+  fileExists: (file: string) => boolean = existsSync,
 ): StudioHistoryMediaItem[] {
   if (!result) return []
   const images = result.images
@@ -197,7 +207,7 @@ function extractMediaFromResult(
   const resultWidth = typeof result.width === "number" ? result.width : undefined
   const resultHeight = typeof result.height === "number" ? result.height : undefined
   const text = historyTextFields(result, input)
-  const originalImage = capability === "image.layer-separation" ? layerSeparationOriginalImage(input) : undefined
+  const originalImage = capability === "image.layer-separation" ? layerSeparationOriginalImage(input, fileExists) : undefined
 
   return images.flatMap((image, mediaIndex): StudioHistoryMediaItem[] => {
     if (!image || typeof image !== "object") return []
@@ -215,10 +225,11 @@ function extractMediaFromResult(
       mediaIndex,
       kind,
       url,
-      // 上传原图直接作为缩略图显示，不另外生成缩略图：标记为已就绪后客户端不再排队生成，
-      // 否则客户端会按结果图片（底图）生成缩略图并盖回原图
+      // 上传原图的缩略图由浏览器按原图生成（来源接口对图层分离首图返回原图）：先标记为待生成，
+      // 生成后回写缩略图地址；不沿用结果图片（底图）的缩略图
       thumbnailUrl: useOriginal ? undefined : (typeof img.thumbnailUrl === "string" ? img.thumbnailUrl : undefined),
-      thumbnailStatus: useOriginal ? "ready" : (typeof img.thumbnailStatus === "string" ? img.thumbnailStatus : undefined),
+      thumbnailStatus: useOriginal ? "pending" : (typeof img.thumbnailStatus === "string" ? img.thumbnailStatus : undefined),
+      ...(useOriginal ? { preserveThumbnailWhenUrlMatches: true } : {}),
       width: typeof img.width === "number" ? img.width : resultWidth,
       height: typeof img.height === "number" ? img.height : resultHeight,
       resolution: kind === "video" ? videoResolution(input, result.videoQualityMode) : undefined,
@@ -319,9 +330,35 @@ function upsertMedia(directory: string, items: StudioHistoryMediaItem[]): number
       const modes = new Map(db.select({ id: SessionTable.id, mode: SessionTable.studio_mode })
         .from(SessionTable).where(and(eq(SessionTable.directory, directory), inArray(SessionTable.id, [...new Set(writable.map((item) => SessionID.make(item.sessionID)))]))).all()
         .map((row) => [row.id as string, row.mode ?? "conversation"]))
+      // 图层分离原图的缩略图由浏览器按原图生成后只回写到历史行（generation 结果首图仍是底图）：
+      // 再次物化/snapshot 时必须保留同一原图下已经就绪或失败终态的缩略图，避免覆盖回 pending。
+      const existing = new Map(db
+        .select({
+          id: StudioHistoryTable.id,
+          url: StudioHistoryTable.url,
+          thumbnail_url: StudioHistoryTable.thumbnail_url,
+          thumbnail_status: StudioHistoryTable.thumbnail_status,
+        })
+        .from(StudioHistoryTable)
+        .where(and(eq(StudioHistoryTable.directory, directory), inArray(StudioHistoryTable.id, writable.map((item) => item.id))))
+        .all()
+        .map((row) => [row.id, row]))
+      const rows = writable.map((item) => {
+        const current = item.preserveThumbnailWhenUrlMatches ? existing.get(item.id) : undefined
+        const preserved = current &&
+          current.url === item.url &&
+          (current.thumbnail_url !== null || current.thumbnail_status !== null)
+          ? { thumbnailUrl: current.thumbnail_url ?? undefined, thumbnailStatus: current.thumbnail_status ?? undefined }
+          : undefined
+        return toRow({
+          ...item,
+          ...preserved,
+          source: modes.get(item.sessionID) ?? item.source,
+        }, directory)
+      })
       db
         .insert(StudioHistoryTable)
-        .values(writable.map((item) => toRow({ ...item, source: modes.get(item.sessionID) ?? item.source }, directory)))
+        .values(rows)
         .onConflictDoUpdate({
           target: [StudioHistoryTable.directory, StudioHistoryTable.id],
           set: {
@@ -472,33 +509,13 @@ export function materializeStudioGeneration(directory: string, generationID: str
 }
 
 // 单条媒体的缩略图状态回写：避免为一张图重算并 upsert 整条 generation（O(images²)）。
-// 图层分离的首图在「我的资产」里显示的是上传原图：结果图（底图）的缩略图不能写回这一行，
-// 否则列表会重新显示底图。会话气泡里的底图缩略图读的是生成记录，不受影响
 export function updateStudioHistoryThumbnail(
   directory: string,
   generationID: string,
   mediaIndex: number,
   input: { thumbnailUrl?: string | null; thumbnailStatus: string; preserveUrl?: boolean },
 ) {
-  Database.use((db) => {
-    const row = db
-      .select({
-        url: StudioHistoryTable.url,
-        capability: StudioHistoryTable.capability,
-        request: StudioGenerationTable.request,
-      })
-      .from(StudioHistoryTable)
-      .innerJoin(StudioGenerationTable, and(
-        eq(StudioGenerationTable.id, StudioHistoryTable.generation_id),
-        eq(StudioGenerationTable.directory, StudioHistoryTable.directory),
-      ))
-      .where(and(
-        eq(StudioHistoryTable.directory, directory),
-        eq(StudioHistoryTable.generation_id, generationID),
-        eq(StudioHistoryTable.media_index, mediaIndex),
-      ))
-      .get()
-    if (row?.capability === "image.layer-separation" && row.url === layerSeparationOriginalImage(row.request?.input)) return
+  Database.use((db) =>
     db
       .update(StudioHistoryTable)
       .set({
@@ -511,13 +528,27 @@ export function updateStudioHistoryThumbnail(
         eq(StudioHistoryTable.generation_id, generationID),
         eq(StudioHistoryTable.media_index, mediaIndex),
       ))
-      .run()
-  })
+      .run(),
+  )
 }
 
 // 终端失败的缩略图回写为 failed，避免历史列表长期停留在 pending。
 export function markStudioHistoryThumbnailFailed(directory: string, generationID: string, mediaIndex: number) {
   updateStudioHistoryThumbnail(directory, generationID, mediaIndex, { thumbnailStatus: "failed", preserveUrl: true })
+}
+
+// generation 已被删除（会话删除/级联清理）时仍把对应的历史行标为失败，避免其长期停留在 pending。
+export function markStudioHistoryThumbnailFailedByGeneration(generationID: string, mediaIndex: number) {
+  Database.use((db) =>
+    db
+      .update(StudioHistoryTable)
+      .set({ thumbnail_status: "failed", time_updated: Date.now() })
+      .where(and(
+        eq(StudioHistoryTable.generation_id, generationID),
+        eq(StudioHistoryTable.media_index, mediaIndex),
+      ))
+      .run(),
+  )
 }
 
 // 一次性回填：把本进程内尚未物化的历史 generation 补进历史表（旧数据 < 本功能上线前）。
@@ -628,9 +659,170 @@ function repairLegacyRatios(directory: string) {
   })
 }
 
+type LayerSeparationRepairRow = {
+  id: string
+  session_id: string
+  created_at: number
+  media_index: number
+  capability: string | null
+  url: string
+  thumbnail_url: string | null
+  thumbnail_status: string | null
+  thumbnail_source_url: string | null
+  request: { input?: unknown } | null
+  result: Record<string, unknown> | null
+}
+
+// 图层分离首图历史行的目标状态：原图可用时展示原图，否则回退结果图；
+// 缩略图只有在来源与当前应使用的图片一致时才保留，失败终态不会被反复重置为 pending。
+function layerSeparationMediaUpdate(
+  row: LayerSeparationRepairRow,
+  fileExists: (file: string) => boolean,
+) {
+  if (row.capability !== "image.layer-separation" || row.media_index !== 0) return undefined
+  const media = extractMediaFromResult(
+    row.result ? { ...row.result, capability: row.capability } : undefined,
+    row.session_id,
+    row.created_at,
+    row.request?.input,
+    fileExists,
+  )[0]
+  if (!media) {
+    // 会话/generation 已删除时仍可用历史行自身的 URL 修掉“已就绪但没有缩略图”的坏数据；
+    // 无法判断原图是否可用，不覆盖历史行已经保存的展示与缩略图状态。
+    if (!row.url) return undefined
+    if (row.thumbnail_url === null && row.thumbnail_status !== null &&
+      row.thumbnail_status !== "pending" && row.thumbnail_status !== "failed") {
+      return { expectedSource: row.url, mediaChanged: { thumbnail_status: "pending" } }
+    }
+    return undefined
+  }
+  const original = layerSeparationOriginalImage(row.request?.input, fileExists)
+  const expectedSource = original ?? media.url
+  if (row.url !== media.url) {
+    return {
+      expectedSource,
+      mediaChanged: { url: media.url, thumbnail_url: null, thumbnail_status: "pending" },
+    }
+  }
+  if (row.thumbnail_url === null) {
+    // 失败是终态，等待用户/浏览器显式重试；pending 已是目标状态，都不重复写库
+    if (row.thumbnail_status === "pending" || row.thumbnail_status === "failed") return undefined
+    return { expectedSource, mediaChanged: { thumbnail_status: "pending" } }
+  }
+  if (row.thumbnail_source_url === expectedSource) {
+    if (row.thumbnail_status === "ready" || row.thumbnail_status === "failed") return undefined
+  }
+  return {
+    expectedSource,
+    mediaChanged: { thumbnail_url: null, thumbnail_status: "pending" },
+  }
+}
+
+// 只清理历史行自己记录的缩略图路径，防止异常数据把任意文件带进删除流程。
+function studioHistoryThumbnailFile(directory: string, thumbnailUrl: string | null | undefined) {
+  if (!thumbnailUrl) return undefined
+  const normalized = thumbnailUrl.replaceAll("\\", "/")
+  if (!/^\.octo\/[^/]+\/thumbnails\/[^/]+\.webp$/.test(normalized)) return undefined
+  const root = path.resolve(directory)
+  const target = path.resolve(directory, normalized)
+  const relative = path.relative(root, target)
+  if (!relative || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return undefined
+  return target
+}
+
+// 每次列表/指纹查询轻量修正图层分离首图历史行：原图在运行期间被删除或恢复时立即切换展示与缩略图，
+// 不再依赖一次性回填守卫或进程重启。只扫描图层分离首图行，并按路径缓存同一批文件存在性检查。
+function repairLayerSeparationMedia(directory: string) {
+  const removedFiles: string[] = []
+  Database.transaction((db) => {
+    const rows = db
+      .select({
+        id: StudioHistoryTable.id,
+        session_id: StudioHistoryTable.session_id,
+        generation_id: StudioHistoryTable.generation_id,
+        created_at: StudioHistoryTable.created_at,
+        media_index: StudioHistoryTable.media_index,
+        capability: StudioHistoryTable.capability,
+        url: StudioHistoryTable.url,
+        thumbnail_url: StudioHistoryTable.thumbnail_url,
+        thumbnail_status: StudioHistoryTable.thumbnail_status,
+        thumbnail_source_url: StudioMediaThumbnailTable.source_url,
+        request: StudioGenerationTable.request,
+        result: StudioGenerationTable.result,
+      })
+      .from(StudioHistoryTable)
+      .leftJoin(StudioGenerationTable, and(
+        eq(StudioGenerationTable.id, StudioHistoryTable.generation_id),
+        eq(StudioGenerationTable.directory, StudioHistoryTable.directory),
+      ))
+      .leftJoin(StudioMediaThumbnailTable, and(
+        eq(StudioMediaThumbnailTable.generation_id, StudioHistoryTable.generation_id),
+        eq(StudioMediaThumbnailTable.directory, StudioHistoryTable.directory),
+        eq(StudioMediaThumbnailTable.media_index, StudioHistoryTable.media_index),
+      ))
+      .where(and(
+        eq(StudioHistoryTable.directory, directory),
+        eq(StudioHistoryTable.capability, "image.layer-separation"),
+        eq(StudioHistoryTable.media_index, 0),
+      ))
+      .all()
+    if (rows.length === 0) return
+    const existsCache = new Map<string, boolean>()
+    const fileExists = (file: string) => {
+      const cached = existsCache.get(file)
+      if (cached !== undefined) return cached
+      const exists = existsSync(file)
+      existsCache.set(file, exists)
+      return exists
+    }
+    const updates = rows.flatMap((row) => {
+      const change = layerSeparationMediaUpdate(row, fileExists)
+      return change ? [{ ...row, ...change }] : []
+    })
+    if (updates.length === 0) return
+    const latest = db.select({ updated: sql<number | null>`max(${StudioHistoryTable.time_updated})` })
+      .from(StudioHistoryTable)
+      .where(eq(StudioHistoryTable.directory, directory))
+      .get()
+    const updated = Math.max(Date.now(), (latest?.updated ?? 0) + 1)
+    for (const row of updates) {
+      db.update(StudioHistoryTable)
+        .set({ ...row.mediaChanged, time_updated: updated })
+        .where(and(eq(StudioHistoryTable.directory, directory), eq(StudioHistoryTable.id, row.id)))
+        .run()
+      // 来源变化后旧的缩略图文件与任务已不对应当前展示图片：清掉旧文件并重置为待生成，等浏览器重新取源回写
+      if ("thumbnail_url" in row.mediaChanged && row.mediaChanged.thumbnail_url === null) {
+        const file = studioHistoryThumbnailFile(directory, row.thumbnail_url)
+        if (file) removedFiles.push(file)
+      }
+      db.update(StudioMediaThumbnailTable)
+        .set({
+          source_url: row.expectedSource,
+          status: "queued",
+          attempts: 0,
+          next_retry_at: updated,
+          thumbnail_path: null,
+          error: null,
+          lease_owner: null,
+          lease_expires_at: null,
+          time_updated: updated,
+        })
+        .where(and(
+          eq(StudioMediaThumbnailTable.directory, directory),
+          eq(StudioMediaThumbnailTable.generation_id, row.generation_id),
+          eq(StudioMediaThumbnailTable.media_index, row.media_index),
+        ))
+        .run()
+    }
+  })
+  for (const file of removedFiles) void rm(file, { force: true }).catch(() => undefined)
+}
+
 export function backfillStudioHistory(directory: string) {
   // 修复每次查询都幂等执行，避免依赖进程重启；全量回填（重且只需一次）仍走下面的缓存守卫。
   repairLegacyVideoResolutions(directory)
+  repairLayerSeparationMedia(directory)
   if (backfilledDirectories.has(directory)) return
   // 比例修复与全量回填一样只对存量数据有意义，放进同一个一次性守卫，避免每次查询都全表扫描
   // （缺比例信息的行永远无法从候选集里消失，见 repairLegacyRatios 注释）。
@@ -691,28 +883,12 @@ export function backfillStudioHistory(directory: string) {
       const resolution = row.kind === "video"
         ? (videoResolution(row.request?.input, row.result?.videoQualityMode) ?? null)
         : row.resolution
-      // 图层分离的首图在「我的资产」里显示发送前上传的原图，而不是拆出的底图。与首次物化走同一套取图规则：
-      // 原图可用时历史行改为原图（不挂结果图的缩略图，直接显示原图），存量记录显示的底图和底图缩略图被替换；
-      // 已经改为原图但原图文件后来不存在时，回退到结果图和它的缩略图状态
-      const media = row.capability === "image.layer-separation" && row.media_index === 0
-        ? extractMediaFromResult(row.result ?? undefined, row.session_id, row.created_at, row.request?.input)[0]
-        : undefined
-      const original = media ? layerSeparationOriginalImage(row.request?.input) : undefined
-      const mediaChanged = media !== undefined && (original !== undefined
-        ? row.url !== original || row.thumbnail_url !== null || row.thumbnail_status !== "ready"
-        : row.url !== media.url)
       const textChanged = (Object.keys(columns) as (keyof typeof columns)[]).some((key) => columns[key] !== row[key])
-      return !textChanged && resolution === row.resolution && !mediaChanged
+      return !textChanged && resolution === row.resolution
         ? []
         : [{
             id: row.id,
-            set: {
-              resolution,
-              ...columns,
-              ...(mediaChanged && media
-                ? { url: media.url, thumbnail_url: media.thumbnailUrl ?? null, thumbnail_status: media.thumbnailStatus ?? "pending" }
-                : {}),
-            },
+            set: { resolution, ...columns },
           }]
     })
     if (updates.length === 0) return

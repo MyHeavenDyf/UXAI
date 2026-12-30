@@ -25,6 +25,7 @@ plugin({
 const { StudioResultCanvas } = await import("./studio-conversation")
 const { StudioLayerEditDialog } = await import("./studio-layer-edit-dialog")
 const { getStudioLayerPosition, setStudioLayerPosition } = await import("./studio-layer-position")
+const { isStudioLayerHidden, setStudioLayerHidden } = await import("./studio-layer-visibility")
 const { LanguageProvider } = await import("@/context/language")
 const { PlatformProvider } = await import("@/context/platform")
 
@@ -210,6 +211,75 @@ test("layer edit dialog shows draggable layer separation composite with 图层�
     container.querySelector<HTMLButtonElement>(".studio-doodle-edit-close")!.click()
     expect(getStudioLayerPosition(value.id, 1)).toEqual({ left: 40, top: 50 })
   } finally {
+    unmount()
+    container.remove()
+  }
+})
+
+// 与涂鸦编辑里上传的图片相同：点选图层后显示缩放手柄，拖动手柄放大缩小；删除键删除选中的图层，可以撤销
+test("layer edit dialog resizes the selected layer from its handles and deletes it with the delete keys", () => {
+  const container = document.createElement("div")
+  document.body.append(container)
+  const value = result({
+    id: "studio_gen_layer_edit_resize_delete",
+    layers: [
+      { image: RESULT_IMAGE, zIndex: 0, name: "底图" },
+      { image: LAYER_IMAGE, zIndex: 1, name: "素材 1", boundingBox: { normalized: [100, 200, 400, 600] } },
+    ],
+  })
+  const unmount = render(() => createComponent(StudioLayerEditDialog, {
+    result: value,
+    onClose: () => {},
+  }), container)
+  try {
+    const handles = () => Array.from(container.querySelectorAll<HTMLElement>(".studio-layer-separation-composite-handle"))
+    const layer = () => container.querySelector<HTMLImageElement>(".studio-layer-separation-composite-layer")
+    const undo = () => container.querySelector<HTMLButtonElement>('.studio-layer-edit-history-button[aria-label="撤销"]')
+    const key = (init: KeyboardEventInit) => window.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }))
+    const composite = container.querySelector<HTMLElement>(".studio-layer-separation-composite")!
+    composite.getBoundingClientRect = () =>
+      ({ x: 0, y: 0, left: 0, top: 0, right: 500, bottom: 250, width: 500, height: 250, toJSON: () => ({}) })
+    // 没有选中图层时没有缩放手柄
+    expect(handles()).toHaveLength(0)
+    layer()!.setPointerCapture = () => {}
+    layer()!.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerId: 1, clientX: 100, clientY: 100 }))
+    layer()!.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0, pointerId: 1, clientX: 100, clientY: 100 }))
+    expect(handles().map((handle) => handle.dataset.layerHandle)).toEqual(["nw", "ne", "se", "sw", "n", "e", "s", "w"])
+    // 拖动右下角的手柄：左上角固定，保持宽高比放大
+    const se = handles().find((handle) => handle.dataset.layerHandle === "se")!
+    se.setPointerCapture = () => {}
+    const pointer = (type: string, clientX: number, clientY: number) =>
+      se.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, button: 0, pointerId: 1, clientX, clientY }))
+    pointer("pointerdown", 200, 150)
+    pointer("pointermove", 275, 170)
+    pointer("pointerup", 275, 170)
+    expect([layer()!.style.width, layer()!.style.height]).toEqual(["45%", "60%"])
+    expect(undo()?.disabled).toBe(false)
+    // 删除键删除选中的图层：图层隐藏、取消选中；焦点在输入框里时不删除
+    const zoomInput = container.querySelector<HTMLInputElement>(".studio-doodle-edit-zoom-input")!
+    zoomInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true, cancelable: true }))
+    expect(layer()).not.toBeNull()
+    key({ key: "Delete" })
+    expect([layer(), handles().length]).toEqual([null, 0])
+    expect(isStudioLayerHidden(value.id, 1)).toBe(true)
+    // 撤销恢复被删除的图层，重做再次删除
+    undo()!.click()
+    expect([Boolean(layer()), isStudioLayerHidden(value.id, 1)]).toEqual([true, false])
+    container.querySelector<HTMLButtonElement>('.studio-layer-edit-history-button[aria-label="重做"]')!.click()
+    expect(layer()).toBeNull()
+    // 退格键同样删除，Ctrl+Z 撤销
+    container.querySelector<HTMLButtonElement>('.studio-layer-edit-history-button[aria-label="撤销"]')!.click()
+    expect(layer()).not.toBeNull()
+    layer()!.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerId: 1, clientX: 100, clientY: 100 }))
+    key({ key: "Backspace" })
+    expect(layer()).toBeNull()
+    key({ key: "z", ctrlKey: true })
+    expect(layer()).not.toBeNull()
+    // 关闭弹框：缩放后的大小和位置一起提交到全局
+    container.querySelector<HTMLButtonElement>(".studio-doodle-edit-close")!.click()
+    expect(getStudioLayerPosition(value.id, 1)).toEqual({ left: 10, top: 20, width: 45, height: 60 })
+  } finally {
+    setStudioLayerHidden(value.id, 1, false)
     unmount()
     container.remove()
   }

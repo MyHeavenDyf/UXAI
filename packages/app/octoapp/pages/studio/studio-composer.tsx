@@ -904,7 +904,7 @@ export function StudioComposer(props: {
   })
 
   function handlePaste(event: ClipboardEvent) {
-    if (isImageGeneration() || isVideoGeneration()) {
+    if (isImageGeneration() || isLayerSeparation() || isVideoGeneration()) {
       const files = Array.from(event.clipboardData?.items ?? [])
         .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
         .map((item) => item.getAsFile())
