@@ -511,7 +511,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       if (!last) return yield* Effect.fail(new HttpApiError.BadRequest({}))
       if (!SessionContinue.resumable(messages)) return last
       const interaction = request.headers["x-octo-interaction"] === "manual" ? "manual" : undefined
-      // continue:错误中断时会先注入「分析错误并重做」的合成指令再续跑(prompt.continue)
+      // prompt.continue 在错误中断时按 Agent 注入恢复指令。
       return yield* promptSvc.continue({ sessionID: ctx.params.sessionID }, taskIdentity(request.headers), interaction)
     })
 
