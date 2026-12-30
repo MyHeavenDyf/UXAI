@@ -531,6 +531,12 @@ export const SessionRoutes = lazy(() =>
             ...(body.studio_creation_id === undefined ? {} : { studio_creation_id: body.studio_creation_id }),
           })
           c.header(RUNTIME_HEADER, "dsh")
+          // 遗留 svc.create 经 SyncEvent 发布 session.created(SSE → 前端会话列表实时
+          // 刷新);runtime 分支此前不发,新会话要 reload 才出现在侧栏。对齐遗留语义补发
+          // bus 事件(通道与 event-bridge 一致);失败只影响列表自刷,不让创建请求报错。
+          void Bus.publish(Session.Event.Created, { sessionID: created.id, info: created } as never).catch((error) =>
+            log.warn("session.created publish failed", { sessionID: created.id, error: String(error) }),
+          )
           return c.json(created)
         }
         return jsonRequest("SessionRoutes.create", c, function* () {
@@ -568,6 +574,13 @@ export const SessionRoutes = lazy(() =>
         if (runtimeEnabled() && isRuntimeSession(sessionID)) {
           // The log is deleted after stopping the workspace runtime, so no live
           // agent holds the files (sixth review P1-06).
+          // 删除前先取 info:session.deleted 事件需要完整会话负载(前端按 info.id 从列表
+          // 摘除),删除后再读就没了;与遗留 svc.remove 的发布语义对齐。
+          const info = await getRuntimeSessionInfo(sessionID)
+          if (info === undefined) {
+            c.header(RUNTIME_HEADER, "dsh")
+            return c.json({ error: { name: "NotFound", message: "session not found" } }, 404)
+          }
           const deleted = await deleteRuntimeSession(sessionID)
           if (deleted === undefined) {
             c.header(RUNTIME_HEADER, "dsh")
@@ -581,6 +594,9 @@ export const SessionRoutes = lazy(() =>
               409,
             )
           }
+          void Bus.publish(Session.Event.Deleted, { sessionID, info } as never).catch((error) =>
+            log.warn("session.deleted publish failed", { sessionID, error: String(error) }),
+          )
           return c.json(true)
         }
         return jsonRequest("SessionRoutes.delete", c, function* () {
@@ -661,6 +677,11 @@ export const SessionRoutes = lazy(() =>
             return c.json({ error: { name: "NotFound", message: "session not found" } }, 404)
           }
           c.header(RUNTIME_HEADER, "dsh")
+          // 与遗留 svc 的 setTitle/setPinned/… 各自发布 session.updated 对齐:runtime 分支
+          // 此前不发,重命名/置顶/归档后侧栏列表要 reload 才更新。合并为一次最终态发布。
+          void Bus.publish(Session.Event.Updated, { sessionID, info } as never).catch((error) =>
+            log.warn("session.updated publish failed", { sessionID, error: String(error) }),
+          )
           return c.json(info)
         }
         return jsonRequest("SessionRoutes.update", c, function* () {

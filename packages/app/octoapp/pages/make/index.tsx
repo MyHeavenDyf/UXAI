@@ -1643,6 +1643,11 @@ const sessionMessagesLoaded = createMemo(() => {
 
   const lastUserMessage = createMemo(() => userMessages().at(-1))
 
+  // 首条用户消息:首个 InsightTurn 的 props 在 Solid 里是惰性 getter,卸载竞态
+  // (如会话视图 → 定时任务页 → #/make 的导航切换)会在 userMessages 清空后重求值,
+  // 裸取 [0].id 会抛 TypeError 直接击穿 ErrorBoundary。统一经此 memo 做 `?.` 空安全。
+  const firstUserMessage = createMemo(() => userMessages()[0])
+
   // 锚点轨道只对「有用户气泡的真实输入」生成锚点:子会话内部消息(路由派发的 task
   // prompt/表单回填,气泡已隐藏)与压缩续跑注入不是用户输入,生成锚点会造成锚点与
   // 可见对话轮次不对应(hover 显示内部模板文本)。子任务内容归属发起它的那条输入,
@@ -8036,15 +8041,15 @@ onPreview={(url) => {
                       </div>
                     </Show>
 
-                    <Show when={userMessages().length > 0}>
+                    <Show when={firstUserMessage()}>
                       <InsightTurn
-                        sessionID={userMessages()[0].sessionID || params.id!}
-                        messageID={userMessages()[0].id}
-                        status={sync.data.session_status[userMessages()[0].sessionID] ?? sessionStatus()}
-                        active={sessionActive(sync.data.session_status[userMessages()[0].sessionID ?? params.id!])}
+                        sessionID={firstUserMessage()?.sessionID || params.id!}
+                        messageID={firstUserMessage()?.id ?? ""}
+                        status={sync.data.session_status[firstUserMessage()?.sessionID] ?? sessionStatus()}
+                        active={sessionActive(sync.data.session_status[firstUserMessage()?.sessionID ?? params.id!])}
                         mainSessionID={params.id}
                         childSessionIDs={[...childSessionIDs()]}
-                        hideUserBubble={isHiddenTaskPromptMessage(userMessages()[0], params.id)}
+                        hideUserBubble={isHiddenTaskPromptMessage(firstUserMessage(), params.id)}
                         elapsedText={elapsedText()}
                         blockTime={blockTime()}
                         onAbort={halt}
@@ -8061,7 +8066,7 @@ onPreview={(url) => {
                         deltaLog={deltaLog()}
                         onFormSubmit={(text) => setPrompt(text)}
                         compactDisabled={contextCompactionDisabled()}
-                        onCompact={() => confirmCompactContext(userMessages()[0].sessionID || params.id!)}
+                        onCompact={() => confirmCompactContext(firstUserMessage()?.sessionID || params.id!)}
                         hasQuestionRequest={!!questionRequest()}
                         hasRunningTool={hasRunningTool() && !toolStale()}
                         onFilesRefresh={() => {
@@ -8070,15 +8075,15 @@ onPreview={(url) => {
                         }}
                         skillToolCalls={skillToolCalls()}
                         skillConfig={skillConfig()}
-                        canRevert={!effectiveBusy() && (userMessages()[0].sessionID ?? params.id) === params.id}
-                        showRevert={userMessages()[0].id === lastMainMessageID()}
+                        canRevert={!effectiveBusy() && (firstUserMessage()?.sessionID ?? params.id) === params.id}
+                        showRevert={firstUserMessage()?.id === lastMainMessageID()}
                         showContinue
-                        showRegenerate={userMessages()[0].id === lastMainMessageID()}
-                        revertPanelOpen={revertPanelID() === userMessages()[0].id}
-                        onRevertPanelOpenChange={(open) => setRevertPanelID(open ? userMessages()[0].id : (revertPanelID() === userMessages()[0].id ? null : revertPanelID()))}
-                        onRevertToMessage={() => handleRevertToMessage(userMessages()[0])}
-                        onContinueFromMessage={() => handleContinueFromMessage(userMessages()[0])}
-                        onRegenerateMessage={() => handleRegenerateMessage(userMessages()[0])}
+                        showRegenerate={firstUserMessage()?.id === lastMainMessageID()}
+                        revertPanelOpen={revertPanelID() === firstUserMessage()?.id}
+                        onRevertPanelOpenChange={(open) => setRevertPanelID(open ? firstUserMessage()?.id ?? null : (revertPanelID() === firstUserMessage()?.id ? null : revertPanelID()))}
+                        onRevertToMessage={() => { const m = firstUserMessage(); if (m) handleRevertToMessage(m) }}
+                        onContinueFromMessage={() => { const m = firstUserMessage(); if (m) handleContinueFromMessage(m) }}
+                        onRegenerateMessage={() => { const m = firstUserMessage(); if (m) handleRegenerateMessage(m) }}
                         onArtifactSaved={recordArtifactInit}
                         onHtmlArtifactSaved={handleHtmlArtifactSaved}
                         fastuiNotification={fastuiNotification}
