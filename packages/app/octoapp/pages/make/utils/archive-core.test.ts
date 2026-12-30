@@ -90,4 +90,16 @@ describe("archiveCodeHtmlFile（管线门禁）", () => {
   test("enabled false → 不起管线（false，不登记追踪）", () => {
     expect(archiveCodeHtmlFile({ ...base, enabled: () => false, onSettled: () => {} })).toBe(false)
   })
+
+  test("项目和会话的设计预览副本均在检查云端同步配置前跳过", () => {
+    const enabled = () => {
+      throw new Error("本地预览副本不应进入归档管线")
+    }
+    for (const filePath of [
+      "/w/output/1234567890ab/首页 PC-adc644022caf/index.html",
+      "/w/.octo/ses_1234567890abcde/outputs/首页 PC-adc644022caf/index.html",
+    ]) {
+      expect(archiveCodeHtmlFile({ ...base, filePath, enabled, onSettled: () => {} })).toBe(false)
+    }
+  })
 })

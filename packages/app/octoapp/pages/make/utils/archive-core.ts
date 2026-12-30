@@ -25,6 +25,7 @@ import { createIndexHtmlZip } from "./html-assets-zip"
 import { extractSubtypeFromFilename } from "./subtype-extractor"
 import { getSubtypeConfig } from "./subtype-config"
 import { createReportedSet } from "./track-dedup"
+import { isDesignPreviewFile } from "./design-preview"
 import { getDesktopApi } from "../lib/electron-api"
 import { showOctoToast } from "../components/octo-toast"
 
@@ -120,6 +121,8 @@ export interface ArchiveCodeHtmlFileOptions {
  * 返回 false = 门禁未过、未起管线（调用方不登记追踪——回复推送的 allSettled 不悬挂）。
  */
 export function archiveCodeHtmlFile(options: ArchiveCodeHtmlFileOptions): boolean {
+  // 设计预览是本地副本，页面与后台 Runner 均不自动上传。
+  if (isDesignPreviewFile(options.filePath)) return false
   if (!options.enabled()) return false
   const { filePath, rootSid } = options
   if (!isAssetLibraryLoggedIn()) {
