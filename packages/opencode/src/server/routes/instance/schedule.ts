@@ -68,7 +68,7 @@ const CreatePayloadSchema = z.object({
     .optional()
     .meta({ description: "Agent name for the run; decides which surface shows the run session" }),
   model: ModelSchema.optional().meta({ description: "Model override for the run" }),
-  timeout_ms: z.number().optional().meta({ description: "Per-run timeout in ms; defaults to 900000" }),
+  timeout_ms: z.number().optional().meta({ description: "Legacy field. Scheduled runs have no time limit." }),
 })
 
 const UpdatePayloadSchema = z.object({
@@ -89,7 +89,7 @@ const UpdatePayloadSchema = z.object({
     .optional()
     .meta({ description: "Agent name for the run; null clears the override, absent keeps it" }),
   model: ModelSchema.nullable().optional().meta({ description: "Model override for the run; null clears it" }),
-  timeout_ms: z.number().optional().meta({ description: "Per-run timeout in ms" }),
+  timeout_ms: z.number().optional().meta({ description: "Legacy field. Scheduled runs have no time limit." }),
 })
 
 export const ScheduleRoutes = lazy(() =>
@@ -98,7 +98,7 @@ export const ScheduleRoutes = lazy(() =>
       "/history",
       describeRoute({
         summary: "List scheduled task run history",
-        description: "Recent runs of scheduled tasks for the current directory, newest first (limit 200).",
+        description: "The 200 most recent runs and all active runs in the current directory, newest first.",
         operationId: "schedule.history",
         responses: {
           200: {

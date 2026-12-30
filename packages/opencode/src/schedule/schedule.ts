@@ -7,7 +7,7 @@ import { ModelID, ProviderID } from "@/provider/schema"
 import { SessionID } from "@/session/schema"
 import { SyncEvent } from "@/sync"
 import { Effect, Layer, Context, Schema, Types } from "effect"
-import { and, desc, eq } from "drizzle-orm"
+import { and, desc, eq, inArray, or } from "drizzle-orm"
 import { zod } from "@/util/effect-zod"
 import { optionalOmitUndefined, withStatics } from "@/util/schema"
 import { type ScheduleSpec, buildSpec, describe, expiryFor, nextRun, validateSpec } from "./cron"
@@ -236,8 +236,6 @@ export const HEADLESS_DENY: Permission.Ruleset = [
   { permission: "plan_exit", pattern: "*", action: "deny" },
 ]
 
-const DEFAULT_TIMEOUT_MS = 900_000
-
 /** Next fire time for a task after `from`; undefined when the task is done
  *  (one-shot) or its schedule can never match again. */
 export function computeNextRun(row: TaskRow, from: number): number | undefined {
@@ -251,8 +249,16 @@ export function describeTask(row: Pick<TaskRow, "schedule">): string {
 
 export const history = Effect.fn("Schedule.history")(function* () {
   const directory = yield* InstanceState.directory
-  return Database.use((db) =>
-    db
+  return Database.use((db) => {
+    // A long-running task must stay visible even after 200 newer runs.
+    const recent = db
+      .select({ id: ScheduleRunTable.id })
+      .from(ScheduleRunTable)
+      .innerJoin(ScheduleTaskTable, eq(ScheduleRunTable.task_id, ScheduleTaskTable.id))
+      .where(eq(ScheduleTaskTable.directory, directory))
+      .orderBy(desc(ScheduleRunTable.started_at))
+      .limit(200)
+    return db
       .select({
         id: ScheduleRunTable.id,
         task_id: ScheduleTaskTable.id,
@@ -268,11 +274,15 @@ export const history = Effect.fn("Schedule.history")(function* () {
       })
       .from(ScheduleRunTable)
       .innerJoin(ScheduleTaskTable, eq(ScheduleRunTable.task_id, ScheduleTaskTable.id))
-      .where(eq(ScheduleTaskTable.directory, directory))
+      .where(
+        and(
+          eq(ScheduleTaskTable.directory, directory),
+          or(eq(ScheduleRunTable.status, "running"), inArray(ScheduleRunTable.id, recent)),
+        ),
+      )
       .orderBy(desc(ScheduleRunTable.started_at))
-      .limit(200)
-      .all(),
-  )
+      .all()
+  })
 })
 
 export const setEnabled = Effect.fn("Schedule.setEnabled")(function* (id: ScheduleID, enabled: boolean) {
@@ -375,7 +385,8 @@ export const layer: Layer.Layer<Service, never, SyncEvent.Service> = Layer.effec
         status: "enabled",
         next_run_at: first,
         expires_at: expiryFor(input.schedule_kind) === undefined ? undefined : now + expiryFor(input.schedule_kind)!,
-        timeout_ms: input.timeout_ms ?? DEFAULT_TIMEOUT_MS,
+        // Retain the numeric field for older clients. Runs have no time limit.
+        timeout_ms: input.timeout_ms ?? 0,
         time_created: now,
         time_updated: now,
       }
