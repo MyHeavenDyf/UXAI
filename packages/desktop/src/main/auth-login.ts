@@ -1,4 +1,6 @@
 import { BrowserWindow, net, shell } from "electron"
+import { writeMcpAuthFile } from "./mcp-auth"
+
 
 export type LoginUserInfo = {
   uid: string | number
@@ -142,6 +144,7 @@ async function refreshToken() {
   const token = response.headers.get("uiplustoken")
   if (!token) return
   currentUiplusToken = token
+  writeMcpAuthFile(token)
   mainWindow.webContents.send("auth:token-refreshed", { uiplusToken: token, previousToken })
 }
 
@@ -243,6 +246,7 @@ export async function checkAuthOnStartup(mainWindow: BrowserWindow) {
   if (!await sameLogin()) return { loginRequired: false }
   const activeToken = refresh?.ok ? (refresh.headers.get("uiplustoken") ?? token) : token
   if (activeToken !== token) mainWindow.webContents.send("auth:token-refreshed", { uiplusToken: activeToken, previousToken: token })
+  writeMcpAuthFile(activeToken)
   startTokenExpirationCheck(activeToken, mainWindow)
   startTokenRefresh(activeToken, mainWindow)
   return { loginRequired: false }
@@ -265,6 +269,7 @@ function pollLoginStatus(mainWindow: BrowserWindow, loginCode: string, startedAt
         return
       }
       cancelLogin()
+      writeMcpAuthFile(result.uiplusToken, result.cookie)
       mainWindow.webContents.send("auth:login-success", { ...result, loginCode, loginTimestamp: Date.now() })
       startTokenExpirationCheck(result.uiplusToken, mainWindow)
       startTokenRefresh(result.uiplusToken, mainWindow)
