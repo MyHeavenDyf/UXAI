@@ -12,6 +12,7 @@ import {
   on,
   onCleanup,
   Show,
+  Suspense,
   untrack,
   type Component,
 } from "solid-js"
@@ -133,7 +134,30 @@ const smallButton =
   "rounded-[4px]! border-0! bg-[#F3F3F3]! font-normal! text-[#191919]! shadow-none! hover:bg-[#E8E8E8]!"
 const card = "flex flex-col gap-2 rounded-lg bg-[rgba(0,0,0,0.03)] px-4 py-3"
 
+/**
+ * The app root wraps everything in one `<Suspense>` whose fallback is the
+ * full-window Splash (octo.tsx). A resource created during render registers
+ * with the nearest boundary even when only its `.latest` value is read, so
+ * without a boundary of its own this panel sent the whole window — the session
+ * behind the settings dialog included — back to the Splash whenever it loaded
+ * its lists. This local boundary keeps that loading state inside the panel.
+ */
 export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" }> = (props) => {
+  const language = useLanguage()
+  return (
+    <Suspense
+      fallback={
+        <div data-plugins-loading class="py-6 text-center text-12-regular text-text-weak">
+          {language.t("common.loading.ellipsis")}
+        </div>
+      }
+    >
+      <PluginSettings initialTab={props.initialTab} />
+    </Suspense>
+  )
+}
+
+const PluginSettings: Component<{ initialTab?: "installed" | "discover" }> = (props) => {
   const language = useLanguage()
   const platform = usePlatform()
   const projectDir = useProjectDir()
@@ -245,7 +269,12 @@ export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" 
       .then((result) => setProbe(result as { registry: string | null }))
       .catch(() => setProbe({ registry: null }))
   })
-  const registryList = () => registries()?.registries
+  // Never read a resource accessor in JSX: the app-wide <Suspense> boundary
+  // (octo.tsx's Splash) tracks it and, with no boundary of its own in the
+  // settings dialog, blanks the whole window — the session behind the dialog
+  // flashed white whenever this panel mounted or switched tabs. `.latest` holds
+  // the last loaded value without suspending (undefined until the first load).
+  const registryList = () => registries.latest?.registries
   const mirrorRegistry = () => registryList()?.fallbackRegistries.find((url) => url.includes("npmmirror"))
   const registryHost = (url: string) => {
     try {
@@ -262,9 +291,9 @@ export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" 
     return choice
   }
 
-  const bundleList = createMemo(() => bundles()?.bundles ?? [])
-  const pluginList = createMemo(() => plugins()?.plugins ?? [])
-  const indexList = createMemo(() => indexes()?.indexes ?? [])
+  const bundleList = createMemo(() => bundles.latest?.bundles ?? [])
+  const pluginList = createMemo(() => plugins.latest?.plugins ?? [])
+  const indexList = createMemo(() => indexes.latest?.indexes ?? [])
   const pluginByEntryId = createMemo(() => new Map(pluginList().map((plugin) => [plugin.entryId, plugin])))
   const requiredPlugins = createMemo(() => pluginList().filter(isRequiredPlugin))
   const coveredEntryIds = createMemo(() => {
@@ -1261,7 +1290,11 @@ export const SettingsPlugins: Component<{ initialTab?: "installed" | "discover" 
           <SettingsList>
             <Show
               when={bundleList().length > 0}
-              fallback={<div class="py-4 text-14-regular text-text-weak">{language.t("settings.plugins.empty")}</div>}
+              fallback={
+                <div class="py-4 text-14-regular text-text-weak">
+                  {bundles.loading || plugins.loading ? language.t("common.loading.ellipsis") : language.t("settings.plugins.empty")}
+                </div>
+              }
             >
               <For each={bundleList()}>
                 {(bundle) => {
