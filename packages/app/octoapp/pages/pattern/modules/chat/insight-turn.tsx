@@ -32,6 +32,9 @@ const ARTIFACT_TYPE_MAP: Record<string, OutputCardType> = {
   deck: "deck",
   svg: "svg",
   "image/svg+xml": "svg",
+  markdown: "markdown-document",
+  md: "markdown-document",
+  "text/markdown": "markdown-document",
   "markdown-document": "markdown-document",
   "code-snippet": "code-snippet",
 }

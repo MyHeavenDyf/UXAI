@@ -5,6 +5,7 @@ import { fetchArtifactContent, getArtifactServeUrl, pathToLocalUrl, isElectronDe
 import { Icon } from "@opencode-ai/ui/icon"
 import { Button } from "@opencode-ai/ui/button"
 import { highlightCode, getLanguageFromFilename } from "../../utils/code-highlight"
+import { Markdown } from "@opencode-ai/ui/markdown"
 
 interface Props {
   file: ArtifactFile
@@ -184,8 +185,8 @@ export function PreviewPane(props: Props): JSX.Element {
             </Match>
 
             <Match when={isMarkdown()}>
-              <div class="prose prose-sm max-w-none text-[13px] p-3">
-                {content()?.content ?? ""}
+              <div class="prose prose-sm max-w-none text-[13px] p-3 h-full overflow-auto">
+                <Markdown text={content()?.content ?? ""} />
               </div>
             </Match>
 

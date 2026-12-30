@@ -1440,7 +1440,7 @@ test("unsupported artifact type keeps readable content through a fallback card",
   const data = makeData("")
   markDegradedTask(
     data,
-    '<task_result>\n<artifact type="markdown">\n# 登录页面设计方案\n</artifact>\n</task_result>',
+    '<task_result>\n<artifact type="custom-widget">\n# 登录页面设计方案\n</artifact>\n</task_result>',
   )
   const opened: OutputCard[] = []
   const mounted = mount("", { data, onOpenResult: (card) => opened.push(card) })
@@ -1454,6 +1454,31 @@ test("unsupported artifact type keeps readable content through a fallback card",
     fallbackButton!.click()
     expect(opened[0]?.type).toBe("text")
     expect(opened[0]?.content).toContain("# 登录页面设计方案")
+  } finally {
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("markdown artifact type is shown as a markdown document card", async () => {
+  const data = makeData("")
+  markDegradedTask(
+    data,
+    '<task_result>\n<artifact type="markdown" title="设计说明">\n# 标题\n</artifact>\n</task_result>',
+  )
+  const opened: OutputCard[] = []
+  const mounted = mount("", { data, onOpenResult: (card) => opened.push(card) })
+  try {
+    await Bun.sleep(10)
+    const body = mounted.container.textContent ?? ""
+    expect(body).toContain("设计说明")
+    expect(body).toContain("标题")
+    const button = findButtonByText(mounted.container, "设计说明")
+    expect(button).toBeDefined()
+    button!.click()
+    expect(opened[0]?.type).toBe("markdown-document")
+    expect(opened[0]?.content).toContain("# 标题")
   } finally {
     mounted.observer.disconnect()
     mounted.dispose()
