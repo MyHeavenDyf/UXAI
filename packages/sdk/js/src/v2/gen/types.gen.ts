@@ -13039,6 +13039,12 @@ export type RuntimePluginsData = {
       | "market-set-indexes"
       | "market-search"
       | "market-detail"
+      | "config-forms"
+      | "config-form-update"
+      | "config-raw"
+      | "config-raw-update"
+      | "registries"
+      | "registries-probe"
     args?: {
       [key: string]: unknown
     }

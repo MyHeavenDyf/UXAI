@@ -28,8 +28,10 @@ export function isTaskChildAgent(agent: string | undefined): boolean {
  * agent 是子代理且消息不属于主会话,非用户输入——与 make 页 InsightTurn
  * hideUserBubble 同口径,用户气泡与对话锚点都不应生成。
  */
-export function isHiddenTaskPromptMessage(message: Message, mainSessionID: string | undefined): boolean {
-  if (!mainSessionID) return false
+export function isHiddenTaskPromptMessage(message: Message | undefined, mainSessionID: string | undefined): boolean {
+  // 空消息容错:卸载竞态中 InsightTurn 的 hideUserBubble prop getter 会在
+  // userMessages 清空后重求值,拿到 undefined 时这里返回 false 而非抛错。
+  if (!message || !mainSessionID) return false
   const sessionID = message.sessionID || mainSessionID
   return sessionID !== mainSessionID && isTaskChildAgent(message.agent)
 }

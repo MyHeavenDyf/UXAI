@@ -1715,6 +1715,48 @@
 - 验证：m16-t2-legacy-freeze 4 pass / 0 fail；本机口径 inventory（`~/.local/share/opencode/opencode-local.db`）：4 映射全 native、0 活跃 legacy；boundary 三件套 10 pass；opencode typecheck exit 0。
 - 残余：**生产机器的权威存量未采集**（须在生产库跑 inventory 后方可评估删除）；T4 升级演练后复核冻结条件。
 
+### D-125 M17：打开 profile 的 HMR，插件变更即时生效（公开面②）
+
+- 背景：`dsh-sdk-app` 组合包把 base 的 `hmr` 行设为 `disabled: true`；Octo 的 profile 以 sdk 为模板，于是每次安装、开关、卸载插件都只被保存（`restart-required` / `no-hmr`），要重启运行时才生效。DSH 网页版启用 HMR，装完即可用。
+- 结论：生成的 profile patch 追加覆盖行 `- id: hmr / disabled: false / config: root: []`（与 base 相同的“只监听配置、不监听源码模块”），并把 `hmr` 加入 `requiredIds`，既有 profile 下次 `ensureProfile` 自动补齐。两个基线版本（0.2.2-rc.5、0.3.0-rc.2）的 sdk-app 以同一行关闭 HMR，覆盖行对两者都适用。
+- 影响：`packages/opencode/src/runtime/profile.ts`、`profile.test.ts`；新增真实 DSH 测试 `plugin-manager.integration.test.ts`。
+- 验证：真实 DSH 0.3.0-rc.2 下安装、关闭、打开、卸载均返回 `application: applied`（此前为 `restart-required`），每步之后 host 的回环控制面与 SDK JSON-RPC（一轮完整对话）均正常，插件市场与其他已装插件保持挂载；DSH 安装 manifest 校验通过；产品 profile（`m15-t1-profile-market.integration.test.ts`）在放开限时后通过。
+- 残余：`0.2.2-rc.5` 未实跑；`m15-t1-profile-market.integration.test.ts` 在本机默认 5 秒限时下超时（改动前即如此），未调整其限时。
+
+### D-126 M17：插件配置编辑走 DSH 自带的两个编辑器（公开面③，契约 v1.1）
+
+- 背景：插件页此前只能安装、开关、更新、卸载；插件自身的配置项无法在 Octo 界面修改。DSH 的网页插件页没有通用表单——配置界面由各插件用 React 自行注册——Octo 不加载 DSH 网页，这条路不可用。
+- 结论：
+  - **两个 DSH 自带服务**：`ctx.settings`（`dsh-settings`）按条目 id 描述插件声明为即时生效（volatile）的字段，并带 schema、修订号和脱敏；写入走 `update(ns, patch, expectedRevision)`，过期写入以 `SETTINGS_CONFLICT` 拒绝。`ctx.configEditor`（`dsh-config-editor`）读写可寻址行的完整原始配置，写入走 `editRow(entry, change)`，插件拒绝的配置写入失败并回滚。
+  - **隔离层新增四个回环路由**（`octo-runtime`，公开面④）：`GET /plugins/config/forms`、`POST /plugins/config/form`、`GET /plugins/config/raw?entryId=`、`POST /plugins/config/raw`；host `ControlPlane.plugin(...)` 增加同名四个操作，HTTP 面 `/experimental/runtime/plugins` 同步放行。
+  - **界面**：按 DSH 给出的 schema 自动生成表单（字符串/数字/开关/枚举/列表/JSON），只发送被修改的字段，因此 DSH 从不返回的密钥不会被覆盖；另提供完整配置的 JSON 编辑。Octo 必需扩展保持只读（与开关一致）。
+  - **契约变更**：公开面③冻结清单增加 `configEditor`、`settings`（宪章 v1.1，`boundary-services.test.ts` 同步冻结）。
+- 影响：`packages/octo-runtime/index.js`、`packages/opencode/src/runtime/control.ts`、`packages/opencode/src/server/routes/instance/httpapi/groups/runtime.ts`、`packages/app/octoapp/components/plugin-config-panel.tsx`、`utils/plugin-config-schema.ts`、插件设置页接线与中英文案。
+- 验证：真实 DSH 0.3.0-rc.2 下（`plugin-manager.integration.test.ts`）读取表单、修改即时字段即时生效、越界值被拒（400）、过期修订号被拒（409）、完整配置读写与回滚、不可寻址行返回 404，每步之后 host 两条通道（回环控制面、SDK JSON-RPC 一轮对话）均正常；`boundary-services` 冻结集一致；app/opencode typecheck 通过；表单 schema 单测 6 项、面板组件测试 4 项、插件设置页既有 7 项通过。
+- 残余：完整配置仅支持 JSON 编辑（DSH 原生为各插件自绘表单）；`0.2.2-rc.5` 未实跑；真实界面端到端（点击、保存、重启后回读）未在打包版执行。
+
+### D-127 M17：安装体验与「发现」页对齐 DSH 原生（公开面②④，无新增注入服务）
+
+- 背景：安装只有"检查来源 → 确认"两步，安装源要手填；失败只显示错误码；pnpm 拦下依赖安装脚本时没有出路。「发现」页只按相关度取第一页 50 条，没有分类、标签、排序，详情文档以纯文本截断显示，版本列表只显示前 8 个。
+- 结论：
+  - **安装源**：新增回环路由 `GET /plugins/registries`（DSH `pluginManager.registries()`：pnpm 自身源、备选源）与 `GET /plugins/registries/probe`（隔离层自行并发探测 npm 官方源与 npmmirror 的 `-/ping`，1.5 秒时限，首个 2xx 胜出，结果含"都不通"缓存 5 分钟，与 DSH 网页安装框一致）。界面默认"自动选择"，可选 pnpm 自身源、镜像或自定义地址，选择记在 `localStorage`（`octo.plugins.registry`）；对话预填带 registry 时落到"自定义"。预检身份改用同一个已选源（此前预检与确认对 registry 的取值不一致会让确认被作废）。
+  - **失败处置**：按 DSH 的 `packageResult.kind`、`error.code`、`failedAt`、`pendingBuilds` 归类为一句话原因，并只给出有用的操作：重试；`failedAt: registry` 时"更换安装源"，且 spec 为注册表包名且非 `not-found` 时"改用国内镜像"（镜像不替代 Git 主机或本地路径）；`pendingBuilds` 非空时"允许这些脚本并重试"（携带 `approvedBuilds`）。操作在失败运行结算并刷新列表前保持禁用。
+  - **发现页**：查询带上 `category`、`labels`、`sort`（相关度/索引顺序/发布时间升降/索引声明的排序键）、`offset` 与上一页的 `fetchedAt`，输入停止 250 毫秒后自动搜索；卡片显示发布日期与标签（点标签即筛选）；"显示更多"续接同一份索引文档。
+  - **详情页**：详细说明文档用应用既有 Markdown 组件渲染；版本按发布时间倒序全部列出，标注推荐、预发布、已安装、兼容/已豁免/不兼容与发布日期，兼容版本可单独安装。
+  - **已安装包的版本列表**：标注 dist-tag、预发布、已弃用（含弃用说明）与发布日期；已弃用版本不提供更新。
+  - 顺带修复：再次点击当前已选索引会清空结果而不重新搜索（索引列表加载后会自动选中第一项并搜索）。
+- 影响：`packages/octo-runtime/index.js`（两条路由）、`control.ts` 与 HTTP 面操作列表（`registries`、`registries-probe`）、`settings-plugins.tsx`、新增 `utils/plugin-install-failure.ts`（纯函数）及中英文案。
+- 验证：真实 DSH 0.3.0-rc.2 下 `registries` 返回 pnpm 源与 npmmirror 备选、探测路由两个源均探测且结果为其中之一或 `null`；以本地索引服务验证分类、标签、分类加标签、发布时间排序、声明排序键排序、文本搜索与两页续接（`fetchedAt`）均与预期一致。组件测试 5 项新增（安装源选择、构建脚本放行重试、国内镜像、发现页筛选分页排序、详情文档与版本标注）加既有 7 项通过；纯函数单测 5 项；app/opencode typecheck 通过。
+- 残余：真实 npm/npmmirror 网络下的探测与安装未在打包版执行；"改用国内镜像"只对注册表包名生效；`0.2.2-rc.5` 未实跑。
+
+### D-128 M17：插件设置面板加载时整页闪白（界面缺陷修复）
+
+- 现象：在设置里切到"插件"面板、切换"已安装/发现"或打开插件的配置面板时，设置对话框背后的会话页面短暂白屏（显示启动 Splash）后重新出现。
+- 原因：应用根部的 `<Suspense>`（`octo.tsx`）的回退画面是全窗口 Splash。Solid 的资源（`createResource`）在渲染期间创建时会向**最近的** Suspense 边界登记，即使界面只读取它的 `.latest`/`.loading` 而不读取取值函数；插件面板没有自己的边界，于是它每次首次加载列表、搜索结果、安装源或配置，都让根部边界重新进入回退。仓库里 `pages/_shell/sidebar.tsx`、`agent-task-center/agent-instances-entry.tsx` 记录过同一类问题（针对重新读取），处理方式是把资源值镜像进普通信号。
+- 结论：插件设置面板和插件配置面板各自包一层本地 `<Suspense>`（回退为面板内的"加载中"文字），加载状态只出现在面板内部；同时把界面里所有资源取值改为 `.latest`，使之后的重新读取（安装、开关后的刷新）不再触发任何边界。保留"加载中"文案替代原有的"尚未安装插件"空状态，避免首屏误报。
+- 验证：新增组件测试 `never re-suspends the boundary above it while its own data loads`——把面板包在一个可观测回退的 `<Suspense>` 下，模拟每次响应延迟 30 毫秒，依次执行挂载、切到"发现"、展开插件行并打开配置面板、打开手动安装卡，断言上层回退从未出现；去掉本地边界后该测试失败（出现 4 次回退），恢复后通过。插件相关界面与单测 28 项通过，app typecheck 通过。
+- 残余：未在打包版真实界面中目视确认。
+
 ## 待决策
 
 | 编号 | 决策 | 依赖 | 期限 |

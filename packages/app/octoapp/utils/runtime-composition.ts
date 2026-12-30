@@ -138,6 +138,12 @@ export type RuntimePluginOperation =
   | "market-set-indexes"
   | "market-search"
   | "market-detail"
+  | "config-forms"
+  | "config-form-update"
+  | "config-raw"
+  | "config-raw-update"
+  | "registries"
+  | "registries-probe"
 
 export type RuntimeLocalizedText = string | Record<string, string>
 
@@ -198,12 +204,27 @@ export type RuntimePluginChangeResult = {
   version?: string
   pendingBuilds?: string[]
   approvedBuilds?: string[]
+  /** What the last failed run could not reach: the registry asked, or the host a git/tarball spec is fetched from. */
+  failedAt?: "registry" | "spec-host"
+  /** The registries the installation asked, in order. */
+  registries?: Array<string | null>
   packageResult?: {
     exitCode: number
     output: string
     truncated: boolean
     logPath: string
-    kind?: string
+    /** What kind of failure the run describes, as DSH read it; absent for a successful run. */
+    kind?:
+      | "pnpm-missing"
+      | "timeout"
+      | "not-found"
+      | "no-matching-version"
+      | "network"
+      | "disk-full"
+      | "permission"
+      | "build-blocked"
+      | "integrity"
+      | "unknown"
     timedOut?: boolean
   }
 }
@@ -308,10 +329,19 @@ export type RuntimeMarketEntry = {
   }
 }
 
+/** A category, label or sort key an index declares, titled per locale. */
+export type RuntimeMarketDeclaration = { title: RuntimeLocalizedText; order?: "asc" | "desc" }
+
 export type RuntimeMarketSearchResult = {
   url: string
   title: RuntimeLocalizedText
   description?: RuntimeLocalizedText
+  /** What the index declares for filtering and sorting; absent in older DSH. */
+  metadata?: {
+    categories: Record<string, RuntimeMarketDeclaration>
+    labels: Record<string, RuntimeMarketDeclaration>
+    sortKeys: Record<string, RuntimeMarketDeclaration>
+  }
   entries: RuntimeMarketEntry[]
   total: number
   offset: number

@@ -448,6 +448,14 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
               : { studio_creation_id: ctx.payload.studio_creation_id }),
           }),
         )
+        // 遗留 svc.create 经 SyncEvent 发布 session.created(SSE → 前端会话列表实时刷新);
+        // runtime 分支此前不发,新会话要 reload 才出现在侧栏。对齐遗留语义补发(与 Hono
+        // 孪生分支一致);失败只影响列表自刷,不让创建请求报错。
+        yield* Effect.promise(() => Bus.publish(Session.Event.Created, { sessionID: created.id, info: created })).pipe(
+          Effect.catchCause((cause) =>
+            Effect.sync(() => log.warn("session.created publish failed", { sessionID: created.id, cause: String(cause) })),
+          ),
+        )
         return HttpServerResponse.jsonUnsafe(created, { headers: { [RUNTIME_HEADER]: "dsh" } })
       }
       return yield* shareSvc.create(ctx.payload)
@@ -473,10 +481,19 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
 
     const remove = Effect.fn("SessionHttpApi.remove")(function* (ctx: { params: { sessionID: SessionID } }) {
       if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) {
+        // 删除前先取 info:session.deleted 事件需要完整会话负载(前端按 info.id 从列表
+        // 摘除);与遗留 svc.remove 的发布语义及 Hono 孪生分支对齐。
+        const info = yield* Effect.promise(() => getRuntimeSessionInfo(ctx.params.sessionID))
+        if (info === undefined) return yield* Effect.fail(notFound("session not found"))
         const deleted = yield* Effect.promise(() => deleteRuntimeSession(ctx.params.sessionID))
         if (deleted === undefined) return yield* Effect.fail(notFound("session not found"))
         // M9-13: the turn could not be stopped, so nothing was deleted.
         if (deleted === false) return yield* new HttpApiError.Conflict({})
+        yield* Effect.promise(() => Bus.publish(Session.Event.Deleted, { sessionID: ctx.params.sessionID, info })).pipe(
+          Effect.catchCause((cause) =>
+            Effect.sync(() => log.warn("session.deleted publish failed", { sessionID: ctx.params.sessionID, cause: String(cause) })),
+          ),
+        )
         return HttpServerResponse.jsonUnsafe(true, { headers: { [RUNTIME_HEADER]: "dsh" } })
       }
       yield* SessionError.mapStorageNotFound(session.remove(ctx.params.sessionID))
@@ -512,6 +529,14 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
           info = yield* Effect.promise(() => setRuntimeSessionSortOrder(ctx.params.sessionID, payload.sort_order!))
         }
         if (!info) return yield* Effect.fail(notFound("session not found"))
+        // 与遗留 svc 的 setTitle/setPinned/… 各自发布 session.updated 对齐(同 Hono 孪生
+        // 分支):runtime 分支此前不发,重命名/置顶/归档后侧栏要 reload 才更新。合并为一次
+        // 最终态发布。
+        yield* Effect.promise(() => Bus.publish(Session.Event.Updated, { sessionID: ctx.params.sessionID, info })).pipe(
+          Effect.catchCause((cause) =>
+            Effect.sync(() => log.warn("session.updated publish failed", { sessionID: ctx.params.sessionID, cause: String(cause) })),
+          ),
+        )
         return HttpServerResponse.jsonUnsafe(info, { headers: { [RUNTIME_HEADER]: "dsh" } })
       }
       const current = yield* SessionError.mapStorageNotFound(session.get(ctx.params.sessionID))
