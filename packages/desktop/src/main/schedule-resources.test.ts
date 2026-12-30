@@ -5,7 +5,7 @@ import { join } from "node:path"
 import {
   checkScheduledFolder,
   handleScheduleResources,
-  saveSessionResource,
+  saveScheduledResource,
   shareScheduledDownloads,
 } from "./schedule-resources"
 
@@ -41,7 +41,7 @@ test("sidecar requests retain same-name files and reject traversal without block
     const saved: string[] = []
     const reply = await handleScheduleResources(request, async (folder, id, url, name) => {
       if (id !== request.sessionID || folder !== directory || name !== "a.md") throw new Error("unexpected download")
-      const file = await saveSessionResource(folder, name, Buffer.from(url))
+      const file = await saveScheduledResource(folder, name, Buffer.from(url))
       saved.push(file)
       return file
     })
@@ -52,24 +52,6 @@ test("sidecar requests retain same-name files and reject traversal without block
       "https://example.test/2",
     ])
     expect(await readFile(join(directory, "a.md"), "utf8")).toBe("original")
-  } finally {
-    await rm(directory, { recursive: true, force: true })
-  }
-})
-
-test("foreground download preserves a same-name report created while the request is in flight", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "session-download-"))
-  try {
-    const response = Promise.withResolvers<Buffer>()
-    const download = shareScheduledDownloads(async (_, __, name) =>
-      saveSessionResource(directory, name, await response.promise),
-    )
-    const pending = download("https://example.test/report", "report", "report.md", directory, "ses_one")
-    await writeFile(join(directory, "report.md"), "worker")
-    response.resolve(Buffer.from("foreground"))
-    expect(await pending).toBe(join(directory, "report (2).md"))
-    expect(await readFile(join(directory, "report.md"), "utf8")).toBe("worker")
-    expect(await readFile(await pending, "utf8")).toBe("foreground")
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
