@@ -6,6 +6,7 @@ import { lstat, symlink } from "node:fs/promises"
 import JSZip from "jszip"
 import { Effect } from "effect"
 import { Global } from "@opencode-ai/core/global"
+import { classifyBusinessError } from "@opencode-ai/core/error-business"
 import { AppRuntime } from "@/effect/app-runtime"
 import { eq } from "@/storage/db"
 import * as Database from "@/storage/db"
@@ -1753,5 +1754,195 @@ describe("portable session", () => {
     expect(manifest).toContain("invalid_api_key")
     expect(manifest).toContain("401")
     expect(manifest).toContain("***")
+  })
+
+  test("redacts retry parts and preserves business codes through export and import", async () => {
+    await using source = await tmpdir({ git: true })
+    await using target = await tmpdir()
+    const secrets = [
+      "SENSITIVE_DAILY",
+      "SENSITIVE_MONTHLY",
+      "SENSITIVE_PERMISSION",
+      "SENSITIVE_KEY",
+      "SENSITIVE_LOGIN",
+    ]
+    const retryError = (code: string, statusCode: number, secret: string) =>
+      new MessageV2.APIError({
+        message: `Incorrect API key provided: ${secret}`,
+        statusCode,
+        isRetryable: true,
+        responseHeaders: {
+          authorization: `Bearer ${secret}-AUTH`,
+          "set-cookie": `session=${secret}-COOKIE`,
+          "x-api-key": `${secret}-APIKEY`,
+        },
+        responseBody: JSON.stringify({
+          error: { code, message: `Incorrect API key provided: ${secret}-BODY` },
+        }),
+        metadata: {
+          errorMessage: `Incorrect API key provided: ${secret}-META`,
+          retryAt: "1700000000000",
+        },
+      }).toObject()
+    const exported = await provideTestInstance({ directory: source.path, fn: async () => {
+      const session = await runSession((svc) => svc.create({ title: "Retry export", agent: "octo_make" }))
+      const child = await runSession((svc) => svc.create({ title: "Retry child", parentID: session.id, agent: "octo_make" }))
+      const userMessage = (sessionID: SessionID, time: number) => ({
+        id: MessageID.ascending(),
+        sessionID,
+        role: "user" as const,
+        agent: "octo_make",
+        time: { created: time },
+        model: { modelID: ModelID.make("test"), providerID: ProviderID.make("test") },
+      })
+      const assistantMessage = (input: {
+        sessionID: SessionID
+        parentID: MessageID
+        time: number
+        error?: ReturnType<typeof retryError>
+      }) => ({
+        id: MessageID.ascending(),
+        sessionID: input.sessionID,
+        role: "assistant" as const,
+        agent: "octo_make",
+        parentID: input.parentID,
+        mode: "octo_make",
+        modelID: ModelID.make("test"),
+        providerID: ProviderID.make("test"),
+        time: { created: input.time, completed: input.time + 1 },
+        path: { cwd: source.path, root: source.path },
+        cost: 0,
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        ...(input.error ? { error: input.error } : {}),
+      })
+      const rootUser = await runSession((svc) => svc.updateMessage(userMessage(session.id, 1)))
+      const success = await runSession((svc) => svc.updateMessage(assistantMessage({
+        sessionID: session.id, parentID: rootUser.id, time: 2,
+      })))
+      const daily = {
+        id: PartID.ascending(), sessionID: session.id, messageID: success.id, type: "retry" as const,
+        attempt: 1, error: retryError("daily_limit_exceeded", 429, secrets[0]), time: { created: 10 },
+      }
+      const monthly = {
+        id: PartID.ascending(), sessionID: session.id, messageID: success.id, type: "retry" as const,
+        attempt: 2, error: retryError("monthly_limit_exceeded", 429, secrets[1]), time: { created: 20 },
+      }
+      await runSession((svc) => svc.updatePart(daily))
+      await runSession((svc) => svc.updatePart(monthly))
+      await runSession((svc) => svc.updatePart({
+        id: PartID.ascending(), sessionID: session.id, messageID: success.id, type: "text", text: "Generated answer",
+      }))
+      const failed = await runSession((svc) => svc.updateMessage(assistantMessage({
+        sessionID: session.id,
+        parentID: rootUser.id,
+        time: 3,
+        error: retryError("invalid_api_key", 401, secrets[3]),
+      })))
+      const permission = {
+        id: PartID.ascending(), sessionID: session.id, messageID: failed.id, type: "retry" as const,
+        attempt: 1, error: retryError("model_permission_denied", 403, secrets[2]), time: { created: 30 },
+      }
+      await runSession((svc) => svc.updatePart(permission))
+      const childUser = await runSession((svc) => svc.updateMessage(userMessage(child.id, 1)))
+      const childFailed = await runSession((svc) => svc.updateMessage(assistantMessage({
+        sessionID: child.id,
+        parentID: childUser.id,
+        time: 2,
+        error: retryError("octo_session_expired", 401, secrets[4]),
+      })))
+      const login = {
+        id: PartID.ascending(), sessionID: child.id, messageID: childFailed.id, type: "retry" as const,
+        attempt: 1, error: retryError("octo_session_expired", 401, secrets[4]), time: { created: 40 },
+      }
+      await runSession((svc) => svc.updatePart(login))
+      const before = JSON.stringify({
+        root: await runSession((svc) => svc.messages({ sessionID: session.id })),
+        child: await runSession((svc) => svc.messages({ sessionID: child.id })),
+      })
+      const originalRetry = (await runSession((svc) => svc.messages({ sessionID: session.id })))
+        .flatMap((message) => message.parts)
+        .find((part) => part.type === "retry") as MessageV2.RetryPart | undefined
+      expect(originalRetry?.error.data.responseHeaders).toBeDefined()
+      const result = await AppRuntime.runPromise(exportPortableSession({
+        sessionID: session.id,
+        output: path.join(source.path, "retry.zip"),
+      }))
+      const after = JSON.stringify({
+        root: await runSession((svc) => svc.messages({ sessionID: session.id })),
+        child: await runSession((svc) => svc.messages({ sessionID: child.id })),
+      })
+      expect(after).toBe(before)
+      return {
+        ...result,
+        sessionID: session.id,
+        childID: child.id,
+        successID: success.id,
+        failedID: failed.id,
+        retryIDs: { daily: daily.id, monthly: monthly.id, permission: permission.id, login: login.id },
+      }
+    } })
+    const zip = await JSZip.loadAsync(await Bun.file(exported.output).arrayBuffer())
+    const manifestText = await zip.file("manifest.json")!.async("string")
+    for (const secret of secrets) expect(manifestText).not.toContain(secret)
+    expect(manifestText).not.toContain("responseHeaders")
+    const manifest = JSON.parse(manifestText) as {
+      sessions: {
+        info: { id: string }
+        messages: {
+          info: { id: string; error?: { data?: { metadata?: Record<string, string> } } }
+          parts: {
+            id: string
+            type: string
+            attempt?: number
+            time?: { created: number }
+            error?: { data?: { metadata?: Record<string, string> } }
+          }[]
+        }[]
+      }[]
+    }
+    const rootEntry = manifest.sessions.find((entry) => entry.info.id === exported.sessionID)!
+    const childEntry = manifest.sessions.find((entry) => entry.info.id === exported.childID)!
+    const retryParts = [
+      ...rootEntry.messages.flatMap((message) => message.parts),
+      ...childEntry.messages.flatMap((message) => message.parts),
+    ].filter((part) => part.type === "retry")
+    expect(retryParts).toHaveLength(4)
+    expect(retryParts.map((part) => part.error?.data?.metadata?.code).sort()).toEqual([
+      "daily_limit_exceeded",
+      "model_permission_denied",
+      "monthly_limit_exceeded",
+      "octo_session_expired",
+    ].sort())
+    const byID = new Map(retryParts.map((part) => [part.id, part]))
+    expect(byID.get(exported.retryIDs.daily)).toMatchObject({ type: "retry", attempt: 1, time: { created: 10 } })
+    expect(byID.get(exported.retryIDs.monthly)).toMatchObject({ type: "retry", attempt: 2, time: { created: 20 } })
+    expect(byID.get(exported.retryIDs.permission)).toMatchObject({ type: "retry", attempt: 1, time: { created: 30 } })
+    const successEntry = rootEntry.messages.find((message) => message.info.id === exported.successID)!
+    expect(successEntry.info.error).toBeUndefined()
+    expect(successEntry.parts.filter((part) => part.type === "retry")).toHaveLength(2)
+    const failedEntry = rootEntry.messages.find((message) => message.info.id === exported.failedID)!
+    expect(failedEntry.info.error?.data?.metadata?.code).toBe("invalid_api_key")
+    await provideTestInstance({ directory: target.path, fn: async () => {
+      const imported = await AppRuntime.runPromise(importPortableSession(exported.output))
+      const messages = await runSession((svc) => svc.messages({ sessionID: imported.sessionID }))
+      const importedRetries = messages.flatMap((message) =>
+        message.parts.filter((part): part is MessageV2.RetryPart => part.type === "retry"))
+      expect(importedRetries).toHaveLength(3)
+      const importedReasons = importedRetries.map(
+        (part) => String(classifyBusinessError(part.error)?.reason ?? "unknown"),
+      )
+      expect(importedReasons.sort()).toEqual(["daily_limit", "monthly_limit", "permission"].sort())
+      expect(importedRetries.every((part) => part.attempt > 0 && part.time.created > 0 && part.id.length > 0)).toBe(true)
+      const failed = messages.find((message) => message.info.role === "assistant" && message.info.error)
+      expect(classifyBusinessError(failed?.info.role === "assistant" ? failed.info.error : undefined)?.reason).toBe("auth_key")
+      expect(messages.flatMap((message) => message.parts).some((part) => part.type === "text" && part.text === "Generated answer")).toBe(true)
+      const children = await runSession((svc) => svc.children(imported.sessionID))
+      expect(children).toHaveLength(1)
+      const childMessages = await runSession((svc) => svc.messages({ sessionID: children[0].id }))
+      const childRetry = childMessages.flatMap((message) =>
+        message.parts.filter((part): part is MessageV2.RetryPart => part.type === "retry"))
+      expect(childRetry).toHaveLength(1)
+      expect(classifyBusinessError(childRetry[0].error)?.reason).toBe("auth_login")
+    } })
   })
 })
