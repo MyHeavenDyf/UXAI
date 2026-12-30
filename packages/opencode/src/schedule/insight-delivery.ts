@@ -34,7 +34,10 @@ function cardSource(part: MessageV2.ToolPart) {
   const tool = unwrapMetaTool(part.tool, part.state.input)?.tool ?? part.tool
   const meta = part.state.metadata
   if (tool !== "write" && tool !== "edit") return
-  const file = meta.filepath ?? (tool === "edit" ? record(meta.filediff).file : undefined)
+  const file =
+    meta.filepath ??
+    (tool === "edit" ? record(meta.filediff).file : undefined) ??
+    (typeof meta.path === "string" ? meta.path : undefined)
   if (typeof file !== "string" || !path.isAbsolute(file)) return
   const type = resolveOutputType(file)
   if (type === "markdown" || type === "html") return path.resolve(file)
@@ -127,3 +130,38 @@ export const deliverInsightCards = Effect.fn("ScheduleWorker.deliverInsightCards
   }
   if (resources.size) yield* Effect.promise(() => deliverResources(session.directory, session.id, resources))
 })
+
+/**
+ * DSH variant: the event log is projected into MessageV2 rows, and there is no
+ * product-side part store to rewrite. Copying still matters for absolute
+ * write/edit targets and MCP resource links; the projected card keeps its
+ * original path, while the delivery copy appears under this session's outputs
+ * for the file manager and the personal-assistant push.
+ */
+export const deliverRuntimeInsightCards = Effect.fn("ScheduleWorker.deliverRuntimeInsightCards")(
+  function* (
+    session: Session.Info,
+    messages: readonly MessageV2.WithParts[],
+    resources: Map<string, string>,
+  ) {
+    const files = new Set<string>()
+    for (const message of messages) {
+      if (message.info.role !== "assistant") continue
+      for (const part of message.parts) {
+        if (part.type !== "tool") continue
+        const file = cardSource(part)
+        if (file !== undefined) files.add(file)
+      }
+    }
+    if (files.size === 0 && resources.size === 0) return
+    const paths = yield* Effect.promise(() => outputDirectory(session))
+    for (const file of files) {
+      yield* Effect.promise(() =>
+        copyCard(session, paths, file).catch((error) => {
+          log.warn("runtime card copy skipped", { sessionID: session.id, file, error })
+        }),
+      )
+    }
+    if (resources.size) yield* Effect.promise(() => deliverResources(session.directory, session.id, resources))
+  },
+)

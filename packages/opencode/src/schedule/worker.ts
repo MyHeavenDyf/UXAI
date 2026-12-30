@@ -18,8 +18,9 @@ import { ScheduleRunID } from "./schema"
 import { ScheduleTaskTable, ScheduleRunTable } from "./schedule.sql"
 import { runtimeEnabled } from "@/runtime/service"
 import { runBackgroundEntry } from "@/runtime/entry"
+import { getRuntimeSessionMessages } from "@/runtime/session-view"
 import { computeNextRun, Event, type Schedule, type TaskRow } from "./schedule"
-import { deliverInsightCards } from "./insight-delivery"
+import { deliverInsightCards, deliverRuntimeInsightCards } from "./insight-delivery"
 import { scheduledResources } from "./insight-resources"
 
 const log = Log.create({ service: "schedule.worker" })
@@ -269,27 +270,50 @@ const runTask = Effect.fn("ScheduleWorker.runTask")(function* (
       // P0-08: scheduled runs use the same default runtime as every other
       // entry. The prompt template is still resolved by the product, so `@file`
       // mentions and command templates behave identically on both backends.
-      const parts = yield* services.prompts.resolvePromptParts(row.prompt)
-      const created = yield* Effect.promise(() =>
-        runBackgroundEntry({
-          directory: state.directory,
-          title,
-          parts,
-          ...(row.agent ? { agent: row.agent } : {}),
-          ...(row.permission ? { permission: row.permission } : {}),
-          ...(row.model
-            ? {
-                model: {
-                  providerID: row.model.providerID,
-                  modelID: row.model.modelID,
-                  ...(row.model.variant === undefined ? {} : { variant: row.model.variant }),
-                },
-              }
-            : {}),
-          timeoutMs: row.timeout_ms,
-        }),
+      const parts = yield* services.prompts.resolvePromptParts(row.prompt, { agent: row.agent })
+      const resources = new Map<string, string>()
+      let createdSession: Session.Info | undefined
+      const outcome = yield* Effect.exit(
+        Effect.promise(() =>
+          runBackgroundEntry({
+            directory: state.directory,
+            title,
+            parts,
+            ...(row.agent ? { agent: row.agent } : {}),
+            ...(row.permission ? { permission: row.permission } : {}),
+            ...(row.model
+              ? {
+                  model: {
+                    providerID: row.model.providerID,
+                    modelID: row.model.modelID,
+                    ...(row.model.variant === undefined ? {} : { variant: row.model.variant }),
+                  },
+                }
+              : {}),
+            timeoutMs: row.timeout_ms,
+            onCreated: (session: Session.Info) => {
+              createdSession = session
+              if (row.agent !== "octo_insight") return
+              scheduledResources.set(session.id, { files: resources, tasks: new Set() })
+              return () => scheduledResources.delete(session.id)
+            },
+            ...(row.agent === "octo_insight"
+              ? {
+                  context: (sessionID: string) => insightRunSystem(state.directory, sessionID as SessionID),
+                }
+              : {}),
+          }),
+        ),
       )
-      yield* recordSession(created.sessionID as unknown as SessionID)
+      if (createdSession !== undefined) yield* recordSession(createdSession.id)
+      if (createdSession !== undefined && row.agent === "octo_insight") {
+        const session = createdSession
+        const rows = (yield* Effect.promise(() => getRuntimeSessionMessages(session.id))) ?? []
+        yield* deliverRuntimeInsightCards(session, rows, resources).pipe(
+          Effect.catchDefect((error) => Effect.logWarning("Runtime Insight delivery failed", session.id, error)),
+        )
+      }
+      if (Exit.isFailure(outcome)) return yield* Effect.failCause(outcome.cause)
       return
     }
 

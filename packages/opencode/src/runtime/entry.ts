@@ -2,6 +2,7 @@ import { abortRuntimeSession, createRuntimeSession, promptRuntimeSession, select
 import { getRuntime, runtimeDefaultAgent } from "./service"
 import { Approvals } from "./approval"
 import type { Ruleset } from "@/permission"
+import type { Session } from "@/session/session"
 import * as Log from "@opencode-ai/core/util/log"
 
 const log = Log.create({ service: "runtime-entry" })
@@ -17,6 +18,10 @@ export type EntryPromptInput = {
   timeoutMs?: number
   /** Frozen headless permission rules (schedule rows). */
   permission?: Ruleset
+  /** Extra per-session context for this run only (cleared after the turn). */
+  context?: (sessionID: string) => string | undefined
+  /** Runs once after the product session exists; may return a cleanup callback. */
+  onCreated?: (session: Session.Info) => (() => void) | void
 }
 
 /**
@@ -28,7 +33,9 @@ export type EntryPromptInput = {
  * pins one, and waits for the turn. A timeout aborts the DSH turn instead of
  * leaving it running after the run row has been marked errored.
  */
-export async function runBackgroundEntry(input: EntryPromptInput): Promise<{ sessionID: string }> {
+export async function runBackgroundEntry(
+  input: EntryPromptInput,
+): Promise<{ sessionID: string; session: Session.Info }> {
   if (input.agent !== undefined) {
     // The DSH session still starts with the profile's default agent preset, but
     // the model bridge injects the requested OctoAgent agent's prompt/persona
@@ -51,48 +58,52 @@ export async function runBackgroundEntry(input: EntryPromptInput): Promise<{ ses
     title: input.title,
     ...(input.agent === undefined ? {} : { agent: input.agent }),
   })
-  // A scheduled run must not wait for a human: the frozen rules decide every
-  // approval, and anything not explicitly allowed is rejected (fail closed).
-  if (input.permission !== undefined) Approvals.registerPolicy(created.id, input.permission)
-  if (input.model !== undefined) {
-    await selectRuntimeModel(created.id, {
-      model: { providerID: input.model.providerID, modelID: input.model.modelID },
-      ...(input.model.variant === undefined ? {} : { variant: input.model.variant }),
-    })
-  }
-
+  const cleanup = input.onCreated?.(created)
   const finish = () => {
     if (input.permission !== undefined) Approvals.clearPolicy(created.id)
+    cleanup?.()
   }
-  const turn = promptRuntimeSession(created.id, input.parts, {
-    ...(input.model === undefined ? {} : { route: { provider: input.model.providerID, model: input.model.modelID } }),
-  })
-  if (input.timeoutMs === undefined || input.timeoutMs <= 0) {
-    try {
-      await turn
-      return { sessionID: created.id }
-    } finally {
-      finish()
-    }
-  }
-
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      // Settle only once the abort has gone through, so the policy is still in
-      // place for any approval DSH raises while it is being cancelled.
-      void abortRuntimeSession(created.id)
-        .catch(() => {})
-        .finally(() => reject(new Error(`background entry timed out after ${input.timeoutMs} ms`)))
-    }, input.timeoutMs)
-  })
   try {
-    await Promise.race([turn, timeout])
+    // A scheduled run must not wait for a human: the frozen rules decide every
+    // approval, and anything not explicitly allowed is rejected (fail closed).
+    if (input.permission !== undefined) Approvals.registerPolicy(created.id, input.permission)
+    if (input.model !== undefined) {
+      await selectRuntimeModel(created.id, {
+        model: { providerID: input.model.providerID, modelID: input.model.modelID },
+        ...(input.model.variant === undefined ? {} : { variant: input.model.variant }),
+      })
+    }
+    const context = input.context?.(created.id)
+    const turn = promptRuntimeSession(created.id, input.parts, {
+      ...(input.model === undefined
+        ? {}
+        : { route: { provider: input.model.providerID, model: input.model.modelID } }),
+      ...(context === undefined ? {} : { context }),
+    })
+    if (input.timeoutMs === undefined || input.timeoutMs <= 0) {
+      await turn
+      return { sessionID: created.id, session: created }
+    }
+
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        // Settle only once the abort has gone through, so the policy is still in
+        // place for any approval DSH raises while it is being cancelled.
+        void abortRuntimeSession(created.id)
+          .catch(() => {})
+          .finally(() => reject(new Error(`background entry timed out after ${input.timeoutMs} ms`)))
+      }, input.timeoutMs)
+    })
+    try {
+      await Promise.race([turn, timeout])
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+    }
+    return { sessionID: created.id, session: created }
   } finally {
-    if (timer !== undefined) clearTimeout(timer)
     finish()
   }
-  return { sessionID: created.id }
 }
 
 export * as RuntimeEntry from "./entry"

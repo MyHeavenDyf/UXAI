@@ -154,7 +154,12 @@ describe("M8 B-10 real publish path", () => {
       })
     })
 
-    const order = seen.map((event) => event.type)
+    // dev's model-status feature emits its own global snapshot while the commit
+    // batch is being projected; it is unrelated to the session publish order.
+    // Keep the assertion scoped to the session events this test drives.
+    const order = seen
+      .map((event) => event.type)
+      .filter((type) => type === "message.part.updated" || type === "todo.updated")
     expect(order.filter((type) => type === "message.part.updated").length).toBeGreaterThan(0)
     // The second publish must land after the whole first batch.
     expect(order.at(-1)).toBe("todo.updated")

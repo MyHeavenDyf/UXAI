@@ -61,6 +61,7 @@ import {
   promptRuntimeSession,
   commandRuntimeSession,
   commandRuntimeNative,
+  continueRuntimeSession,
   runWithRuntimeCommandContext,
   nativeCommandMessage,
   RUNTIME_SUPPORTED_OPERATIONS,
@@ -1665,6 +1666,18 @@ export const SessionRoutes = lazy(() =>
           "SessionRoutes.continue",
           c,
           Effect.gen(function* () {
+            if (runtimeEnabled() && isRuntimeSession(sessionID)) {
+              const message = yield* Effect.promise(() => continueRuntimeSession(sessionID))
+              if (!message) {
+                return yield* Effect.fail(
+                  new HTTPException(400, {
+                    res: Response.json({ message: "Session has no messages" }, { status: 400 }),
+                  }),
+                )
+              }
+              c.header(RUNTIME_HEADER, "dsh")
+              return message
+            }
             const session = yield* Session.Service
             yield* session.get(sessionID)
             const runState = yield* SessionRunState.Service

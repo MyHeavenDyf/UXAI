@@ -13,11 +13,15 @@ import { Plugin } from "@/plugin"
 import { Provider } from "@/provider/provider"
 import { ProviderTransform } from "@/provider/transform"
 import { AppRuntime } from "@/effect/app-runtime"
+import { InstanceState } from "@/effect/instance-state"
 import { WithInstance } from "@/project/with-instance"
 import { ModelID, ProviderID } from "@/provider/schema"
+import { Identifier } from "@/id/id"
+import { ModelStatus } from "@/model-status/manager"
 import { StreamChunkMapper } from "./model-stream"
 import { runtimeAgentForDSH, runtimeDirectoryForDSH } from "./session-view"
 import { buildRuntimeContext } from "./context"
+import { ModelUsageReport } from "@/model-usage/report"
 
 const log = Log.create({ service: "runtime-model-bridge" })
 
@@ -54,6 +58,30 @@ type BridgeRequest = {
 
 function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {}
+}
+
+/**
+ * The DSH model call bypasses `session/llm.ts`, so mirror the per-step usage
+ * report here. DSH's provider stream is AI SDK v6, whose `finish-step` carries
+ * the provider response id and that step's usage.
+ */
+export function modelUsageFromStep(part: unknown) {
+  const event = asRecord(part)
+  if (event.type !== "finish-step") return undefined
+  const responseId = asRecord(event.response).id
+  if (typeof responseId !== "string" || responseId.trim().length === 0) return undefined
+  const usage = asRecord(event.usage)
+  if (
+    typeof usage.totalTokens !== "number" &&
+    typeof usage.inputTokens !== "number" &&
+    typeof usage.outputTokens !== "number"
+  )
+    return undefined
+  const input = typeof usage.inputTokens === "number" ? usage.inputTokens : 0
+  const output = typeof usage.outputTokens === "number" ? usage.outputTokens : 0
+  const total = typeof usage.totalTokens === "number" ? usage.totalTokens : input + output
+  if (!Number.isFinite(total)) return undefined
+  return { requestId: responseId.trim(), totalTokens: total }
 }
 
 function json(res: ServerResponse, status: number, body: unknown) {
@@ -404,19 +432,18 @@ export async function startModelBridge(options: ModelBridgeOptions): Promise<Mod
         // P0-02: resolve model/context from the session's own workspace.
         const directory = runtimeDirectoryForDSH(String(body.sessionId ?? "")) ?? options.directory
 
-        const { model, language } = await WithInstance.provide({
+        const { model, language, instanceCtx } = await WithInstance.provide({
           directory,
-          fn: async () => {
-            const resolved = await AppRuntime.runPromise(
-              Provider.Service.use((provider) =>
-                provider.getModel(ProviderID.make(body.provider), ModelID.make(body.model)),
-              ),
-            )
-            const languageModel = await AppRuntime.runPromise(
-              Provider.Service.use((provider) => provider.getLanguage(resolved)),
-            )
-            return { model: resolved, language: languageModel }
-          },
+          fn: () =>
+            AppRuntime.runPromise(
+              Effect.gen(function* () {
+                const provider = yield* Provider.Service
+                const resolved = yield* provider.getModel(ProviderID.make(body.provider), ModelID.make(body.model))
+                const languageModel = yield* provider.getLanguage(resolved)
+                const instanceCtx = yield* InstanceState.context
+                return { model: resolved, language: languageModel, instanceCtx }
+              }),
+            ),
         })
 
         // M10-0-3: the effort the UI selected must either reach the provider as
@@ -498,6 +525,19 @@ export async function startModelBridge(options: ModelBridgeOptions): Promise<Mod
               }),
             ),
         })
+        const requestID = Identifier.ascending("request")
+        const startedAt = Date.now()
+        let firstTokenSeen = false
+        ModelStatus.track.begin(
+          {
+            requestID,
+            ...(streamSession.length > 0 ? { sessionID: streamSession } : {}),
+            providerID: model.providerID,
+            modelID: model.id,
+            kind: "primary",
+          },
+          instanceCtx,
+        )
         const result = streamText({
           model: wrapLanguageModel({
             model: language,
@@ -525,21 +565,62 @@ export async function startModelBridge(options: ModelBridgeOptions): Promise<Mod
           headers: { ...model.headers, ...(body.attribution ?? {}), ...hookResult.headers },
           maxRetries: 0,
         })
+        ModelStatus.track.sent(requestID, instanceCtx)
 
-        if (res.destroyed) return
+        if (res.destroyed) {
+          ModelStatus.track.end(requestID, abort.signal.aborted ? "cancelled" : "failed", instanceCtx, {
+            durationMs: Date.now() - startedAt,
+          })
+          return
+        }
         res.writeHead(200, { "content-type": "application/x-ndjson; charset=utf-8", "cache-control": "no-store" })
         // Respect backpressure: a long reasoning stream must not pile up in the
         // socket buffer (ninth review P1-18).
         const write = (chunk: unknown) => writeChunk(res, JSON.stringify(chunk) + "\n")
         const mapper = new StreamChunkMapper()
+        let stepStartedAt = Date.now()
+        let streamFailed = false
         try {
           for await (const part of result.fullStream) {
+            const event = asRecord(part)
+            const eventType = event.type
+            if (
+              !firstTokenSeen &&
+              (eventType === "text-delta" || eventType === "reasoning-delta") &&
+              typeof event.text === "string" &&
+              event.text.trim().length > 0
+            ) {
+              firstTokenSeen = true
+              ModelStatus.track.firstToken(requestID, Date.now() - startedAt, instanceCtx)
+            }
+            if (eventType === "tool-call" || eventType === "tool-input-start") ModelStatus.track.tool(requestID)
+            if (eventType === "start-step") stepStartedAt = Date.now()
+            const usage = modelUsageFromStep(part)
+            if (usage !== undefined) {
+              ModelUsageReport.reportModelUsage({
+                ...usage,
+                provider: model.providerID,
+                modelId: model.id,
+                durationMs: Date.now() - stepStartedAt,
+              })
+              stepStartedAt = Date.now()
+            }
             for (const chunk of mapper.push(part)) await write(chunk)
           }
           for (const chunk of mapper.finish()) await write(chunk)
         } catch (error) {
+          streamFailed = true
+          ModelStatus.track.attemptFailed(requestID, error, instanceCtx)
           const message = error instanceof Error ? error.message : String(error)
           await write({ type: "finish", reason: { kind: "error", failure: { message, code: "MODEL_ERROR" } } })
+        } finally {
+          // A normal stream end, an error and an aborted stream all reach here.
+          ModelStatus.track.end(
+            requestID,
+            abort.signal.aborted ? "cancelled" : streamFailed ? "failed" : "success",
+            instanceCtx,
+            { durationMs: Date.now() - startedAt },
+          )
         }
         if (!res.destroyed) res.end()
         return

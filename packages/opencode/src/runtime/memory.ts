@@ -11,6 +11,7 @@ import { Provider } from "@/provider/provider"
 import { LLM } from "@/session/llm"
 import type { MessageV2 } from "@/session/message-v2"
 import type { ControlPlane } from "./control"
+import { CONTINUE_RECOVERY_ROOT_KEY, stripContinueRecovery } from "./continue-recovery"
 import { collectRuntimeEvents, HISTORY_PAGE } from "./event-log"
 
 type DshEvent = { type?: string; seq?: number; time?: number; data?: Record<string, unknown> }
@@ -666,6 +667,29 @@ export function toWithParts(
       const nextModel = upcomingModels[eventIndex]
       if (nextModel?.provider !== undefined) providerID = nextModel.provider
       if (nextModel?.model !== undefined) modelID = nextModel.model
+      const parts = contentParts(data.content, sessionID, id, time)
+      const root = out.findLast(
+        (row) =>
+          row.info.role === "user" &&
+          !row.parts.some(
+            (part) =>
+              part.type === "text" &&
+              part.synthetic === true &&
+              asRecord(part.metadata).continue_recovery === true,
+          ),
+      )?.info.id
+      for (const part of parts) {
+        if (part.type !== "text") continue
+        const text = stripContinueRecovery(part.text)
+        if (text === undefined) continue
+        part.text = text
+        part.synthetic = true
+        part.metadata = {
+          ...asRecord(part.metadata),
+          continue_recovery: true,
+          ...(root === undefined ? {} : { [CONTINUE_RECOVERY_ROOT_KEY]: root }),
+        }
+      }
       out.push({
         info: {
           id,
@@ -675,7 +699,7 @@ export function toWithParts(
           agent,
           model: { providerID, modelID },
         } as unknown as MessageV2.Info,
-        parts: contentParts(data.content, sessionID, id, time),
+        parts,
       })
       boundary = time
       continue
@@ -792,6 +816,16 @@ export function toWithParts(
     if (event.type === "turn/end") {
       const reason = asRecord(data.reason)
       const kind = typeof reason.kind === "string" ? reason.kind : ""
+      // The product's continue contract reads `finish` to tell a normally
+      // completed turn from an interrupted one. DSH only exposes the outcome
+      // on `turn/end`, so mirror it onto the turn's last assistant row.
+      if (turnAssistant !== undefined) {
+        if (kind === "completed") {
+          ;(turnAssistant.info as unknown as { finish?: string }).finish = "stop"
+        } else if (kind === "length" || kind === "max-tokens") {
+          ;(turnAssistant.info as unknown as { finish?: string }).finish = "length"
+        }
+      }
       const currentError = asRecord((turnAssistant?.info as unknown as { error?: unknown } | undefined)?.error).name
       if ((kind === "aborted" || kind === "interrupted") && currentError !== "MessageAbortedError") {
         const row = assistantRow(messageIDOf(undefined, `aborted_${event.seq ?? out.length}`), time, {})

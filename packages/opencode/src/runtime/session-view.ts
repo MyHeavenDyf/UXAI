@@ -12,6 +12,7 @@ import { ProjectID } from "@/project/schema"
 import { SessionID } from "@/session/schema"
 import type { Session } from "@/session/session"
 import { MessageV2 } from "@/session/message-v2"
+import { SessionContinue } from "@/session/continue"
 import { Snapshot } from "@/snapshot"
 import { readSessionDiff } from "./workspace-diff"
 import { createSessionRunQueue } from "./session-run-queue"
@@ -56,6 +57,7 @@ import { SubmitReceiptStore, reconcilePendingReceipt, type LogEvent, type Pendin
 import { RuntimeSessionMap, type RuntimeSessionMapping } from "./session-map"
 import { engineForNewChild, engineForNewRoot, engineForSession, nativeAgentEnabled } from "./engine"
 import { SUBMIT_STOPPING, SubmitGate } from "./submit-gate"
+import { continueRecoveryPrompt } from "./continue-recovery"
 import * as Log from "@opencode-ai/core/util/log"
 
 const log = Log.create({ service: "runtime-session-view" })
@@ -947,7 +949,7 @@ export async function materializeRuntimeSessionAssets(octoSessionID: string, dir
 export async function promptRuntimeSession(
   octoSessionID: string,
   parts: readonly { type?: string; text?: string; filename?: string; url?: string; mime?: string }[],
-  options: { idempotencyKey?: string; route?: { provider: string; model: string } } = {},
+  options: { idempotencyKey?: string; route?: { provider: string; model: string }; context?: string } = {},
 ) {
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
@@ -959,30 +961,38 @@ export async function promptRuntimeSession(
   // M10-0-3b: that routing re-selects the model, so it carries the session's
   // requested reasoning effort instead of resetting it.
   const runtime = await runtimeForPrompt(mapping.dshSessionID, mapping.directory, routeWithEffort(mapping.dshSessionID, options.route))
+  await applyRuntimeInsightWorkdir(runtime, mapping)
   const blocks = await toContentBlocksWithAttachments(parts, runtime.control)
   if (blocks.length === 0) throw new Error("a DSH prompt needs at least one text part")
+  if (options.context !== undefined) await runtime.control.setContext(mapping.dshSessionID, options.context)
   // Read only this turn's events after the wait instead of re-reading and
   // re-projecting the whole log on the synchronous request path (ninth review
   // P1-26). Without a projection watermark, fall back to the full read.
   const since = getProjection(mapping.dshSessionID)?.lastSeq
-  const ticket = SubmitGate.enter(mapping.dshSessionID)
-  if (!ticket) throw submitStopping()
-  markRuntimeBusy(runtime, mapping.dshSessionID)
   try {
-    await runtime.submit(mapping.dshSessionID, blocks, options.idempotencyKey)
-    RuntimeSessionMap.markMaterialized(mapping.dshSessionID)
-  } catch (error) {
-    markRuntimeIdle(runtime, mapping.dshSessionID)
-    throw error
+    const ticket = SubmitGate.enter(mapping.dshSessionID)
+    if (!ticket) throw submitStopping()
+    markRuntimeBusy(runtime, mapping.dshSessionID)
+    try {
+      await runtime.submit(mapping.dshSessionID, blocks, options.idempotencyKey)
+      RuntimeSessionMap.markMaterialized(mapping.dshSessionID)
+    } catch (error) {
+      markRuntimeIdle(runtime, mapping.dshSessionID)
+      throw error
+    } finally {
+      // The gate covers the enqueue only: a stop that begins during the wait below
+      // must be able to abort the turn instead of waiting for it to finish.
+      SubmitGate.leave(ticket)
+    }
+    try {
+      await runtime.wait(mapping.dshSessionID)
+    } finally {
+      markRuntimeIdle(runtime, mapping.dshSessionID)
+    }
   } finally {
-    // The gate covers the enqueue only: a stop that begins during the wait below
-    // must be able to abort the turn instead of waiting for it to finish.
-    SubmitGate.leave(ticket)
-  }
-  try {
-    await runtime.wait(mapping.dshSessionID)
-  } finally {
-    markRuntimeIdle(runtime, mapping.dshSessionID)
+    if (options.context !== undefined) {
+      await runtime.control.setContext(mapping.dshSessionID, "").catch(() => {})
+    }
   }
 
   const readRows = async () =>
@@ -1007,6 +1017,62 @@ export async function promptRuntimeSession(
   const assistant = rows.filter((row) => row.info.role === "assistant").at(-1)
   if (!assistant) throw new Error("the DSH turn produced no assistant message")
   return { info: assistant.info, parts: assistant.parts }
+}
+
+/**
+ * Legacy `OctoSessionWorkdirPlugin` redirects an octo_insight session tree to
+ * `.octo/<rootSession>/outputs`. DSH's native write/edit/bash tools never pass
+ * through the host plugin hooks, so the isolation layer applies the same
+ * directory contract through DSH's own working-directory service.
+ */
+async function applyRuntimeInsightWorkdir(
+  runtime: { setWorkingDirectory: (sessionId: string, path: string) => Promise<unknown> },
+  mapping: RuntimeSessionMapping,
+) {
+  const rootDSH = RuntimeSessionMap.ancestry(mapping.dshSessionID).at(-1) ?? mapping.dshSessionID
+  const root = RuntimeSessionMap.get(rootDSH) ?? mapping
+  if (root.agent !== "octo_insight") return
+  const target = path.join(mapping.directory, ".octo", root.octoSessionID, "outputs")
+  await mkdir(target, { recursive: true })
+  await runtime.setWorkingDirectory(mapping.dshSessionID, target)
+}
+
+const continuingRuntime = new Map<string, Promise<MessageV2.WithParts | undefined>>()
+
+/**
+ * Continue an interrupted DSH turn.
+ *
+ * DSH has no native continue operation, so this submits a normal prompt whose
+ * text carries the private recovery marker. The projection turns that user
+ * message into the synthetic recovery turn the shared UI already merges into
+ * the previous logical turn. Concurrent clicks for one session share the first
+ * submission (the same contract as the legacy prompt loop).
+ */
+export async function continueRuntimeSession(octoSessionID: string) {
+  const pending = continuingRuntime.get(octoSessionID)
+  if (pending) return pending
+  const run = (async () => {
+    const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
+    if (!mapping) return undefined
+    const messages = (await getRuntimeSessionMessages(octoSessionID)) ?? []
+    const last = messages.at(-1)
+    if (!last) return undefined
+    if (!SessionContinue.resumable(messages)) return last
+    const lastUser = messages.findLast((row) => row.info.role === "user")
+    const picked = lastUser?.info.role === "user" ? lastUser.info.model : undefined
+    const route =
+      picked !== undefined && picked.providerID !== "unknown" && picked.modelID !== "unknown"
+        ? { provider: picked.providerID, model: picked.modelID }
+        : undefined
+    const text = continueRecoveryPrompt(last.info.role === "assistant" ? last.info.error : undefined)
+    return promptRuntimeSession(octoSessionID, [{ type: "text", text }], route === undefined ? {} : { route })
+  })()
+  continuingRuntime.set(octoSessionID, run)
+  try {
+    return await run
+  } finally {
+    continuingRuntime.delete(octoSessionID)
+  }
 }
 
 /**
@@ -1486,6 +1552,7 @@ export async function submitRuntimePromptAsync(
   if (SubmitGate.stopping(mapping.dshSessionID)) throw submitStopping()
   // M10-0-3b: the routing select must carry the requested effort (see above).
   const runtime = await runtimeForPrompt(mapping.dshSessionID, mapping.directory, routeWithEffort(mapping.dshSessionID, options.route))
+  await applyRuntimeInsightWorkdir(runtime, mapping)
   const blocks = await toContentBlocksWithAttachments(parts, runtime.control)
   if (blocks.length === 0) throw new Error("a DSH prompt needs at least one text part")
   const ticket = SubmitGate.enter(mapping.dshSessionID)
@@ -2555,6 +2622,7 @@ export async function commandRuntimeSession(
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  await applyRuntimeInsightWorkdir(runtime, mapping)
   const text = `/${command}${args ? ` ${args}` : ""}`
   const blocks = await toCommandContentBlocks(text, parts)
   const context = commandContext(parts)
@@ -2632,6 +2700,7 @@ export async function commandRuntimeNative(
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  await applyRuntimeInsightWorkdir(runtime, mapping)
   const blocks = await toCommandContentBlocks(line, parts)
   const context = commandContext(parts)
   const turn = commandTurnContext(parts)

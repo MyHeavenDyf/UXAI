@@ -14,6 +14,7 @@ import { TaskPlan, type ActiveClaim } from "./task-plan"
 import { RuntimeTurns } from "./runtime-registry"
 import { Session } from "@/session/session"
 import { readSessionDiff } from "./workspace-diff"
+import { captureScheduledResources } from "@/schedule/insight-resources"
 
 const log = Log.create({ service: "runtime-event-bridge" })
 
@@ -901,6 +902,18 @@ function readExitCode(
       }
       if (typeof event.time === "number") lastBoundary.set(event.sessionId, event.time)
       const call = sessionCalls(event.sessionId).get(event.callId)
+      if (mapping !== undefined) {
+        const content = record.content
+        captureScheduledResources(mapping.octoSessionID, call?.name ?? "tool", {
+          content: Array.isArray(content)
+            ? content
+            : typeof content === "string"
+              ? [{ type: "text", text: content }]
+              : [],
+          isError: record.isError === true,
+          ...(record.structuredContent === undefined ? {} : { structuredContent: record.structuredContent }),
+        })
+      }
       // Release the cached call whether or not this session tracks evidence.
       sessionCalls(event.sessionId).delete(event.callId)
       // Plan control tools (`octo_plan_*`) are not work: recording them would

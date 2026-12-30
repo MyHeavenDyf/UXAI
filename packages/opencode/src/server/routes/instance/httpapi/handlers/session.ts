@@ -65,6 +65,7 @@ import { engineForSession } from "@/runtime/engine"
 import {
   commandRuntimeSession,
   commandRuntimeNative,
+  continueRuntimeSession,
   runWithRuntimeCommandContext,
   nativeCommandMessage,
   forkRuntimeSession,
@@ -842,6 +843,11 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     }) {
       const request = yield* HttpServerRequest.HttpServerRequest
       configureModelsApiHeaders(request.headers)
+      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) {
+        const message = yield* Effect.promise(() => continueRuntimeSession(ctx.params.sessionID))
+        if (!message) return yield* Effect.fail(new HttpApiError.BadRequest({}))
+        return HttpServerResponse.jsonUnsafe(message, { headers: { [RUNTIME_HEADER]: "dsh" } })
+      }
       yield* SessionError.mapStorageNotFound(session.get(ctx.params.sessionID))
       yield* continueOwnership(ctx.params.sessionID, request.headers)
       const messages = yield* session.messages({ sessionID: ctx.params.sessionID })

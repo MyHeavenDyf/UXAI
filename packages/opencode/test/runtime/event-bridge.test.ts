@@ -7,6 +7,7 @@ import { attachRuntimeEventBridge } from "../../src/runtime/event-bridge"
 import { RuntimeSessionMap } from "../../src/runtime/session-map"
 import { resetDatabase } from "../fixture/db"
 import { tmpdir } from "../fixture/fixture"
+import { scheduledResources } from "@/schedule/insight-resources"
 
 type Seen = { type: string; properties: Record<string, unknown> }
 
@@ -305,6 +306,43 @@ describe("runtime event bridge streaming rows", () => {
       ["ses_octo", "idle"],
     ])
     expect(seen.filter((event) => event.type === "session.idle")).toHaveLength(1)
+  })
+
+  test("captures a scheduled MCP resource link from a DSH tool result", async () => {
+    await using tmp = await tmpdir()
+    RuntimeSessionMap.upsert({ dshSessionID: "ses_dsh", octoSessionID: "ses_octo", directory: tmp.path, migrated: false })
+    const resources = new Map<string, string>()
+    scheduledResources.set("ses_octo", { files: resources, tasks: new Set() })
+    try {
+      await observe(tmp.path, (emit) => {
+        emit({
+          type: "tool.called",
+          sessionId: "ses_dsh",
+          callId: "c1",
+          name: "uxr-tool_get_task_result",
+          arguments: "{}",
+        })
+        emit({
+          type: "tool.result",
+          sessionId: "ses_dsh",
+          callId: "c1",
+          message: {
+            toolCallId: "c1",
+            content: [
+              {
+                type: "resource_link",
+                uri: "https://example.com/report.html",
+                name: "report.html",
+                mimeType: "text/html",
+              },
+            ],
+          },
+        })
+      })
+      expect(resources.get("https://example.com/report.html")).toBe("report.html")
+    } finally {
+      scheduledResources.delete("ses_octo")
+    }
   })
 
   test("mirrors DSH todo/write into the product todo list", async () => {

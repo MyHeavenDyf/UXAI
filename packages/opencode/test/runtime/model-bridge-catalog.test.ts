@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test"
 import type { Provider } from "../../src/provider/provider"
-import { FALLBACK_CONTEXT_WINDOW, toModelInfo, toModelMessages } from "../../src/runtime/model-bridge"
+import {
+  FALLBACK_CONTEXT_WINDOW,
+  modelUsageFromStep,
+  toModelInfo,
+  toModelMessages,
+} from "../../src/runtime/model-bridge"
 
 const model = (context: number) =>
   ({
@@ -51,5 +56,33 @@ describe("image content handed to the provider (M9-12)", () => {
     expect(content[0]!.type).toBe("text")
     expect(String(content[0]!.text)).toContain("probe.png")
     expect(String(content[0]!.text)).toContain("not sent to the model")
+  })
+})
+
+describe("usage reported for DSH model steps", () => {
+  test("reads the provider response id and total tokens from finish-step", () => {
+    expect(
+      modelUsageFromStep({
+        type: "finish-step",
+        response: { id: "chatcmpl-1" },
+        usage: { inputTokens: 10, outputTokens: 4, totalTokens: 14 },
+      }),
+    ).toEqual({ requestId: "chatcmpl-1", totalTokens: 14 })
+  })
+
+  test("computes total tokens when the provider omits totalTokens", () => {
+    expect(
+      modelUsageFromStep({
+        type: "finish-step",
+        response: { id: "chatcmpl-2" },
+        usage: { inputTokens: 7, outputTokens: 3 },
+      }),
+    ).toEqual({ requestId: "chatcmpl-2", totalTokens: 10 })
+  })
+
+  test("ignores steps without a response id or usage", () => {
+    expect(modelUsageFromStep({ type: "finish-step", usage: { totalTokens: 5 } })).toBeUndefined()
+    expect(modelUsageFromStep({ type: "finish-step", response: { id: "chatcmpl-3" } })).toBeUndefined()
+    expect(modelUsageFromStep({ type: "text-delta", text: "x" })).toBeUndefined()
   })
 })
