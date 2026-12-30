@@ -35,8 +35,9 @@ test("工具摘要和悬浮提示隐藏设计路径，保留真实参数和普�
     { ...call("glob", "done", "glob"), input: { pattern: ".octo/ABC123xy/**" } },
     { ...call("search", "done", "search"), input: { query: ".octo/ABC123xy/index.html" } },
     { ...call("bash"), input: { command: `cat "${path}"` } },
-    { ...call("read", "error", "read"), filePath: path, failureSummary: "未找到设计文件 index.html" },
+    { ...call("read", "error", "read"), filePath: path, error: `File not found: ${path}\n\nDid you mean one of these?\n${path}.bak` },
     { ...call("edit", "done", "edit"), filePath: "src/output/index.html" },
+    { ...call("read-placeholder", "error", "read"), filePath: path, error: "File not found: D:\\octo-new-project\\[设计文件]" },
   ]
   const original = structuredClone(tools)
   const container = document.createElement("div")
@@ -44,12 +45,13 @@ test("工具摘要和悬浮提示隐藏设计路径，保留真实参数和普�
   try {
     const rows = [...container.querySelectorAll<HTMLElement>("[data-tool-call-id]")]
     expect(rows).toHaveLength(tools.length)
-    for (const row of rows) expect(row.textContent + row.title).not.toMatch(/\.octo|ABC123xy|workspace/)
+    for (const row of rows) expect(row.textContent + row.title).not.toMatch(/\.octo|ABC123xy|workspace|octo-new-project/)
     expect(rows[0].textContent).toContain("设计文件或目录")
     expect(rows[1].textContent).toContain("设计文件 index.html")
     expect(rows[2].title).toBe('cat "设计文件 index.html"')
     expect(rows[3].textContent).toContain("未找到设计文件 index.html")
     expect(rows[4].title).toBe("src/output/index.html")
+    expect(rows[5].textContent).toContain("未找到设计文件或目录")
     expect(tools).toEqual(original)
   } finally {
     dispose()

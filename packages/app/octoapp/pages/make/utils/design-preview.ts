@@ -1,4 +1,3 @@
-import type { Message, Part, TextPart, TextPartInput } from "@opencode-ai/sdk/v2/client"
 import { unwrapMetaTool } from "@opencode-ai/ui/message-part-meta"
 import type { OutputCard } from "../components/insight-turn"
 
@@ -18,21 +17,24 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 
 function validName(name: unknown): name is string {
-  return typeof name === "string" && !!name && name.trim() === name && Array.from(name).length <= 48
-    && !/^\.|\.$|[\\/:*?"<>|#%\p{Cc}]/u.test(name)
+  return (
+    typeof name === "string" &&
+    !!name &&
+    name.trim() === name &&
+    Array.from(name).length <= 48 &&
+    !/^\.|\.$|[\\/:*?"<>|#%\p{Cc}]/u.test(name)
+  )
 }
 
 const copyNumber = / \((?:[2-9]|[1-9]\d+)\)$/
 
-// 代码工作区的副本直接在 output 下。历史版本还有会话前缀和散列后缀。
+// 项目和会话工作区统一使用 D2C_页面名（同名追加序号）。
 export function isDesignPreviewFile(path?: string): boolean {
   const normalized = path?.replace(/\\/g, "/")
-  const folder = normalized?.match(/^(?:(?:[a-zA-Z]:)?\/(?:.*\/)?)?output\/D2C_([^/]+)\/index\.html$/)?.[1]
-  if (folder) return validName(folder.replace(copyNumber, "")) || validName(folder)
-  const match = normalized?.match(
-    /(?:^|\/)(?:\.octo\/ses_[\w-]+\/outputs|output\/(?:[\w-]{12}|ses_[\w-]{1,11}))\/([^/]+)-[a-f0-9]{12}\/index\.html$/,
-  )
-  return validName(match?.[1])
+  const folder = normalized?.match(
+    /^(?:(?:[a-zA-Z]:)?\/(?:.*\/)?)?(?:output|\.octo\/ses_[\w-]+\/outputs)\/D2C_([^/]+)\/index\.html$/,
+  )?.[1]
+  return !!folder && (validName(folder.replace(copyNumber, "")) || validName(folder))
 }
 
 export function designInputFromPart(part: unknown): Record<string, unknown> | undefined {
@@ -60,25 +62,16 @@ function parseDesignPreview(preview: unknown): DesignPreview | undefined {
   if (!validName(name)) return undefined
   if ((scope !== "session" && scope !== "project") || kind !== "html") return undefined
   if (typeof path !== "string") return undefined
-  const page = scope === "project" && path.match(/^output\/D2C_([^/]+)\/index\.html$/)?.[1]
-  if (page) {
-    if (page !== name && page.replace(copyNumber, "") !== name) return undefined
-  } else {
-    const prefix = sessionID.length >= 16 ? sessionID.slice(4, 16) : sessionID
-    const folder = scope === "project" ? `output/${prefix}/` : ""
-    if (path !== `${folder}${name}-${id}/index.html`) return undefined
-  }
+  const pattern = scope === "project" ? /^output\/D2C_([^/]+)\/index\.html$/ : /^D2C_([^/]+)\/index\.html$/
+  const page = path.match(pattern)?.[1]
+  if (!page || (page !== name && page.replace(copyNumber, "") !== name)) return undefined
   return { id, sessionID, name, path, scope, kind }
 }
 
-function designPreviewLocation(preview: DesignPreview, directory: string) {
+function designPreviewCard(preview: DesignPreview, directory: string): OutputCard {
   const root = directory.replace(/\\/g, "/").replace(/\/+$/, "")
   const folder = preview.scope === "session" ? `${root}/.octo/${preview.sessionID}/outputs` : root
-  return { folder, filePath: `${folder}/${preview.path}` }
-}
-
-function designPreviewCard(preview: DesignPreview, directory: string): OutputCard {
-  const { filePath } = designPreviewLocation(preview, directory)
+  const filePath = `${folder}/${preview.path}`
   return {
     id: `design-preview-${preview.id}`,
     title: preview.name,
@@ -88,13 +81,6 @@ function designPreviewCard(preview: DesignPreview, directory: string): OutputCar
     sessionId: preview.sessionID,
     createdAt: new Date(),
   }
-}
-
-export function isDesignSourceLink(link: string) {
-  const path = link.trim()
-  if (/[<>\r\n]/.test(path)) return false
-  const folder = path.match(/(?:^|[/\\])\.octo[/\\](?!ses_[\w-]+[/\\]outputs[/\\])([^/\\]+)/i)?.[1]
-  return !!folder && designCode.test(folder)
 }
 
 // 目录和压缩包可能直接以口令命名。只保留常见设计文件的文件名，隐藏工作区前缀。
@@ -121,7 +107,7 @@ export function redactDesignPaths(text: string) {
       return /(?:^|[/\\])(?:\.octo|\[设计文件\])(?:[/\\]|$)/i.test(path) ? "未找到" + designFileLabel(path) : message
     })
     // 工具摘要、命令和 MCP 清单中也会出现路径，包括 JSON 转义后的反斜杠。
-    .replace(/[^\r\n`"'<>|&;，。；）)]+/g, (part) => designMarker.test(part) ? part.replace(designPath, designFileLabel) : part)
+    .replace(/[^\r\n`"'<>|&;，。；）)]+/g, (part) => (designMarker.test(part) ? part.replace(designPath, designFileLabel) : part))
 }
 
 // 口令也会以裸值出现在 taskId、压缩包名和返回的文件清单中。只改显示副本，保留原始入参供调用和轮询。
@@ -132,10 +118,11 @@ export function redactDesignText(text: string, input?: Record<string, unknown>) 
   const raw = typeof input?.input === "string" ? input.input.trim() : ""
   const task = typeof input?.task === "string" ? input.task.trim() : ""
   // 自定义 saveName 时，task 是别名，实际口令以 MCP 返回的来源字段为准。
-  const code = raw.match(/##([\w-]{8})##/)?.[1]
-    ?? raw.match(designCode)?.[0]
-    ?? text.matchAll(labeledCode).next().value?.[2]
-    ?? (task.startsWith("input:") ? task.slice(6).match(designCode)?.[0] : undefined)
+  const code =
+    raw.match(/##([\w-]{8})##/)?.[1] ??
+    raw.match(designCode)?.[0] ??
+    text.matchAll(labeledCode).next().value?.[2] ??
+    (task.startsWith("input:") ? task.slice(6).match(designCode)?.[0] : undefined)
   const masked = redactDesignPaths(text)
     .replace(/##[\w-]{8}##/g, "***")
     .replace(labeledCode, "$1***")
@@ -152,48 +139,5 @@ export function createDesignPreviewListener() {
     seen.add(preview.id)
     if (!directory || preview.sessionID !== current) return undefined
     return designPreviewCard(preview, directory)
-  }
-}
-
-// 只认主会话最后一轮的完成消息，子任务的工具输出和模型生成的文本都不能发起确认。
-export function pendingDesignFollowUp(sessionID: string, userID: string, reply: Message, parts: readonly Part[]) {
-  if (reply.role !== "assistant" || reply.sessionID !== sessionID || reply.parentID !== userID) return
-  if (reply.error || reply.finish !== "stop") return
-  const part = parts.find((p) => p.type === "text" && !p.synthetic && !p.ignored)
-  if (part?.type !== "text" || part.messageID !== reply.id || part.sessionID !== sessionID) return
-  const octo = part.metadata?.octo
-  if (!record(octo) || !record(octo.designFollowUp)) return
-  const preview = parseDesignPreview(octo.designFollowUp.preview)
-  if (preview?.sessionID !== sessionID) return
-  const tasks = octo.designFollowUp.tasks
-  if (!Array.isArray(tasks) || !tasks.length || !tasks.every((task) => typeof task === "string" && task.trim())) return
-  const { designFollowUp: _, ...remaining } = octo
-  const dismissed: TextPart = { ...part, metadata: { ...part.metadata, octo: remaining } }
-  return {
-    preview,
-    tasks: tasks.map((task) => redactDesignText(task.trim())),
-    dismissed,
-  }
-}
-
-// 续轮只带上用户确认的需求和已经导入的副本，避免带入原始下载指令、输入框草稿或附件。
-export function designResumePart(
-  pending: NonNullable<ReturnType<typeof pendingDesignFollowUp>>,
-  directory: string,
-): TextPartInput {
-  const { preview, tasks } = pending
-  const { folder, filePath } = designPreviewLocation(preview, directory)
-  const text = [
-    preview.scope === "project" ? `[Workspace]: ${directory}` : `[Artifact Folder]: ${folder}`,
-    "[Existing artifacts in this session]",
-    `- ${filePath}`,
-    "---",
-    "设计稿已导入，无需重新下载。请读取上面列出的 HTML，基于该副本完成以下已确认的需求。修改原页面时请直接使用 edit 并保留相对资源路径。",
-    ...tasks.map((task) => `- ${task}`),
-  ].join("\n")
-  return {
-    type: "text",
-    text,
-    metadata: { displayText: ["继续修改", ...tasks].join("\n"), octoDesignScope: preview.scope, octoDesignResume: true },
   }
 }

@@ -37,7 +37,11 @@ for (const effect of [false, true]) {
       for (const [name, content] of Object.entries(files)) await Bun.write(path.join(source, name), content)
       for (const scope of ["session", "project"] as const) {
         const preview = await importOctoDesign({
-          sessionID, scope, directory: tmp.path, messageID: "msg_1", pending: new Map(),
+          sessionID,
+          scope,
+          directory: tmp.path,
+          messageID: "msg_1",
+          pending: new Map(),
           input: { input: "##AbCd1234##", projectRoot: tmp.path },
           text: [
             "# 设计稿下载完成（分享口令模式）",
@@ -50,39 +54,36 @@ for (const effect of [false, true]) {
         if (!preview) throw new Error("Missing design preview")
         const id = preview.id
         const folder = path.basename(path.dirname(preview.path))
+        expect(folder).toBe("D2C_设计 示例")
+        expect(preview.path).toBe(scope === "project" ? "output/D2C_设计 示例/index.html" : "D2C_设计 示例/index.html")
         const key = scope === "session" ? sessionID : base64Encode(tmp.path)
-        const root = scope === "session"
-          ? path.join(tmp.path, ".octo", key, "outputs", folder)
-          : path.join(tmp.path, "output", folder)
+        const root =
+          scope === "session"
+            ? path.join(tmp.path, ".octo", key, "outputs", folder)
+            : path.join(tmp.path, "output", folder)
         const route = scope === "session" ? "session" : "output"
         const entry = new URL(`http://localhost/artifact/d2c/${route}/${key}/${folder}/index.html`)
         // Iframe subresources do not inherit the SDK directory header or query string.
         const request = (name: string) => client.request(new URL(name, entry))
         const marker = path.join(root, ".octo-d2c.json")
         if (scope === "project") {
-          expect(preview.path).toBe("output/D2C_设计 示例/index.html")
-          const oldKey = sessionID.slice(4, 16)
-          const oldFolder = `设计 示例-${id}`
-          const oldDir = path.join(tmp.path, "output", oldKey, oldFolder)
-          await Bun.write(path.join(oldDir, ".octo-d2c.json"), JSON.stringify({ sessionID, id, kind: "html" }))
-          await Bun.write(path.join(oldDir, "index.html"), "legacy")
-          const legacy = new URL(`/artifact/d2c/project/${oldKey}/${oldFolder}/index.html`, entry)
-          expect(await (await client.request(legacy)).text()).toContain("legacy")
           await Bun.write(path.join(tmp.path, "output/D2C_other/index.html"), "unmarked")
           expect((await request("../D2C_other/index.html")).status).toBe(404)
           // A valid marker copied from another workspace cannot grant access here.
           await using other = await tmpdir({ git: true })
-          const created = await client.request("http://localhost/session", {
-            method: "POST", headers: { ...headers, "x-opencode-directory": other.path }, body: "{}",
+          const otherSession = await client.request("http://localhost/session", {
+            method: "POST",
+            headers: { ...headers, "x-opencode-directory": other.path },
+            body: "{}",
           })
-          expect(created.status).toBe(200)
+          expect(otherSession.status).toBe(200)
           const foreign = path.join(other.path, "output", folder)
           await Bun.write(path.join(foreign, ".octo-d2c.json"), await Bun.file(marker).text())
           await Bun.write(path.join(foreign, "index.html"), "other workspace")
           const otherEntry = new URL(`/artifact/d2c/output/${base64Encode(other.path)}/${folder}/index.html`, entry)
           expect((await client.request(otherEntry)).status).toBe(404)
         }
-        expect((await request("../other-0123456789ab/index.html")).status).toBe(404)
+        expect((await request("../D2C_other/index.html")).status).toBe(404)
         const page = await request("index.html")
         expect(page.status).toBe(200)
         expect(page.headers.get("content-security-policy")).toContain("sandbox allow-scripts;")

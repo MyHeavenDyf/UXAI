@@ -176,7 +176,6 @@ const fixtureDesignTool = (pending = 0) =>
     execute: async (args: unknown) => {
       if (!args || typeof args !== "object" || !("projectRoot" in args) || typeof args.projectRoot !== "string")
         throw new Error("Expected projectRoot")
-      if ("remainingTasks" in args) throw new Error("Agent-only tasks leaked to MCP")
       if ("input" in args && args.input === "d4Sc9e87") {
         if ("downloadOnly" in args && args.downloadOnly) throw new Error("Expected HTML conversion")
         const text = [
@@ -3568,60 +3567,37 @@ itDesign.live(
 )
 
 itDesign.live(
-  "Octo preview pauses compound requests until a new confirmed turn, including delegated edits",
+  "Octo preview imports HTML and continues compound edit requests on the copy without touching raw source",
   () =>
     provideTmpdirServer(
       Effect.fnUntraced(function* ({ dir, llm }) {
-        const { prompt, sessions, chat, request } = yield* designSession("Confirm remaining work")
+        const { prompt, sessions, chat, request } = yield* designSession("Compound edits")
         const metadata = { octoDesignScope: "project" }
-        const tasks = ["把顶部导航改成深色", "增加一个搜索框"]
-        const text = "d4Sc9e87 获取设计数据，生成 HTML，" + tasks.join("，")
+        const text = "d4Sc9e87 获取设计数据，生成 HTML，把顶部导航改成深色，增加一个搜索框"
         const file = path.join(dir, "output", "D2C_订单详情", "index.html")
         const source = path.join(dir, ".octo", "订单详情", "index.html")
         yield* Effect.promise(() => Bun.write(source, "original"))
-        yield* llm.tool(designTool, { projectRoot: dir, remainingTasks: tasks })
-        const reply = yield* prompt.prompt({ ...request, parts: [{ type: "text", text, metadata }] })
-        const preview = { sessionID: chat.id, scope: "project", path: "output/D2C_订单详情/index.html" }
-        expect(reply.parts).toMatchObject([{ type: "text", metadata: { octo: { designFollowUp: { tasks, preview } } } }])
-        expect(JSON.stringify(reply.parts)).not.toMatch(/d4Sc9e87|\.octo/)
-        expect((yield* prompt.loop({ sessionID: chat.id })).info.id).toBe(reply.info.id)
-        expect(yield* llm.calls).toBe(1)
-        expect(yield* Effect.promise(() => Bun.file(file).text())).toBe("original")
-        const [first] = yield* llm.inputs
-        expect(first).toMatchObject({ tool_choice: "required", tools: [{ function: { name: designTool } }] })
-        expect(JSON.stringify(first.tools)).toContain("remainingTasks")
-
-        yield* llm.tool("task", { description: "edit the copy", prompt: "修改已确认的页面", subagent_type: "octo_design" })
+        yield* llm.tool("task", { description: "import and edit", prompt: text, subagent_type: "octo_design" })
+        yield* llm.tool(designTool, { projectRoot: dir, downloadOnly: true })
         yield* llm.tool("read", { filePath: file })
         yield* llm.tool("edit", { filePath: file, oldString: "original", newString: '<nav class="dark"><input /></nav>' })
         yield* llm.text("edits done")
         yield* llm.text("finished")
-        const confirmed = yield* prompt.prompt({
-          ...request,
-          parts: [{
-            type: "text", text: `[Workspace]: ${dir}\n[Existing artifacts in this session]\n- ${file}\n---\n${tasks.join("\n")}`,
-            metadata: { ...metadata, displayText: "继续修改", octoDesignResume: true },
-          }],
-        })
-        expect(confirmed.parts).toContainEqual(expect.objectContaining({ type: "text", text: "finished" }))
-        const edits = (yield* llm.inputs).slice(1)
-        expect(edits).toHaveLength(5)
-        expect(JSON.stringify(edits[1].messages)).toContain("D2C_订单详情")
-        for (const task of tasks) expect(JSON.stringify(edits[1].messages)).toContain(task)
-        for (const edit of edits) {
-          expect(JSON.stringify(edit.tools)).not.toContain(designTool)
-          expect(JSON.stringify(edit.messages)).not.toContain("designFollowUp")
-        }
+        const reply = yield* prompt.prompt({ ...request, parts: [{ type: "text", text, metadata }] })
+        expect(reply.parts).toContainEqual(expect.objectContaining({ type: "text", text: "finished" }))
         const [child] = yield* sessions.children(chat.id)
         const tools = yield* designTools(child.id)
-        expect(tools.map((part) => part.tool)).toEqual(["read", "edit"])
+        expect(tools.map((part) => part.tool)).toEqual([designTool, "read", "edit"])
+        expect(tools[0].state.metadata.octoDesignPreview).toMatchObject({
+          sessionID: chat.id,
+          scope: "project",
+          path: "output/D2C_订单详情/index.html",
+        })
+        expect(tools[0].state.output).toContain(file)
+        expect(tools[0].state.output).not.toContain("无需重复生成")
         expect(yield* Effect.promise(() => Bun.file(file).text())).toContain('<nav class="dark">')
         expect(yield* Effect.promise(() => Bun.file(source).text())).toBe("original")
-        // Excluding the download tool must not change the session's permissions.
-        yield* llm.tool(designTool, { projectRoot: dir })
-        const next = yield* prompt.prompt({ ...request, parts: [{ type: "text", text: "d4Sc9e87 获取设计数据", metadata }] })
-        expect(next.parts).toMatchObject([{ type: "text", text: "设计稿已导入，HTML 预览已就绪。" }])
-        expect(JSON.stringify(next.parts)).not.toContain("designFollowUp")
+        expect(yield* llm.calls).toBe(6)
       }),
       {
         git: true,
@@ -3636,27 +3612,29 @@ for (const polls of [0, 8]) {
   // Each request gets a fresh MCP tool definition. Only the server's poll count persists.
   const delegated = testEffect(makeHttp(mcpStub(() => ({ [designTool]: { ...tool } }))))
   delegated.live(
-    `Octo preview validates delegated tasks and asks only in the parent after ${polls} pending polls`,
+    `Octo pure preview finishes both parent and child after ${polls} pending polls`,
     () =>
       provideTmpdirServer(
         Effect.fnUntraced(function* ({ dir, llm }) {
           const { prompt, sessions, chat, request } = yield* designSession("Delegated import")
           yield* Effect.promise(() => Bun.write(path.join(dir, ".octo", "AbCd1234", "index.html"), "page"))
-          yield* llm.tool("task", { description: "get design", prompt: "下载设计并增加搜索框", subagent_type: "octo_design" })
-          yield* llm.tool(designTool, { projectRoot: dir, input: "##AbCd1234##", remainingTasks: ["增加搜索框"] })
+          yield* llm.tool("task", { description: "get design", prompt: "##AbCd1234##", subagent_type: "octo_design" })
+          yield* llm.tool(designTool, { projectRoot: dir, input: "##AbCd1234##" })
           if (polls) yield* llm.tool(designTool, { projectRoot: dir, task: "input:AbCd1234" })
           yield* llm.text("unexpected extra request")
           const reply = yield* prompt.prompt({
             ...request,
-            parts: [{ type: "text", text: "##AbCd1234## 帮我把设计稿拿过来看看，再增加搜索框", metadata: { octoDesignScope: "session" } }],
+            parts: [{ type: "text", text: "##AbCd1234## 获取设计数据，生成 HTML", metadata: { octoDesignScope: "session" } }],
           })
-          expect(reply.parts).toMatchObject([{ type: "text", metadata: { octo: { designFollowUp: {
-            tasks: ["增加搜索框"], preview: { scope: "session", sessionID: chat.id },
-          } } } }])
+          expect(reply.parts).toMatchObject([{ type: "text", text: "设计稿已导入，HTML 预览已就绪。" }])
           const [child] = yield* sessions.children(chat.id)
-          const childReply = yield* prompt.loop({ sessionID: child.id })
-          expect(JSON.stringify(childReply.parts)).not.toContain("designFollowUp")
-          expect((yield* designTools(child.id)).filter((p) => p.tool === designTool)).toHaveLength(polls ? 2 : 1)
+          const downloads = (yield* designTools(child.id)).filter((p) => p.tool === designTool)
+          expect(downloads).toHaveLength(polls ? 2 : 1)
+          expect(downloads.at(-1)?.state.metadata.octoDesignPreview).toMatchObject({
+            scope: "session",
+            sessionID: chat.id,
+            path: "D2C_设计预览/index.html",
+          })
           expect(yield* llm.calls).toBe(polls ? 3 : 2)
         }),
         { git: true, config: providerCfg },
@@ -3666,7 +3644,7 @@ for (const polls of [0, 8]) {
 }
 
 itDesign.live(
-  "Octo preview continues for attachments and incomplete imports, but waits on edits",
+  "Octo preview preserves MCP output on incomplete imports and gives copy path for attachments",
   () =>
     provideTmpdirServer(
       Effect.fnUntraced(function* ({ dir, llm }) {
@@ -3675,8 +3653,9 @@ itDesign.live(
             const { prompt, chat, request } = yield* designSession("Preview boundaries", "octo_design")
             const metadata = { octoDesignScope: "project" }
             const text = "d4Sc9e87 获取设计数据，生成html"
-            const filePath = path.join(dir, ".octo", "订单详情", "index.html")
-            // The manifest mentions index.html but no file exists. Let the agent handle the failure.
+            const source = path.join(dir, ".octo", "订单详情", "index.html")
+            const copy = path.join(dir, "output", "D2C_订单详情", "index.html")
+            // The manifest mentions index.html but no file exists. Preserve raw MCP output so the agent can handle it.
             yield* llm.tool(designTool, { projectRoot: dir, input: "d4Sc9e87" })
             yield* llm.text("preview unavailable")
             const failed = yield* prompt.prompt({
@@ -3684,16 +3663,9 @@ itDesign.live(
               parts: [{ type: "text", text: text + "，增加搜索框", metadata }],
             })
             expect(failed.parts).toContainEqual(expect.objectContaining({ type: "text", text: "preview unavailable" }))
-            yield* Effect.promise(() => Bun.write(filePath, "fixture HTML"))
-            const task = "按原稿把按钮改成蓝色"
+            yield* Effect.promise(() => Bun.write(source, "fixture HTML"))
             yield* llm.tool(designTool, { projectRoot: dir, input: "d4Sc9e87" })
-            const waiting = yield* prompt.prompt({
-              ...request,
-              parts: [{ type: "text", text: text + "，" + task, metadata }],
-            })
-            expect(waiting.parts).toMatchObject([{ metadata: { octo: { designFollowUp: { tasks: [task] } } } }])
-            yield* llm.tool(designTool, { projectRoot: dir, input: "d4Sc9e87" })
-            yield* llm.tool("read", { filePath })
+            yield* llm.tool("read", { filePath: copy })
             yield* llm.text("continued")
             const reply = yield* prompt.prompt({
               ...request,
@@ -3705,15 +3677,18 @@ itDesign.live(
             expect(reply.parts).toContainEqual(expect.objectContaining({ type: "text", text: "continued" }))
             const done = yield* designTools(chat.id)
             const downloads = done.filter((part) => part.tool === designTool)
-            expect(downloads).toHaveLength(3)
+            expect(downloads).toHaveLength(2)
             expect(downloads[0].state.metadata.octoDesignPreview).toBeUndefined()
-            expect(downloads[0].state.output).toBe("设计稿已下载，暂无可预览的页面。")
-            for (const download of downloads.slice(1)) {
-              expect(download.state.metadata.octoDesignPreview).toMatchObject({ sessionID: chat.id, kind: "html" })
-            }
+            expect(downloads[0].state.output).toContain("# 设计稿处理完成")
+            expect(downloads[1].state.metadata.octoDesignPreview).toMatchObject({
+              sessionID: chat.id,
+              path: "output/D2C_订单详情/index.html",
+              kind: "html",
+            })
+            expect(downloads[1].state.output).toContain(copy)
             const reads = done.filter((part) => part.tool === "read")
             expect(reads).toHaveLength(1)
-            for (const read of reads) expect(read.state.output).toContain("fixture HTML")
+            expect(reads[0].state.output).toContain("fixture HTML")
           }),
         )
       }),

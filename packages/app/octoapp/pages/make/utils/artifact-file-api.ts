@@ -418,13 +418,13 @@ function getDesignPreviewUrl(sdkUrl: string, directory: string, entry: string) {
   const segments = entry.split("/")
   const base = `${sdkUrl.replace(/\/+$/, "")}/artifact/d2c`
   const folder = encodeURIComponent(segments.at(-2)!)
-  // 项目文件面板没有会话 ID，静态资源也不会继承入口页的查询参数。
   if (segments.length === 3 && segments[0] === "output" && directory) {
     return `${base}/output/${base64Encode(directory)}/${folder}/index.html`
   }
-  const session = segments[0] === ".octo"
-  if (segments.length !== (session ? 5 : 4)) return undefined
-  return `${base}/${session ? "session" : "project"}/${segments[1]}/${folder}/index.html`
+  if (segments.length === 5 && segments[0] === ".octo" && segments[2] === "outputs") {
+    return `${base}/session/${segments[1]}/${folder}/index.html`
+  }
+  return undefined
 }
 
 export function getArtifactServeUrl(

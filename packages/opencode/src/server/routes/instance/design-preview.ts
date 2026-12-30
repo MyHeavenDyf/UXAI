@@ -32,28 +32,24 @@ const extraMime: Record<string, string> = {
   ".eot": "application/vnd.ms-fontobject",
 }
 
-// Older projects used the first 12 characters of the session ID in output/.
-function owner(scope: "project" | "session", key: string) {
-  if (scope === "project" && key.length >= 16) return undefined
-  const prefix = scope === "project" && !key.startsWith("ses_")
-  if (!(prefix ? /^[\w-]{12}$/ : /^ses_[\w-]+$/).test(key)) return undefined
-  const rows = Database.use((db) =>
-    db.select({ id: SessionTable.id, directory: SessionTable.directory })
+function owner(key: string) {
+  if (!/^ses_[\w-]+$/.test(key)) return undefined
+  return Database.use((db) =>
+    db
+      .select({ id: SessionTable.id, directory: SessionTable.directory })
       .from(SessionTable)
-      .where(prefix ? sql`${SessionTable.id} GLOB ${"ses_" + key + "*"}` : sql`${SessionTable.id} = ${key}`)
-      .limit(2)
-      .all(),
+      .where(sql`${SessionTable.id} = ${key}`)
+      .get(),
   )
-  return rows.length === 1 ? rows[0] : undefined
 }
 
-// The folder no longer identifies its session. Resolve only known workspaces,
-// then verify the import marker against its owning session before serving files.
+// Resolve only known workspaces, then verify the import marker against its owning session.
 function outputDirectory(key: string) {
   const dir = base64Decode(key)
   if (!path.isAbsolute(dir)) return undefined
   return Database.use((db) =>
-    db.select({ directory: SessionTable.directory })
+    db
+      .select({ directory: SessionTable.directory })
       .from(SessionTable)
       .where(sql`${SessionTable.directory} = ${path.resolve(dir)}`)
       .get(),
@@ -78,33 +74,34 @@ async function readPreview(url: string) {
   const pathname = new URL(url, "http://localhost").pathname
   if (!pathname.startsWith(base)) return undefined
   const [scope, key, folder, ...parts] = pathname.slice(base.length).split("/").map(decodeURIComponent)
-  if (scope !== "project" && scope !== "session" && scope !== "output") return undefined
+  if (scope !== "session" && scope !== "output") return undefined
   if (!parts.length || [folder, ...parts].some((p) => !p || /^\.|[\\/:*?"<>|\x00-\x1f]|[. ]$/.test(p))) return undefined
+  if (!/^D2C_.{1,48}(?: \((?:[2-9]|[1-9]\d+)\))?$/u.test(folder)) return undefined
   const name = parts.join("/")
   const html = name === OctoDesignImport.htmlEntry
   if (!html && !OctoDesignImport.isResource(name)) return undefined
 
   const output = scope === "output"
-  const id = folder.match(/^.{1,48}-([a-f0-9]{12})$/u)?.[1]
-  if (output ? !/^D2C_.{1,48}(?: \(\d+\))?$/u.test(folder) : !id) return undefined
-  const session = output ? undefined : owner(scope, key)
+  const session = output ? undefined : owner(key)
   const directory = output ? outputDirectory(key) : session?.directory
   if (!directory) return undefined
-  const parent = scope === "session" ? [".octo", key, "outputs"] : output ? ["output"] : ["output", key]
+  const parent = output ? ["output"] : [".octo", key, "outputs"]
   const root = path.join(await realpath(directory), ...parent, folder)
   const marker = await readRegular(path.join(root, OctoDesignImport.marker))
   if (!marker) return undefined
   const info = JSON.parse(marker.toString("utf8"))
   if (info.kind !== "html" || typeof info.id !== "string" || !/^[a-f0-9]{12}$/.test(info.id)) return undefined
   if (session) {
-    if (info.sessionID !== session.id || info.id !== id) return undefined
-  } else if (typeof info.sessionID !== "string" || owner("session", info.sessionID)?.directory !== directory) return undefined
+    if (info.sessionID !== session.id) return undefined
+  } else if (typeof info.sessionID !== "string" || owner(info.sessionID)?.directory !== directory) return undefined
   const bytes = await readRegular(path.join(root, name))
   if (!bytes) return undefined
   const mime = extraMime[path.extname(name).toLowerCase()] ?? getMime(name)
   const body = html
-    ? [injectSandboxShim, injectEditBridgeStyle, injectEditBridge, injectInspectStyleBridge, injectPickerBridge]
-        .reduce((doc, inject) => inject(doc), decodeHtmlBytes(bytes))
+    ? [injectSandboxShim, injectEditBridgeStyle, injectEditBridge, injectInspectStyleBridge, injectPickerBridge].reduce(
+        (doc, inject) => inject(doc),
+        decodeHtmlBytes(bytes),
+      )
     : new Uint8Array(bytes)
   return new Response(body, {
     headers: {

@@ -3,6 +3,19 @@ import { constants } from "node:fs"
 import * as fs from "node:fs/promises"
 import path from "node:path"
 
+export const DESIGN_TOOL = "octo-d2c_get_design_data"
+export const isDesignAgent = (name: string) => name === "octo_make" || name === "octo_design"
+
+// 仅以下动作可由未修改的原样 HTML 预览直接满足。
+const download = /^(?:获取|下载|拉取|导入)(?:一下|下)?(?:这个|这份)?设计(?:稿(?:数据)?|数据)/
+const convert = /^(?:并且|并|然后|再)?(?:直接)?(?:按(?:照)?(?:原稿|设计稿|原图))?(?:原样)?(?:生成|转为|转成|转换为|转换成|还原为|还原成)(?:一个|一份)?html5?(?:页面|文件)?/i
+const preview = /^(?:并且|并|然后|再|和)?(?:直接|仅需|只要)?(?:在?右侧)?(?:打开)?预览(?:一下)?(?:设计稿|原稿|页面|html5?(?:页面|文件)?)?(?:即可)?/i
+const separators = /[\s，,。！!：:、;；]/g
+const uncertain = /[?？]|什么|为何|怎么|如何|能否|可否|是否|不要|别|只要|仅需|无需|[吗呢][。！!]*$|\[附件\]/
+
+export type DesignRequest = { input: string; pure: boolean; direct: boolean }
+export type DesignTransfer = DesignRequest & { standalone: boolean; html: boolean; bound: boolean }
+
 export type OctoDesignPreview = {
   id: string
   sessionID: string
@@ -20,9 +33,34 @@ export type Context = {
   pending: Map<string, string>
 }
 
+export type DesignTurn = {
+  preview?: Context
+  transfer?: DesignTransfer
+  delivered?: OctoDesignPreview
+  completedChildSessionID?: string
+}
+
 export type Request = Context & {
   input: Record<string, unknown>
   text: string
+}
+
+type PromptPartLike = {
+  type: string
+  text?: string
+  synthetic?: boolean
+  ignored?: boolean
+  metadata?: Record<string, unknown>
+}
+
+type ToolPartLike = {
+  type: string
+  tool?: string
+  state?: {
+    status?: string
+    input?: Record<string, unknown>
+    metadata?: Record<string, unknown>
+  }
 }
 
 export class OctoDesignImportError extends Error {
@@ -42,6 +80,154 @@ export const isResource = (file: string) =>
 const excluded = (part: string) => part.startsWith(".") || part === "skills" || part === "node_modules"
 const excludedPage = (part: string) => part === "assets" || excluded(part)
 const digest = (values: string[]) => createHash("sha256").update(JSON.stringify(values)).digest("hex")
+const record = (value: unknown): Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
+
+// 只匹配用户原文中唯一的设计码，保留原始格式（## 分享口令与裸 fileKey 在 MCP 语义不同）。
+export function detectDesignInput(text: string): DesignRequest | undefined {
+  const message = text.replace(/(?:传送口令|分享口令|设计稿口令|设计稿\s*ID)\s*(?:是|为)?/gi, " ")
+  const tokens = message.match(/(?<![\w#/\\-])(?:##[\w-]{8}##|[\w-]{8}|[\w-]{16}|_[a-z\d]{16})(?![\w#/\\-]|\.\w)/gi)
+  if (!tokens) return
+  const bare = (value: string) => /[a-z]/i.test(value) && /\d/.test(value)
+  const keys = message === text ? tokens.filter((t) => t.startsWith("##") || bare(t)) : tokens
+  if (new Set(keys).size !== 1) return
+  const input = keys[0]
+  const explicit = message !== text || input.startsWith("##")
+  if (!explicit && !/设计|原稿/.test(message)) return
+  const raw = message.replaceAll(input, "").trim().replace(/\.$/, "")
+  const request = raw
+    .replace(separators, "")
+    .replace(/^(?:请|麻烦)?(?:帮我|帮忙|给我)?(?:先)?(?:通过|使用|根据|用)?(?:这个|这份)?/, "")
+  const action = request.replace(download, "").replace(/^(?:下载|获取)(?=$|并|然后|再)/, "")
+  const tail = action.replace(convert, "").replace(preview, "")
+  const known = explicit || download.test(request) || /^预览(?:一下)?设计稿$/.test(request)
+  if (known && !tail) return { input, pure: true, direct: true }
+  if (!known || tail === request || uncertain.test(raw)) return { input, pure: false, direct: false }
+  const start = Array.from(raw.matchAll(/[^\s，,。！!：:、;；]/g)).at(-tail.length)?.index
+  const boundary = /[，,。！!、;；\n]\s*$/.test(raw.slice(0, start)) || /^(?:并|然后|再)/.test(tail)
+  return { input, pure: false, direct: boundary }
+}
+
+export function isResourceLibrary(value: unknown) {
+  if (typeof value !== "string") return false
+  const name = value.toLowerCase().replace(/[-_\s]/g, "")
+  return name === "octoagentdesignresourcelibrary" || name === "resourcelibrary"
+}
+
+export function designScope(parts: readonly PromptPartLike[] = []): OctoDesignPreview["scope"] | undefined {
+  for (const part of parts) {
+    if (part.type !== "text") continue
+    const scope = part.metadata?.octoDesignScope
+    if (scope === "session" || scope === "project") return scope
+  }
+  return undefined
+}
+
+// 仅从真实用户输入推导本轮设计码，不从代理任务描述、历史轮次或工作区目录推断。
+export function detectTransfer(
+  parts: readonly PromptPartLike[],
+  skills: readonly string[],
+  formatType?: string,
+): DesignTransfer | undefined {
+  const clean = (value: string) => value.replace(/[\u200b\ufeff]/g, "").replace(/\r\n/g, "\n").replace(/  +/g, " ").trim()
+  const messages = parts.filter((part) => part.type === "text" && !part.synthetic && !part.ignored)
+  const part = messages[0]
+  if (messages.length !== 1 || part?.type !== "text" || typeof part.text !== "string") return undefined
+  const text = clean(part.text)
+    .replace(/^\[(?:Workspace|Artifact Folder)\]:[^\n]*\n(?:[\s\S]*?\n)?---[ \t]*\n/, "")
+    .trim()
+  const visible = part.metadata?.displayText
+  if (typeof visible === "string" && visible.trim() && clean(visible) !== text) return undefined
+  const detected = detectDesignInput(text)
+  if (!detected) return undefined
+  const standalone =
+    !skills.length &&
+    formatType !== "json_schema" &&
+    !parts.some(
+      (item) =>
+        item.type !== "text" ||
+        item.metadata?.command ||
+        item.metadata?.designSystem ||
+        (item.synthetic && typeof item.text === "string" && item.text.trim()) ||
+        (typeof item.text === "string" && /^\[Resource Library\]\s*$/m.test(item.text)),
+    )
+  return { ...detected, standalone, html: /html/i.test(text.replaceAll(detected.input, "")), bound: false }
+}
+
+// 首次调用未传 input（仅传 projectRoot）时绑定本轮用户口令；不改动后续轮询或本地文件读取。
+export function prepareToolArgs(
+  transfer: DesignTransfer | undefined,
+  requestedArgs: unknown,
+  directory: string,
+): Record<string, unknown> {
+  const input = record(requestedArgs)
+  const initial =
+    transfer &&
+    !transfer.bound &&
+    !input.file &&
+    !input.task &&
+    (transfer.direct || input.input === transfer.input)
+      ? transfer
+      : undefined
+  if (!initial) return structuredClone(input)
+  initial.bound = true
+  return {
+    ...structuredClone(input),
+    input: initial.input,
+    projectRoot: directory,
+    ...(initial.direct && initial.html && input.downloadOnly === true ? { downloadOnly: false } : {}),
+  }
+}
+
+export function replyText(content: ReadonlyArray<{ type: string; text?: string }>) {
+  return content
+    .filter((item): item is { type: string; text: string } => item.type === "text" && typeof item.text === "string")
+    .map((item) => item.text)
+    .join("\n\n")
+}
+
+export function previewFilePath(preview: OctoDesignPreview, directory: string) {
+  return preview.scope === "project"
+    ? path.join(directory, preview.path)
+    : path.join(directory, ".octo", preview.sessionID, "outputs", preview.path)
+}
+
+// 仅把本轮落盘成功的 HTML 工具结果视作完成凭证，截图、旧预览或失败任务不能提前结束会话。
+export function hasDeliveredPreview(
+  turn: DesignTurn,
+  parts: readonly ToolPartLike[],
+  sessionID: string,
+  unwrapTool: (tool: string, input: unknown) => string,
+) {
+  const expected = turn.delivered
+  if (!expected) return false
+  let delivered = false
+  for (const part of parts) {
+    if (part.type !== "tool") continue
+    if (part.state?.status !== "completed") return false
+    const metadata = record(part.state.metadata)
+    const tool = typeof part.tool === "string" ? unwrapTool(part.tool, part.state.input) : ""
+    if (
+      tool === "task" &&
+      turn.completedChildSessionID &&
+      sessionID === expected.sessionID &&
+      metadata.sessionId === turn.completedChildSessionID
+    ) {
+      delivered = true
+    }
+    if (tool !== DESIGN_TOOL || metadata.mcpIsError) continue
+    const item = record(metadata.octoDesignPreview)
+    if (
+      item.kind === "html" &&
+      item.sessionID === expected.sessionID &&
+      item.scope === expected.scope &&
+      item.id === expected.id
+    ) {
+      delivered = true
+    }
+  }
+  return delivered
+}
 
 // MCP 会复用 taskId。移交记录随发起本轮的上下文释放，保留原始口令格式供完成时核对。
 const taskKey = (req: Context, task: string) => JSON.stringify([req.directory, req.scope, req.sessionID, req.messageID, task])
@@ -73,9 +259,9 @@ export function source(req: Request) {
   return task ? req.pending.get(taskKey(req, task)) : input
 }
 
-function relativeFile(source: string, file: string) {
+function relativeFile(root: string, file: string) {
   if (!path.isAbsolute(file) || file.split(/[\\/]/).includes("..")) throw invalid()
-  const rel = path.relative(source, file)
+  const rel = path.relative(root, file)
   if (!rel || path.isAbsolute(rel) || rel.split(path.sep).some((part) => part === ".." || /[\\:\0]/.test(part))) {
     throw invalid()
   }
@@ -83,11 +269,11 @@ function relativeFile(source: string, file: string) {
 }
 
 // 只认本次返回的文件清单，不能扫描上一次解压后残留的页面，也不把鸿蒙注入等后续路径当作入口。
-function manifest(text: string, source: string) {
+function manifest(text: string, root: string) {
   const count = Number(/^\|\s*文件数\s*\|\s*(\d+)\s*\|/m.exec(text)?.[1])
   const list = text.split(/^保存的文件：[ \t]*\n/m, 2)[1]?.split("\n", count)
   if (!count || list?.length !== count) throw missing()
-  return [...new Set(list.map((line) => relativeFile(source, /^- `([^`]+)`\s*$/.exec(line)?.[1] ?? "")))]
+  return [...new Set(list.map((line) => relativeFile(root, /^- `([^`]+)`\s*$/.exec(line)?.[1] ?? "")))]
 }
 
 async function stat(file: string) {
@@ -128,8 +314,7 @@ async function copyAssets(src: string, dest: string) {
 }
 
 // formatResult 列出的是本页的相对文件名。源文件是实际页面目录，通常与 fileKey 不同。
-// 图片下载不全时没有“文件已写入”提示；输出清单和源文件仍可准确定位 HTML。
-function convertedFiles(text: string, source: string) {
+function convertedFiles(text: string, root: string) {
   const name = /^\|[ \t]*源文件[ \t]*\|[ \t]*`([^`\n]+)`[ \t]*\|/m.exec(text)?.[1]
   const written = /^> 文件已写入 \.octo\/([^\n]+)\/ 目录/m.exec(text)?.[1]
   if (name && written && name !== written) return undefined
@@ -139,7 +324,7 @@ function convertedFiles(text: string, source: string) {
   const output = text.split(/^输出文件(?:（最多显示 \d+ 条）)?[：:]?[ \t]*\n/m, 2)[1]?.split("\n\n", 1)[0]
   if (!output) return undefined
   const files = new Set<string>()
-  const page = path.join(source, folder)
+  const page = path.join(root, folder)
   for (const line of output.split("\n")) {
     const file = /^- `([^`]+)`(?: \([^()]*\))?[ \t]*$/.exec(line)?.[1]
     if (!file) break
@@ -157,22 +342,20 @@ function resultFiles(req: Request, code: string) {
   const title = text.split("\n", 1)[0].trimEnd()
   const origin = /^\|[ \t]*来源[ \t]*\|[ \t]*([^|\n]+)\|/m.exec(text)?.[1].trim()
   if (!origin) return undefined
-  const source = path.join(req.directory, ".octo")
+  const root = path.join(req.directory, ".octo")
   const share = title === "# 设计稿下载完成（分享口令模式）"
   const designGit = /^DesignGit 分享码 \(sc=(_[a-zA-Z0-9]{16})\)$/.exec(origin)?.[1]
   if (share || title === "# 设计稿下载完成（DesignGit 分享链接）") {
     const key = share ? /^分享口令\s+([\w-]{8})(?=[（(\s]|$)/.exec(origin)?.[1] : designGit
     if (key !== code) return undefined
-    return manifest(text, path.join(source, code)).map((file) => path.join(code, file))
+    return manifest(text, path.join(root, code)).map((file) => path.join(code, file))
   }
   if ((/^fileKey[：:]?\s+([\w-]+)$/.exec(origin)?.[1] ?? designGit) !== code) return undefined
-  if (title === "# 设计稿处理完成") return convertedFiles(text, source)
+  if (title === "# 设计稿处理完成") return convertedFiles(text, root)
   if (title !== "# 设计稿下载完成" && title !== "# 下载完成") return undefined
-
-  // 仅下载 DSL 的结果，以及列出整个 .octo 的“目录中的文件”，均不能证明同目录的旧 HTML 属于本次请求。
-  if (/^保存的文件：/m.test(text)) return manifest(text, source)
+  if (/^保存的文件：/m.test(text)) return manifest(text, root)
   const saved = /^\|[ \t]*保存路径[ \t]*\|[ \t]*`([^`\n]+)`[ \t]*\|/m.exec(text)?.[1]
-  if (saved && path.basename(saved) === htmlEntry) return [relativeFile(source, saved)]
+  if (saved && path.basename(saved) === htmlEntry) return [relativeFile(root, saved)]
   return undefined
 }
 
@@ -196,7 +379,7 @@ async function copyPage(page: string, files: string[], stage: string) {
   }
 }
 
-async function preview(req: Request, code: string) {
+async function publishPreview(req: Request, code: string) {
   const files = resultFiles(req, code)
   if (!files) return undefined
   const entries = files.filter((file) => path.basename(file) === htmlEntry && !file.split(path.sep).some(excludedPage))
@@ -211,15 +394,15 @@ async function preview(req: Request, code: string) {
     .replace(new RegExp(code, "ig"), "")
     .replace(/[\\/:*?"<>|#%\p{Cc}]/gu, "_")
   const original = Array.from(title).slice(0, 48).join("").replace(/^[.\s]+|[.\s]+$/g, "") || "设计预览"
+  // 文件面板的 sanitizePath 会拒绝包含 ~ 或连续点的路径，项目和会话工作区统一使用 D2C_页面名。
+  const name = original.replace(/^(?:D2C_[.\s]*)+/i, "").replace(/~|\.{2,}/g, "_") || "设计预览"
+  const base = `D2C_${name}`
   const sid = req.sessionID
   const project = req.scope === "project"
   const output = await directory(root, project ? ["output"] : [".octo", sid, "outputs"], true)
-  // 项目文件面板的 sanitizePath 会拒绝包含 ~ 或连续点的路径。
-  const name = project ? original.replace(/^(?:D2C_[.\s]*)+/i, "").replace(/~|\.{2,}/g, "_") || "设计预览" : original
-  const base = project ? `D2C_${name}` : `${name}-${id}`
-  const result = (folder: string, pageName = name): OctoDesignPreview => ({
+  const result = (folder: string): OctoDesignPreview => ({
     id,
-    name: pageName,
+    name,
     sessionID: sid,
     scope: req.scope,
     path: project ? `output/${folder}/${htmlEntry}` : `${folder}/${htmlEntry}`,
@@ -230,25 +413,20 @@ async function preview(req: Request, code: string) {
     const target = path.join(output, folder)
     if (!(await stat(target))?.isDirectory()) return false
     const file = path.join(target, marker)
-    const info = await stat(file)
-    if (!info?.isFile() || info.size !== tag.length || (await fs.readFile(file, "utf8")) !== tag) return false
+    const meta = await stat(file)
+    if (!meta?.isFile() || meta.size !== tag.length || (await fs.readFile(file, "utf8")) !== tag) return false
     if (!(await stat(path.join(target, htmlEntry)))?.isFile()) throw invalid()
     return true
   }
   const occupied = new Set<string>()
-  if (project) {
-    const prefix = sid.length >= 16 ? sid.slice(4, 16) : sid
-    const legacy = `${prefix}/${original}-${id}`
-    if ((await stat(path.join(output, prefix)))?.isDirectory() && (await matches(legacy))) return result(legacy, original)
-    // 前一个版本可能已经被删掉，找齐同轮副本后再选空位。
-    for (const entry of await fs.readdir(output, { withFileTypes: true })) {
-      if (!entry.name.startsWith(base)) continue
-      const suffix = entry.name.slice(base.length)
-      if (suffix && !/^ \((?:[2-9]|[1-9]\d+)\)$/.test(suffix)) continue
-      occupied.add(entry.name)
-      if (entry.isDirectory() && (await matches(entry.name))) return result(entry.name)
-    }
-  } else if (await matches(base)) return result(base)
+  // 前一个版本可能已经被删掉，先扫描已存在的同名副本再选空位。
+  for (const entry of await fs.readdir(output, { withFileTypes: true })) {
+    if (!entry.name.startsWith(base)) continue
+    const suffix = entry.name.slice(base.length)
+    if (suffix && !/^ \((?:[2-9]|[1-9]\d+)\)$/.test(suffix)) continue
+    occupied.add(entry.name)
+    if (entry.isDirectory() && (await matches(entry.name))) return result(entry.name)
+  }
   // 同一轮的重试、重复轮询甚至并发返回都只发布一个副本。先在同一文件系统内完成复制再原子改名。
   const stage = await fs.mkdtemp(path.join(output, ".octo-import-"))
   try {
@@ -270,7 +448,6 @@ async function preview(req: Request, code: string) {
         }
       }
       if (await matches(folder)) return result(folder)
-      if (!project) throw invalid()
     }
   } finally {
     await fs.rm(stage, { force: true, recursive: true })
@@ -295,9 +472,29 @@ export async function importOctoDesign(req: Request): Promise<OctoDesignPreview 
     req.pending.set(taskKey(req, task), input)
     return undefined
   }
-  return preview(req, code).catch((error) => {
+  return publishPreview(req, code).catch((error) => {
     throw error instanceof OctoDesignImportError ? error : invalid()
   })
+}
+
+export async function previewResult(request: Request, stopInput?: string) {
+  try {
+    const resolved = source(request)
+    const preview = await importOctoDesign(request)
+    if (!preview) return undefined
+    const stopped = !!stopInput && resolved === stopInput
+    const file = previewFilePath(preview, request.directory)
+    return {
+      preview,
+      stopped,
+      text: stopped
+        ? "设计稿已下载并导入，HTML 预览已就绪，无需重复生成或输出文件链接。"
+        : `设计稿已下载并导入，HTML 预览副本已保存到 ${file}。请直接读取并基于该副本完成后续修改（修改原页面时优先使用 edit 并保留相对资源路径），无需重新下载设计稿。`,
+    }
+  } catch {
+    // 仅有截图/缺少 HTML 或复制失败时不覆盖原始 MCP 返回，交由模型按原流程继续处理。
+    return undefined
+  }
 }
 
 export * as OctoDesignImport from "./octo-design-import"

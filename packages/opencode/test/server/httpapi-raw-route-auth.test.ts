@@ -57,7 +57,7 @@ describe("HttpApi raw route authorization", () => {
   test("requires configured auth for design preview assets", async () => {
     await using tmp = await tmpdir({ git: true })
     const server = app({ password: "secret" })
-    const route = "/artifact/d2c/session/ses_missing/a-012345abcdef/assets/a.png"
+    const route = "/artifact/d2c/session/ses_missing/D2C_page/assets/a.png"
     const headers = { "x-opencode-directory": tmp.path }
     expect((await server.request(route, { headers })).status).toBe(401)
     expect((await server.request(route, { headers: { ...headers, authorization: basic("opencode", "secret") } })).status).toBe(404)

@@ -13,7 +13,7 @@ export type ToolCallInfo = {
   output?: string
   filePath?: string
   displayName?: string
-  failureSummary?: string
+  error?: string
   exitCode?: number
 }
 
@@ -163,9 +163,17 @@ function SingleToolCard(props: { call: () => ToolCallInfo; redactText: RedactTex
     const text = call.filePath || call.input?.command
     return typeof text === "string" ? props.redactText(text) : undefined
   })
-  const summary = createMemo(() => {
+  const missingFile = createMemo(() => {
     const call = props.call()
-    if (call.status === "error" && call.failureSummary) return props.redactText(call.failureSummary)
+    if (call.status !== "error" || call.name !== "read" || typeof call.error !== "string") return undefined
+    if (!/^file not found[:：]/i.test(call.error)) return undefined
+    const summary = props.redactText(call.error).split("\n")[0]
+    return summary.startsWith("未找到设计") ? summary : undefined
+  })
+  const summary = createMemo(() => {
+    const missing = missingFile()
+    if (missing) return missing
+    const call = props.call()
     const text = detail()
     if (text && call.filePath) return text.split(/[/\\]/).pop()
     if (text) return text.length > 60 ? text.slice(0, 60) + "…" : text

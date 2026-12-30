@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { rejects } from "node:assert/strict"
 import * as fs from "node:fs/promises"
 import path from "node:path"
-import { getOctoDesignTask, importOctoDesign } from "@/session/octo-design-import"
+import { detectDesignInput, getOctoDesignTask, importOctoDesign, replyText } from "@/session/octo-design-import"
 import { tmpdir } from "../fixture/fixture"
 
 const code = "cVrh9XAg"
@@ -61,6 +61,57 @@ function converted(directory: string, page = "支付 完成") {
   }
 }
 
+test("detectDesignInput recognizes pure preview requests and preserves key format", () => {
+  for (const [text, input] of [
+    ["abc123xy 获取设计数据，生成html", "abc123xy"],
+    ["请帮我获取设计数据：AbC1_2-X", "AbC1_2-X"],
+    ["下载设计稿 aB12Cd34，然后生成 HTML 页面。", "aB12Cd34"],
+    ["aB12Cd34\n获取设计稿数据，并生成html文件", "aB12Cd34"],
+    ["  ##AbCd1234##  ", "##AbCd1234##"],
+    ["##AbCd1234##，请在右侧预览 HTML 页面", "##AbCd1234##"],
+    ["请通过传送口令：##aB-3_6cD## 获取设计数据", "##aB-3_6cD##"],
+    ["传送口令是 abcdefgh", "abcdefgh"],
+    ["分享口令：12345678", "12345678"],
+    ["设计稿 ID 为：abcd-E_f", "abcd-E_f"],
+    ["传送口令 1234abcd5678efgh，获取设计数据", "1234abcd5678efgh"],
+    ["分享口令 _1234abcd5678efgh，获取设计数据", "_1234abcd5678efgh"],
+    ["AbCd1234 获取设计数据，生成 HTML 并预览。", "AbCd1234"],
+    ["请预览设计稿 AbCd1234", "AbCd1234"],
+    ["传送口令 AbCd1234 仅需预览", "AbCd1234"],
+  ]) {
+    expect(detectDesignInput(text)).toEqual({ input, pure: true, direct: true })
+  }
+})
+
+test("detectDesignInput separates compound edits from pure previews and ignores uncertain prompts", () => {
+  for (const text of [
+    "AbCd1234 获取设计数据，生成 HTML，修改按钮颜色",
+    "下载设计稿 AbCd1234 并优化一下页面",
+    "AbCd1234 获取设计稿，新增 dropdown 组件",
+    "AbCd1234 获取设计稿并预览，把标题改成 Hello World！",
+    "AbCd1234 获取设计稿，转换为 Vue",
+  ]) {
+    expect(detectDesignInput(text)).toEqual({ input: "AbCd1234", pure: false, direct: true })
+  }
+  for (const text of [
+    "AbCd1234",
+    "AbCd1234 生成html",
+    "AbCd1234 下载并预览",
+    "传送口令 AbCd1234 生成两个 HTML 文件",
+    "不要用 AbCd1234 获取设计数据，生成 HTML",
+    "获取设计稿 AbCd1234 后只要 JSON，不要 HTML",
+    "获取设计稿 AbCd1234，生成 HTML 并预览吗？",
+    "预览设计稿 AbCd1234 和 XyZa5678",
+    "分享口令 AbCd1234 是什么意思",
+    "##AbCd1234## 仅列出本地文件",
+    "获取设计数据 https://example.org/d/AbCd1234",
+    "获取设计数据 AbCd1234.zip",
+    "```\n传送口令 AbCd1234\n```",
+  ]) {
+    expect(detectDesignInput(text)?.direct).not.toBe(true)
+  }
+})
+
 test("fileKey conversion imports only the emitted page and excludes the key, SDK files and stale siblings", async () => {
   await using tmp = await tmpdir()
   const page = path.join(tmp.path, ".octo", "支付 完成")
@@ -97,7 +148,8 @@ test("fileKey results require the exact source, directory and emitted HTML, incl
     "总页面数：2，全部成功\n- 共生成 2 个输出文件，0 个资源文件",
     `# 下载完成\n| 保存目录 | \`${path.dirname(entry)}\` |\n目录中的文件：\n- \`${entry}\``,
     `# 设计稿下载完成\n| 来源 | fileKey ${code} |\n| 保存路径 | \`${path.join(path.dirname(entry), "dsl.json")}\` |`,
-  ]) expect(await importOctoDesign({ ...req, text })).toBeUndefined()
+  ])
+    expect(await importOctoDesign({ ...req, text })).toBeUndefined()
   const noHtml = req.text.replace("`index.html`", "`index.ets`") + "\n请打开 index.html"
   await rejects(importOctoDesign({ ...req, text: noHtml }), { code: "missing_entry" })
   expect(await importOctoDesign({ ...req, input: { file: "支付 完成" } })).toBeUndefined()
@@ -115,16 +167,25 @@ test("supports a DesignGit archive and a download that explicitly saved this inp
   await using tmp = await tmpdir()
   const sc = "_Abcd1234Abcd1234"
   const base = request(tmp.path, ["页面/index.html"])
-  const text = base.text.replaceAll(code, sc)
+  const text = base.text
+    .replaceAll(code, sc)
     .replace("分享口令模式", "DesignGit 分享链接")
     .replace(`分享口令 ${sc}（原始压缩包: export.zip）`, `DesignGit 分享码 (sc=${sc})`)
   await Bun.write(path.join(tmp.path, ".octo", sc, "页面/index.html"), "zip")
-  expect(await importOctoDesign({ ...base, input: { input: sc }, text })).toMatchObject({ name: "页面", kind: "html" })
+  expect(await importOctoDesign({ ...base, input: { input: sc }, text })).toMatchObject({
+    name: "页面",
+    path: "D2C_页面/index.html",
+    kind: "html",
+  })
   expect(await importOctoDesign({ ...base, text })).toBeUndefined()
   const file = path.join(tmp.path, ".octo", code, "index.html")
   await Bun.write(file, "direct")
   const download = `# 设计稿下载完成\n| 来源 | fileKey ${code} |\n| 保存路径 | \`${file}\` |`
-  expect(await importOctoDesign({ ...base, text: download })).toMatchObject({ name: "设计预览", kind: "html" })
+  expect(await importOctoDesign({ ...base, text: download })).toMatchObject({
+    name: "设计预览",
+    path: "D2C_设计预览/index.html",
+    kind: "html",
+  })
   await rejects(importOctoDesign({ ...base, text: download.replace(file, path.join(tmp.path, "index.html")) }), {
     code: "copy_failed",
   })
@@ -145,7 +206,7 @@ test("rejects unsafe fileKey page names, relative escapes and symlinked source d
   await rejects(importOctoDesign(req), { code: "copy_failed" })
 })
 
-test("imports one page, preserving HTML and relative resources without unrelated source files", async () => {
+test("imports one page into D2C_页面名, preserving HTML and relative resources without unrelated files", async () => {
   await using tmp = await tmpdir()
   const title = "登录页"
   const page = path.join(tmp.path, ".octo", code, title)
@@ -163,8 +224,7 @@ test("imports one page, preserving HTML and relative resources without unrelated
     files.map((file) => path.join(title, file)),
   )
   const result = await importOctoDesign(req)
-  expect(result).toMatchObject({ name: title, kind: "html", scope: "session", sessionID })
-  expect(result?.path).toMatch(/^登录页-[a-f0-9]{12}\/index\.html$/)
+  expect(result).toMatchObject({ name: title, kind: "html", scope: "session", sessionID, path: "D2C_登录页/index.html" })
   expect(JSON.stringify(result)).not.toContain(code)
   const copy = path.join(tmp.path, ".octo", sessionID, "outputs", result!.path)
   const dir = path.dirname(copy)
@@ -178,24 +238,27 @@ test("imports one page, preserving HTML and relative resources without unrelated
   expect(await Bun.file(path.join(page, "dsl.json")).text()).toBe("{}")
 })
 
-test("repeat or concurrent calls preserve the first snapshot, a new user turn creates another", async () => {
+test("repeat or concurrent calls preserve the first snapshot and new turns number collisions in both scopes", async () => {
   await using tmp = await tmpdir()
   const source = path.join(tmp.path, ".octo", code, "index.html")
-  await Bun.write(source, "v1")
-  const req = { ...request(tmp.path, ["index.html"]), scope: "project" as const }
-  const [first, second] = await Promise.all([importOctoDesign(req), importOctoDesign(req)])
-  expect(first?.path).toBe("output/D2C_设计预览/index.html")
-  expect(first).toEqual(second)
-  await Bun.write(source, "v2")
-  expect(await importOctoDesign(req)).toEqual(first)
-  const next = await importOctoDesign({ ...req, messageID: "msg_next" })
-  expect(next?.id).not.toBe(first?.id)
-  expect(next?.path).toBe("output/D2C_设计预览 (2)/index.html")
-  expect(await Bun.file(path.join(tmp.path, first!.path)).text()).toBe("v1")
-  expect(await Bun.file(path.join(tmp.path, next!.path)).text()).toBe("v2")
-  expect(await fs.readdir(path.join(tmp.path, "output"))).toHaveLength(2)
-  await fs.rm(path.dirname(path.join(tmp.path, first!.path)), { recursive: true })
-  expect(await importOctoDesign({ ...req, messageID: "msg_next" })).toEqual(next)
+  for (const scope of ["project", "session"] as const) {
+    await Bun.write(source, "v1")
+    const req = { ...request(tmp.path, ["index.html"]), scope }
+    const prefix = scope === "project" ? "output/" : ""
+    const baseDir = scope === "project" ? tmp.path : path.join(tmp.path, ".octo", sessionID, "outputs")
+    const [first, second] = await Promise.all([importOctoDesign(req), importOctoDesign(req)])
+    expect(first?.path).toBe(`${prefix}D2C_设计预览/index.html`)
+    expect(first).toEqual(second)
+    await Bun.write(source, "v2")
+    expect(await importOctoDesign(req)).toEqual(first)
+    const next = await importOctoDesign({ ...req, messageID: "msg_next" })
+    expect(next?.id).not.toBe(first?.id)
+    expect(next?.path).toBe(`${prefix}D2C_设计预览 (2)/index.html`)
+    expect(await Bun.file(path.join(baseDir, first!.path)).text()).toBe("v1")
+    expect(await Bun.file(path.join(baseDir, next!.path)).text()).toBe("v2")
+    await fs.rm(path.dirname(path.join(baseDir, first!.path)), { recursive: true })
+    expect(await importOctoDesign({ ...req, messageID: "msg_next" })).toEqual(next)
+  }
 })
 
 test("project previews preserve user files and reserve distinct page folders across sessions", async () => {
@@ -214,7 +277,9 @@ test("project previews preserve user files and reserve distinct page folders acr
     const dir = path.dirname(path.join(tmp.path, result!.path))
     expect(await Bun.file(path.join(dir, "assets/logo.svg")).text()).toBe("logo")
     expect(await Bun.file(path.join(dir, ".octo-d2c.json")).json()).toEqual({
-      sessionID: result!.sessionID, id: result!.id, kind: "html",
+      sessionID: result!.sessionID,
+      id: result!.id,
+      kind: "html",
     })
   }
   const edited = path.join(tmp.path, results[0]!.path)
@@ -225,25 +290,18 @@ test("project previews preserve user files and reserve distinct page folders acr
   expect(await fs.readdir(path.join(output, "D2C_首页 (2)"))).toEqual([])
 })
 
-test("project page names remain browsable in the file panel", async () => {
+test("page names normalize forbidden characters and avoid duplicating the D2C prefix", async () => {
   await using tmp = await tmpdir()
-  const page = "首页~展示..新版/index.html"
+  const page = "D2C_首页~展示..新版/index.html"
   await Bun.write(path.join(tmp.path, ".octo", code, page), "page")
-  const result = await importOctoDesign({ ...request(tmp.path, [page]), scope: "project" })
-  expect(result?.path).toBe("output/D2C_首页_展示_新版/index.html")
-})
-
-test("project retries also recognize a marked legacy copy and avoid duplicating the D2C prefix", async () => {
-  await using tmp = await tmpdir()
-  await Bun.write(path.join(tmp.path, ".octo", code, "D2C_首页/index.html"), "page")
-  const req = { ...request(tmp.path, ["D2C_首页/index.html"]), scope: "project" as const }
-  const first = await importOctoDesign(req)
-  expect(first).toMatchObject({ name: "首页", path: "output/D2C_首页/index.html" })
-  const legacy = `output/0123456789ab/D2C_首页-${first!.id}`
-  await fs.mkdir(path.join(tmp.path, "output", "0123456789ab"))
-  await fs.rename(path.dirname(path.join(tmp.path, first!.path)), path.join(tmp.path, legacy))
-  expect(await importOctoDesign(req)).toMatchObject({ name: "D2C_首页", path: legacy + "/index.html" })
-  expect(await fs.readdir(path.join(tmp.path, "output"))).toEqual(["0123456789ab"])
+  expect(await importOctoDesign({ ...request(tmp.path, [page]), scope: "project" })).toMatchObject({
+    name: "首页_展示_新版",
+    path: "output/D2C_首页_展示_新版/index.html",
+  })
+  expect(await importOctoDesign({ ...request(tmp.path, [page]), scope: "session" })).toMatchObject({
+    name: "首页_展示_新版",
+    path: "D2C_首页_展示_新版/index.html",
+  })
 })
 
 test("a screenshot cannot substitute for missing, stale or empty HTML", async () => {
@@ -259,13 +317,14 @@ test("a screenshot cannot substitute for missing, stale or empty HTML", async ()
   expect(await fs.readdir(path.join(tmp.path, ".octo"))).toEqual([code])
 })
 
-test("automatic polling requires a matching input and task in a pending response", () => {
+test("automatic polling requires a matching input and task, and replyText skips leading non-text items", () => {
   const input = { input: `##${code}##` }
   const id = `input:${code}`
   const handoff = `# 任务仍在后台处理中\n\n| taskId | \`${id}\` |\n| 任务 | 处理设计稿: ${input.input} |\n`
   const running = handoff.replace("任务仍在后台处理中", "后台任务状态").replaceAll("\n", "\r\n")
   expect(getOctoDesignTask(input, handoff)).toBe(id)
   expect(getOctoDesignTask(input, running)).toBe(id)
+  expect(getOctoDesignTask(input, replyText([{ type: "image" }, { type: "text", text: running }]))).toBe(id)
   expect(getOctoDesignTask({ ...input, saveName: "Export" }, running.replace(id, "input:Export"))).toBe("input:Export")
   expect(getOctoDesignTask(input, running.replace(id, "input:other"))).toBeUndefined()
   expect(getOctoDesignTask(input, running.replace(input.input, "##Other123##"))).toBeUndefined()
@@ -300,9 +359,7 @@ test("ignores ordinary MCP results and mismatched input, and reports ambiguous o
   expect(await importOctoDesign({ ...req, text: "downloaded" })).toBeUndefined()
   await rejects(importOctoDesign({ ...req, text: req.text.replace("保存的文件：", "Files:") }), { code: "missing_entry" })
   expect(await importOctoDesign({ ...req, input: { input: "##BADVALUE##" } })).toBeUndefined()
-  expect(
-    await importOctoDesign({ ...req, text: req.text.replace("分享口令模式", "DesignGit 分享链接") }),
-  ).toBeUndefined()
+  expect(await importOctoDesign({ ...req, text: req.text.replace("分享口令模式", "DesignGit 分享链接") })).toBeUndefined()
   expect(
     await importOctoDesign({ ...req, input: { ...req.input, projectRoot: path.dirname(tmp.path) } }),
   ).toBeUndefined()
@@ -332,7 +389,7 @@ test("rejects out-of-root paths and symlinks on both sides, cleaning any partial
   expect(await fs.readdir(outside)).toEqual([])
 })
 
-test("preserves existing user files on collision and excludes metadata and skills from the published copy", async () => {
+test("preserves unmarked user directories on collision and excludes metadata and skills", async () => {
   await using tmp = await tmpdir()
   const folder = `##${code}##-图表`
   const src = path.join(tmp.path, ".octo", code, folder)
@@ -350,6 +407,7 @@ test("preserves existing user files on collision and excludes metadata and skill
   expect((await fs.readdir(dir)).sort()).toEqual([".octo-d2c.json", "index.html"])
   await fs.unlink(path.join(dir, ".octo-d2c.json"))
   await Bun.write(dest, "modified")
-  await rejects(importOctoDesign(req), { code: "copy_failed" })
+  const next = await importOctoDesign(req)
+  expect(next?.path).toBe(result!.path.replace("/index.html", " (2)/index.html"))
   expect(await Bun.file(dest).text()).toBe("modified")
 })

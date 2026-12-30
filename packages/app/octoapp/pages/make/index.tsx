@@ -194,8 +194,7 @@ import { autoSaveArtifact, inferArtifactFilePath, sanitizeFilename, extractFileC
 import { parseAllArtifactsFromText, dedupeArtifactCards } from "./utils/artifact-cards"
 import { getFileIcon as getFileKindIcon } from "./icons/file-type-icons"
 import { persistTabChanges, tabToOutputCard } from "./utils/tab-persistence"
-import { createDesignPreviewListener, designResumePart, isDesignPreviewFile, pendingDesignFollowUp } from "./utils/design-preview"
-import { DesignFollowUp } from "./components/design-follow-up"
+import { createDesignPreviewListener, isDesignPreviewFile } from "./utils/design-preview"
 import { saveSessionTabs, loadSessionTabs } from "./utils/tab-state-store"
 import { keepMountedRowIndices } from "./utils/keep-mounted-rows"
 import { createExpandedTurnRows } from "./utils/expanded-turn-rows"
@@ -8164,44 +8163,6 @@ const sessionMessagesLoaded = createMemo(() => {
 
   const inputDisabled = () => sending() || !activeModelKey() || !!questionRequest() || !!permissionRequest()
 
-  // 虚拟列表会重挂载，按会话记录已应答的消息，覆盖请求发出到同步事件到达之间的窗口。
-  const [designChoices, setDesignChoice] = createStore<Record<string, string | undefined>>({})
-  const designFollowUp = createMemo(() => {
-    const sid = params.id
-    const userID = lastMainMessageID()
-    if (!sid || !userID || activePlanForCurrentSession() || (activePatternSessionId() && patternSubParentSessionId() === sid)) return
-    const reply = sync.data.message[sid]?.at(-1)
-    if (!reply || designChoices[sid] === reply.id) return
-    return pendingDesignFollowUp(sid, userID, reply, sync.data.part[reply.id] ?? [])
-  })
-  const designChoiceDisabled = () => inputDisabled() || effectiveBusy() || !!permissionWaiting()
-
-  async function answerDesignFollowUp(partID: string, resume: boolean) {
-    const pending = designFollowUp()
-    const model = activeModelKey()
-    if (!pending || pending.dismissed.id !== partID || designChoiceDisabled() || !model) return
-    const part = pending.dismissed
-    const { sessionID, messageID } = part
-    setDesignChoice(sessionID, messageID)
-    try {
-      if (resume) {
-        await sdk.client.session.promptAsync({
-          sessionID,
-          agent: "octo_make",
-          ...getModelRequest(model),
-          extra: MANUAL_INTERACTION,
-          parts: [designResumePart(pending, sdk.directory)],
-        }, { throwOnError: true })
-        if (params.id === sessionID) autoScroll.lockBottom()
-      } else {
-        await sdk.client.part.update({ sessionID, messageID, partID, part }, { throwOnError: true })
-      }
-    } catch {
-      if (designChoices[sessionID] === messageID) setDesignChoice(sessionID, undefined)
-      if (params.id === sessionID) showOctoToast({ title: "未能提交选择，请重试", variant: "error" })
-    }
-  }
-
   const voice = createVoiceInput({
     getTarget: () => getAliveEditor(),
     disabled: () => inputDisabled(),
@@ -8798,16 +8759,6 @@ onPreview={(url) => {
                                 onGtsLinkArtifact={handleGtsLinkArtifact}
                                 onPageLinkArtifact={handlePageLinkArtifact}
                               />
-                              <Show when={messageSessionID === params.id && msg.id === lastMainMessageID() && designFollowUp()} keyed>
-                                {(pending) => (
-                                  <DesignFollowUp
-                                    tasks={pending.tasks}
-                                    disabled={designChoiceDisabled()}
-                                    onContinue={() => void answerDesignFollowUp(pending.dismissed.id, true)}
-                                    onDismiss={() => void answerDesignFollowUp(pending.dismissed.id, false)}
-                                  />
-                                )}
-                              </Show>
                               {/* DMG 评审卡片:挂在「发起时刻之前的最后一个主对话轮次」之后。
                                   槽位索引 = 该轮在 userMessages 全列表中的下标(与 criticSlots
                                   的语义一致);indexOf 按引用匹配,仅对可见行执行,成本可忽略。 */}
