@@ -61,6 +61,41 @@ test("rank text-only before vision, then small before regular, within enabled ca
       expect((await select([ids[2], ids[2]])).count).toBe(1)
       await expect(select([])).rejects.toThrow("no_eligible_model")
       await expect(select(ids, ids[0], undefined, [providerID])).rejects.toThrow()
+      await AppRuntime.runPromise(
+        Effect.gen(function* () {
+          const service = yield* Provider.Service
+          const connected = yield* service.list()
+          const id = ProviderID.make(providerID)
+          const local = connected[id]
+          const attempted = new Set<string>()
+          const choose = (dedicated: boolean, custom = false) =>
+            selectRefineModel(
+              {
+                list: () =>
+                  Effect.succeed({
+                    ...connected,
+                    [id]: {
+                      ...local,
+                      title_model: ["not-enabled", ids[0], ids[1]],
+                      options: { ...local.options, __octo_custom_provider: custom },
+                    },
+                  }),
+                getModel: service.getModel,
+                getLanguage: (model) =>
+                  model.id === ids[0] ? Effect.die(new Error("preflight")) : service.getLanguage(model),
+              },
+              new Set(),
+              ids.map((modelID) => ({ providerID, modelID })),
+              { providerID, id: ids[2] },
+              undefined,
+              { dedicated, attempted },
+            )
+          expect((yield* Effect.option(choose(true, true)))._tag).toBe("None")
+          expect(String((yield* choose(true)).model.id)).toBe(ids[1])
+          expect(String((yield* choose(false)).model.id)).toBe(ids[3])
+          expect(attempted.has(providerID + "/" + ids[0])).toBe(true)
+        }),
+      )
       const first = await AppRuntime.runPromise(
         Effect.gen(function* () {
           const provider = yield* Provider.Service

@@ -835,3 +835,10 @@ export function latestStudioTurn(input: { messages: Message[]; parts: Record<str
 export function buildStudioDisplayPrompt(text: string) {
   return extractUserDemand(text).split("\n")[0]?.trim() || "新建对话"
 }
+
+export function studioInitialTitle(text: string, video = false) {
+  const line = extractUserDemand(text).split("\n")
+    .map((item) => item.replace(/[^\p{L}\p{N}\p{M}\p{So}]+/gu, " ").trim())
+    .find((item) => /[\p{L}\p{N}]/u.test(item))
+  return line ? Array.from(line).slice(0, 16).join("").trim() : video ? "视频创作" : "图片创作"
+}

@@ -20,7 +20,7 @@ for (const kind of ["image", "video"] as const) {
     provideTmpdirServer(
       ({ llm }) =>
         Effect.gen(function* () {
-          yield* llm.text(JSON.stringify({ title: "雨后湖畔白鹭" }))
+          yield* llm.text(kind === "image" ? JSON.stringify({ title: "雨后湖畔白鹭" }) : "雨后湖畔白鹭")
           const instance = yield* InstanceState.context
           yield* Effect.promise(() =>
             Instance.restore(instance, async () => {

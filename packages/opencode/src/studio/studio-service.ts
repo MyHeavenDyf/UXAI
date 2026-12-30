@@ -1,3 +1,6 @@
+import { Bus } from "@/bus"
+import { readStudioDetailTitleStream, runTitleStages, shortTitle, titleBudget } from "./studio-detail-title"
+export { normalizeStudioDetailTitle } from "./studio-detail-title"
 import { refineFailureDetails } from "./studio-prompt-refine-failure"
 import { selectRefineModel } from "./studio-text-model"
 import { isMeaninglessStudioPromptRefineText, readPromptRefineLLMStream } from "./studio-prompt-refine-parser"
@@ -69,7 +72,7 @@ import { Identifier } from "@/id/id"
 import { Instance } from "@/project/instance"
 import { registerDisposer } from "@/effect/instance-registry"
 import { makeRuntime } from "@/effect/run-service"
-import { Effect, Stream } from "effect"
+import { Effect } from "effect"
 import { assertCanGenerate, withStudioSubmission } from "./prompt-recommendation-state"
 import type { ImageGenerationQuery, ImageGenerationTask, ImageGenerateOutput, StudioCapability } from "./image-provider"
 import { generationImageReferences, resolveStudioVideoQualityMode } from "./image-provider"
@@ -103,12 +106,6 @@ export type StudioPromptRefineResult = {
   fallback?: boolean
   raw?: unknown
 }
-type StudioPromptRefineModelCandidate = {
-  providerID: ProviderID
-  modelID: ModelID
-  source: "small" | "session" | "connected" | "default"
-}
-
 type StudioGenerationPromptInput = StudioGenerationRequest & {
   refinedPrompt?: string
   effectivePrompt?: string
@@ -456,21 +453,13 @@ function generationPrompt(input: StudioGenerationRequest) {
   return input.effectivePrompt?.trim() || input.prompt.trim()
 }
 
-function fallbackDetailTitle(input: StudioGenerationRequest) {
-  const title = (input.detailPrompt ?? input.prompt)
-    .split("\n")[0]
-    .replace(/[\\/:*?\"<>|，。！？、；：""''（）【】《》!?;:()\[\]{}@#$%^&+=~`]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 16)
-    .trim()
+function resolveDetailTitle(input: StudioGenerationRequest) {
+  if (input.displayPrompt?.trim() === "再次生成" && input.detailTitle?.trim()) return input.detailTitle
+  const title = [input.detailTitle, input.detailPrompt, input.displayPrompt, readablePrompt(input.prompt)]
+    .map(shortTitle).find(Boolean)
   if (title) return title
   if (input.capability === "image.layer-separation") return "图层分离"
   return input.capability === "video.generate" ? "视频创作" : "图片创作"
-}
-
-function resolveDetailTitle(input: StudioGenerationRequest) {
-  return input.detailTitle?.trim() || fallbackDetailTitle(input)
 }
 
 function displayInput(input: StudioGenerationRequest, task?: ImageGenerationTask) {
@@ -526,146 +515,6 @@ function promptRefineFallback(input: StudioGenerationRequest) {
     fallback: true,
   }
 }
-
-function isStudioPromptConnectedProvider(provider: Provider.Info, disabledProviders: Set<string>) {
-  if (provider.id !== "w3" && disabledProviders.has(provider.id)) return false
-  return (
-    provider.id === "w3" ||
-    Boolean(provider.key) ||
-    provider.source === "env" ||
-    provider.source === "api" ||
-    Boolean((provider.options as Record<string, unknown>)?.apiKey)
-  )
-}
-
-function studioPromptRefineModelKey(input: { providerID: string; modelID: string }) {
-  return `${input.providerID}:${input.modelID}`
-}
-
-function studioPromptRefineEnabledModels(input: StudioGenerationRequest) {
-  if (!input.promptRefineModels) return
-  return new Set(input.promptRefineModels.map(studioPromptRefineModelKey))
-}
-
-function isStudioPromptRefineModelEnabled(providerID: string, modelID: string, enabledModels?: Set<string>) {
-  if (!enabledModels) return true
-  return enabledModels.has(studioPromptRefineModelKey({ providerID, modelID }))
-}
-
-function firstStudioPromptConnectedModel(
-  providers: Record<string, Provider.Info>,
-  disabledProviders: Set<string>,
-  enabledModels?: Set<string>,
-) {
-  const defaults = Provider.defaultModelIDs(providers)
-  for (const provider of Object.values(providers).filter((item) =>
-    isStudioPromptConnectedProvider(item, disabledProviders),
-  )) {
-    const configured = defaults[provider.id]
-    if (
-      configured &&
-      provider.models[configured] &&
-      isStudioPromptRefineModelEnabled(provider.id, provider.models[configured].id, enabledModels)
-    ) {
-      return {
-        providerID: ProviderID.make(provider.id),
-        modelID: provider.models[configured].id,
-      }
-    }
-
-    const model = Object.values(provider.models)
-      .sort((left, right) => left.id.localeCompare(right.id))
-      .find((item) => isStudioPromptRefineModelEnabled(provider.id, item.id, enabledModels))
-    if (!model) continue
-    return {
-      providerID: ProviderID.make(provider.id),
-      modelID: model.id,
-    }
-  }
-}
-
-function sessionPromptRefineModel(
-  session: typeof SessionTable.$inferSelect,
-  enabledModels?: Set<string>,
-): StudioPromptRefineModelCandidate | undefined {
-  if (!session.model) return
-  if (!isStudioPromptRefineModelEnabled(session.model.providerID, session.model.id, enabledModels)) return
-  return {
-    providerID: ProviderID.make(session.model.providerID),
-    modelID: ModelID.make(session.model.id),
-    source: "session",
-  }
-}
-
-const selectStudioSmallModel = Effect.fn("Studio.selectSmallModel")(function* (
-  provider: Provider.Interface,
-  session: typeof SessionTable.$inferSelect,
-  providers: Record<string, Provider.Info>,
-  disabledProviders: Set<string>,
-  enabledModels?: Set<string>,
-) {
-  const providerIDs = [
-    ...(session.model ? [session.model.providerID] : []),
-    ...Object.values(providers)
-      .filter((item) => isStudioPromptConnectedProvider(item, disabledProviders))
-      .map((item) => item.id),
-  ].filter((item, index, items) => items.indexOf(item) === index)
-  const seen = new Set<string>()
-  for (const providerID of providerIDs) {
-    const candidate = yield* provider.getSmallModel(ProviderID.make(providerID)).pipe(Effect.option)
-    if (candidate._tag !== "Some") continue
-    const model = candidate.value
-    if (!model) continue
-    const key = studioPromptRefineModelKey({ providerID: model.providerID, modelID: model.id })
-    if (seen.has(key)) continue
-    seen.add(key)
-    const selectedProvider = providers[model.providerID]
-    if (!selectedProvider || !isStudioPromptConnectedProvider(selectedProvider, disabledProviders)) continue
-    if (!isStudioPromptRefineModelEnabled(model.providerID, model.id, enabledModels)) continue
-    return {
-      providerID: model.providerID,
-      modelID: model.id,
-      source: "small" as const,
-    }
-  }
-})
-
-const selectStudioTextModel = Effect.fn("Studio.selectTextModel")(function* (
-  provider: Provider.Interface,
-  session: typeof SessionTable.$inferSelect,
-  disabledProviders: Set<string>,
-  enabledModels?: Set<string>,
-) {
-  const providers = yield* provider.list()
-  const smallModel = yield* selectStudioSmallModel(provider, session, providers, disabledProviders, enabledModels)
-  if (smallModel) return smallModel
-
-  const sessionModel = sessionPromptRefineModel(session, enabledModels)
-  if (sessionModel) {
-    const resolved = yield* provider.getModel(sessionModel.providerID, sessionModel.modelID).pipe(Effect.option)
-    if (resolved._tag === "Some") return sessionModel
-  }
-
-  const connectedModel = firstStudioPromptConnectedModel(providers, disabledProviders, enabledModels)
-  if (connectedModel) {
-    const resolved = yield* provider.getModel(connectedModel.providerID, connectedModel.modelID).pipe(Effect.option)
-    if (resolved._tag === "Some") {
-      return {
-        ...connectedModel,
-        source: "connected",
-      }
-    }
-  }
-
-  if (enabledModels) {
-    return yield* Effect.fail(new Error("No Studio text model is enabled."))
-  }
-
-  return {
-    ...(yield* provider.defaultModel()),
-    source: "default",
-  }
-})
 
 function imageUrls(result: unknown) {
   if (!result || typeof result !== "object") return []
@@ -737,10 +586,6 @@ export function normalizeStudioPromptRefineResult(
     refinedPrompt: result.refinedPrompt.trim(),
     effectivePrompt: result.refinedPrompt.trim(),
   }
-}
-
-function promptRefineTextPreview(text: string) {
-  return text.trim().replace(/\s+/g, " ").slice(0, 500)
 }
 
 const PROMPT_REFINE_TIMEOUT_MS = 70_000
@@ -994,16 +839,8 @@ export const STUDIO_DETAIL_TITLE_SYSTEM = [
   "不要包含模型、工具、比例、数量、时长或质量参数。",
   "不要包含生成一张、帮我制作、画面描述等解释性文字。",
   "不要使用句号、引号或 Markdown。",
-  "只输出一个仅包含 title 字段的 JSON 对象，不要输出示例、解释或其他字段。",
+  "直接输出一行标题，不要前缀、解释、思考过程、Markdown、JSON 或示例。",
 ].join("\n")
-const STUDIO_DETAIL_TITLE_TIMEOUT_MS = 100_000
-const studioDetailTitleSchema = z.object({
-  title: z.string().min(1).max(32),
-})
-
-class StudioDetailTitleParsed {
-  constructor(readonly title: string) {}
-}
 
 export function studioDetailTitleInput(text: string) {
   const normalized = text.trim().replace(/\s+/g, " ")
@@ -1015,192 +852,124 @@ export function studioDetailTitleInput(text: string) {
 export function studioDetailTitleUserContent(text: string) {
   return JSON.stringify({
     sourcePrompt: studioDetailTitleInput(text),
-    requirements: [
-      "仅依据 sourcePrompt 提炼标题，不得添加其中不存在的主体、动作或场景",
-      "输出一个仅包含 title 字段的 JSON 对象",
-    ],
+    requirements: ["仅依据 sourcePrompt 提炼标题，不得添加其中不存在的主体、动作或场景", "只返回一行标题文本"],
   })
+}
+
+function readablePrompt(text: string) {
+  return text.replace(/(?:图\d+\s*)?<bbox>[^<]*<\/bbox>/gi, " ").trim()
 }
 
 export function studioDetailTitleText(
-  input: Pick<StudioGenerationRequest, "prompt" | "detailPrompt">,
+  input: Pick<StudioGenerationRequest, "prompt" | "detailPrompt" | "displayPrompt" | "extra">,
   promptRefine: Pick<StudioPromptRefineResult, "refinedPrompt" | "effectivePrompt">,
 ) {
-  return (
-    promptRefine.refinedPrompt.trim() ||
-    promptRefine.effectivePrompt.trim() ||
-    input.detailPrompt?.trim() ||
-    input.prompt.trim()
-  )
-}
-
-export function normalizeStudioDetailTitle(title?: string) {
-  const normalized = title
-    ?.replace(/<think>[\s\S]*?<\/think>\s*/gi, "")
-    .split("\n")
-    .map((line) => line.trim())
-    .find(Boolean)
-    ?.replace(/^[#*_`"'“”‘’]+|[#*_`"'“”‘’]+$/g, "")
-    .replace(/[\\/:*?<>|，。！？、；：；：!?;:（）【】《》()\[\]{}@#$%^&+=~]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 16)
-    .trim()
-  if (isMeaninglessStudioPromptRefineText(normalized)) return
-  return normalized
-}
-
-function parseStudioDetailTitleText(text: string) {
-  const trimmed = text.replace(/<think>[\s\S]*?<\/think>\s*/gi, "").trim()
-  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)?.[1]
-  const objectStart = trimmed.indexOf("{")
-  const objectEnd = trimmed.lastIndexOf("}")
-  return [
-    trimmed,
-    fenced,
-    objectStart >= 0 && objectEnd > objectStart ? trimmed.slice(objectStart, objectEnd + 1) : undefined,
-  ]
-    .filter((item): item is string => Boolean(item))
-    .map((item) => {
-      try {
-        const parsed = studioDetailTitleSchema.safeParse(JSON.parse(item))
-        return parsed.success ? normalizeStudioDetailTitle(parsed.data.title) : undefined
-      } catch {
-        return undefined
-      }
-    })
-    .find((item): item is string => Boolean(item))
-}
-
-function readStudioDetailTitleStream(stream: Stream.Stream<LLM.Event, unknown>, startedAt: number) {
-  return Effect.gen(function* () {
-    let text = ""
-    let abortReason: string | undefined
-    let finishReason: string | undefined
-    const result = yield* stream.pipe(
-      Stream.runForEach((part) => {
-        if (part.type === "error") return Effect.fail(part.error)
-        if (part.type === "abort") {
-          return Effect.sync(() => {
-            abortReason = typeof part.reason === "string" ? part.reason : undefined
-          })
-        }
-        if (part.type === "finish") {
-          return Effect.sync(() => {
-            finishReason = part.finishReason
-          })
-        }
-        if (part.type !== "text-delta") return Effect.void
-        return Effect.sync(() => {
-          text += part.text
-          return parseStudioDetailTitleText(text)
-        }).pipe(Effect.flatMap((title) => (title ? Effect.fail(new StudioDetailTitleParsed(title)) : Effect.void)))
-      }),
-      Effect.as(undefined as string | undefined),
-      Effect.catchIf(
-        (error) => error instanceof StudioDetailTitleParsed,
-        (error) => Effect.succeed(error.title),
-      ),
-    )
-    if (result) return result
-    const title = parseStudioDetailTitleText(text)
-    if (title) return title
-    return yield* Effect.fail(
-      new Error(
-        `Studio detail title did not return valid JSON. elapsed=${Date.now() - startedAt} finishReason=${finishReason ?? "unknown"} abortReason=${abortReason ?? "unknown"} raw=${promptRefineTextPreview(text)}`,
-      ),
-    )
-  })
+  const prompt = promptRefine.refinedPrompt.trim() || promptRefine.effectivePrompt.trim() || input.prompt.trim()
+  if (input.extra?.doodleEdit)
+    return input.detailPrompt?.trim() || input.displayPrompt?.trim() || readablePrompt(prompt)
+  return prompt || input.detailPrompt?.trim() || ""
 }
 
 async function generateStudioDetailTitle(input: {
+  id: string
   request: StudioGenerationRequest
   session: typeof SessionTable.$inferSelect
   text: string
-  signal?: AbortSignal
+  signal: AbortSignal
 }) {
+  if (!input.text.trim() || input.request.promptRefineModels?.length === 0) return
   const startedAt = Date.now()
-  const titleInput = studioDetailTitleInput(input.text)
-  let timedOut = false
-  const controller = new AbortController()
-  const timeout = setTimeout(() => {
-    timedOut = true
-    controller.abort(new Error("Studio detail title timed out after 100 seconds."))
-  }, STUDIO_DETAIL_TITLE_TIMEOUT_MS)
-  const abortSignal = input.signal ? AbortSignal.any([controller.signal, input.signal]) : controller.signal
-  try {
-    const title = await studioPromptProviderRuntime.runPromise(
-      (provider) =>
-        Effect.gen(function* () {
-          const config = yield* Effect.promise(() => studioPromptConfigRuntime.runPromise((service) => service.get()))
-          const enabledModels = studioPromptRefineEnabledModels(input.request)
-          const selected = yield* selectStudioTextModel(
-            provider,
-            input.session,
-            new Set(config.disabled_providers ?? []),
-            enabledModels,
-          )
-          const resolved = yield* provider.getModel(selected.providerID, selected.modelID)
-          const agent = yield* Effect.promise(() => getStudioDetailTitleAgent())
-          const user: MessageV2.User = {
-            id: MessageID.ascending(),
-            sessionID: SessionID.zod.parse(input.session.id),
-            role: "user",
-            time: { created: Date.now() },
-            agent: "octo_studio",
-            model: {
-              providerID: selected.providerID,
-              modelID: selected.modelID,
-            },
-          }
-          console.log("[studio.service] detail title model", {
-            sessionID: input.session.id,
-            selectionSource: selected.source,
-            selectedProviderID: selected.providerID,
-            selectedModelID: selected.modelID,
-          })
-          return yield* Effect.promise(() =>
-            studioPromptLLMRuntime.runPromise(
-              (llm) =>
-                readStudioDetailTitleStream(
-                  llm.stream({
-                    user,
-                    sessionID: input.session.id,
-                    model: resolved,
-                    agent,
-                    modelRequestKind: "auxiliary",
-                    system: [STUDIO_DETAIL_TITLE_SYSTEM],
-                    messages: [{ role: "user", content: studioDetailTitleUserContent(input.text) }],
-                    tools: {},
-                    toolChoice: "none",
-                    retries: 0,
-                  }),
-                  Date.now(),
-                ),
-              { signal: abortSignal },
-            ),
-          )
-        }),
-      { signal: abortSignal },
-    )
-    console.log("[studio.service] detail title completed", {
-      sessionID: input.session.id,
-      inputLength: titleInput.length,
-      title,
+  const attempted = new Set<string>()
+  const sessionID = SessionID.zod.parse(input.session.id)
+  const current = input.session.model ?? undefined
+  const content = studioDetailTitleUserContent(input.text)
+  return runTitleStages(input.signal, !!current && current.providerID !== "octo_studio", async (dedicated, signal) => {
+    const record = loadGenerationRecord(input.id)
+    if (!record || isGenerationCancelled(record)) return
+    const start = Date.now()
+    const context = { sessionID, generationID: input.id, stage: dedicated ? "dedicated" : "studio" }
+    const timing = () => ({
+      elapsedMs: Date.now() - start,
+      totalMs: Date.now() - startedAt,
+      remainingMs: Math.max(0, startedAt + titleBudget.total - Date.now()),
     })
-    return title
-  } catch (error) {
-    if (input.signal?.aborted) return
-    console.warn("[studio.service] detail title failed", {
-      sessionID: input.session.id,
-      elapsed: Date.now() - startedAt,
-      timedOut,
-      error: timedOut ? controller.signal.reason : error,
+    const reason = (fallback: string) =>
+      input.signal.aborted ? "cancelled" : signal.aborted ? signal.reason : fallback
+    const selected = await studioPromptProviderRuntime
+      .runPromise(
+        (provider) =>
+          Effect.gen(function* () {
+            const config = yield* Effect.promise(() =>
+              studioPromptConfigRuntime.runPromise((service) => service.get(), { signal }),
+            )
+            return yield* selectRefineModel(
+              provider,
+              new Set(config.disabled_providers ?? []),
+              input.request.promptRefineModels,
+              current,
+              config.small_model,
+              { dedicated, attempted },
+            )
+          }),
+        { signal },
+      )
+      .catch((error: unknown) => {
+        console.warn("[studio.service] title selection failed", {
+          ...context,
+          reason: reason("no_eligible_model"),
+          ...timing(),
+        })
+        throw error
+      })
+    const model = selected.model
+    const log = { ...context, providerID: model.providerID, modelID: model.id, rank: selected.tier }
+    const user: MessageV2.User = {
+      id: MessageID.ascending(),
+      sessionID,
+      role: "user",
+      time: { created: Date.now() },
+      agent: "octo_studio",
+      model: { providerID: model.providerID, modelID: model.id },
+    }
+    const result = await studioPromptLLMRuntime
+      .runPromise(
+        (llm) =>
+          Effect.gen(function* () {
+            const agent = yield* Effect.promise(() => getStudioDetailTitleAgent())
+            return yield* readStudioDetailTitleStream(
+              llm.stream({
+                user,
+                sessionID,
+                model,
+                agent,
+                modelRequestKind: "auxiliary",
+                routingDisabled: true,
+                system: [STUDIO_DETAIL_TITLE_SYSTEM],
+                messages: [{ role: "user", content }],
+                tools: {},
+                toolChoice: "none",
+                retries: 1,
+              }),
+            )
+          }),
+        { signal },
+      )
+      .catch((error: unknown) => {
+        console.warn("[studio.service] title request failed", {
+          ...log,
+          reason: reason("request_failed"),
+          ...timing(),
+        })
+        throw error
+      })
+    console.log("[studio.service] title completed", {
+      ...log,
+      protocol: result?.protocol,
+      reason: result ? "success" : "invalid_output",
+      ...timing(),
     })
-    return
-  } finally {
-    clearTimeout(timeout)
-  }
+    return result?.title
+  }).catch(() => undefined)
 }
 
 export function promptExpansionMessageMetadata(extra: Record<string, unknown> | undefined) {
@@ -2717,7 +2486,7 @@ function persistStudioDetailTitle(id: string, title: string) {
     db
       .update(StudioGenerationTable)
       .set({
-        request: stripUndefined({ input: request, task: data.task }) as Record<string, unknown>,
+        request: stripUndefined({ ...record.request, input: request }) as Record<string, unknown>,
         time_updated: Date.now(),
       })
       .where(eq(StudioGenerationTable.id, id))
@@ -2756,9 +2525,13 @@ async function runStudioDetailTitleTask(input: {
   text: string
 }) {
   const controller = new AbortController()
+  const unsubscribe = Bus.subscribe(Session.Event.Deleted, (event) => {
+    if (event.properties.sessionID === input.session.id) controller.abort()
+  })
   activeGenerationTitleControllers.set(input.id, { controller, directory: Instance.directory })
   try {
     const title = await generateStudioDetailTitle({
+      id: input.id,
       request: input.request,
       session: input.session,
       text: input.text,
@@ -2767,6 +2540,7 @@ async function runStudioDetailTitleTask(input: {
     if (!title || controller.signal.aborted || isGenerationCancelled(loadGenerationRecord(input.id))) return
     persistStudioDetailTitle(input.id, title)
   } finally {
+    unsubscribe()
     activeGenerationTitleControllers.delete(input.id)
   }
 }

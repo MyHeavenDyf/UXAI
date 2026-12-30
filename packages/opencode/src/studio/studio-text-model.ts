@@ -124,18 +124,29 @@ export const selectRefineModel = Effect.fn("Studio.selectRefineModel")(function*
   available?: Candidate[],
   current?: { providerID: string; id: string },
   configured?: string,
+  title?: { dedicated: boolean; attempted: Set<string> },
 ) {
   const connected = yield* provider.list()
+  const owner = current && connected[ProviderID.make(current.providerID)]
+  const titles =
+    title?.dedicated && owner && owner.source !== "custom" && !owner.options?.__octo_custom_provider
+      ? (owner.title_model ?? [])
+      : []
+  if (title?.dedicated && !titles.length) return yield* Effect.fail(new PromptRefineFailure("no_eligible_model"))
   const pool = yield* textModelCandidates(connected, disabled, available)
   const small = new Set(Object.values(connected).flatMap((item) => smallModelIDs(item).map((id) => item.id + "/" + id)))
   if (configured) small.add(configured)
   const ranked = pool.eligible
+    .filter(
+      ({ candidate }) =>
+        !title?.dedicated || (candidate.providerID === current?.providerID && titles.includes(candidate.modelID)),
+    )
     .map(({ candidate, model }) => {
       const image = model.capabilities.input.image
       const key = candidate.providerID + "/" + candidate.modelID
       const lightweight = small.has(key)
       const preferred = candidate.providerID === current?.providerID && candidate.modelID === current.id
-      const tier = (image ? 2 : 0) + (lightweight ? 0 : 1)
+      const tier = title?.dedicated ? titles.indexOf(candidate.modelID) : (image ? 2 : 0) + (lightweight ? 0 : 1)
       return { candidate, tier, preferred, configured: key === configured }
     })
     .sort(
@@ -144,12 +155,27 @@ export const selectRefineModel = Effect.fn("Studio.selectRefineModel")(function*
     )
 
   for (const item of ranked) {
+    const key = item.candidate.providerID + "/" + item.candidate.modelID
+    if (title?.attempted.has(key)) continue
+    title?.attempted.add(key)
     const result = yield* Effect.exit(
       Effect.gen(function* () {
         const model = pool.normalize(
           yield* provider.getModel(ProviderID.make(item.candidate.providerID), ModelID.make(item.candidate.modelID)),
         )
         if (disabled.has(model.providerID) || !model.capabilities.input.text || !model.capabilities.output.text) return
+        if (title) {
+          const actual = model.providerID + "/" + model.id
+          if (
+            actual !== key &&
+            (title.attempted.has(actual) ||
+              !pool.eligible.some(
+                ({ candidate }) => candidate.providerID === model.providerID && candidate.modelID === model.id,
+              ))
+          )
+            return
+          title.attempted.add(actual)
+        }
         yield* provider.getLanguage(model)
         return model
       }),

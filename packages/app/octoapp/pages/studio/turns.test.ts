@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import type { Message, Part } from "@opencode-ai/sdk/v2/client"
 import { getDefaultDimensions, getModelResolutionKey, isStudioGenerationStatusRegression, studioGenerationTitle, studioResultCardStatus, isPromptExpansionGeneration, studioRegenerationExtra } from "./studio-shared"
-import { buildStudioTurns, parseToolMedia, parseToolImages, parseToolVideos } from "./turns"
+import { studioInitialTitle, buildStudioDisplayPrompt, buildStudioTurns, parseToolMedia, parseToolImages, parseToolVideos } from "./turns"
 import type { StudioGenerationResult } from "./types"
 
 test("keeps imported local originals in legacy image and video outputs", () => {
@@ -1469,4 +1469,13 @@ test.each(["creating", "running", "failed", "succeeded"] as const)("fallback ret
   const persisted = buildStudioTurns({ messages: [], parts: {}, fallback: { ...pendingResult(status), request } })
   expect(persisted[0].mentionImages).toEqual(request.input.extra.mentionImages)
   expect(buildStudioTurns({ messages: [], parts: {}, fallback: pendingResult(status) })[0].mentionImages).toBeUndefined()
+})
+
+test("temporary titles are short without truncating the displayed demand", () => {
+  const text = "一二三四五六七八九十12345🌙夜色"
+  expect(studioInitialTitle(text)).toBe("一二三四五六七八九十12345🌙")
+  expect(buildStudioDisplayPrompt(text)).toBe(text)
+  expect(studioInitialTitle("用户需求：\n...\n湖面白鹭\n能力：图片")).toBe("湖面白鹭")
+  expect(studioInitialTitle("  ")).toBe("图片创作")
+  expect(studioInitialTitle("...", true)).toBe("视频创作")
 })

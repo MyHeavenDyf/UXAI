@@ -79,6 +79,7 @@ import type {
 } from "./studio/types"
 import {
   buildStudioDisplayPrompt,
+  studioInitialTitle,
   buildStudioInputImages,
   buildStudioTurns,
   closestStudioAspectRatio,
@@ -4795,8 +4796,13 @@ function StudioPageContent() {
       prompt: actualUserPrompt,
       displayPrompt: overrides?.displayPrompt,
     })
-    const detailTitle = overrides?.detailTitle ??
-      buildStudioDisplayPrompt(detailPrompt || text || (nextCapability === "image.layer-separation" ? "图层分离" : ""))
+    const detailTitle = displayPrompt === "再次生成" && overrides?.detailTitle
+      ? overrides.detailTitle
+      : studioInitialTitle(
+          overrides?.detailTitle?.trim() || detailPrompt?.trim() || displayPrompt?.trim() || text ||
+            (nextCapability === "image.layer-separation" ? "图层分离" : ""),
+          nextCapability === "video.generate",
+        )
     const currentToken = ++generationToken
     const existingSession = isValidStudioSession(params.id)
     const previousPrompt = prompt()
@@ -4941,7 +4947,7 @@ function StudioPageContent() {
       setAssets([])
     }
     try {
-      const sessionID = existingSession ? params.id! : await createStudioSession(text || detailTitle)
+      const sessionID = existingSession ? params.id! : await createStudioSession(detailTitle)
       if (!sessionID) throw new Error("Unable to create Studio session.")
       if (currentToken !== generationToken) return
       // Always attach sessionID to pendingResult so it can be scoped to the correct session.
