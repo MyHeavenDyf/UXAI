@@ -23,6 +23,8 @@ export type GroupContextMenuProps = {
   onRemove: (group: MakeGroup) => void
   /** V2: move this group's conversations to another group, or null for project root. */
   onMoveGroup?: (group: MakeGroup, targetGroupId: string | null) => void
+  /** Hide the "项目根级" target for virtual containers (e.g. ungrouped). */
+  hideRootTarget?: boolean
   /** Custom backdrop right-click handler. Used by the sidebar to re-target the
    *  menu to another group on right-click. Defaults to closing the menu. */
   onContextMenuBackdrop?: (e: MouseEvent) => void
@@ -251,20 +253,22 @@ export function GroupContextMenu(props: GroupContextMenuProps) {
                     <Show when={(props.groups ?? []).filter((target) => target.id !== props.group?.id).length === 0}>
                       <div class="px-2 py-1 text-[11px]" style={{ color: "#999" }}>暂无其他分组</div>
                     </Show>
-                    <div style={{ height: "1px", background: "rgba(0,0,0,0.08)", margin: "4px 0" }} />
-                    <button
-                      data-slot="dropdown-menu-item"
-                      class="flex items-center gap-2"
-                      onClick={() => {
-                        const g = props.group
-                        if (!g) return
-                        props.onClose()
-                        props.onMoveGroup?.(g, null)
-                      }}
-                    >
-                      <Icon name="folder" size="small" style={{ color: "rgba(0,0,0,0.6)" }} />
-                      <span data-slot="dropdown-menu-item-label">项目根级</span>
-                    </button>
+                    <Show when={!props.hideRootTarget}>
+                      <div style={{ height: "1px", background: "rgba(0,0,0,0.08)", margin: "4px 0" }} />
+                      <button
+                        data-slot="dropdown-menu-item"
+                        class="flex items-center gap-2"
+                        onClick={() => {
+                          const g = props.group
+                          if (!g) return
+                          props.onClose()
+                          props.onMoveGroup?.(g, null)
+                        }}
+                      >
+                        <Icon name="folder" size="small" style={{ color: "rgba(0,0,0,0.6)" }} />
+                        <span data-slot="dropdown-menu-item-label">项目根级</span>
+                      </button>
+                    </Show>
                   </div>
                 </Show>
               </div>

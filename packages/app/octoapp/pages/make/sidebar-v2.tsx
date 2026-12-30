@@ -35,6 +35,10 @@ import alarmSvg from "@/pages/_shell/icons/alarm.svg"
 import "@/pages/make/components/voice-input.css"
 import textAndArrowUpAndDownSvg from "@/pages/_shell/icons/text_and_arrow_up_and_down.svg"
 import chevronDownSvg from "@/pages/_shell/icons/chevron_down.svg"
+import publicPlusLineSvg from "@/pages/_shell/icons/ic_public_plus_line.svg"
+import alarmSessionSvg from "@/pages/_shell/icons/alarm_session.svg"
+import docPlaintextEnvelopeSvg from "@/pages/_shell/icons/doc_plaintext_and_envelope_open.svg"
+import messageOnMessageSvg from "@/pages/_shell/icons/message_on_message.svg"
 import { useGlobalSidebar } from "@/context/global-sidebar"
 import { useLayout } from "@/context/layout"
 import { useMakeGroupsContext } from "@/context/make-groups"
@@ -724,10 +728,17 @@ function SessionRow(props: {
               <span class="shrink-0 text-[10px]" style={{ color: "#F5A623" }}>★</span>
             </Show>
             <span class="min-w-0 flex-1 truncate">{props.session.title || "未命名会话"}</span>
-            <Show when={props.session.scheduled}>
-              <span class="shrink-0 text-[10px]" style={{ color: "#999" }}>◷</span>
-            </Show>
           </button>
+          <Show when={props.session.scheduled}>
+            <Tooltip placement="top" gutter={3} arrow value="定时任务" contentClass="make-voice-tooltip make-sidebar-more-tooltip" class="flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-[6px] hover:bg-[rgba(0,0,0,0.05)]">
+              <img
+                src={alarmSessionSvg}
+                alt=""
+                draggable={false}
+                style={{ width: "16px", height: "16px", display: "block", "flex-shrink": "0" }}
+              />
+            </Tooltip>
+          </Show>
           <button
             type="button"
             ref={(el) => { menuButton = el }}
@@ -777,6 +788,23 @@ function SessionRow(props: {
         />
       </Show>
     </>
+  )
+}
+
+function MoreDotsIcon(props: { active: boolean }): JSX.Element {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      width="16"
+      height="16"
+      fill="none"
+      aria-hidden="true"
+      style={{ width: "16px", height: "16px", display: "block", "flex-shrink": "0" }}
+    >
+      <circle cx="3.33337402" cy="8" r="0.875" fill={props.active ? "rgb(10,89,247)" : "rgb(119,119,119)"} />
+      <circle cx="8" cy="8" r="0.875" fill={props.active ? "rgb(10,89,247)" : "rgb(119,119,119)"} />
+      <circle cx="12.666626" cy="8" r="0.875" fill={props.active ? "rgb(10,89,247)" : "rgb(119,119,119)"} />
+    </svg>
   )
 }
 
@@ -930,7 +958,12 @@ function GroupBlock(props: {
           onClick={toggle}
         >
           <div class="flex min-w-0 flex-1 items-center gap-2">
-            <Icon name="bubble-group" size="normal" class="shrink-0" style={{ color: "rgba(0,0,0,0.6)" }} />
+            <img
+              src={messageOnMessageSvg}
+              alt=""
+              draggable={false}
+              style={{ width: "16px", height: "16px", display: "block", "flex-shrink": "0" }}
+            />
             <span class="min-w-0 truncate font-medium">{props.group.name}</span>
             <Icon
               name={open() ? "chevron-down" : "chevron-right"}
@@ -946,21 +979,26 @@ function GroupBlock(props: {
             <span class="shrink-0 text-[10px]" style={{ color: "#0A59F7" }}>运行 {Number(props.activity?.running ?? 0)}</span>
           </Show>
         </button>
-        <button
-          type="button"
-          class="flex h-[26px] w-[24px] shrink-0 items-center justify-center rounded-[6px] text-[14px] hover:bg-black/5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
-          title="分组操作"
-          aria-label="分组操作"
-          disabled={busy()}
-          onClick={(event) => {
-            setMenuMode("primary")
-            const rect = event.currentTarget.getBoundingClientRect()
-            setMenuPoint({ x: Math.max(8, rect.right - 200), y: rect.bottom + 4 })
-            setMenuOpen((value) => !value)
-          }}
-        >
-          <Icon name="ellipsis" size="normal" style={{ color: "rgba(0,0,0,0.6)" }} />
-        </button>
+        <Tooltip placement="top" gutter={3} arrow value="更多操作" contentClass="make-voice-tooltip make-sidebar-more-tooltip" class="mr-[8px] shrink-0">
+          <button
+            type="button"
+            class={`flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-[6px] text-[14px] transition-opacity ${
+              menuOpen() && menuMode() === "primary"
+                ? "bg-[rgba(10,89,247,0.08)] opacity-100"
+                : "opacity-0 hover:bg-[rgba(0,0,0,0.05)] group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
+            }`}
+            aria-label="分组操作"
+            disabled={busy()}
+            onClick={(event) => {
+              setMenuMode("primary")
+              const rect = event.currentTarget.getBoundingClientRect()
+              setMenuPoint({ x: Math.max(8, rect.right - 200), y: rect.bottom + 4 })
+              setMenuOpen((value) => !value)
+            }}
+          >
+            <MoreDotsIcon active={menuOpen() && menuMode() === "primary"} />
+          </button>
+        </Tooltip>
       </div>
       <V2ContextMenu
         show={menuOpen() && menuMode() === "full"}
@@ -1232,7 +1270,15 @@ function UngroupedGroupSection(props: {
   routeBase: string
 }) {
   const sidebar = useGlobalSidebar()
+  const dialog = useDialog()
+  const conversation = useConversationEntry(props.scope, props.routeBase)
   const [open, setOpen] = createSignal(true)
+  const [menuOpen, setMenuOpen] = createSignal(false)
+  const [menuPoint, setMenuPoint] = createSignal({ x: 0, y: 0 })
+  const [busy, setBusy] = createSignal(false)
+  const reportError = (title: string, err: unknown) => {
+    showOctoToast({ title, description: err instanceof Error ? err.message : String(err), variant: "error" })
+  }
   const sections = ["pinned", "scheduled", "recent"] as const
   const sessions = createMemo(() => {
     const seen = new Set<string>()
@@ -1246,6 +1292,45 @@ function UngroupedGroupSection(props: {
     }
     return result
   })
+  const groups = () => props.summary.groups.items
+  const menuGroup = () => ({ id: "__ungrouped__", name: "未分组", created_at: 0 })
+  const menuGroups = () =>
+    groups().map((group) => ({
+      id: group.id,
+      name: group.name,
+      created_at: Number(group.timeCreated),
+    }))
+  const moveUngroupedTo = async (targetGroupId: string) => {
+    const all = sessions()
+    if (!all.length) return
+    setBusy(true)
+    try {
+      for (const session of all) {
+        await sidebar.moveSessionToGroup(props.summary.project.id, props.scope, session.id, targetGroupId)
+      }
+    } catch (err) {
+      reportError("移动会话失败", err)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const rename = () => {
+    if (busy()) return
+    setMenuOpen(false)
+    dialog.show(() => (
+      <DialogCreateGroup
+        existingNames={groups().map((group) => group.name)}
+        onCreate={async (name) => {
+          try {
+            const created = await sidebar.createGroup(props.summary.project.id, props.scope, name)
+            if (created.id) await moveUngroupedTo(created.id)
+          } catch (err) {
+            reportError("新建分组失败", err)
+          }
+        }}
+      />
+    ))
+  }
   const hasMore = () => sections.some((section) => !!props.summary[section].nextCursor)
   const loadingMore = () => !!sidebar.summary(props.summary.project.id, props.scope)?.loadingMore
   const loadMore = async () => {
@@ -1258,7 +1343,7 @@ function UngroupedGroupSection(props: {
   return (
     <Show when={sessions().length > 0}>
       <div class="relative flex flex-col" data-ungrouped-group>
-        <div class="group relative flex items-center rounded-[8px] transition-colors hover:bg-black/5">
+        <div class="group relative flex items-center rounded-[8px] transition-colors hover:bg-[rgba(0,0,0,0.05)]">
           <button
             type="button"
             class="flex h-[32px] min-w-0 flex-1 items-center gap-2 rounded-[8px] px-3 text-left text-[12px] leading-5"
@@ -1266,7 +1351,12 @@ function UngroupedGroupSection(props: {
             onClick={() => setOpen((value) => !value)}
           >
             <div class="flex min-w-0 flex-1 items-center gap-2">
-              <Icon name="bubble-group" size="normal" class="shrink-0" style={{ color: "rgba(0,0,0,0.6)" }} />
+              <img
+                src={messageOnMessageSvg}
+                alt=""
+                draggable={false}
+                style={{ width: "16px", height: "16px", display: "block", "flex-shrink": "0" }}
+              />
               <span class="min-w-0 truncate font-medium">未分组</span>
               <Icon
                 name={open() ? "chevron-down" : "chevron-right"}
@@ -1276,7 +1366,54 @@ function UngroupedGroupSection(props: {
               />
             </div>
           </button>
+          <Tooltip placement="top" gutter={3} arrow value="更多操作" contentClass="make-voice-tooltip make-sidebar-more-tooltip" class="mr-[8px] shrink-0">
+            <button
+              type="button"
+              class={`flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-[6px] text-[14px] transition-opacity ${
+                menuOpen()
+                  ? "bg-[rgba(10,89,247,0.08)] opacity-100"
+                  : "opacity-0 hover:bg-[rgba(0,0,0,0.05)] group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
+              }`}
+              aria-label="更多操作"
+              disabled={busy()}
+              onClick={(event) => {
+                const rect = event.currentTarget.getBoundingClientRect()
+                setMenuPoint({ x: Math.max(8, rect.right - 200), y: rect.bottom + 4 })
+                setMenuOpen((value) => !value)
+              }}
+            >
+              <MoreDotsIcon active={menuOpen()} />
+            </button>
+          </Tooltip>
         </div>
+        <GroupContextMenu
+          show={menuOpen()}
+          variant="v2"
+          primary
+          hideRootTarget
+          x={menuPoint().x}
+          y={menuPoint().y}
+          group={menuGroup()}
+          groups={menuGroups()}
+          onClose={() => setMenuOpen(false)}
+          onNewSession={() => {
+            setMenuOpen(false)
+            conversation.startNew({
+              projectId: props.summary.project.id,
+              directory: props.summary.project.path,
+            })
+          }}
+          onRename={() => rename()}
+          onRemove={() => setMenuOpen(false)}
+          onMoveGroup={(_, targetGroupId) => {
+            setMenuOpen(false)
+            if (!targetGroupId) return
+            const target = groups().find((group) => group.id === targetGroupId)
+            if (!target) return
+            if (!window.confirm(`将“未分组”中的 ${sessions().length} 个会话移动到“${target.name}”？`)) return
+            void moveUngroupedTo(targetGroupId)
+          }}
+        />
         <Show when={open()}>
           <div class="flex flex-col pl-4">
             <For each={sessions()}>
@@ -1732,18 +1869,28 @@ function ProjectBlock(props: {
             </button>
           </Tooltip>
         </Show>
-        <button
-          type="button"
-          class="flex h-[26px] w-[24px] shrink-0 items-center justify-center rounded-[6px] text-[14px] hover:bg-black/5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
-          title="在该项目新建会话"
-          aria-label="在该项目新建会话"
-          draggable={false}
-          onClick={() => {
-            conversation.startNew({ projectId: props.project.id, directory: props.project.path })
-          }}
-        >
-          <Icon name="plus" size="normal" style={{ color: "rgba(0,0,0,0.6)" }} />
-        </button>
+        <Tooltip placement="top" gutter={3} arrow value="添加分组" contentClass="make-voice-tooltip make-sidebar-more-tooltip" class="ml-[4px] mr-[8px] shrink-0">
+          <button
+            type="button"
+            class={`flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-[6px] text-[14px] hover:bg-[rgba(0,0,0,0.05)] transition-opacity ${
+              primaryMenuOpen()
+                ? "opacity-100"
+                : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
+            }`}
+            aria-label="在该项目新建会话"
+            draggable={false}
+            onClick={() => {
+              conversation.startNew({ projectId: props.project.id, directory: props.project.path })
+            }}
+          >
+            <img
+              src={publicPlusLineSvg}
+              alt=""
+              draggable={false}
+              style={{ width: "16px", height: "16px", display: "block", "flex-shrink": "0" }}
+            />
+          </button>
+        </Tooltip>
       </div>
       <ProjectContextMenu
         show={menuOpen() && menuMode() === "primary"}
@@ -1777,7 +1924,7 @@ function ProjectBlock(props: {
         />
         <V2MenuItem
           label="归档到代码仓"
-          icon={<Icon name="archive" size="normal" style={{ color: "rgba(0,0,0,0.6)", "flex-shrink": "0" }} />}
+          icon={<img src={docPlaintextEnvelopeSvg} alt="" draggable={false} style={{ width: "16px", height: "16px", display: "block", "flex-shrink": "0" }} />}
           onClick={() => {
             setMenuOpen(false)
             dialog.show(() => <DialogProjectOnboarding onSelect={() => {}} />)
@@ -1785,7 +1932,7 @@ function ProjectBlock(props: {
         />
         <V2MenuItem
           label="查看文件夹地址"
-          icon={<Icon name="folder" size="normal" style={{ color: "rgba(0,0,0,0.6)", "flex-shrink": "0" }} />}
+          icon={<img src={folderSvg} alt="" draggable={false} style={{ width: "16px", height: "16px", display: "block", "flex-shrink": "0" }} />}
           onClick={() => {
             setMenuOpen(false)
             void platform.openPath?.(props.project.path)

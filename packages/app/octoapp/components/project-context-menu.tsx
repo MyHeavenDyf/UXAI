@@ -2,6 +2,8 @@ import type { SidebarProject } from "@opencode-ai/sdk/v2/client"
 import { Show } from "solid-js"
 import { Icon } from "@opencode-ai/ui/icon"
 import { V2ContextMenu, V2MenuItem } from "@/components/v2-context-menu"
+import docPlaintextEnvelopeSvg from "@/pages/_shell/icons/doc_plaintext_and_envelope_open.svg"
+import folderSvg from "@/pages/_shell/icons/folder.svg"
 
 export type ProjectContextMenuProps = {
   show: boolean
@@ -30,7 +32,7 @@ export function ProjectContextMenu(props: ProjectContextMenuProps) {
       >
         <V2MenuItem
           label="归档到代码仓"
-          icon={<Icon name="archive" size="normal" style={{ color: "rgba(0,0,0,0.6)", "flex-shrink": "0" }} />}
+          icon={<img src={docPlaintextEnvelopeSvg} alt="" draggable={false} style={{ width: "16px", height: "16px", display: "block", "flex-shrink": "0" }} />}
           onClick={() => {
             const project = props.project
             if (project) props.onArchive(project)
@@ -38,7 +40,7 @@ export function ProjectContextMenu(props: ProjectContextMenuProps) {
         />
         <V2MenuItem
           label="查看文件夹地址"
-          icon={<Icon name="folder" size="normal" style={{ color: "rgba(0,0,0,0.6)", "flex-shrink": "0" }} />}
+          icon={<img src={folderSvg} alt="" draggable={false} style={{ width: "16px", height: "16px", display: "block", "flex-shrink": "0" }} />}
           onClick={() => {
             const project = props.project
             if (project) props.onOpenFolder(project)

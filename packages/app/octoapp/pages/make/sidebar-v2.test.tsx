@@ -425,7 +425,15 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     await Bun.sleep(0)
     expect(container.textContent).toContain("p1")
     expect(container.querySelector('[data-sidebar-project="p1"]')?.textContent).not.toContain("最近")
-    expect(container.querySelector('[data-sidebar-project="p1"] [aria-label="在该项目新建会话"]')?.getAttribute("class")).toContain("opacity-0")
+    const newSessionButton = container.querySelector<HTMLButtonElement>(
+      '[data-sidebar-project="p1"] [aria-label="在该项目新建会话"]',
+    )
+    expect(newSessionButton?.getAttribute("class")).toContain("opacity-0")
+    expect(newSessionButton?.getAttribute("class")).toContain("group-hover:opacity-100")
+    expect(newSessionButton?.getAttribute("class")).toContain("h-[24px]")
+    expect(newSessionButton?.getAttribute("class")).toContain("w-[24px]")
+    expect(newSessionButton?.getAttribute("class")).toContain("rounded-[6px]")
+    expect(newSessionButton?.getAttribute("class")).toContain("hover:bg-[rgba(0,0,0,0.05)]")
     const projectMenuButton = container.querySelector<HTMLButtonElement>(
       '[data-sidebar-project="p1"] [aria-label="项目操作"]',
     )
@@ -438,6 +446,12 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     expect(projectMenuIcon?.getAttribute("width")).toBe("16")
     expect(projectMenuIcon?.getAttribute("height")).toBe("16")
     expect(projectMenuIcon?.querySelectorAll("circle")).toHaveLength(3)
+    const newSessionIcon = container.querySelector<HTMLImageElement>(
+      '[data-sidebar-project="p1"] [aria-label="在该项目新建会话"] img',
+    )
+    expect(newSessionIcon?.getAttribute("src")).toContain("ic_public_plus_line.svg")
+    expect(newSessionIcon?.style.width).toBe("16px")
+    expect(newSessionIcon?.style.height).toBe("16px")
     const projectHeaderImages = Array.from(
       container.querySelectorAll<HTMLImageElement>('[data-sidebar-project="p1"] > div > button:first-child img'),
     )
@@ -493,6 +507,14 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     expect(container.querySelector('[data-group-id="g1"] [aria-label="分组操作"]')?.getAttribute("class")).toContain("group-hover:opacity-100")
     expect(container.textContent).toContain("定时任务")
     expect(container.textContent).toContain("s_sched")
+    const scheduledIcon = container.querySelector<HTMLImageElement>('[data-session-id="s_sched"] img')
+    expect(scheduledIcon?.getAttribute("src")).toContain("alarm_session.svg")
+    expect(scheduledIcon?.style.width).toBe("16px")
+    expect(scheduledIcon?.style.height).toBe("16px")
+    expect(scheduledIcon?.parentElement?.getAttribute("class")).toContain("h-[24px]")
+    expect(scheduledIcon?.parentElement?.getAttribute("class")).toContain("w-[24px]")
+    expect(scheduledIcon?.parentElement?.getAttribute("class")).toContain("hover:bg-[rgba(0,0,0,0.05)]")
+    expect(container.querySelector('[data-session-id="s1"] img')).toBeNull()
     expect(container.textContent).toContain("s1")
     expect(container.querySelector('[data-session-id="s1"]')?.getAttribute("class")).toContain("bg-[rgba(10,89,247,0.08)]")
     expect(container.querySelector('[data-session-id="s1"] [aria-label="会话操作"]')?.getAttribute("class")).toContain("group-hover:opacity-100")
