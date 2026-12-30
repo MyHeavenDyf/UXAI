@@ -58,6 +58,8 @@ analysis/
 # local nested repo, referenced accidentally as a gitlink
 codegraph/
 
-docs/testing/*
+# 本地文档目录，不入库
+/docs/
+packaging_shell/docs/
 
 .tmp/*
