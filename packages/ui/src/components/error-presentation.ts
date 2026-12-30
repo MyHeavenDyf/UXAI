@@ -1,5 +1,5 @@
 import {
-  classifyBusinessError,
+  classifyBusinessSignal,
   extractErrorSignal,
   isDeterministicBusinessReason,
   isNetworkErrorCode,
@@ -181,12 +181,7 @@ function genericPartialMessage(parts: readonly unknown[]) {
   return "模型响应中断，请重试。"
 }
 
-function businessMessage(
-  reason: BusinessReason,
-  text: string,
-  signal: ErrorSignal,
-  hasContent: boolean,
-) {
+function canonicalBusinessMessage(reason: BusinessReason, hasContent: boolean) {
   switch (reason) {
     case "minute_limit":
       return hasContent ? "已超出每分钟请求限制，请稍后继续。" : "已超出每分钟请求限制，请稍后重试。"
@@ -196,13 +191,12 @@ function businessMessage(
       return "已达到今日使用上限，请切换模型或稍后再试。"
     case "monthly_limit":
       return "已达到每月调用上限，请稍后重试或切换模型。"
-    case "rate_limit": {
-      const safe = preferredBusinessText(signal) || (CHINESE_PATTERN.test(text) ? text : "")
-      if (safe) return /[。.!！?？]$/.test(safe) ? safe : `${safe}，请稍后重试。`
-      return "当前请求受到频率限制，请稍后重试。"
-    }
     case "concurrency_limit":
       return "当前并发请求已达上限，请稍后重试。"
+    case "rate_limit":
+      return hasContent
+        ? "当前请求受到频率限制，请稍后继续。"
+        : "当前请求受到频率限制，请稍后重试。"
     case "quota":
       return "当前模型额度不足，请切换模型或检查账户。"
     case "permission":
@@ -217,8 +211,14 @@ function businessMessage(
       return "当前账号已被冻结，请检查账户状态。"
     case "auth_key":
       return "模型密钥无效，请检查配置。"
+    case "auth_failed":
+      return "模型服务认证失败，请检查模型配置或联系管理员。"
     case "auth_login":
       return "登录已失效，请重新登录。"
+    case "access_denied":
+      return "访问被拒绝，请检查权限或联系管理员。"
+    case "timeout":
+      return "请求超时，请稍后重试。"
     case "content":
       return "内容被模型安全策略拒绝，请调整请求内容。"
     case "context":
@@ -232,14 +232,61 @@ function businessMessage(
     case "busy":
       return "当前模型服务繁忙，请稍后重试。"
     case "business":
-      return preferredBusinessText(signal) || "请求未能完成，请稍后重试。"
+      return "请求未能完成，请稍后重试。"
   }
+  return "请求未能完成，请稍后重试。"
+}
+
+const GENERIC_UPSTREAM_TEXT =
+  /^(?:APIError|UnknownError|Unknown error|Error|API error|Failed to process successful response)$/i
+const CODE_LIKE_TEXT = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/i
+
+function displayableUpstreamText(text: string) {
+  const value = text.trim()
+  if (!value) return ""
+  if (GENERIC_UPSTREAM_TEXT.test(value) || CODE_LIKE_TEXT.test(value)) return ""
+  return value
+}
+
+function businessMessage(
+  reason: BusinessReason,
+  text: string,
+  signal: ErrorSignal,
+  hasContent: boolean,
+  matchedText?: string,
+) {
+  if (reason === "business") {
+    return preferredBusinessText(signal) || (CHINESE_PATTERN.test(text) ? text : "") ||
+      canonicalBusinessMessage(reason, hasContent)
+  }
+  const canonical = canonicalBusinessMessage(reason, hasContent)
+  const raw = displayableUpstreamText(matchedText ?? text)
+  if (!raw) return canonical
+  if (raw.includes(canonical)) return raw
+  if (CHINESE_PATTERN.test(raw)) {
+    // Text that directly evidenced the reason only needs the action hint.
+    // Code/status reasons still need the full concrete reason when the raw
+    // wording is too generic (e.g. "调用失败" + insufficient_quota).
+    if (matchedText === undefined) {
+      if (canonical.includes(raw)) return canonical
+      return `${raw.replace(/[。.!！?？]+$/, "")}\n${canonical}`
+    }
+    const hint = canonical.includes("，") ? canonical.slice(canonical.indexOf("，") + 1) : canonical
+    const hintCore = hint.replace(/[。.!！?？]+$/, "")
+    if (!hintCore || raw.includes(hintCore)) return raw
+    return `${raw.replace(/[。.!！?？]+$/, "")}，${hint}`
+  }
+  // Keep non-Chinese upstream wording (e.g. "Too Many Requests", "Gateway Timeout")
+  // alongside the verified business reason instead of silently dropping it.
+  return `${raw}\n${canonical}`
 }
 
 function actionFor(reason: ErrorReason, hasContent: boolean): ErrorAction {
   if (reason === "tool_unknown") return "check-result"
   if (reason === "auth_login") return "login"
+  if (reason === "auth_failed") return "check-settings"
   if (reason === "auth_key") return "check-settings"
+  if (reason === "access_denied") return "none"
   if (
     reason === "quota" ||
     reason === "daily_limit" ||
@@ -251,7 +298,14 @@ function actionFor(reason: ErrorReason, hasContent: boolean): ErrorAction {
   ) {
     return "switch-model"
   }
-  if (reason === "minute_limit" || reason === "hourly_limit" || reason === "rate_limit" || reason === "concurrency_limit" || reason === "busy") {
+  if (
+    reason === "minute_limit" ||
+    reason === "hourly_limit" ||
+    reason === "rate_limit" ||
+    reason === "concurrency_limit" ||
+    reason === "busy" ||
+    reason === "timeout"
+  ) {
     return hasContent ? "continue" : "retry"
   }
   if (
@@ -274,6 +328,7 @@ function isTemporaryReason(reason: BusinessReason) {
     reason === "rate_limit" ||
     reason === "concurrency_limit" ||
     reason === "busy" ||
+    reason === "timeout" ||
     reason === "model_maintenance"
   )
 }
@@ -283,93 +338,122 @@ function resolveBusiness(
   text: string,
   signal: ErrorSignal,
   parts: readonly unknown[],
+  matchedText?: string,
 ): ErrorResolution {
   const hasContent = hasReusableContent(parts)
   const level: ErrorPresentation = isTemporaryReason(reason) ? "partial" : "fatal"
   return {
     level,
     reason,
-    message: businessMessage(reason, text, signal, hasContent),
+    message: businessMessage(reason, text, signal, hasContent, matchedText),
     action: actionFor(reason, hasContent),
     retryAt: signal.retryAt,
   }
 }
 
-export function resolveErrorPresentation(input: {
+type ResolveBase = { resolution: ErrorResolution; signal?: ErrorSignal }
+
+function resolveErrorPresentationBase(input: {
   error?: ErrorLike | null
   parts?: readonly unknown[]
   active?: boolean
   statusType?: string
   /** 首次收到该错误的时间（毫秒）。用于把 Retry-After 秒数固定为绝对恢复时间。 */
   errorTime?: number
-}): ErrorResolution {
+}): ResolveBase {
   const error = input.error
-  if (!error) return { level: "hidden", reason: "unknown", message: "", action: "none" }
+  if (!error) return { resolution: { level: "hidden", reason: "unknown", message: "", action: "none" } }
   const name = typeof error.name === "string" ? error.name : ""
   if (name === "MessageAbortedError") {
-    return { level: "hidden", reason: "aborted", message: "已停止", action: "none" }
+    return { resolution: { level: "hidden", reason: "aborted", message: "已停止", action: "none" } }
   }
   if (input.active || input.statusType === "retry") {
-    return { level: "recovering", reason: "recovering", message: "正在恢复…", action: "none" }
+    return { resolution: { level: "recovering", reason: "recovering", message: "正在恢复…", action: "none" } }
   }
 
   const parts = input.parts ?? []
   if (hasUnconfirmedTool(parts)) {
     return {
-      level: "fatal",
-      reason: "tool_unknown",
-      message: "无法确认操作是否完成，请先检查执行结果。",
-      action: "check-result",
+      resolution: {
+        level: "fatal",
+        reason: "tool_unknown",
+        message: "无法确认操作是否完成，请先检查执行结果。",
+        action: "check-result",
+      },
     }
   }
 
+  // Extract the provider signal once: classification, recovery state and the
+  // safe upstream text all share it instead of re-parsing the response body.
+  const signal = extractErrorSignal(error, { receivedAt: input.errorTime ?? 0 })
+  const business = classifyBusinessSignal(signal)
+
   if (name === "ProviderAuthError") {
-    return resolveBusiness("auth_login", "", extractErrorSignal(error, { receivedAt: input.errorTime ?? 0 }), parts)
+    if (business && business.source !== "fallback") {
+      return {
+        resolution: resolveBusiness(business.reason, business.text, signal, parts, business.matchedText),
+        signal,
+      }
+    }
+    return {
+      resolution: resolveBusiness("auth_failed", signal.texts[0] ?? "", signal, parts),
+      signal,
+    }
   }
   if (name === "ContextOverflowError") {
-    return resolveBusiness("context", "", extractErrorSignal(error, { receivedAt: input.errorTime ?? 0 }), parts)
+    return { resolution: resolveBusiness("context", "", signal, parts), signal }
   }
   if (name === "ContentFilterError") {
-    return resolveBusiness("content", "", extractErrorSignal(error, { receivedAt: input.errorTime ?? 0 }), parts)
+    return { resolution: resolveBusiness("content", "", signal, parts), signal }
   }
   if (name === "StructuredOutputError") {
-    return resolveBusiness("invalid_request", "", extractErrorSignal(error, { receivedAt: input.errorTime ?? 0 }), parts)
+    return { resolution: resolveBusiness("invalid_request", "", signal, parts), signal }
   }
 
-  const business = classifyBusinessError(error, { receivedAt: input.errorTime ?? 0 })
   if (business && business.source !== "fallback") {
-    return resolveBusiness(business.reason, business.text, business.signal, parts)
+    return {
+      resolution: resolveBusiness(business.reason, business.text, signal, parts, business.matchedText),
+      signal,
+    }
   }
 
   const recovery = recoveryStatus(parts)
   if (recovery === "pending") {
     return {
-      level: "partial",
-      reason: "recovery_pending",
-      message: "已保留已完成的步骤，仍有操作尚未执行，请确认后继续。",
-      action: "continue",
+      resolution: {
+        level: "partial",
+        reason: "recovery_pending",
+        message: "已保留已完成的步骤，仍有操作尚未执行，请确认后继续。",
+        action: "continue",
+      },
+      signal,
     }
   }
   if (recovery === "unknown") {
     return {
-      level: "partial",
-      reason: "recovery_unknown",
-      message: "已保留生成内容，可继续生成。",
-      action: "continue",
+      resolution: {
+        level: "partial",
+        reason: "recovery_unknown",
+        message: "已保留生成内容，可继续生成。",
+        action: "continue",
+      },
+      signal,
     }
   }
 
   if (isLocalInterruption(error)) {
-    const text = extractErrorSignal(error, { receivedAt: input.errorTime ?? 0 }).texts.find((item) => CHINESE_PATTERN.test(item))
+    const text = signal.texts.find((item) => CHINESE_PATTERN.test(item))
     return {
-      level: "partial",
-      reason: "local_interruption",
-      message: text || "本次请求未完成，可继续生成。",
-      action: "continue",
+      resolution: {
+        level: "partial",
+        reason: "local_interruption",
+        message: text || "本次请求未完成，可继续生成。",
+        action: "continue",
+      },
+      signal,
     }
   }
 
-  const signal = extractErrorSignal(error, { receivedAt: input.errorTime ?? 0 })
   const text = signal.texts.join(" ")
   const hasContent = hasReusableContent(parts)
   const category =
@@ -386,97 +470,132 @@ export function resolveErrorPresentation(input: {
 
   if (protocol) {
     return {
-      level: "fatal",
-      reason: "protocol",
-      message: "模型响应处理失败，请重试或切换模型。",
-      action: "none",
+      resolution: {
+        level: "fatal",
+        reason: "protocol",
+        message: "模型响应处理失败，请重试或切换模型。",
+        action: "none",
+      },
+      signal,
     }
   }
   if (empty) {
     return {
-      level: hasContent ? "partial" : "fatal",
-      reason: "empty_response",
-      message: hasContent ? genericPartialMessage(parts) : "未收到有效回复，请重试。",
-      action: actionFor("empty_response", hasContent),
+      resolution: {
+        level: hasContent ? "partial" : "fatal",
+        reason: "empty_response",
+        message: hasContent ? genericPartialMessage(parts) : "未收到有效回复，请重试。",
+        action: actionFor("empty_response", hasContent),
+      },
+      signal,
     }
   }
   if (connection) {
     return {
-      level: hasContent ? "partial" : "fatal",
-      reason: "connection_reset",
-      message: hasContent ? "连接中断，已保留生成内容。" : "连接中断，请重试。",
-      action: actionFor("connection_reset", hasContent),
+      resolution: {
+        level: hasContent ? "partial" : "fatal",
+        reason: "connection_reset",
+        message: hasContent ? "连接中断，已保留生成内容。" : "连接中断，请重试。",
+        action: actionFor("connection_reset", hasContent),
+      },
+      signal,
     }
   }
   if (streamIncomplete) {
     return {
-      level: "partial",
-      reason: "stream_incomplete",
-      message: genericPartialMessage(parts),
-      action: actionFor("stream_incomplete", hasContent),
+      resolution: {
+        level: "partial",
+        reason: "stream_incomplete",
+        message: genericPartialMessage(parts),
+        action: actionFor("stream_incomplete", hasContent),
+      },
+      signal,
     }
   }
   if (timeout) {
     return {
-      level: hasContent ? "partial" : "fatal",
-      reason: "unknown_response",
-      message: hasContent ? genericPartialMessage(parts) : "模型响应超时，请重试。",
-      action: actionFor("unknown_response", hasContent),
+      resolution: {
+        level: hasContent ? "partial" : "fatal",
+        reason: "unknown_response",
+        message: hasContent ? genericPartialMessage(parts) : "模型响应超时，请重试。",
+        action: actionFor("unknown_response", hasContent),
+      },
+      signal,
     }
   }
   // A safe upstream business message is more specific than an unrecognized SDK
   // wrapper (failureCategory=unknown / Failed to process successful response) or
   // a generic 500 fallback. Known technical recovery above still wins.
-  if (business) return resolveBusiness(business.reason, business.text, business.signal, parts)
+  if (business) {
+    return {
+      resolution: resolveBusiness(business.reason, business.text, signal, parts, business.matchedText),
+      signal,
+    }
+  }
   if (unknownResponse) {
     return {
-      level: hasContent ? "partial" : "fatal",
-      reason: "unknown_response",
-      message: hasContent ? genericPartialMessage(parts) : "模型响应异常，请重试或切换模型。",
-      action: actionFor("unknown_response", hasContent),
+      resolution: {
+        level: hasContent ? "partial" : "fatal",
+        reason: "unknown_response",
+        message: hasContent ? genericPartialMessage(parts) : "模型响应异常，请重试或切换模型。",
+        action: actionFor("unknown_response", hasContent),
+      },
+      signal,
     }
   }
   if (status === 500) {
     return {
-      level: hasContent ? "partial" : "fatal",
-      reason: "busy",
-      message: "当前模型服务繁忙，请稍后重试。",
-      action: actionFor("busy", hasContent),
+      resolution: {
+        level: hasContent ? "partial" : "fatal",
+        reason: "busy",
+        message: "当前模型服务繁忙，请稍后重试。",
+        action: actionFor("busy", hasContent),
+      },
+      signal,
     }
   }
   if (name === "APIError" || name === "UnknownError") {
     if (hasContent) {
       return {
-        level: "partial",
-        reason: "unknown",
-        message: genericPartialMessage(parts),
-        action: "continue",
+        resolution: {
+          level: "partial",
+          reason: "unknown",
+          message: genericPartialMessage(parts),
+          action: "continue",
+        },
+        signal,
       }
     }
     return {
-      level: "fatal",
-      reason: "unknown",
-      message: "生成失败，请重试或切换模型。",
-      action: "retry",
+      resolution: {
+        level: "fatal",
+        reason: "unknown",
+        message: "生成失败，请重试或切换模型。",
+        action: "retry",
+      },
+      signal,
     }
   }
 
   return {
-    level: "fatal",
-    reason: "unknown",
-    message: "生成失败，请重试或切换模型。",
-    action: "none",
+    resolution: {
+      level: "fatal",
+      reason: "unknown",
+      message: "生成失败，请重试或切换模型。",
+      action: "none",
+    },
+    signal,
   }
 }
 
 export function isDeterministicError(error: ErrorLike | null | undefined) {
   if (!error) return false
-  const business = classifyBusinessError(error, { receivedAt: 0 })
+  const signal = extractErrorSignal(error, { receivedAt: 0 })
+  const business = classifyBusinessSignal(signal)
   if (business && business.source !== "fallback") return isDeterministicBusinessReason(business.reason)
   const name = typeof error.name === "string" ? error.name : ""
   if (name === "ProviderAuthError" || name === "ContentFilterError" || name === "ContextOverflowError") return true
   if (name === "StructuredOutputError") return true
-  const signal = business?.signal ?? extractErrorSignal(error, { receivedAt: 0 })
   const category =
     (typeof error.data?.metadata?.failureCategory === "string"
       ? error.data.metadata.failureCategory
@@ -486,6 +605,42 @@ export function isDeterministicError(error: ErrorLike | null | undefined) {
   if (signal.codes.some(isNetworkErrorCode) || signal.codes.some(isTimeoutErrorCode)) return false
   if (business) return isDeterministicBusinessReason(business.reason)
   return false
+}
+
+const BASE_ONLY_REASONS = new Set<ErrorReason>([
+  "aborted",
+  "recovering",
+  "tool_unknown",
+  "protocol",
+  "empty_response",
+  "connection_reset",
+  "stream_incomplete",
+  "unknown_response",
+])
+
+function mergeMessages(raw: string, message: string) {
+  if (!message) return raw
+  if (message.includes(raw)) return message
+  if (raw.includes(message)) return raw
+  return `${raw}\n${message}`
+}
+
+export function resolveErrorPresentation(input: {
+  error?: ErrorLike | null
+  parts?: readonly unknown[]
+  active?: boolean
+  statusType?: string
+  /** 首次收到该错误的时间（毫秒）。用于把 Retry-After 秒数固定为绝对恢复时间。 */
+  errorTime?: number
+}): ErrorResolution {
+  const { resolution, signal } = resolveErrorPresentationBase(input)
+  if (!signal || BASE_ONLY_REASONS.has(resolution.reason)) return resolution
+  const raw = signal.texts.map(displayableUpstreamText).find(Boolean)
+  if (!raw) return resolution
+  if (resolution.reason === "unknown" && resolution.level !== "partial") {
+    return { ...resolution, message: raw }
+  }
+  return { ...resolution, message: mergeMessages(raw, resolution.message) }
 }
 
 export function classifyErrorPresentation(input: {

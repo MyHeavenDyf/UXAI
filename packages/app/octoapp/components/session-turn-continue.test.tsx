@@ -146,7 +146,7 @@ test("deterministic auth failure keeps content, hides continue and shows friendl
     parts: [{ id: "p1", messageID: assistantID, sessionID, type: "text", text: "partial", time: { start: 1, end: 2 } }],
   })
   try {
-    expect(mounted.container.querySelector(".error-card")?.textContent).toContain("登录已失效，请重新登录")
+    expect(mounted.container.querySelector(".error-card")?.textContent).toContain("模型服务认证失败")
     expect(mounted.container.querySelector('[data-slot="session-turn-continue"]')).toBeNull()
     expect(mounted.container.textContent).toContain("partial")
   } finally {
@@ -168,7 +168,7 @@ test("minute limit keeps the real reason when partial content exists", () => {
   try {
     expect(mounted.container.querySelector(".error-card")).toBeNull()
     expect(mounted.container.querySelector('[data-slot="session-turn-partial"]')?.textContent).toContain(
-      "已超出每分钟请求限制，请稍后继续。",
+      "超出分钟限制，请稍后继续。",
     )
     expect(mounted.container.querySelector('[data-slot="session-turn-continue"] button')).not.toBeNull()
   } finally {
@@ -189,7 +189,7 @@ test("minute limit without content asks to retry without an invalid continue but
   })
   try {
     expect(mounted.container.querySelector('[data-slot="session-turn-partial"]')?.textContent).toContain(
-      "已超出每分钟请求限制，请稍后重试。",
+      "超出分钟限制，请稍后重试。",
     )
     expect(mounted.container.querySelector('[data-slot="session-turn-continue"]')).toBeNull()
   } finally {
@@ -436,7 +436,7 @@ test("daily quota shows the business reason without a continue button", () => {
     parts: [{ id: "p1", messageID: assistantID, sessionID, type: "text", text: "partial", time: { start: 1, end: 2 } }],
   })
   try {
-    expect(mounted.container.querySelector(".error-card")?.textContent).toContain("已达到今日使用上限")
+    expect(mounted.container.querySelector(".error-card")?.textContent).toContain("已超出今日调用次数")
     expect(mounted.container.querySelector('[data-slot="session-turn-continue"]')).toBeNull()
   } finally {
     mounted.dispose()

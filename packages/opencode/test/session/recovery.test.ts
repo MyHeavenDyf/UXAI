@@ -255,6 +255,11 @@ describe("session.recovery.continue safety", () => {
       { message: "内容安全拒绝", statusCode: 400, continue: false, retries: 0 },
       { message: "调用受限", statusCode: 200, continue: false, retries: 0 },
       { message: "Model not found", statusCode: 404, continue: false, retries: 0 },
+      { message: "Unauthorized", statusCode: 401, continue: false, retries: 0 },
+      { message: "OctoAgent 登录已失效，请重新登录", statusCode: 401, continue: false, retries: 0 },
+      { message: "该模型今日暂停服务，请联系管理员", statusCode: 401, continue: false, retries: 0 },
+      { message: "当前账号没有使用该模型的权限", statusCode: 401, continue: false, retries: 0 },
+      { message: "Permission denied: cannot read attachment", statusCode: 403, continue: false, retries: 0 },
     ] as const
     for (const item of cases) {
       const error = api({ message: item.message, statusCode: item.statusCode })

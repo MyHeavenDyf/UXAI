@@ -201,6 +201,7 @@ function explicit(input: ErrorInput, now: number): Classification | undefined {
     switch (business.reason) {
       case "auth_key":
       case "auth_login":
+      case "auth_failed":
         return { kind: "definitive", reasonCode: "AUTH_FAILED", scope: "account" }
       case "quota":
       case "daily_limit":
@@ -224,6 +225,12 @@ function explicit(input: ErrorInput, now: number): Classification | undefined {
       case "model_maintenance":
       case "busy":
         return { kind: "busy", reasonCode: "PROVIDER_BUSY" }
+      case "timeout":
+        return { kind: "timeout", reasonCode: "REQUEST_TIMEOUT" }
+      case "access_denied":
+        // Generic 403/file/tool permission denial: keep the conservative HTTP
+        // fallback below instead of marking the model or account unavailable.
+        break
       case "content":
       case "context":
       case "attachment":

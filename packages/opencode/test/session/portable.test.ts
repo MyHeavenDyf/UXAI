@@ -1697,4 +1697,61 @@ describe("portable session", () => {
       })
     }
   }, { timeout: 30000 })
+
+  test("strips credential headers from exported errors without mutating the session", async () => {
+    await using source = await tmpdir({ git: true })
+    const archive = await provideTestInstance({ directory: source.path, fn: async () => {
+      const session = await runSession((svc) => svc.create({ title: "Error export" }))
+      const user = await runSession((svc) => svc.updateMessage({
+        id: MessageID.ascending(), sessionID: session.id, role: "user", agent: "octo_make",
+        time: { created: 1 }, model: { modelID: ModelID.make("test"), providerID: ProviderID.make("test") },
+      }))
+      const error = new MessageV2.APIError({
+        message: "Incorrect API key provided: DEMO_CREDENTIAL_123456",
+        statusCode: 401,
+        isRetryable: false,
+        responseHeaders: {
+          authorization: "Bearer SECRET_AUTH",
+          "set-cookie": "session=SECRET_COOKIE",
+          "x-api-key": "SECRET_API_KEY",
+        },
+        responseBody: JSON.stringify({ error: { message: "Incorrect API key provided: DEMO_CREDENTIAL_123456" } }),
+        metadata: {
+          code: "invalid_api_key",
+          authorization: "Bearer METADATA_AUTH",
+          retryAt: "1700000000000",
+          errorMessage: "Incorrect API key provided: DEMO_CREDENTIAL_123456",
+        },
+      }).toObject()
+      await runSession((svc) => svc.updateMessage({
+        id: MessageID.ascending(), sessionID: session.id, role: "assistant", parentID: user.id,
+        agent: "octo_make", mode: "octo_make", modelID: ModelID.make("test"), providerID: ProviderID.make("test"),
+        time: { created: 2, completed: 3 }, path: { cwd: source.path, root: source.path }, cost: 0,
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        error,
+      }))
+      const exported = await AppRuntime.runPromise(
+        exportPortableSession({ sessionID: session.id, output: path.join(source.path, "error.zip") }),
+      )
+      const original = await runSession((svc) => svc.messages({ sessionID: session.id }))
+      const originalError = original[1]?.info as { error?: { data?: Record<string, unknown> } }
+      expect(originalError.error?.data?.responseHeaders).toBeDefined()
+      return exported
+    } })
+    const zip = await JSZip.loadAsync(await Bun.file(archive.output).arrayBuffer())
+    const manifest = await zip.file("manifest.json")!.async("string")
+    for (const secret of [
+      "SECRET_AUTH",
+      "SECRET_COOKIE",
+      "SECRET_API_KEY",
+      "METADATA_AUTH",
+      "DEMO_CREDENTIAL_123456",
+    ]) {
+      expect(manifest).not.toContain(secret)
+    }
+    expect(manifest).not.toContain("responseHeaders")
+    expect(manifest).toContain("invalid_api_key")
+    expect(manifest).toContain("401")
+    expect(manifest).toContain("***")
+  })
 })

@@ -108,6 +108,49 @@ describe("error-business structured extraction", () => {
     expect(detail?.reason).toBe("daily_limit")
   })
 
+  test("generic unauthorized code does not hide explicit model permission text", () => {
+    const result = classifyBusinessError(
+      {
+        name: "APIError",
+        data: {
+          statusCode: 401,
+          responseBody: JSON.stringify({
+            error: { code: "unauthorized", message: "当前账号没有使用该模型的权限" },
+          }),
+        },
+      },
+      { receivedAt },
+    )
+    expect(result?.reason).toBe("permission")
+    expect(result?.matchedText).toBe("当前账号没有使用该模型的权限")
+
+    const english = classifyBusinessError(
+      {
+        name: "APIError",
+        data: {
+          statusCode: 401,
+          message: "You do not have permission to access this model",
+        },
+      },
+      { receivedAt },
+    )
+    expect(english?.reason).toBe("permission")
+
+    const sessionExpired = classifyBusinessError(
+      {
+        name: "APIError",
+        data: {
+          statusCode: 401,
+          responseBody: JSON.stringify({
+            error: { code: "session_expired", message: "当前账号没有使用该模型的权限" },
+          }),
+        },
+      },
+      { receivedAt },
+    )
+    expect(sessionExpired?.reason).toBe("permission")
+  })
+
   test("extracts metadata causeCode and failureCategory for converted provider errors", () => {
     const signal = extractErrorSignal({
       name: "APIError",
@@ -201,5 +244,187 @@ describe("error-business text safety", () => {
     expect(sanitizeErrorText('{"error":{"message":"quota"}}')).toBe("")
     expect(sanitizeErrorText("at handler (/Users/test/app.ts:12:3)")).toBe("")
     expect(sanitizeErrorText("failed at /Users/test/app.ts")).toBe("")
+  })
+
+  test("redacts natural-language credential echoes including non-standard key formats", () => {
+    const provided = sanitizeErrorText("Incorrect API key provided: DEMO_CREDENTIAL_123456")
+    expect(provided).not.toContain("DEMO_CREDENTIAL_123456")
+    expect(provided).toContain("Incorrect API key provided")
+
+    const assigned = sanitizeErrorText("Your API key is DEMO_CREDENTIAL_123456")
+    expect(assigned).not.toContain("DEMO_CREDENTIAL_123456")
+
+    expect(sanitizeErrorText("Token 已过期")).toBe("Token 已过期")
+  })
+})
+
+describe("error-business auth, permission and HTTP classification", () => {
+  const api = (data: Record<string, unknown>) => ({ name: "APIError", data })
+
+  test("401 without evidence is a neutral authentication failure, not an OctoAgent login expiry", () => {
+    const result = classifyBusinessError(api({ statusCode: 401, message: "Unauthorized" }), { receivedAt })
+    expect(result?.reason).toBe("auth_failed")
+    expect(result?.source).toBe("status")
+  })
+
+  test("401 surfaces model permission, paused service and invalid key evidence", () => {
+    expect(
+      classifyBusinessError(
+        api({
+          statusCode: 401,
+          responseBody: JSON.stringify({ error: { message: "当前账号没有使用该模型的权限" } }),
+        }),
+        { receivedAt },
+      ),
+    ).toMatchObject({ reason: "permission", source: "text" })
+
+    expect(
+      classifyBusinessError(
+        api({
+          statusCode: 401,
+          responseBody: JSON.stringify({ error: { message: "该模型今日暂停服务，请联系管理员" } }),
+        }),
+        { receivedAt },
+      ),
+    ).toMatchObject({ reason: "model_maintenance", source: "text" })
+
+    expect(
+      classifyBusinessError(api({ statusCode: 401, message: "Invalid API Key" }), { receivedAt }),
+    ).toMatchObject({ reason: "auth_key" })
+  })
+
+  test("only explicit OctoAgent login-session evidence maps to auth_login", () => {
+    expect(
+      classifyBusinessError(
+        { name: "APIError", data: { statusCode: 401, message: "OctoAgent 登录已失效，请重新登录" } },
+        { receivedAt },
+      ),
+    ).toMatchObject({ reason: "auth_login", source: "text" })
+
+    expect(
+      classifyBusinessError({ statusCode: 401, error: { code: "octo_session_expired" } }, { receivedAt })?.reason,
+    ).toBe("auth_login")
+
+    expect(
+      classifyBusinessError({ statusCode: 401, message: "OctoAgent 请重新登录" }, { receivedAt })?.reason,
+    ).toBe("auth_login")
+
+    expect(
+      classifyBusinessError(
+        api({ statusCode: 401, message: "Token expired", metadata: { code: "session_expired" } }),
+        { receivedAt },
+      )?.reason,
+    ).toBe("auth_failed")
+  })
+
+  test("unattributed login wording never triggers OctoAgent re-login", () => {
+    for (const message of [
+      "登录已失效，请重新登录",
+      "第三方服务登录已过期，请重新登录",
+      "网关登录失效，请重新登录",
+      "请重新登录",
+    ]) {
+      expect(
+        classifyBusinessError(api({ statusCode: 401, message }), { receivedAt })?.reason,
+        message,
+      ).toBe("auth_failed")
+    }
+  })
+
+  test("generic auth and permission codes defer to concrete business text", () => {
+    expect(
+      classifyBusinessError(
+        { statusCode: 401, error: { type: "authentication_error", message: "当前账号没有使用该模型的权限" } },
+        { receivedAt },
+      ),
+    ).toMatchObject({ reason: "permission", source: "text" })
+
+    expect(
+      classifyBusinessError(
+        {
+          statusCode: 403,
+          error: { code: "permission_denied", message: "You do not have permission to access this model" },
+        },
+        { receivedAt },
+      ),
+    ).toMatchObject({ reason: "permission", source: "text" })
+
+    expect(
+      classifyBusinessError(
+        { statusCode: 403, error: { code: "permission_denied", message: "Permission denied: cannot read attachment" } },
+        { receivedAt },
+      )?.reason,
+    ).toBe("access_denied")
+
+    expect(
+      classifyBusinessError(
+        { statusCode: 401, error: { type: "authentication_error", message: "Incorrect API key provided" } },
+        { receivedAt },
+      )?.reason,
+    ).toBe("auth_key")
+  })
+
+  test("403 distinguishes generic access denial, file permission and model permission", () => {
+    expect(classifyBusinessError(api({ statusCode: 403, message: "Forbidden" }), { receivedAt })?.reason).toBe(
+      "access_denied",
+    )
+    expect(
+      classifyBusinessError(api({ statusCode: 403, message: "Permission denied: cannot read attachment" }), {
+        receivedAt,
+      })?.reason,
+    ).toBe("access_denied")
+    expect(
+      classifyBusinessError(api({ statusCode: 403, message: "Permission denied: cannot read model_config.json" }), {
+        receivedAt,
+      })?.reason,
+    ).toBe("access_denied")
+    expect(
+      classifyBusinessError(api({ statusCode: 403, message: "无权读取当前目录" }), { receivedAt })?.reason,
+    ).toBe("access_denied")
+    expect(
+      classifyBusinessError(api({ statusCode: 403, message: "当前账号没有该模型的使用权限" }), { receivedAt })
+        ?.reason,
+    ).toBe("permission")
+    expect(
+      classifyBusinessError(api({ statusCode: 403, message: "You do not have permission to access this model" }), {
+        receivedAt,
+      })?.reason,
+    ).toBe("permission")
+  })
+
+  test("404, 429, 503 and 504 keep the concrete reason", () => {
+    expect(classifyBusinessError(api({ statusCode: 404, message: "Model not found" }), { receivedAt })?.reason).toBe(
+      "model_retired",
+    )
+    expect(classifyBusinessError(api({ statusCode: 429, message: "超出分钟限制" }), { receivedAt })?.reason).toBe(
+      "minute_limit",
+    )
+    expect(classifyBusinessError(api({ statusCode: 429, message: "TPM 超限" }), { receivedAt })?.reason).toBe(
+      "minute_limit",
+    )
+    expect(
+      classifyBusinessError(api({ statusCode: 429, message: "已超出今日调用次数" }), { receivedAt })?.reason,
+    ).toBe("daily_limit")
+    expect(
+      classifyBusinessError(
+        api({ statusCode: 429, message: "Too Many Requests", responseBody: '{"error":{"code":"daily_limit_exceeded"}}' }),
+        { receivedAt },
+      )?.reason,
+    ).toBe("daily_limit")
+    expect(
+      classifyBusinessError(api({ statusCode: 503, message: "system cpu overloaded" }), { receivedAt })?.reason,
+    ).toBe("busy")
+    expect(classifyBusinessError(api({ statusCode: 504, message: "Gateway Timeout" }), { receivedAt })?.reason).toBe(
+      "timeout",
+    )
+  })
+
+  test("HTTP 200 embedded business codes still classify", () => {
+    expect(
+      classifyBusinessError(
+        api({ statusCode: 200, responseBody: '{"error":{"code":"daily_limit_exceeded","message":"Too Many Requests"}}' }),
+        { receivedAt },
+      ),
+    ).toMatchObject({ reason: "daily_limit", source: "code" })
   })
 })

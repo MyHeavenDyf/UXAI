@@ -100,7 +100,7 @@ describe("error-presentation", () => {
     ).toMatchObject({
       level: "partial",
       reason: "minute_limit",
-      message: "已超出每分钟请求限制，请稍后重试。",
+      message: "超出分钟限制，请稍后重试。",
       action: "retry",
     })
     expect(
@@ -110,7 +110,7 @@ describe("error-presentation", () => {
       }),
     ).toMatchObject({
       level: "partial",
-      message: "已超出每分钟请求限制，请稍后继续。",
+      message: "超出分钟限制，请稍后继续。",
       action: "continue",
     })
     expect(
@@ -118,29 +118,29 @@ describe("error-presentation", () => {
         error: api({ message: "超出分钟限制", statusCode: 429 }),
         parts: completedTool,
       }),
-    ).toMatchObject({ message: "已超出每分钟请求限制，请稍后继续。", action: "continue" })
+    ).toMatchObject({ message: "超出分钟限制，请稍后继续。", action: "continue" })
     expect(
       resolveErrorPresentation({
         error: api({ message: "超出分钟限制" }, "UnknownError"),
         parts: text,
       }),
-    ).toMatchObject({ message: "已超出每分钟请求限制，请稍后继续。" })
+    ).toMatchObject({ message: "超出分钟限制，请稍后继续。" })
   })
 
   test("supports daily, concurrency, RPM, TPM, quota, auth and permission messages", () => {
     const cases = [
-      ["超出每日限制", "已达到今日使用上限，请切换模型或稍后再试。"],
-      ["超出并发限制", "当前并发请求已达上限，请稍后重试。"],
-      ["RPM 超限", "已超出每分钟请求限制，请稍后重试。"],
-      ["TPM 超限", "已超出每分钟请求限制，请稍后重试。"],
-      ["每分钟 Token 消耗超限", "已超出每分钟请求限制，请稍后重试。"],
-      ["账户余额不足", "当前模型额度不足，请切换模型或检查账户。"],
-      ["当前模型无权限", "当前账号暂无该模型的使用权限，请切换模型。"],
-      ["API Key 无效", "模型密钥无效，请检查配置。"],
-      ["登录失效", "登录已失效，请重新登录。"],
-      ["服务繁忙", "当前模型服务繁忙，请稍后重试。"],
-      ["内容安全限制", "内容被模型安全策略拒绝，请调整请求内容。"],
-      ["上下文超限", "上下文已超出当前模型限制，请压缩上下文或切换模型。"],
+      ["超出每日限制", "超出每日限制，请切换模型或稍后再试。"],
+      ["超出并发限制", "超出并发限制，请稍后重试。"],
+      ["RPM 超限", "RPM 超限，请稍后重试。"],
+      ["TPM 超限", "TPM 超限，请稍后重试。"],
+      ["每分钟 Token 消耗超限", "每分钟 Token 消耗超限，请稍后重试。"],
+      ["账户余额不足", "账户余额不足，请切换模型或检查账户。"],
+      ["当前模型无权限", "当前模型无权限，请切换模型。"],
+      ["API Key 无效", "API Key 无效，请检查配置。"],
+      ["登录失效", "登录失效"],
+      ["服务繁忙", "服务繁忙，请稍后重试。"],
+      ["内容安全限制", "内容安全限制，请调整请求内容。"],
+      ["上下文超限", "上下文超限，请压缩上下文或切换模型。"],
     ] as const
     for (const [input, output] of cases) {
       expect(resolveErrorPresentation({ error: api({ message: input }) }).message).toBe(output)
@@ -151,13 +151,84 @@ describe("error-presentation", () => {
       }).message,
     ).toBe("当前模型额度不足，请切换模型或检查账户。")
     expect(
-      resolveErrorPresentation({ error: api({ message: "unauthorized", statusCode: 401 }) }).message,
-    ).toBe("登录已失效，请重新登录。")
-    expect(resolveErrorPresentation({ error: api({ message: "forbidden", statusCode: 403 }) }).message).toBe(
-      "当前账号暂无该模型的使用权限，请切换模型。",
-    )
+      resolveErrorPresentation({ error: api({ message: "unauthorized", statusCode: 401 }) }),
+    ).toMatchObject({
+      reason: "auth_failed",
+      action: "check-settings",
+      message: "unauthorized\n模型服务认证失败，请检查模型配置或联系管理员。",
+    })
+    expect(resolveErrorPresentation({ error: api({ message: "forbidden", statusCode: 403 }) })).toMatchObject({
+      reason: "access_denied",
+      action: "none",
+      message: "forbidden\n访问被拒绝，请检查权限或联系管理员。",
+    })
     expect(resolveErrorPresentation({ error: api({ message: "服务繁忙", statusCode: 429 }) }).reason).toBe("busy")
     expect(resolveErrorPresentation({ error: api({ message: "内容安全限制", statusCode: 429 }) }).reason).toBe("content")
+  })
+
+  test("uses the model permission message instead of reporting an expired login", () => {
+    const permission = resolveErrorPresentation({
+      error: api({
+        message: "Unauthorized",
+        statusCode: 401,
+        responseBody: JSON.stringify({
+          error: { code: "unauthorized", message: "当前账号没有使用该模型的权限" },
+        }),
+      }),
+    })
+    expect(permission).toMatchObject({
+      reason: "permission",
+      message: "当前账号没有使用该模型的权限，请切换模型。",
+      action: "switch-model",
+      level: "fatal",
+    })
+
+    const unknownProviderMessage = resolveErrorPresentation({
+      error: api({
+        message: "Unauthorized",
+        statusCode: 401,
+        responseBody: JSON.stringify({ error: { message: "该模型今日暂停服务，请联系管理员" } }),
+      }),
+    })
+    expect(unknownProviderMessage).toMatchObject({
+      reason: "model_maintenance",
+      message: "该模型今日暂停服务，请联系管理员，请稍后重试或切换模型。",
+      action: "switch-model",
+      level: "partial",
+    })
+
+    const englishProviderMessage = resolveErrorPresentation({
+      error: api({
+        message: "Bad Request",
+        statusCode: 400,
+        responseBody: JSON.stringify({ error: { message: "Model is temporarily unavailable" } }),
+      }),
+    })
+    expect(englishProviderMessage).toMatchObject({
+      reason: "busy",
+      message: "Model is temporarily unavailable\n当前模型服务繁忙，请稍后重试。",
+    })
+
+    const englishPermission = resolveErrorPresentation({
+      error: api({
+        message: "You do not have permission to access this model",
+        statusCode: 401,
+      }),
+    })
+    expect(englishPermission).toMatchObject({
+      reason: "permission",
+      message: "You do not have permission to access this model\n当前账号暂无该模型的使用权限，请切换模型。",
+      action: "switch-model",
+    })
+
+    const providerAuth = resolveErrorPresentation({
+      error: { name: "ProviderAuthError", data: { message: "当前账号没有使用该模型的权限" } },
+    })
+    expect(providerAuth).toMatchObject({
+      reason: "permission",
+      message: "当前账号没有使用该模型的权限，请切换模型。",
+      action: "switch-model",
+    })
   })
 
   test("required business failures keep their reason over HTTP status", () => {
@@ -173,7 +244,7 @@ describe("error-presentation", () => {
         name: "429 daily",
         error: api({ message: "已超出今日调用次数", statusCode: 429 }),
         reason: "daily_limit",
-        message: "已达到今日使用上限，请切换模型或稍后再试。",
+        message: "已超出今日调用次数，请切换模型或稍后再试。",
         action: "switch-model",
         level: "fatal",
       },
@@ -205,7 +276,7 @@ describe("error-presentation", () => {
         name: "429 TPM",
         error: api({ message: "TPM 超限", statusCode: 429 }),
         reason: "minute_limit",
-        message: "已超出每分钟请求限制，请稍后重试。",
+        message: "TPM 超限，请稍后重试。",
         action: "retry",
         level: "partial",
       },
@@ -213,7 +284,7 @@ describe("error-presentation", () => {
         name: "429 unknown rate limit",
         error: api({ message: "rate limited", statusCode: 429 }),
         reason: "rate_limit",
-        message: "当前请求受到频率限制，请稍后重试。",
+        message: "rate limited\n当前请求受到频率限制，请稍后重试。",
         action: "retry",
         level: "partial",
       },
@@ -221,7 +292,7 @@ describe("error-presentation", () => {
         name: "400 context",
         error: api({ message: "上下文长度超出限制", statusCode: 400 }),
         reason: "context",
-        message: "上下文已超出当前模型限制，请压缩上下文或切换模型。",
+        message: "上下文长度超出限制，请压缩上下文或切换模型。",
         action: "none",
         level: "fatal",
       },
@@ -229,7 +300,7 @@ describe("error-presentation", () => {
         name: "400 minute",
         error: api({ message: "超出分钟限制", statusCode: 400 }),
         reason: "minute_limit",
-        message: "已超出每分钟请求限制，请稍后重试。",
+        message: "超出分钟限制，请稍后重试。",
         action: "retry",
         level: "partial",
       },
@@ -237,7 +308,7 @@ describe("error-presentation", () => {
         name: "503 maintenance",
         error: api({ message: "服务正在维护", statusCode: 503 }),
         reason: "model_maintenance",
-        message: "当前模型正在维护，请稍后重试或切换模型。",
+        message: "服务正在维护，请稍后重试或切换模型。",
         action: "switch-model",
         level: "partial",
       },
@@ -245,7 +316,7 @@ describe("error-presentation", () => {
         name: "404 model not found",
         error: api({ message: "Model not found", statusCode: 404 }),
         reason: "model_retired",
-        message: "当前模型已下架，请切换模型。",
+        message: "Model not found\n当前模型已下架，请切换模型。",
         action: "switch-model",
         level: "fatal",
       },
@@ -253,7 +324,7 @@ describe("error-presentation", () => {
         name: "200 tenant not subscribed",
         error: api({ message: "当前租户未开通此服务", statusCode: 200 }),
         reason: "model_unavailable",
-        message: "当前模型未开通，请切换模型或检查权限。",
+        message: "当前租户未开通此服务，请切换模型或检查权限。",
         action: "switch-model",
         level: "fatal",
       },
@@ -261,7 +332,7 @@ describe("error-presentation", () => {
         name: "200 top-level code insufficient_quota",
         error: api({ message: "调用失败", statusCode: 200, responseBody: '{"code":"insufficient_quota"}' }),
         reason: "quota",
-        message: "当前模型额度不足，请切换模型或检查账户。",
+        message: "调用失败\n当前模型额度不足，请切换模型或检查账户。",
         action: "switch-model",
         level: "fatal",
       },
@@ -285,7 +356,7 @@ describe("error-presentation", () => {
           responseBody: '{"error":{"message":"超出分钟限制"}}',
         }),
       }),
-    ).toMatchObject({ reason: "minute_limit", message: "已超出每分钟请求限制，请稍后重试。" })
+    ).toMatchObject({ reason: "minute_limit", message: "超出分钟限制，请稍后重试。" })
 
     expect(
       resolveErrorPresentation({
@@ -329,7 +400,7 @@ describe("error-presentation", () => {
           responseBody: '{"data":{"error":{"code":"insufficient_quota","message":"余额不足"}}}',
         }),
       }),
-    ).toMatchObject({ reason: "quota", message: "当前模型额度不足，请切换模型或检查账户。" })
+    ).toMatchObject({ reason: "quota", message: "余额不足，请切换模型或检查账户。" })
 
     expect(
       resolveErrorPresentation({
@@ -339,7 +410,10 @@ describe("error-presentation", () => {
           responseBody: '{"data":{"error":{"code":"model_access_denied","message":"权限不足"}}}',
         }),
       }),
-    ).toMatchObject({ reason: "permission", message: "当前账号暂无该模型的使用权限，请切换模型。" })
+    ).toMatchObject({
+      reason: "permission",
+      message: "权限不足\n当前账号暂无该模型的使用权限，请切换模型。",
+    })
 
     expect(
       resolveErrorPresentation({
@@ -486,7 +560,7 @@ describe("error-presentation", () => {
       resolveErrorPresentation({
         error: api({ message: "超出分钟限制", responseBody: '{"internal":"debug-only"}' }),
       }).message,
-    ).toBe("已超出每分钟请求限制，请稍后重试。")
+    ).toBe("超出分钟限制，请稍后重试。")
 
     expect(
       resolveErrorPresentation({
@@ -502,7 +576,7 @@ describe("error-presentation", () => {
       resolveErrorPresentation({
         error: api({ message: "APIError", statusCode: 200, responseBody: '{"error":{"message":"超出分钟限制"}}' }),
       }).message,
-    ).toBe("已超出每分钟请求限制，请稍后重试。")
+    ).toBe("超出分钟限制，请稍后重试。")
 
     expect(
       resolveErrorPresentation({
@@ -515,7 +589,7 @@ describe("error-presentation", () => {
       resolveErrorPresentation({
         error: api({ message: "", responseBody: "超出分钟限制" }),
       }).message,
-    ).toBe("已超出每分钟请求限制，请稍后重试。")
+    ).toBe("超出分钟限制，请稍后重试。")
 
     expect(
       resolveErrorPresentation({
@@ -654,15 +728,15 @@ describe("error-presentation", () => {
         error: api({ message: "超出分钟限制", statusCode: 429 }),
         parts: failedTool,
       }).message,
-    ).toBe("已超出每分钟请求限制，请稍后继续。")
+    ).toBe("超出分钟限制，请稍后继续。")
   })
 
   test("each content dimension keeps a business reason independent of generated content", () => {
     const cases: Array<{ name: string; parts: unknown[]; action: string; message: string }> = [
-      { name: "no content", parts: [], action: "retry", message: "已超出每分钟请求限制，请稍后重试。" },
-      { name: "partial text", parts: text, action: "continue", message: "已超出每分钟请求限制，请稍后继续。" },
-      { name: "completed tool", parts: completedTool, action: "continue", message: "已超出每分钟请求限制，请稍后继续。" },
-      { name: "failed tool", parts: failedTool, action: "continue", message: "已超出每分钟请求限制，请稍后继续。" },
+      { name: "no content", parts: [], action: "retry", message: "超出分钟限制，请稍后重试。" },
+      { name: "partial text", parts: text, action: "continue", message: "超出分钟限制，请稍后继续。" },
+      { name: "completed tool", parts: completedTool, action: "continue", message: "超出分钟限制，请稍后继续。" },
+      { name: "failed tool", parts: failedTool, action: "continue", message: "超出分钟限制，请稍后继续。" },
     ]
     for (const item of cases) {
       expect(
@@ -782,12 +856,14 @@ describe("error-presentation", () => {
     ).toBe("回复可能未完成，已保留生成内容。")
     expect(friendlyErrorMessage(api({ message: "ECONNRESET" }))).toBe("连接中断，请重试。")
     expect(friendlyErrorMessage(api({ message: "system cpu overloaded" }))).toBe(
-      "当前模型服务繁忙，请稍后重试。",
+      "system cpu overloaded\n当前模型服务繁忙，请稍后重试。",
     )
     expect(friendlyErrorMessage(api({ message: "insufficient_quota", statusCode: 429 }))).toBe(
       "当前模型额度不足，请切换模型或检查账户。",
     )
-    expect(friendlyErrorMessage({ name: "ProviderAuthError", data: {} })).toBe("登录已失效，请重新登录。")
+    expect(friendlyErrorMessage({ name: "ProviderAuthError", data: {} })).toBe(
+      "模型服务认证失败，请检查模型配置或联系管理员。",
+    )
   })
 
   test("shows pending and unknown recovery status with specific copy", () => {
@@ -801,7 +877,7 @@ describe("error-presentation", () => {
       level: "partial",
       reason: "recovery_pending",
       action: "continue",
-      message: "已保留已完成的步骤，仍有操作尚未执行，请确认后继续。",
+      message: "connection reset\n已保留已完成的步骤，仍有操作尚未执行，请确认后继续。",
     })
     expect(
       resolveErrorPresentation({
@@ -812,7 +888,7 @@ describe("error-presentation", () => {
       level: "partial",
       reason: "recovery_unknown",
       action: "continue",
-      message: "已保留生成内容，可继续生成。",
+      message: "connection reset\n已保留生成内容，可继续生成。",
     })
   })
 
@@ -824,7 +900,7 @@ describe("error-presentation", () => {
         error: api({ message: "unauthorized", statusCode: 401 }),
         parts: pending,
       }),
-    ).toMatchObject({ reason: "auth_login", action: "login" })
+    ).toMatchObject({ reason: "auth_failed", action: "check-settings" })
     expect(
       resolveErrorPresentation({
         error: api({ message: "超出分钟限制", statusCode: 429 }),
@@ -837,5 +913,159 @@ describe("error-presentation", () => {
         parts: [...unknown, ...unknownTool],
       }),
     ).toMatchObject({ reason: "tool_unknown", action: "check-result" })
+  })
+
+  test("keeps upstream wording and the concrete business reason for coded limits", () => {
+    expect(
+      resolveErrorPresentation({
+        error: api({
+          statusCode: 429,
+          message: "Too Many Requests",
+          responseBody: '{"error":{"code":"daily_limit_exceeded"}}',
+        }),
+      }),
+    ).toMatchObject({
+      reason: "daily_limit",
+      level: "fatal",
+      action: "switch-model",
+      message: "Too Many Requests\n已达到今日使用上限，请切换模型或稍后再试。",
+    })
+  })
+
+  test("stream recovery keeps upstream wording without losing recovery advice", () => {
+    expect(
+      resolveErrorPresentation({
+        error: { name: "StreamIncompleteError", message: "upstream disconnected" },
+        parts: [{ type: "text", text: "partial", metadata: { recovery: { status: "pending" } } }],
+      }),
+    ).toMatchObject({
+      reason: "recovery_pending",
+      level: "partial",
+      action: "continue",
+      message: "upstream disconnected\n已保留已完成的步骤，仍有操作尚未执行，请确认后继续。",
+    })
+    expect(
+      resolveErrorPresentation({
+        error: { name: "StreamIncompleteError", message: "upstream disconnected" },
+        parts: [{ type: "text", text: "partial", metadata: { recovery: { status: "unknown" } } }],
+      }),
+    ).toMatchObject({
+      reason: "recovery_unknown",
+      action: "continue",
+      message: "upstream disconnected\n已保留生成内容，可继续生成。",
+    })
+    expect(
+      resolveErrorPresentation({
+        error: { name: "StreamIncompleteError", message: "upstream disconnected" },
+        parts: [...text, ...unknownTool],
+      }),
+    ).toMatchObject({
+      reason: "tool_unknown",
+      action: "check-result",
+      message: "无法确认操作是否完成，请先检查执行结果。",
+    })
+  })
+
+  test("keeps the server permission wording without repeating the action hint", () => {
+    const result = resolveErrorPresentation({
+      error: api({
+        statusCode: 403,
+        responseBody: JSON.stringify({
+          error: { message: "当前账号没有使用该模型的权限，请联系管理员。" },
+        }),
+      }),
+    })
+    expect(result).toMatchObject({
+      reason: "permission",
+      action: "switch-model",
+      level: "fatal",
+    })
+    expect(result.message).toContain("当前账号没有使用该模型的权限，请联系管理员")
+    expect(result.message.split("请切换模型").length - 1).toBe(1)
+  })
+
+  test("file permission failures are not reported as model permission problems", () => {
+    const result = resolveErrorPresentation({
+      error: api({ statusCode: 403, message: "Permission denied: cannot read attachment" }),
+    })
+    expect(result).toMatchObject({
+      reason: "access_denied",
+      action: "none",
+      level: "fatal",
+    })
+    expect(result.message).toContain("Permission denied: cannot read attachment")
+  })
+
+  test("explicit OctoAgent login expiry still offers the login action", () => {
+    expect(
+      resolveErrorPresentation({
+        error: api({ statusCode: 401, message: "OctoAgent 登录已失效，请重新登录" }),
+      }),
+    ).toMatchObject({
+      reason: "auth_login",
+      action: "login",
+      level: "fatal",
+    })
+  })
+
+  test("unattributed login wording never offers OctoAgent re-login", () => {
+    for (const message of ["登录已失效，请重新登录", "第三方服务登录已过期", "请重新登录"]) {
+      expect(
+        resolveErrorPresentation({ error: api({ statusCode: 401, message }) }),
+        message,
+      ).toMatchObject({
+        reason: "auth_failed",
+        action: "check-settings",
+      })
+    }
+  })
+
+  test("generic auth and permission codes keep concrete actions", () => {
+    expect(
+      resolveErrorPresentation({
+        error: api({
+          statusCode: 401,
+          message: "Unauthorized",
+          responseBody: JSON.stringify({
+            error: { type: "authentication_error", message: "当前账号没有使用该模型的权限" },
+          }),
+        }),
+      }),
+    ).toMatchObject({
+      reason: "permission",
+      message: "当前账号没有使用该模型的权限，请切换模型。",
+      action: "switch-model",
+      level: "fatal",
+    })
+    expect(
+      resolveErrorPresentation({
+        error: api({
+          statusCode: 401,
+          message: "Unauthorized",
+          responseBody: JSON.stringify({
+            error: { type: "authentication_error", message: "Incorrect API key provided" },
+          }),
+        }),
+      }),
+    ).toMatchObject({
+      reason: "auth_key",
+      action: "check-settings",
+      level: "fatal",
+    })
+    expect(
+      resolveErrorPresentation({
+        error: api({
+          statusCode: 403,
+          message: "Forbidden",
+          responseBody: JSON.stringify({
+            error: { code: "permission_denied", message: "Permission denied: cannot read attachment" },
+          }),
+        }),
+      }),
+    ).toMatchObject({
+      reason: "access_denied",
+      action: "none",
+      level: "fatal",
+    })
   })
 })
