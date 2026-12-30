@@ -1,10 +1,11 @@
-// 记忆知识图谱的数据模型与布局:把记忆按类型聚合为类目节点,围绕项目根节点排布,
-// 并为同源对话(共享来源会话)的记忆补充跨类目关联。布局是确定性的(仅依赖输入),
-// 便于在弹窗内以固定坐标画布渲染,也便于单测校验边界。
+// 记忆知识图谱的数据模型与三维布局:把记忆按类型聚合为类目节点,围绕项目根节点排布,
+// 并为同源对话(共享来源会话)的记忆补充跨类目关联。每个节点带三维坐标(x/y/z),画布按
+// yaw/pitch 旋转后透视投影(参照 Octo-Memory-Atlas 的 3D 空间)。布局是确定性的(仅依赖输入)。
 import { displayTitle, type MemoryRow } from "./memory-dialog-store"
 
-export const MEMORY_GRAPH_WIDTH = 1120
-export const MEMORY_GRAPH_HEIGHT = 520
+// 画布的逻辑尺寸(viewBox),实际显示按容器等比缩放
+export const MEMORY_GRAPH_WIDTH = 1140
+export const MEMORY_GRAPH_HEIGHT = 650
 // 每个类目最多展示的记忆数:超出时只展示最新的若干条,避免画布过于拥挤
 export const MEMORY_GRAPH_PER_CATEGORY = 4
 // 跨类目关联边上限,避免大量同源记忆把画布画满
@@ -17,15 +18,15 @@ export type MemoryGraphNode = {
   id: string
   kind: "root" | "category" | "memory"
   label: string
+  // 三维坐标(z 为朝向相机的深度),单位与 Octo-Memory-Atlas 的 3D 空间一致
   x: number
   y: number
+  z: number
   radius: number
   category?: MemoryGraphCategory
   // 类目下的记忆总数(展示数可能被上限截断)
   count?: number
   row?: MemoryRow
-  // 记忆节点在配色盘中的下标
-  colorIndex?: number
 }
 
 export type MemoryGraphEdge = {
@@ -34,8 +35,6 @@ export type MemoryGraphEdge = {
   to: string
   kind: "category" | "memory" | "relation"
   relation?: "session"
-  // 二次贝塞尔控制点沿弦法线方向的偏移(px),带符号
-  curve: number
 }
 
 export type MemoryGraphData = {
@@ -45,113 +44,31 @@ export type MemoryGraphData = {
   shown: number
 }
 
-const ROOT_RADIUS = 88
-const CATEGORY_RADIUS = 58
-const MEMORY_RADIUS = 31
-const BOUND_MARGIN = 18
-const CENTER = { x: MEMORY_GRAPH_WIDTH / 2, y: MEMORY_GRAPH_HEIGHT / 2 }
+const ROOT_RADIUS = 75
+const CATEGORY_RADIUS = 29
+const MEMORY_RADIUS = 15
 
 const categoryOf = (type: string): MemoryGraphCategory =>
   MEMORY_GRAPH_CATEGORIES.find((candidate) => candidate === type) ?? "project"
 
-const categoryPoints = (count: number) => {
-  const cx = CENTER.x
-  const cy = CENTER.y
-  if (count <= 0) return []
-  if (count === 1) return [{ x: cx + 245, y: cy }]
-  if (count === 2)
-    return [
-      { x: cx - 260, y: cy },
-      { x: cx + 260, y: cy },
-    ]
-  if (count === 3)
-    return [
-      { x: cx - 260, y: cy - 105 },
-      { x: cx + 260, y: cy - 105 },
-      { x: cx - 260, y: cy + 105 },
-    ]
-  return [
-    { x: cx - 260, y: cy - 105 },
-    { x: cx + 260, y: cy - 105 },
-    { x: cx - 260, y: cy + 105 },
-    { x: cx + 260, y: cy + 105 },
-  ]
-}
-
-const clampToCanvas = (node: MemoryGraphNode) => {
-  const min = BOUND_MARGIN + node.radius
-  const maxX = MEMORY_GRAPH_WIDTH - min
-  const maxY = MEMORY_GRAPH_HEIGHT - min
-  node.x = Math.min(Math.max(node.x, min), maxX)
-  node.y = Math.min(Math.max(node.y, min), maxY)
-}
-
-// 叶子节点初始位置:沿类目背离画布中心的方向扇形展开,越靠外侧半径越大
-const placeMemories = (category: MemoryGraphNode, rows: MemoryRow[]) => {
-  const outward = Math.atan2(category.y - CENTER.y, category.x - CENTER.x)
+// 记忆星点:围绕类目所在的方位角扇形展开,落在半径约 380 的球面上,深度随角度起伏
+const placeMemories = (category: MemoryGraphNode, rows: MemoryRow[], base: number, groups: number) => {
   const count = rows.length
-  const spread = count === 2 ? 36 : count === 3 ? 56 : count === 4 ? 70 : 0
-  const near = count === 1 ? 128 : count === 2 ? 122 : 112
-  const extra = count === 1 ? 0 : count === 2 ? 10 : count === 3 ? 30 : 38
+  const spread = Math.min(0.49, 4.8 / (groups * Math.max(count, 1))) * (groups === 1 ? 2.4 : 1)
   return rows.map((row, index) => {
-    const offset = count === 1 ? 0 : -spread + (2 * spread * index) / (count - 1)
-    const angle = outward + (offset * Math.PI) / 180
-    const distance = near + extra * (spread === 0 ? 0 : Math.abs(offset) / spread)
+    const angle = base + (index - (count - 1) / 2) * spread
     return {
       id: `memory:${row.scope}:${row.topic}`,
       kind: "memory" as const,
       label: displayTitle(row),
-      x: category.x + Math.cos(angle) * distance,
-      y: category.y + Math.sin(angle) * distance,
+      x: Math.cos(angle) * 348,
+      y: Math.sin(angle) * 246,
+      z: Math.sin(3 * angle + 0.5) * 154,
       radius: MEMORY_RADIUS,
       category: category.category,
       row,
     }
   })
-}
-
-// 简单碰撞松弛:叶子之间、叶子与根/类目之间保持间距,并把节点收回画布边界内
-const relaxPositions = (leaves: MemoryGraphNode[], obstacles: MemoryGraphNode[]) => {
-  const pushApart = (a: MemoryGraphNode, b: MemoryGraphNode, gap: number) => {
-    const dx = b.x - a.x
-    const dy = b.y - a.y
-    const distance = Math.hypot(dx, dy)
-    const min = a.radius + b.radius + gap
-    if (distance >= min) return false
-    const unitX = distance > 0.001 ? dx / distance : Math.cos(a.x + a.y)
-    const unitY = distance > 0.001 ? dy / distance : Math.sin(a.x + a.y)
-    const overlap = (min - distance) / 2
-    a.x -= unitX * overlap
-    a.y -= unitY * overlap
-    b.x += unitX * overlap
-    b.y += unitY * overlap
-    return true
-  }
-  for (let iteration = 0; iteration < 120; iteration++) {
-    let moved = false
-    for (const leaf of leaves) {
-      for (const obstacle of obstacles) {
-        const dx = leaf.x - obstacle.x
-        const dy = leaf.y - obstacle.y
-        const distance = Math.hypot(dx, dy)
-        const min = leaf.radius + obstacle.radius + 8
-        if (distance >= min) continue
-        const unitX = distance > 0.001 ? dx / distance : Math.cos(leaf.x + leaf.y)
-        const unitY = distance > 0.001 ? dy / distance : Math.sin(leaf.x + leaf.y)
-        leaf.x = obstacle.x + unitX * min
-        leaf.y = obstacle.y + unitY * min
-        moved = true
-      }
-      clampToCanvas(leaf)
-    }
-    for (let i = 0; i < leaves.length; i++) {
-      for (let j = i + 1; j < leaves.length; j++) {
-        if (pushApart(leaves[i], leaves[j], 6)) moved = true
-      }
-    }
-    for (const leaf of leaves) clampToCanvas(leaf)
-    if (!moved) break
-  }
 }
 
 export function buildMemoryGraph(
@@ -172,50 +89,38 @@ export function buildMemoryGraph(
       id: "root",
       kind: "root",
       label: options.rootLabel ?? "",
-      x: CENTER.x,
-      y: CENTER.y,
+      x: 0,
+      y: 0,
+      z: 0,
       radius: ROOT_RADIUS,
     },
   ]
   const edges: MemoryGraphEdge[] = []
-  const points = categoryPoints(categories.length)
   const leaves: MemoryGraphNode[] = []
 
+  // 三维布局(参照 Octo-Memory-Atlas 的 syncSpace):类目星球均匀分布在赤道环上并带深度起伏;
+  // 只有一个类目时把它放到相机的正前方
   categories.forEach((group, index) => {
-    const point = points[index] ?? CENTER
+    const angle = categories.length === 1 ? Math.PI : (2 * Math.PI * index) / categories.length - 2.59
     const category: MemoryGraphNode = {
       id: `category:${group.type}`,
       kind: "category",
       label: group.type,
-      x: point.x,
-      y: point.y,
+      x: Math.cos(angle) * 206,
+      y: Math.sin(angle) * 149,
+      z: 100 * Math.sin(angle * 2 + 0.7),
       radius: CATEGORY_RADIUS,
       category: group.type,
       count: group.total,
     }
     nodes.push(category)
-    edges.push({
-      id: `edge:root:${category.id}`,
-      from: "root",
-      to: category.id,
-      kind: "category",
-      curve: index % 2 === 0 ? 16 : -16,
-    })
-    const shownRows = group.rows.slice(0, perCategory)
-    const memoryNodes = placeMemories(category, shownRows)
-    memoryNodes.forEach((node, leafIndex) => {
-      edges.push({
-        id: `edge:${category.id}:${node.id}`,
-        from: category.id,
-        to: node.id,
-        kind: "memory",
-        curve: leafIndex % 2 === 0 ? 10 : -10,
-      })
+    edges.push({ id: `edge:root:${category.id}`, from: "root", to: category.id, kind: "category" })
+    const memoryNodes = placeMemories(category, group.rows.slice(0, perCategory), angle, categories.length)
+    memoryNodes.forEach((node) => {
+      edges.push({ id: `edge:${category.id}:${node.id}`, from: category.id, to: node.id, kind: "memory" })
     })
     leaves.push(...memoryNodes)
   })
-
-  relaxPositions(leaves, nodes)
 
   // 同源对话关联:同一来源会话下、分属不同类目的记忆用虚线连起来
   const bySession = new Map<string, MemoryGraphNode[]>()
@@ -246,16 +151,12 @@ export function buildMemoryGraph(
           to: to.id,
           kind: "relation",
           relation: "session",
-          curve: relations % 2 === 0 ? 55 : -55,
         })
         relations++
       }
     }
   }
 
-  leaves.forEach((node, index) => {
-    node.colorIndex = index
-  })
   nodes.push(...leaves)
 
   return { nodes, edges, total: items.length, shown: leaves.length }

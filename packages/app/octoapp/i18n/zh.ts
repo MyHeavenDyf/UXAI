@@ -1025,6 +1025,7 @@ export const dict = {
   "memory.dialog.graph.summaryTruncated": "展示最近 {{shown}} / 共 {{total}} 条",
   "memory.dialog.graph.empty": "暂无记忆，添加记忆后将在这里生成知识图谱",
   "memory.dialog.graph.retry": "重试",
+  "memory.dialog.graph.reset": "复位",
   "memory.dialog.graph.root": "当前项目",
   "memory.dialog.graph.relation.session": "同源对话",
   "memory.dialog.graph.editHint": "点击编辑记忆",

@@ -1,8 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import {
-  MEMORY_GRAPH_HEIGHT,
+  MEMORY_GRAPH_CATEGORIES,
   MEMORY_GRAPH_PER_CATEGORY,
-  MEMORY_GRAPH_WIDTH,
   buildMemoryGraph,
   type MemoryGraphNode,
 } from "./memory-graph-model"
@@ -25,6 +24,30 @@ describe("memory graph model", () => {
     expect(buildMemoryGraph([], { rootLabel: "项目" })).toEqual({ nodes: [], edges: [], total: 0, shown: 0 })
   })
 
+  test("根节点在原点,每个类目一颗星球并连到根节点", () => {
+    const items = ["user", "feedback", "project"].map((type, index) =>
+      row(`${type}-${index}`, { type, time_updated: index }),
+    )
+    const graph = buildMemoryGraph(items, { rootLabel: "项目" })
+    const root = graph.nodes.find((node) => node.kind === "root")
+    expect(root).toMatchObject({ x: 0, y: 0, z: 0, label: "项目" })
+    const categories = graph.nodes.filter((node) => node.kind === "category")
+    expect(categories.map((node) => node.category)).toEqual(["user", "feedback", "project"])
+    for (const category of categories) {
+      expect(graph.edges).toContainEqual({ id: `edge:root:${category.id}`, from: "root", to: category.id, kind: "category" })
+    }
+  })
+
+  test("类目星球分布在赤道环上,各自的三维坐标互不相同", () => {
+    const items = MEMORY_GRAPH_CATEGORIES.map((type, index) =>
+      row(`${type}-0`, { type, time_updated: index }),
+    )
+    const categories = buildMemoryGraph(items).nodes.filter((node) => node.kind === "category")
+    const keys = new Set(categories.map((node) => `${node.x.toFixed(2)},${node.y.toFixed(2)},${node.z.toFixed(2)}`))
+    expect(keys.size).toBe(categories.length)
+    for (const node of categories) expect(Math.hypot(node.x, node.y)).toBeGreaterThan(0)
+  })
+
   test("按类型聚合类目,每个类目只展示最新的若干条记忆", () => {
     const items = Array.from({ length: 6 }, (_, index) =>
       row(`user-${index}`, { type: "user", time_updated: index }),
@@ -38,19 +61,16 @@ describe("memory graph model", () => {
       "summary of user-3",
       "summary of user-2",
     ])
-    const category = graph.nodes.find((node) => node.kind === "category")
-    expect(category?.count).toBe(6)
-    expect(graph.nodes.find((node) => node.kind === "root")?.label).toBe("项目")
+    expect(graph.nodes.find((node) => node.kind === "category")?.count).toBe(6)
   })
 
   test("未知类型归入项目决策类目,并保持与界面一致的展示名称", () => {
     const graph = buildMemoryGraph([row("x", { type: "unknown", title: "标题" })], { rootLabel: "项目" })
-    const category = graph.nodes.find((node) => node.kind === "category")
-    expect(category?.category).toBe("project")
+    expect(graph.nodes.find((node) => node.kind === "category")?.category).toBe("project")
     expect(memoryNodes(graph.nodes)[0]?.label).toBe("标题")
   })
 
-  test("所有节点都在画布边界内,边都指向存在的节点", () => {
+  test("所有边都指向存在的节点,记忆星点都带有三维坐标", () => {
     const items = [
       ...Array.from({ length: 4 }, (_, index) => row(`u${index}`, { type: "user", time_updated: 10 + index })),
       ...Array.from({ length: 3 }, (_, index) => row(`f${index}`, { type: "feedback", time_updated: 20 + index })),
@@ -60,44 +80,12 @@ describe("memory graph model", () => {
     const graph = buildMemoryGraph(items, { rootLabel: "项目" })
     const ids = new Set(graph.nodes.map((node) => node.id))
     expect(ids.size).toBe(graph.nodes.length)
-    for (const node of graph.nodes) {
-      expect(node.x - node.radius).toBeGreaterThanOrEqual(0)
-      expect(node.x + node.radius).toBeLessThanOrEqual(MEMORY_GRAPH_WIDTH)
-      expect(node.y - node.radius).toBeGreaterThanOrEqual(0)
-      expect(node.y + node.radius).toBeLessThanOrEqual(MEMORY_GRAPH_HEIGHT)
-    }
     for (const edge of graph.edges) {
       expect(ids.has(edge.from)).toBe(true)
       expect(ids.has(edge.to)).toBe(true)
     }
-  })
-
-  test("任意类目组合、任意记忆条数下节点都不重叠且不越界", () => {
-    const types = ["user", "feedback", "project", "reference"] as const
-    for (let mask = 1; mask < 16; mask++) {
-      for (const count of [1, 2, 3, 4]) {
-        const items = types
-          .filter((_, index) => mask & (1 << index))
-          .flatMap((type) =>
-            Array.from({ length: count }, (_, index) =>
-              row(`${type}-${index}`, { type, time_updated: index }),
-            ),
-          )
-        const graph = buildMemoryGraph(items, { rootLabel: "项目" })
-        for (const node of graph.nodes) {
-          expect(node.x - node.radius).toBeGreaterThanOrEqual(0)
-          expect(node.x + node.radius).toBeLessThanOrEqual(MEMORY_GRAPH_WIDTH)
-          expect(node.y - node.radius).toBeGreaterThanOrEqual(0)
-          expect(node.y + node.radius).toBeLessThanOrEqual(MEMORY_GRAPH_HEIGHT)
-        }
-        for (let i = 0; i < graph.nodes.length; i++) {
-          for (let j = i + 1; j < graph.nodes.length; j++) {
-            const a = graph.nodes[i]
-            const b = graph.nodes[j]
-            expect(Math.hypot(a.x - b.x, a.y - b.y)).toBeGreaterThanOrEqual(a.radius + b.radius)
-          }
-        }
-      }
+    for (const node of graph.nodes) {
+      expect(Number.isFinite(node.x) && Number.isFinite(node.y) && Number.isFinite(node.z)).toBe(true)
     }
   })
 

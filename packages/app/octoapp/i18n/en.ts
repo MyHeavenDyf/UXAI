@@ -1154,6 +1154,7 @@ export const dict = {
   "memory.dialog.graph.summaryTruncated": "Showing latest {{shown}} of {{total}}",
   "memory.dialog.graph.empty": "No memories yet. A knowledge graph will appear here once you add memories.",
   "memory.dialog.graph.retry": "Retry",
+  "memory.dialog.graph.reset": "Reset view",
   "memory.dialog.graph.root": "Current project",
   "memory.dialog.graph.relation.session": "Same conversation",
   "memory.dialog.graph.editHint": "Click to edit memory",
