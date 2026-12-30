@@ -1,3 +1,4 @@
+import { octoLog, octoLogLazy, octoWarn } from "@/utils/octo-log"
 import { INSIGHT_AGENT } from "@/constants/agent"
 import { Identifier } from "@/utils/id"
 import type { useGlobalSDK } from "@/context/global-sdk"
@@ -6,8 +7,7 @@ import { getDesktopApi } from "../lib/electron-api"
 import { formatUploadsForPrompt, formatMentionedFilesForPrompt, formatDispatchNote, isImageFile } from "../lib/upload"
 import { isPendingUploadPath } from "./worktree-layout"
 import { assembleInsightParts, decideInlineStrategy, INLINE_BUDGET, SINGLE_DOC_LIMIT } from "./build-prompt-parts"
-import { currentAccount, currentUserId } from "./account"
-import { artifactTrackingExtra } from "./artifact-tracking"
+import { buildInsightPromptExtra } from "./prompt-extra"
 import { formatPromptLocalDocuments, resolvePromptLocalDocuments } from "./prompt-local-files"
 import { pluginToolIntentText } from "@/utils/plugin-tool-intent"
 import { workflowIntentText } from "@/utils/workflow-intent"
@@ -47,7 +47,7 @@ export async function snapshotAttachmentsForQueue(
           try {
             movedPaths.set(a.id, await api.movePendingUploadToSession!(a.path!, baseDir, sid))
           } catch (err) {
-            console.warn("[octo:queue] enqueue upload-move failed, keep pending path", { id: a.id, path: a.path, err })
+            octoWarn("[octo:queue] enqueue upload-move failed, keep pending path", { id: a.id, path: a.path, err })
           }
         }),
     )
@@ -80,7 +80,7 @@ export async function sendQueuedItem(
   const directory = item.directory
   if (!directory) {
     // 入队时未固化 directory（理论不该发生）——无法建 scoped client，跳过本次 drain，保留队列可见。
-    console.warn("[octo:queue] drain skipped: missing directory", { sessionID })
+    octoWarn("[octo:queue] drain skipped: missing directory", { sessionID })
     return
   }
   const assetPrompt = prepareAssetReferences(item.text, item.files ?? [])
@@ -115,10 +115,10 @@ export async function sendQueuedItem(
           syntheticTexts.push(`<skill_content name="${name}">\n${res.content}\n</skill_content>`)
           injectedSkills.push(name)
         } else {
-          console.warn("[octo:queue] drain skill content missing, skip inject", { name, ok: res?.success })
+          octoWarn("[octo:queue] drain skill content missing, skip inject", { name, ok: res?.success })
         }
       } catch (err) {
-        console.warn("[octo:queue] drain getSkillContent failed, skip inject", { name, err })
+        octoWarn("[octo:queue] drain getSkillContent failed, skip inject", { name, err })
       }
     }
   }
@@ -139,12 +139,13 @@ export async function sendQueuedItem(
           const buf = await api?.readFileBuffer?.(f.path)
           if (buf) mentionBytes.set(f.path, buf.byteLength)
         } catch (err) {
-          console.warn("[octo:attach] drain mention file size unavailable", { path: f.path, err })
+          octoWarn("[octo:attach] drain mention file size unavailable", { path: f.path, err })
         }
       }),
     )
   }
-  const promptLocalDocuments = (await resolvePromptLocalDocuments(item.text, getDesktopApi(), home))
+  // WeLink 下行只传文本，不把远程消息里的本地路径自动作为附件读入。
+  const promptLocalDocuments = item.assistantActive ? [] : (await resolvePromptLocalDocuments(item.text, getDesktopApi(), home))
     .filter(file => !containsProductAssetPath(file.path, assetPrompt.assets))
   const inlineFiles = [
     ...(item.uploads ?? []),
@@ -156,7 +157,7 @@ export async function sendQueuedItem(
     if (promptLocalDocuments.length > 0) {
       syntheticTexts.push(formatPromptLocalDocuments(promptLocalDocuments))
     }
-    console.log("[octo:attach] 内联预算超限,转子代理分治", {
+    octoLogLazy(() => ["[octo:attach] 内联预算超限,转子代理分治", {
       count: inlineDecision.files.length,
       totalBytes: inlineDecision.totalBytes,
       budget: INLINE_BUDGET,
@@ -165,7 +166,7 @@ export async function sendQueuedItem(
       oversized: inlineDecision.oversized.map((f) => f.filename),
       largeDocs: inlineDecision.largeDocs.map((f) => f.filename),
       unknownCount: inlineDecision.unknownCount,
-    })
+    }])
     // 说明块排末尾，与 doSendPrompt 的 syntheticTexts 顺序一致
     syntheticTexts.push(
       formatDispatchNote({
@@ -179,10 +180,10 @@ export async function sendQueuedItem(
   if (inlineDecision.oversized.length > 0) {
     // SPEC-INS-032 §2.4 v3：单份超上界**不再拦截**，改由 extract_document 返回切段清单、
     // 子代理按段读（本地兜住，不让用户去拆文件）。这里只留观测。
-    console.log("[octo:attach] 单份超出单次通读量,将走切段", {
+    octoLogLazy(() => ["[octo:attach] 单份超出单次通读量,将走切段", {
       files: inlineDecision.oversized.map((f) => ({ filename: f.filename, bytes: f.bytes })),
       limit: SINGLE_DOC_LIMIT,
-    })
+    }])
   }
 
   const { parts } = assembleInsightParts({
@@ -198,7 +199,7 @@ export async function sendQueuedItem(
 
   const messageID = Identifier.ascending("message")
   const tools = buildToolGate(item.chip?.selection.preset.expectedTool)
-  console.log("[octo:queue] drain-send", {
+  octoLog("[octo:queue] drain-send", {
     sessionID,
     directory,
     messageID,
@@ -210,13 +211,7 @@ export async function sendQueuedItem(
     chip: item.chip?.selection.preset.id,
   })
 
-  const account = currentAccount()
-  const userId = currentUserId()
-  const promptExtra = {
-    ...(injectedSkills.length ? { skills: injectedSkills } : {}),
-    ...(account ? { account } : {}),
-    ...(userId ? { userId } : {}),
-  }
+  const promptExtra = buildInsightPromptExtra({ skills: injectedSkills })
 
   const client = globalSDK.createClient({ directory, throwOnError: true })
   await client.session.promptAsync({
@@ -224,15 +219,13 @@ export async function sendQueuedItem(
     agent: INSIGHT_AGENT,
     model: item.model,
     variant: item.variant,
+    ...(item.autoCandidates !== undefined ? { autoCandidates: item.autoCandidates } : {}),
     parts,
     messageID,
     tools,
-    // extra 与即时发送(index.tsx doSendPrompt)保持同构，否则「busy 时排队发出的那条」会缺字段：
-    //   - skills(SPEC-INS-029)：不带则技能用量统计缺一块。
-    //   - account(SPEC-INS-030 §5)：不带则该轮 knowledge_search 拿不到工号、直接拒答。
-    //   - userId(SPEC-INS-033)：不带则该轮 get_session_identity 显式失败。
-    // 同样每轮都传(字段都没有时为空对象)，否则服务端沿用上一轮的 sessionExtras，见 index.tsx 同处注释。
-    extra: { ...promptExtra, ...artifactTrackingExtra() },
+    // extra 与即时发送(index.tsx doSendPrompt)共用同一个构建器，保留 skills/account/userId/artifactTracking，
+    // 并携带本次用户主动发送的恢复来源标记；服务端读取后剥离，不污染后续请求。
+    extra: promptExtra,
   })
   if (afterSend) await afterSend(messageID)
   return messageID

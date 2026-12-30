@@ -86,6 +86,7 @@ export function ScheduleHistory(props: { runs: ScheduleHistoryResponse }) {
           options={taskOptions()}
           value={taskFilter()}
           onChange={setTaskFilter}
+          wrapLongLabels
         />
         <div class="flex w-[192px] items-center rounded-full p-0.5" style={{ background: "#f3f3f3" }}>
           <For

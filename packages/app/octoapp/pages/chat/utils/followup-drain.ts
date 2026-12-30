@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 import { buildRequestParts } from "@/components/prompt-input/build-request-parts"
 import type { useGlobalSDK } from "@/context/global-sdk"
 import type { useGlobalSync } from "@/context/global-sync"
@@ -45,7 +46,7 @@ export async function sendFollowupBackground(
     sessionDirectory: item.sessionDirectory,
   })
 
-  console.log("[octo:chat-queue] drain-send", {
+  octoLog("[octo:chat-queue] drain-send", {
     sessionID,
     directory,
     messageID: item.id,
@@ -60,6 +61,7 @@ export async function sendFollowupBackground(
       messageID: item.id,
       parts: requestParts,
       variant: item.variant,
+      ...(item.autoCandidates !== undefined ? { autoCandidates: item.autoCandidates } : {}),
     })
   } catch (err) {
     setStore("session_status", item.sessionID, { type: "idle" })

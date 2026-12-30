@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 import type { OutputCard } from "../components/insight-turn"
 import { getDesktopApi } from "../lib/electron-api"
 import type { WorkspaceKind } from "@/context/server"
@@ -109,7 +110,7 @@ export async function autoSaveArtifact(
   // 检查文件是否已存在，不覆盖用户编辑的内容
   const existing = await api.readFileBuffer(filePath)
   if (existing !== null) {
-    console.log("[autoSaveArtifact] File already exists, skipping:", filePath)
+    octoLog("[autoSaveArtifact] File already exists, skipping:", filePath)
     return filePath
   }
 

@@ -71,7 +71,7 @@ const InstanceQueryParameters = [
 // Query schemas describe decoded Effect values, but the generated SDK needs the
 // public call shape. These keep SDK callers passing numbers/booleans while the
 // server still decodes string query params at runtime.
-const QueryNumberParameters = new Set(["start", "cursor", "limit", "method"])
+const QueryNumberParameters = new Set(["start", "cursor", "limit", "beforeSeq", "method"])
 const QueryBooleanParameters = new Set(["roots", "archived", "pinned", "grouped"])
 const QueryParameterSchemas = {
   "GET /find/file limit": { type: "integer", minimum: 1, maximum: 200 },
@@ -92,6 +92,8 @@ const QueryParameterSchemas = {
   },
   "GET /studio/history cursor": { type: "string" },
   "GET /studio/history limit": { type: "integer", minimum: 1, maximum: 200 },
+  "GET /memory/page limit": { type: "integer", minimum: 1, maximum: 100 },
+  "GET /memory/page offset": { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
 } satisfies Record<string, OpenApiSchema>
 
 const PathParameterSchemas = {

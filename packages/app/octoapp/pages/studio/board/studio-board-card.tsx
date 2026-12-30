@@ -1,9 +1,8 @@
 import { createEffect, createMemo, on, Show } from "solid-js"
 import { createStore } from "solid-js/store"
-import { BOARD_TITLE_LIMIT } from "@opencode-ai/core/studio-board"
 import {
+  BOARD_CARD_TITLE_LIMIT,
   boardDisplayedMedia,
-  boardFailed,
   boardMedia,
   boardRebootable,
   boardCardSize,
@@ -23,8 +22,7 @@ export function StudioBoardCardView(props: {
   selected: boolean
   locked: boolean
   editingBlocked: boolean
-  historyCover: boolean
-  failureSuppressed: boolean
+  showFailure: boolean
   rebootBlocked: boolean
   mediaURL: (value?: string) => string | undefined
   onOperate: (action: "cancel" | "reboot") => void
@@ -44,9 +42,7 @@ export function StudioBoardCardView(props: {
   zoom?: number
 }) {
   const current = () => props.results[props.card.currentGenerationID ?? ""]
-  const hasFailure = () =>
-    !props.operation && (!!props.submissionError || (!props.failureSuppressed && boardFailed(current())))
-  const showFailure = () => !props.historyCover && hasFailure()
+  const showFailure = () => props.showFailure
   const needsRefresh = () => props.operation === "unknown" || (!props.operation && current()?.status === "abnormal")
   const cancellable = () => !props.operation && ["creating", "queued", "running"].includes(current()?.status ?? "")
   const operationLabel = () =>
@@ -78,8 +74,9 @@ export function StudioBoardCardView(props: {
   )
   const rename = () => {
     if (!media.renaming) return
-    const title = media.title.trim().slice(0, BOARD_TITLE_LIMIT)
     setMedia("renaming", false)
+    if (media.title === props.card.title) return
+    const title = media.title.trim().slice(0, BOARD_CARD_TITLE_LIMIT)
     if (title && title !== props.card.title) props.onRename?.(title)
   }
   let element!: HTMLElement
@@ -99,7 +96,11 @@ export function StudioBoardCardView(props: {
           setMedia(cached)
           return
         }
-        if (width && height && Number.isFinite(width) && Number.isFinite(height)) setMedia({ width, height })
+        setMedia(
+          src && width && height && Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0
+            ? { width, height }
+            : { width: 300, height: 300 },
+        )
       },
     ),
   )
@@ -122,10 +123,10 @@ export function StudioBoardCardView(props: {
       }}
       aria-label={props.card.title}
       on:pointerdown={(event) => {
-        if (event.target instanceof Element && event.target.closest("button, video, input")) event.stopPropagation()
+        if (event.target instanceof Element && event.target.closest("button, input")) event.stopPropagation()
       }}
       on:mousedown={(event) => {
-        if (event.target instanceof Element && event.target.closest("button, video, input")) event.stopPropagation()
+        if (event.target instanceof Element && event.target.closest("button, input")) event.stopPropagation()
       }}
     >
       <header>
@@ -139,10 +140,13 @@ export function StudioBoardCardView(props: {
           }}
         >
           <span class="studio-board-card-icon" aria-hidden="true" />
-          <Show when={media.renaming} fallback={props.card.title}>
+          <Show
+            when={media.renaming}
+            fallback={<span class="studio-board-card-name" title={props.card.title}>{props.card.title}</span>}
+          >
             <input
               aria-label="节点名称"
-              maxlength={BOARD_TITLE_LIMIT}
+              maxlength={BOARD_CARD_TITLE_LIMIT}
               value={media.title}
               onInput={(event) => setMedia("title", event.currentTarget.value)}
               onBlur={rename}
@@ -173,16 +177,16 @@ export function StudioBoardCardView(props: {
           ×
         </button>
       </header>
-      <div class="studio-board-card-media" classList={{ "has-status": props.locked || showFailure() }}>
-        <Show when={props.canvasCover}>
-          <span class="studio-board-cover-badge">封面</span>
-        </Show>
-        <Show when={props.locked || props.submissionError || (hasFailure() && boardRebootable(current()))}>
-          <div class="studio-board-card-task-actions">
+      <div class="studio-board-card-controls">
+        <Show when={props.locked || (showFailure() && (!!props.submissionError || boardRebootable(current())))}>
+          <div class="studio-board-card-task-actions" classList={{ generating: props.locked && !needsRefresh() }}>
             <Show when={statusLabel()}>
               <span class="studio-board-card-status" role="status">
                 {statusLabel()}
               </span>
+            </Show>
+            <Show when={statusLabel() && cancellable()}>
+              <span class="studio-board-card-task-separator" aria-hidden="true">{" | "}</span>
             </Show>
             <Show when={cancellable() || props.operation === "cancelling"}>
               <button
@@ -208,7 +212,7 @@ export function StudioBoardCardView(props: {
                 刷新状态
               </button>
             </Show>
-            <Show when={hasFailure() && boardRebootable(current())}>
+            <Show when={showFailure() && boardRebootable(current())}>
               <button
                 type="button"
                 disabled={props.rebootBlocked}
@@ -220,7 +224,7 @@ export function StudioBoardCardView(props: {
                 重新生成
               </button>
             </Show>
-            <Show when={props.submissionError && !props.locked}>
+            <Show when={showFailure() && props.submissionError && !props.locked}>
               <button
                 type="button"
                 on:click={(event) => {
@@ -232,6 +236,28 @@ export function StudioBoardCardView(props: {
               </button>
             </Show>
           </div>
+        </Show>
+        <footer
+          classList={{ empty: props.locked || boardMedia(props.card, props.results).length < (showFailure() ? 1 : 2) }}
+        >
+          <span>{props.card.kind === "image" ? "图片卡片" : "视频卡片"}</span>
+          <Show when={!props.card.uploadedImage}>
+            <button
+              type="button"
+              aria-label={`查看结果 ${boardMedia(props.card, props.results).length}`}
+              on:click={(event) => {
+                event.stopPropagation()
+                props.onResults()
+              }}
+            >
+              {boardMedia(props.card, props.results).length}
+            </button>
+          </Show>
+        </footer>
+      </div>
+      <div class="studio-board-card-media" classList={{ "has-status": props.locked || showFailure() }}>
+        <Show when={props.canvasCover}>
+          <span class="studio-board-cover-badge">封面</span>
         </Show>
         <Show
           when={props.outpaint && props.outpaintSource}
@@ -280,7 +306,11 @@ export function StudioBoardCardView(props: {
                             />
                           </Show>
                           <span class="studio-board-card-task-title" role="status">
-                            {needsRefresh() ? "请求结果待核对" : props.operation ? `${operationLabel()}…` : "正在创作中"}
+                            {needsRefresh()
+                              ? "请求结果待核对"
+                              : props.operation
+                                ? `${operationLabel()}…`
+                                : "正在创作中"}
                             <Show when={!needsRefresh() && !props.operation}>
                               <span class="studio-board-card-dot" aria-hidden="true" />
                               <span class="studio-board-card-dot" aria-hidden="true" />
@@ -315,7 +345,19 @@ export function StudioBoardCardView(props: {
               <Show
                 when={shownMedia()}
                 fallback={
-                  <div class="studio-board-card-placeholder" />
+                  <div class="studio-board-card-placeholder">
+                    <img
+                      src={
+                        props.card.kind === "image" ? "/studio/board-empty-image.svg" : "/studio/board-empty-video.svg"
+                      }
+                      width={24}
+                      height={24}
+                      style={{ "flex-shrink": 0 }}
+                      alt=""
+                      draggable={false}
+                      aria-hidden="true"
+                    />
+                  </div>
                 }
               >
                 {(image) => (
@@ -341,6 +383,7 @@ export function StudioBoardCardView(props: {
                       src={source() ?? ""}
                       poster={props.mediaURL(image().thumbnailUrl)}
                       inline
+                      selected={props.selected}
                       mount={props.playerMount ?? (() => element.ownerDocument.body)}
                       onMetadata={(value) => measure(value.width, value.height)}
                       onPlay={props.onPlay}
@@ -355,21 +398,6 @@ export function StudioBoardCardView(props: {
         </Show>
         <Show when={props.inpaint}>{(drawing) => <StudioInpaintCanvas drawing={drawing()} />}</Show>
       </div>
-      <footer classList={{ empty: props.locked || boardMedia(props.card, props.results).length < 2 }}>
-        <span>{props.card.kind === "image" ? "图片卡片" : "视频卡片"}</span>
-        <Show when={!props.card.uploadedImage}>
-          <button
-            type="button"
-            aria-label={`查看结果 ${boardMedia(props.card, props.results).length}`}
-            on:click={(event) => {
-              event.stopPropagation()
-              props.onResults()
-            }}
-          >
-            {boardMedia(props.card, props.results).length}
-          </button>
-        </Show>
-      </footer>
     </article>
   )
 }

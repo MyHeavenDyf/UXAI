@@ -17,6 +17,9 @@ import PROMPT_OCTO_INSIGHT from "./prompt/octo_insight.txt"
 import PROMPT_INSIGHT_READER from "./prompt/insight_reader.txt"
 import PROMPT_OCTO_MAKE from "./prompt/octo_make.txt"
 import PROMPT_OCTO_DESIGN from "./prompt/octo_design.txt"
+import PROMPT_CRITIC_BATCH from "./prompt/critic_batch.txt"
+import PROMPT_OCTO_CRITIC from "./prompt/octo_critic.txt"
+import PROMPT_OCTO_CRITIC_FIX from "./prompt/octo_critic_fix.txt"
 import PROMPT_OCTO_CODE from "./prompt/octo_code.txt"
 import PROMPT_OCTO_STUDIO from "./prompt/octo_studio.txt"
 import PROMPT_OCTO_PATTERN_INTENT from "./prompt/octo_pattern_intent.txt"
@@ -47,8 +50,13 @@ import { Global } from "@opencode-ai/core/global"
 import path from "path"
 import { Plugin } from "@/plugin"
 import { Skill } from "../skill"
-import { Effect, Context, Layer, Schema } from "effect"
+import { Cause, Effect, Exit, Context, Layer, Schema } from "effect"
 import { InstanceState } from "@/effect/instance-state"
+import { Identifier } from "@/id/id"
+import { ModelStatus } from "@/model-status/manager"
+import { AppFileSystem } from "@opencode-ai/core/filesystem"
+import { MemoryStore } from "@/memory/store"
+import { paths as memoryPaths } from "@/memory/persist"
 import * as Option from "effect/Option"
 import * as OtelTracer from "@effect/opentelemetry/Tracer"
 import { zod } from "@/util/effect-zod"
@@ -141,7 +149,16 @@ export const layer = Layer.effect(
           // 「最后匹配规则 pattern === "*" 且 deny」时隐藏工具,故本条不会关掉其他 agent 的 task 本身。
           // plan 同理:上游 plan agent 是 CLI 主会话模式,mode 改 "all" 接入 octo_make 路由后,
           // 只允许路由显式 allow,不进其他 agent 的候选清单。
-          task: { insight_reader: "deny", plan: "deny" },
+          // critic_batch 同理(SPEC-DES-012/013):只给 octo_critic 派 DMG 深评批次,不进 general 等的候选。
+          // octo_critic(SPEC-DES-013)、octo_critic_fix(SPEC-DES-014)是 primary,本就不进候选清单;
+          // 这里再挡住模型按名字直接派它们。
+          task: {
+            insight_reader: "deny",
+            plan: "deny",
+            critic_batch: "deny",
+            octo_critic: "deny",
+            octo_critic_fix: "deny",
+          },
           external_directory: {
             "*": "ask",
             ...Object.fromEntries(whitelistedDirs.map((dir) => [dir, "allow"])),
@@ -336,7 +353,7 @@ export const layer = Layer.effect(
             mode: "primary",
             native: false,
             skills: ["interview-analysis"],
-            mcp: ["uxr-tool"],
+            mcp: ["uxr-tool", "octo-d2c"],  // uxr-tool(用研)+ 内置 D2C(与 make 链同源,供洞察页取设计数据)
           },
           // SPEC-INS-032:多文档通读的分治子代理 —— 一份材料一个子会话,读完只回传结论。
           // 价值是**上下文隔离**不是并发(串行同样能把父上下文从十几万 token 压到几千)。
@@ -423,6 +440,7 @@ export const layer = Layer.effect(
                   "*": "ask",
                   "**/.config/octo/skill/**": "allow",
                 },
+                // 防套娃。DMG 评审已移交 octo_critic(SPEC-DES-013),不再放行 critic_batch
                 task: "deny",
                 todowrite: "deny",
                 websearch: "deny",
@@ -444,6 +462,131 @@ export const layer = Layer.effect(
             skills: ["html-prototype"],
             mcp: ["pixso", "octo-d2c"],
           },
+          // SPEC-DES-012:DMG 深评的一批 —— 读 skill 生成的自包含批次文件(deep-batches/batch-N.md)
+          // 和其中列的截图,按文件里的规则审,把结果写到 deep/deep-N.json。价值是并发 + 每批独立上下文。
+          // 写权限只放行唯一一个结果文件;不给 bash、task(最末一层)、skill、question 等。
+          critic_batch: {
+            name: "critic_batch",
+            description:
+              "执行 DMG 评审的一批深评——读给定的批次文件和其中列出的截图，按文件里的规则审查，把结果 JSON 写到文件指定的位置。任务里须给出批次文件的绝对路径。",
+            prompt: PROMPT_CRITIC_BATCH,
+            permission: Permission.merge(
+              defaults,
+              Permission.fromConfig({
+                // 黑名单写法(同 insight_reader):只关不该用的,其余沿用 defaults。不用 "*": "deny" 白名单——
+                // llm.ts resolveTools 按权限过滤全部工具名,白名单会连带关掉基础设施工具:工具渐进式披露
+                // (OCTO_TOOL_SEARCH,内网开启)的 search_tools/execute_tool(业务/MCP 工具经它们调用)、
+                // 调错工具时兜底纠错的 invalid,以及 external_directory。
+                //
+                // write/edit/apply_patch 共用 "edit" 权限键;pattern 是相对 worktree 的路径
+                // (worktree 外或非 git 目录时为长相对路径/绝对路径,Wildcard 的 * 跨 /,两条都能覆盖)。
+                // 第二条兜底「快检输出目录就是 worktree 根」时的 deep/deep-N.json。
+                edit: {
+                  "*": "deny",
+                  "**/deep/deep-*.json": "allow",
+                  "deep/deep-*.json": "allow",
+                },
+                // retrieve.mjs 是批次文件里的可选步骤,判例已在文件内,不给 bash
+                bash: "deny",
+                task: "deny",
+                skill: "deny",
+                question: "deny",
+                todowrite: "deny",
+                webfetch: "deny",
+                websearch: "deny",
+                lsp: "deny",
+                // 生图工具对所有 agent 默认可见,各 agent 都显式关掉(同 octo_design 等)
+                jimeng_image_generate: "deny",
+                internel_image_generate: "deny",
+              }),
+              user,
+            ),
+            options: {},
+            mode: "subagent",
+            native: false,
+            hidden: true,
+          },
+          // SPEC-DES-013:DMG 评审代理。make 页「评估 → DMG预审」为它建独立子会话(parentID = 主对话),
+          // 对子会话执行 /DMG预审 命令 —— SKILL.md 由服务端注入,评审与主对话并行、互不占用上下文。
+          // primary:对它自己的会话执行 session.command;subagent 会被 command 转成 subtask(prompt.ts isSubtask)。
+          // hidden + 有 parentID:不进用户 agent 列表、不注入跨会话记忆;primary 也不进任何 task 候选。
+          octo_critic: {
+            name: "octo_critic",
+            description: "DMG 设计评审代理。按注入的评审 skill 评审页面快照，深评分批派 critic_batch，交付评审报告。",
+            prompt: PROMPT_OCTO_CRITIC,
+            permission: Permission.merge(
+              defaults,
+              Permission.fromConfig({
+                // 黑名单写法(同 critic_batch,原因见那里):只关不该用的,其余沿用 defaults。
+                //
+                // 评审与主对话并行,原页面可能正被生成代理修改:文件工具只能写评审输出目录
+                // <页面目录>/.critic/<页面名>-<时间>/,从机制上保证不改原页面;与原页面同目录的快照副本
+                // (.critic-<时间>-<原文件名>)由前端拷贝,critic 同样不可写。skill 的脚本(快检、
+                // 出报告)经 bash 写文件,不受此限。pattern 口径同 critic_batch(相对 worktree,* 跨 /)。
+                edit: {
+                  "*": "deny",
+                  "**/.critic/**": "allow",
+                  ".critic/**": "allow",
+                },
+                // 只派深评批次(findLast 语义,allow 必须排在 "*": "deny" 之后,勿调换顺序)
+                task: { "*": "deny", critic_batch: "allow" },
+                // 并行评审时没人盯着回答。doom_loop(连续 3 次相同调用)defaults 是 ask:询问会经父子树
+                // 进主对话的权限 dock 并锁住输入框,用户不在本对话时评审一直挂起 → 直接拒绝,由模型换做法
+                question: "deny",
+                doom_loop: "deny",
+                todowrite: "deny",
+                webfetch: "deny",
+                websearch: "deny",
+                lsp: "deny",
+                plan_exit: "deny",
+                jimeng_image_generate: "deny",
+                internel_image_generate: "deny",
+                // skill 不能 deny:session.command 注入 skill 模板前会检查 skill 权限(prompt.ts command)
+              }),
+              user,
+            ),
+            options: {},
+            mode: "primary",
+            native: false,
+            hidden: true,
+          },
+          // SPEC-DES-014:在修改稿上按评审报告的修改指令改页面。make 页为它建独立子会话(同 octo_critic),
+          // 与主对话并行。会话创建时带 permission,把 edit 收窄到这一次的修改稿;这里的规则是会话没带
+          // permission 时的兜底:只能写修改稿(.critic-fix-<时间>-<原文件名>),写不了原页面。
+          octo_critic_fix: {
+            name: "octo_critic_fix",
+            description: "DMG 评审意见修改代理。在页面的修改稿上按修改指令逐条修改，不动原页面。",
+            prompt: PROMPT_OCTO_CRITIC_FIX,
+            permission: Permission.merge(
+              defaults,
+              Permission.fromConfig({
+                // 黑名单写法(同 critic_batch,原因见那里);pattern 口径同 critic_batch(相对 worktree,* 跨 /)
+                edit: {
+                  "*": "deny",
+                  "*/.critic-fix-*": "allow",
+                  ".critic-fix-*": "allow",
+                },
+                bash: "deny",
+                task: "deny",
+                skill: "deny",
+                // 并行时没人盯着回答;doom_loop 的询问会锁住主对话输入框(同 octo_critic)
+                question: "deny",
+                doom_loop: "deny",
+                todowrite: "deny",
+                webfetch: "deny",
+                websearch: "deny",
+                lsp: "deny",
+                plan_exit: "deny",
+                jimeng_image_generate: "deny",
+                internel_image_generate: "deny",
+              }),
+              user,
+            ),
+            options: {},
+            mode: "primary",
+            native: false,
+            hidden: true,
+          },
           octo_code: {
             name: "octo_code",
             description:
@@ -457,6 +600,7 @@ export const layer = Layer.effect(
                   "*": "ask",
                   "**/.config/octo/skill/**": "allow",
                 },
+                // 防套娃。DMG 评审已移交 octo_critic(SPEC-DES-013),不再放行 critic_batch
                 task: "deny",
                 todowrite: "deny",
                 websearch: "deny",
@@ -833,6 +977,45 @@ export const layer = Layer.effect(
         // Ensure Truncate.GLOB is allowed unless explicitly configured
         for (const name in agents) {
           const agent = agents[name]
+          // 内置记忆的索引(MEMORY.md)与正文(topics/*.md)不是用户文件:模型按注入的索引去 read 时
+          // 不应弹授权。规则插在内置规则之后、用户配置之前(末尾的 user 条数即用户配置,见下方
+          // 合并顺序):覆盖 agent 自带的 ask,但用户显式的 deny/ask 仍优先。
+          // 作用域只取当前实例目录与(启用时的)个人作用域,其他项目的记忆不放行。
+          if (!MemoryStore.disabled(cfg.memory) && !Permission.disabled(["read"], agent.permission).has("read")) {
+            const read: Record<string, "allow" | "ask"> = {}
+            const external: Record<string, "allow"> = {}
+            const scopes = [MemoryStore.scopeID(ctx.directory)]
+            if (!MemoryStore.personalDisabled(cfg.memory)) scopes.push(MemoryStore.PERSONAL_SCOPE_ID)
+            for (const scopeID of scopes) {
+              const { dir, index, topics } = memoryPaths(scopeID)
+              // read 工具在 Windows 上会先解析真实路径再询问,规则按同一口径规范化
+              const root = AppFileSystem.normalizePath(dir)
+              const glob = path.join(root, "*")
+              // 只把原本会询问(ask)的访问改为放行:原本 deny 的不放宽,原本 allow 的无需处理
+              if (Permission.evaluate("external_directory", glob, agent.permission).action !== "ask") continue
+              // external_directory 的询问模式是所在目录的 `<dir>/*`(通配符可跨目录),放行后会
+              // 连带作用域下的锁/墓碑/游标等内部文件;read 级别先把它们拦回询问,记忆文件再放行
+              read[root] = "ask"
+              read[glob] = "ask"
+              external[glob] = "allow"
+              read[AppFileSystem.normalizePath(index)] = "allow"
+              read[path.join(AppFileSystem.normalizePath(topics), "*.md")] = "allow"
+            }
+            // 用户配置是规则列表的尾部:全局 permission + 各 agent 配置(octo_ai 另含旧键 build)
+            const extras = (name === "octo_ai" ? ["build", "octo_ai"] : [name]).reduce(
+              (sum, key) => sum + Permission.fromConfig(cfg.agent?.[key]?.permission ?? {}).length,
+              0,
+            )
+            const at = agent.permission.length - extras - user.length
+            const insertAt = user.every((rule, index) => agent.permission[at + index] === rule)
+              ? at
+              : agent.permission.length - extras
+            agent.permission = Permission.merge(
+              agent.permission.slice(0, insertAt),
+              Permission.fromConfig({ read, external_directory: external }),
+              agent.permission.slice(insertAt),
+            )
+          }
           const explicit = agent.permission.some((r) => {
             if (r.permission !== "external_directory") return false
             if (r.action !== "deny") return false
@@ -949,24 +1132,45 @@ export const layer = Layer.effect(
           }),
         } satisfies Parameters<typeof generateObject>[0]
 
-        if (isOpenaiOauth) {
-          return yield* Effect.promise(async () => {
-            const result = streamObject({
-              ...params,
-              providerOptions: ProviderTransform.providerOptions(resolved, {
-                instructions: system.join("\n"),
-                store: false,
-              }),
-              onError: () => { },
+        const inner = isOpenaiOauth
+          ? Effect.promise(async () => {
+              const result = streamObject({
+                ...params,
+                providerOptions: ProviderTransform.providerOptions(resolved, {
+                  instructions: system.join("\n"),
+                  store: false,
+                }),
+                onError: () => { },
+              })
+              for await (const part of result.fullStream) {
+                if (part.type === "error") throw part.error
+              }
+              return result.object
             })
-            for await (const part of result.fullStream) {
-              if (part.type === "error") throw part.error
-            }
-            return result.object
-          })
-        }
+          : Effect.promise(() => generateObject(params).then((r) => r.object))
 
-        return yield* Effect.promise(() => generateObject(params).then((r) => r.object))
+        // 这条旁路不经过 LLM.Service,单独采集模型状态(辅助请求:不计入用户可见占用,
+        // 但成功/失败仍写入 provider 健康维度)。见 DECISIONS D-07。
+        const instanceCtx = yield* InstanceState.context
+        const requestID = Identifier.ascending("request")
+        ModelStatus.track.begin(
+          { requestID, providerID: resolved.providerID, modelID: resolved.id, kind: "auxiliary" },
+          instanceCtx,
+        )
+        return yield* Effect.onExit(inner, (exit) =>
+          Effect.sync(() => {
+            if (Exit.isSuccess(exit)) {
+              ModelStatus.track.end(requestID, "success", instanceCtx)
+              return
+            }
+            if (Cause.hasInterruptsOnly(exit.cause)) {
+              ModelStatus.track.end(requestID, "cancelled", instanceCtx)
+              return
+            }
+            ModelStatus.track.attemptFailed(requestID, Cause.squash(exit.cause), instanceCtx)
+            ModelStatus.track.end(requestID, "failed", instanceCtx)
+          }),
+        )
       }),
     })
   }),

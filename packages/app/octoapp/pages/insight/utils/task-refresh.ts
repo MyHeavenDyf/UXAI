@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 import { createSignal } from "solid-js"
 
 /**
@@ -44,7 +45,7 @@ export function markRefreshed(taskId: string): void {
   refreshState.set(taskId, Date.now())
   setNow(Date.now())
   ensureTimer()
-  console.log("[octo:task] markRefreshed", { taskId, cooldownMs: REFRESH_COOLDOWN_MS })
+  octoLog("[octo:task] markRefreshed", { taskId, cooldownMs: REFRESH_COOLDOWN_MS })
 }
 
 /** reactive:依赖 now() — 在 SolidJS 反应式上下文里读会自动追踪每秒变化 */

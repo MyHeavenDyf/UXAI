@@ -24,19 +24,36 @@ export function setSkillRefreshServerInfo(info: ServerInfo | null) {
 /** 同机回环 + refresh 是同步 Effect(路由响应返回时 invalidateAll 已完成),秒级上限足够 */
 const REFRESH_TIMEOUT_MS = 5000
 
+/**
+ * 合并同一时间窗口内的重复 refresh。
+ * skill 缓存是全局失效(invalidateAll),一次调用即可;本次日志在 01:53:33 出现
+ * 两次完全相同的 POST /skill/refresh,每次都要走一遍 workspace 路由与实例查找。
+ */
+const COALESCE_WINDOW_MS = 500
+let inflight: Promise<void> | undefined
+let lastCompletedAt = 0
+
 export async function refreshSidecarSkills(): Promise<void> {
   const info = serverInfo
   if (!info) return
-  try {
-    const url = new URL("/skill/refresh", info.url)
-    const headers = new Headers()
-    if (info.password) {
-      const auth = Buffer.from(`${info.username ?? "opencode"}:${info.password}`).toString("base64")
-      headers.set("authorization", `Basic ${auth}`)
+  if (inflight) return inflight
+  if (Date.now() - lastCompletedAt < COALESCE_WINDOW_MS) return
+  inflight = (async () => {
+    try {
+      const url = new URL("/skill/refresh", info.url)
+      const headers = new Headers()
+      if (info.password) {
+        const auth = Buffer.from(`${info.username ?? "opencode"}:${info.password}`).toString("base64")
+        headers.set("authorization", `Basic ${auth}`)
+      }
+      const res = await fetch(url, { method: "POST", headers, signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS) })
+      if (!res.ok) log.warn("[skill-refresh] refresh failed", { status: res.status })
+    } catch (error) {
+      log.warn("[skill-refresh] refresh error", { error: String(error) })
+    } finally {
+      lastCompletedAt = Date.now()
+      inflight = undefined
     }
-    const res = await fetch(url, { method: "POST", headers, signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS) })
-    if (!res.ok) log.warn("[skill-refresh] refresh failed", { status: res.status })
-  } catch (error) {
-    log.warn("[skill-refresh] refresh error", { error: String(error) })
-  }
+  })()
+  return inflight
 }

@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url"
 import JSZip from "jszip"
 import { Effect, Option, Schema } from "effect"
 import { Global } from "@opencode-ai/core/global"
+import { extractErrorSignal, sanitizeErrorText } from "@opencode-ai/core/error-business"
 import { InstanceState } from "@/effect/instance-state"
 import { Filesystem } from "@/util/filesystem"
 import { NonNegativeInt } from "@/util/schema"
@@ -151,6 +152,139 @@ function reportPortableProgress(operationID: string | undefined, progress: Porta
 
 const asRecord = (input: unknown) =>
   input && typeof input === "object" && !Array.isArray(input) ? input as Record<string, unknown> : undefined
+
+const PORTABLE_ERROR_KEYS = new Set([
+  "name",
+  "message",
+  "code",
+  "type",
+  "detail",
+  "reason",
+  "statusCode",
+  "isRetryable",
+  "providerID",
+])
+const PORTABLE_ERROR_DATA_KEYS = new Set([
+  "message",
+  "statusCode",
+  "isRetryable",
+  "responseBody",
+  "metadata",
+  "providerID",
+  "code",
+  "type",
+  "name",
+  "detail",
+  "reason",
+  "retries",
+])
+const PORTABLE_METADATA_KEYS = new Set([
+  "name",
+  "code",
+  "type",
+  "message",
+  "detail",
+  "error",
+  "reason",
+  "reasonMessage",
+  "errorCode",
+  "reasonCode",
+  "errorName",
+  "errorMessage",
+  "causeName",
+  "causeMessage",
+  "causeCode",
+  "failureCategory",
+  "failure_category",
+  "syscall",
+  "statusCode",
+  "isRetryable",
+  "providerID",
+  "retryAt",
+  "retryAfter",
+  "retryAfterMs",
+  "retry_after",
+  "retry_after_ms",
+  "recoveryAt",
+  "url",
+])
+
+/** Share/export must not carry credential echoes, headers or raw provider bodies. */
+function sanitizePortableMetadata(input: Record<string, unknown>) {
+  const next: Record<string, string> = {}
+  for (const [key, value] of Object.entries(input)) {
+    if (!PORTABLE_METADATA_KEYS.has(key)) continue
+    if (typeof value === "string") next[key] = sanitizeErrorText(value)
+    else if (typeof value === "number" || typeof value === "boolean") next[key] = String(value)
+  }
+  return next
+}
+
+function sanitizePortableObject(input: Record<string, unknown>, keys: Set<string>) {
+  const next: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(input)) {
+    if (!keys.has(key)) continue
+    if (key === "responseBody") {
+      if (typeof value === "string") next[key] = sanitizeErrorText(value)
+      continue
+    }
+    if (key === "metadata") {
+      const metadata = asRecord(value)
+      if (metadata) next[key] = sanitizePortableMetadata(metadata)
+      continue
+    }
+    if (typeof value === "string") next[key] = sanitizeErrorText(value)
+    else if (typeof value === "number" || typeof value === "boolean" || value === null) next[key] = value
+  }
+  return next
+}
+
+function safePortableCode(value: unknown) {
+  if (typeof value !== "string") return undefined
+  const code = value.trim()
+  return code.length > 0 && code.length <= 100 && /^[A-Za-z0-9][A-Za-z0-9_.:-]*$/.test(code) ? code : undefined
+}
+
+function sanitizePortableError(input: unknown): unknown {
+  const error = asRecord(input)
+  if (!error) return input
+  const data = asRecord(error.data)
+  const extracted = extractErrorSignal(error)
+  const businessCode = extracted.codes.map(safePortableCode).find(Boolean)
+  const sanitizedData = data ? sanitizePortableObject(data, PORTABLE_ERROR_DATA_KEYS) : undefined
+  if (sanitizedData) {
+    const metadata = asRecord(sanitizedData.metadata)
+    if (businessCode && (!metadata || !metadata.code)) {
+      sanitizedData.metadata = { ...(metadata ?? {}), code: businessCode }
+    }
+  }
+  return {
+    ...sanitizePortableObject(error, PORTABLE_ERROR_KEYS),
+    ...(typeof error.responseBody === "string" ? { responseBody: sanitizeErrorText(error.responseBody) } : {}),
+    ...(asRecord(error.metadata) ? { metadata: sanitizePortableMetadata(asRecord(error.metadata)!) } : {}),
+    ...(sanitizedData ? { data: sanitizedData } : {}),
+  }
+}
+
+function sanitizePortableEntry(entry: SessionEntry): SessionEntry {
+  return {
+    ...entry,
+    messages: entry.messages.map((message) => {
+      const info = asRecord(message.info)
+      return {
+        ...message,
+        info: info?.error
+          ? ({ ...message.info, error: sanitizePortableError(info.error) } as typeof message.info)
+          : message.info,
+        parts: message.parts.map((part) => {
+          const record = asRecord(part)
+          if (!record?.error) return part
+          return { ...part, error: sanitizePortableError(record.error) } as typeof part
+        }),
+      }
+    }),
+  }
+}
 
 function clampLegacyTokenCounts(input: unknown) {
   const tokens = asRecord(input)
@@ -461,7 +595,7 @@ export const exportPortableSession = Effect.fn("SessionPortable.export")(functio
     })
   const context = yield* InstanceState.context
   update({ type: "export", stage: "正在整理聊天记录", percent: 1 })
-  const entries = input.entries ?? (yield* collectSessions(input.sessionID))
+  const entries = (input.entries ?? (yield* collectSessions(input.sessionID))).map(sanitizePortableEntry)
   if (entries.some((entry) => entry.info.studio_mode === "board"))
     return yield* new PortableValidationError({ message: "画布暂不支持分享或导出，请保留原会话" })
   // 模型展示名快照:分享页没有 provider 目录,导出时把用到的 providerID/modelID 解析成友好名一并带走

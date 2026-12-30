@@ -1,3 +1,5 @@
+import { createInflightCache } from "@/utils/inflight-cache"
+import { retry } from "@opencode-ai/core/util/retry"
 import type {
   Config,
   OpencodeClient,
@@ -6,6 +8,7 @@ import type {
   Project,
   ProviderAuthResponse,
   ProviderListResponse,
+  Session,
   Todo,
 } from "@opencode-ai/sdk/v2/client"
 import { showToast } from "@opencode-ai/ui/toast"
@@ -25,18 +28,39 @@ import {
   loadProvidersQuery,
 } from "./global-sync/bootstrap"
 import { createChildStoreManager } from "./global-sync/child-store"
+import { abortActiveSessionRequests } from "./global-sync/abort-active-sessions"
+import { activeSessions } from "./global-sync/active-sessions"
 import { applyDirectoryEvent, applyGlobalEvent, cleanupDroppedSessionCaches } from "./global-sync/event-reducer"
 import { clearSessionPrefetchDirectory } from "./global-sync/session-prefetch"
-import { estimateRootSessionTotal, loadRootSessionsWithFallback } from "./global-sync/session-load"
+import { estimateRootSessionTotal, loadRootSessionsWithFallback, mergeLoadedSessions } from "./global-sync/session-load"
 import { trimSessions } from "./global-sync/session-trim"
 import type { ProjectMeta } from "./global-sync/types"
 import { SESSION_RECENT_LIMIT } from "./global-sync/types"
 import { formatServerError } from "@/utils/server-errors"
+import { getAuthGeneration } from "@/utils/auth-generation"
 import { queryOptions, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/solid-query"
 import { createRefreshQueue, type RefreshQueueOpts } from "./global-sync/queue"
 import type { RefreshControl } from "./global-sync/queue"
 import { directoryKey, directoryTargets, replaceProviderList } from "./global-sync/utils"
-import { createPerfLogger, newPerfTraceId, PERF_PREFIX, PERF_TRACE_HEADER } from "@/utils/perf-log"
+import { createPerfLogger, disposePerfLogger, newPerfTraceId, PERF_PREFIX, PERF_TRACE_HEADER, type PerfLogger } from "@/utils/perf-log"
+
+// 整体卸载后返回的空 logger：不创建调度器、不入队、不抛错。
+const NOOP_PERF_LOGGER: PerfLogger = {
+  debug: () => {},
+  info: () => {},
+  warn: () => {},
+  error: () => {},
+}
+
+function safeRoutingPatchFields(config: Config) {
+  const keys = Object.keys(config)
+  if (keys.length !== 1 || keys[0] !== "modelRouting") return undefined
+  const routing = config.modelRouting
+  if (!routing || typeof routing !== "object") return undefined
+  const fields = Object.keys(routing)
+  if (!fields.length || fields.some((field) => field !== "failoverEnabled" && field !== "idleTimeoutMs")) return undefined
+  return fields.map((field) => `modelRouting.${field}`)
+}
 
 // jk-j60099994-replace-with-60062650-global-sync-2-start
 // jk-j60099994-replace-with-60062650-global-sync-2-end
@@ -84,6 +108,11 @@ function createGlobalSync() {
   // jk-j60099994-replace-with-60062650-global-sync-3-start
   // jk-j60099994-replace-with-60062650-global-sync-3-end
   const sdkCache = new Map<string, OpencodeClient>()
+  // 与 sdkCache 同生命周期：logger 必须随缓存条目一起释放，否则旧目录的 logger
+  // 会继续持有调度器引用，dispose 后仍可能重新入队。
+  const perfCache = new Map<string, PerfLogger>()
+  // 整体卸载标记：卸载后不再创建 / 缓存 client 与 logger，防止异步回调把已释放的资源重建。
+  let disposed = false
   const booting = new Map<string, Promise<void>>()
   const sessionLoads = new Map<string, Promise<void>>()
   const sessionMeta = new Map<string, { limit: number }>()
@@ -221,8 +250,33 @@ function createGlobalSync() {
       directory,
       throwOnError: true,
     })
-    sdkCache.set(key, sdk)
+    // 整体卸载后不再写缓存：迟到的异步回调即使再取 client，也不会把已清理的缓存重建起来。
+    if (!disposed) sdkCache.set(key, sdk)
     return sdk
+  }
+
+  // Share only the network request. Each caller still checks its own cache before applying it.
+  const metadata = createInflightCache<string, Session, { directory: string; sessionID: string }>({
+    load: async (_, input) => {
+      const sdk = sdkFor(input.directory)
+      const result = await retry(() =>
+        sdk.session.get({ sessionID: input.sessionID }, { signal: AbortSignal.timeout(15000) }),
+      )
+      return result.data?.id === input.sessionID ? result.data : undefined
+    },
+  })
+  const fetchSessionMeta = (directory: string, sessionID: string) =>
+    metadata.get(`${directoryKey(directory)}\n${sessionID}`, { directory, sessionID })
+
+  const perfFor = (directory: string) => {
+    // 整体卸载后一律返回空 logger：异步回调不得重新创建 PerfLogger / Scheduler。
+    if (disposed) return NOOP_PERF_LOGGER
+    const key = directoryKey(directory)
+    const cached = perfCache.get(key)
+    if (cached) return cached
+    const logger = createPerfLogger(sdkFor(directory), { directory, identity: globalSDK.logIdentity })
+    perfCache.set(key, logger)
+    return logger
   }
 
   const children = createChildStoreManager({
@@ -245,6 +299,9 @@ function createGlobalSync() {
       const key = directoryKey(directory)
       queue.clear(key)
       sessionMeta.delete(key)
+      const logger = perfCache.get(key)
+      if (logger) disposePerfLogger(logger)
+      perfCache.delete(key)
       sdkCache.delete(key)
       clearProviderRev(key)
       clearSessionPrefetchDirectory(key)
@@ -255,6 +312,42 @@ function createGlobalSync() {
       provider: globalStore.provider,
     },
   })
+
+  const abortActiveSessions = (taskGeneration: number, fenceGeneration: number) =>
+    abortActiveSessionRequests({
+      directories: Object.keys(children.children),
+      activeDirectory,
+      storeFor: (directory) => children.children[directory]?.[0],
+      sdkFor: (directory) => sdkFor(directory),
+      authGeneration: taskGeneration,
+      isCurrent: () => getAuthGeneration() === fenceGeneration,
+    })
+
+  const onAuthTransition = (event: Event) => {
+    const detail = (event as CustomEvent<{ type?: string; generation?: number; previousGeneration?: number }>).detail
+    if (detail?.type !== "sign-out" && detail?.type !== "account-switch") return
+    const fenceGeneration = detail.generation ?? getAuthGeneration()
+    // Tasks belonged to the login session that ended; cancellation is scoped to that generation.
+    const taskGeneration = detail.previousGeneration ?? fenceGeneration
+    void abortActiveSessions(taskGeneration, fenceGeneration).then((result) => {
+      // A newer login already owns the session; never surface stale cleanup results.
+      if (getAuthGeneration() !== fenceGeneration) return
+      const label = detail.type === "account-switch" ? "已切换账号" : "已退出登录"
+      if (result.succeeded > 0 && result.failed === 0 && result.unknown === 0) {
+        showToast({ title: `${label}，本次生成已停止` })
+        return
+      }
+      if (result.failed > 0 || result.unknown > 0) {
+        showToast({ title: `${label}，部分生成未能确认停止` })
+        return
+      }
+      if (result.skipped > 0) {
+        showToast({ title: `${label}，未发现需要停止的生成` })
+      }
+    })
+  }
+  window.addEventListener("octo:auth-transition", onAuthTransition)
+  onCleanup(() => window.removeEventListener("octo:auth-transition", onAuthTransition))
 
   async function loadSessions(directory: string) {
     const key = directoryKey(directory)
@@ -268,6 +361,7 @@ function createGlobalSync() {
       const next = trimSessions(store.session, {
         limit: store.limit,
         permission: store.permission,
+        active: activeSessions(directory),
       })
       if (next.length !== store.session.length) {
         setStore("session", reconcile(next, { key: "id" }))
@@ -283,7 +377,7 @@ function createGlobalSync() {
         queryKey: loadSessionsQueryKey(key),
         queryFn: () => {
           const client = sdkFor(directory)
-          const perf = createPerfLogger(client, directory)
+          const perf = perfFor(directory)
           const traceId = newPerfTraceId()
           const startedAt = performance.now()
           return loadRootSessionsWithFallback({
@@ -311,11 +405,16 @@ function createGlobalSync() {
                 .filter((s) => !s.time?.archived)
                 .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
               const limit = store.limit
-              const childSessions = store.session.filter((s) => !!s.parentID)
-              const sessions = trimSessions([...nonArchived, ...childSessions], {
-                limit,
-                permission: store.permission,
+              const active = activeSessions(directory)
+              const merged = mergeLoadedSessions({
+                loaded: nonArchived,
+                current: store.session,
+                active,
+                count: (x.data ?? []).length,
+                limit: x.limit,
+                limited: x.limited,
               })
+              const sessions = trimSessions(merged, { limit, permission: store.permission, active })
               batch(() => {
                 setStore(
                   "sessionTotal",
@@ -340,7 +439,6 @@ function createGlobalSync() {
               })
             })
             .then(() => null)
-            .finally(() => perf.dispose())
         },
       })
       .then(() => {})
@@ -379,6 +477,7 @@ function createGlobalSync() {
         store: child[0],
         setStore: child[1],
         vcsCache: cache,
+        fetchSessionMeta,
         loadSessions,
         translate: language.t,
         queryClient,
@@ -437,6 +536,15 @@ function createGlobalSync() {
         const properties = (event as { properties?: { resumed?: unknown } }).properties
         const resumed = event.type === "server.connected" && properties?.resumed === true
         if (resumed) return
+        // 全量补拉 = 服务端可能已重启/换配置(配置族查询 staleTime 已提到 60s),
+        // 入队前先失效,保证「补拉」真的拉而不是把旧缓存原样发回去。
+        void queryClient.invalidateQueries({ queryKey: ["config"] })
+        void queryClient.invalidateQueries({
+          predicate: (query) =>
+            query.queryKey[1] === "providers" ||
+            query.queryKey[1] === "path" ||
+            query.queryKey[1] === "instance-config",
+        })
         // 补拉时信任服务端快照,清掉已实际结束但本地仍 busy 的会话
         // (否则「生成中」永久卡死,只能手动刷新)。
         const opts: RefreshQueueOpts | undefined =
@@ -485,6 +593,14 @@ function createGlobalSync() {
       children.disposeDirectory(directoryKey(directory))
     }
   })
+  // 整体卸载：强制释放所有 PerfLogger 与 SDK 缓存，不依赖目录缓存的淘汰条件，
+  // 否则旧 Scheduler 会随模块级注册表泄漏，迟到的异步回调还可能把缓存重新建起来。
+  onCleanup(() => {
+    disposed = true
+    for (const logger of perfCache.values()) disposePerfLogger(logger)
+    perfCache.clear()
+    sdkCache.clear()
+  })
 
   onMount(() => {
     if (typeof requestAnimationFrame === "function") {
@@ -514,9 +630,21 @@ function createGlobalSync() {
   }
 
   const updateConfigMutation = useMutation(() => ({
-    mutationFn: (config: Config) => globalSDK.client.global.config.update({ config }),
-    onSuccess: () => {
+    mutationFn: (config: Config) => {
+      const fields = safeRoutingPatchFields(config)
+      return globalSDK.client.global.config.update(
+        { config },
+        fields ? { headers: { "x-opencode-config-fields": fields.join(",") } } : undefined,
+      )
+    },
+    onSuccess: (_data, config) => {
       queryClient.invalidateQueries({ queryKey: ["config"] })
+      // per-directory instance-config 必须一起失效，否则重新 bootstrap 会拿到旧配置。
+      queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey[1] === "instance-config",
+      })
+      // Auto 两个运行时字段不影响 Provider 目录或 Agent/Command 初始化，避免保存设置时触发全量刷新。
+      if (safeRoutingPatchFields(config)) return
       queryClient.invalidateQueries({ queryKey: [null, "providers"] })
       // per-directory instance-config 必须一起失效，否则重新 bootstrap 会拿到旧配置。
       queryClient.invalidateQueries({
@@ -583,7 +711,9 @@ function createGlobalSync() {
       return globalStore.error
     },
     child: children.child,
+    fetchSessionMeta,
     peek: children.peek,
+    abortActiveSessions,
     // bootstrap,
     updateConfig: updateConfigMutation.mutateAsync,
     /** 路由内组件(sync.tsx)上报当前目录,用于 bootstrap 优先级。 */

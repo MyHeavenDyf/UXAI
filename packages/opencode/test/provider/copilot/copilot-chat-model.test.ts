@@ -127,6 +127,50 @@ describe("doStream", () => {
     ])
   })
 
+  test("should report an incomplete stream when finish_reason is missing", async () => {
+    const mockFetch = createMockFetch([
+      `data: {"id":"chatcmpl-incomplete","object":"chat.completion.chunk","created":1677652288,"model":"gemini-2.0-flash-001","choices":[{"index":0,"delta":{"role":"assistant","content":"partial"},"finish_reason":null}]}`,
+      `data: [DONE]`,
+    ])
+    const model = createModel(mockFetch)
+
+    const { stream } = await model.doStream({
+      prompt: TEST_PROMPT,
+      includeRawChunks: false,
+    })
+
+    const parts = await convertReadableStreamToArray(stream)
+    const error = parts.find((part) => part.type === "error")
+    const finish = parts.find((part) => part.type === "finish")
+
+    expect(error?.type).toBe("error")
+    if (error?.type === "error") {
+      expect(error.error).toBeInstanceOf(Error)
+      expect((error.error as Error).message).toBe("Response stream ended without a finish reason.")
+    }
+    expect(finish?.type).toBe("finish")
+    if (finish?.type === "finish") expect(finish.finishReason).toEqual({ unified: "error", raw: undefined })
+  })
+
+  test("should not dispatch unfinished tool calls when EOF has no finish_reason", async () => {
+    const mockFetch = createMockFetch([
+      `data: {"id":"chatcmpl-incomplete-tool","object":"chat.completion.chunk","created":1677652288,"model":"gemini-2.0-flash-001","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_partial","type":"function","function":{"name":"read_file","arguments":"{\"filePath\":"}}]},"finish_reason":null}]}`,
+      `data: [DONE]`,
+    ])
+    const model = createModel(mockFetch)
+
+    const { stream } = await model.doStream({
+      prompt: TEST_PROMPT,
+      includeRawChunks: false,
+    })
+
+    const parts = await convertReadableStreamToArray(stream)
+
+    expect(parts.some((part) => part.type === "error")).toBe(true)
+    expect(parts.some((part) => part.type === "tool-call")).toBe(false)
+    expect(parts.some((part) => part.type === "tool-input-end")).toBe(false)
+  })
+
   test("should stream reasoning with tool calls and capture reasoning_opaque", async () => {
     const mockFetch = createMockFetch(FIXTURES.reasoningWithToolCalls)
     const model = createModel(mockFetch)

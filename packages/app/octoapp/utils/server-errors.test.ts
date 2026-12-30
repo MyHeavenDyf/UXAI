@@ -101,6 +101,21 @@ describe("formatServerError", () => {
     expect(formatServerError({ message: "plain object message" }, language.t)).toBe("plain object message")
   })
 
+  test("reads generic SDK error data messages without exposing stacks", () => {
+    expect(
+      formatServerError(
+        {
+          name: "UnknownError",
+          data: {
+            message:
+              "未获取到自动模型候选列表，请重新选择自动模型或手动指定模型后重试。\n    at Array.<anonymous> (/app/main.js:1:1)",
+          },
+        },
+        language.t,
+      ),
+    ).toBe("未获取到自动模型候选列表，请重新选择自动模型或手动指定模型后重试。")
+  })
+
   test("uses translated unknown fallback", () => {
     expect(formatServerError(0, language.t)).toBe("Erro desconhecido")
   })

@@ -1,4 +1,4 @@
-import { BoardSubmission } from "@opencode-ai/core/studio-board"
+import { BoardImport, BoardSubmission } from "@opencode-ai/core/studio-board"
 import {
   BoardError,
   getBoard,
@@ -11,7 +11,7 @@ import { describeRoute, resolver, validator } from "hono-openapi"
 import { streamSSE } from "hono/streaming"
 import z from "zod"
 import { lazy } from "@/util/lazy"
-import { cancelGeneration, createEditorEntry, createGeneration, createPromptGen, createStyleDescriptionGenStream, deleteTemplate, getGeneration, getTemplateDetail, listTemplates, publishTemplate, rebootGeneration, refreshGeneration, searchTemplateUsers, updateTemplate } from "@/studio/studio-service"
+import { cancelGeneration, createEditorEntry, createGeneration, createPromptGen, createStyleDescriptionGenStream, decomposeLayers, deleteTemplate, getGeneration, getTemplateDetail, listTemplates, publishTemplate, rebootGeneration, refreshGeneration, searchTemplateUsers, updateTemplate } from "@/studio/studio-service"
 import { deleteStudioHistoryMedia, listStudioHistoryExcludedIds, listStudioHistoryMedia, rematerializeStudioSessionMedia, snapshotSessionMedia, splitHistoryFilter, studioHistoryRevision } from "@/studio/studio-history-service"
 import { Instance } from "@/project/instance"
 import { runtimeEnabled } from "@/runtime/service"
@@ -25,6 +25,11 @@ import { zod } from "@/util/effect-zod"
 
 const StudioPromptGenInput = z.object({
   base64img: z.string().min(1),
+})
+
+const StudioLayerDecomposeInput = z.object({
+  image: z.string().min(1),
+  resolution: z.string().optional(),
 })
 
 const StudioStyleDimensionId = z.enum([
@@ -124,8 +129,9 @@ const StudioGenerationInput = z.object({
     "image.inpaint",
     "image.outpaint",
     "image.fusion",
+    "image.layer-separation",
   ]),
-  prompt: z.string().min(1),
+  prompt: z.string(),
   displayPrompt: z.string().optional(),
   detailPrompt: z.string().optional(),
   detailTitle: z.string().optional(),
@@ -148,6 +154,10 @@ const StudioGenerationInput = z.object({
   referenceImages: z.array(z.string()).optional(),
   sourceImage: z.string().optional(),
   extra: z.record(z.string(), z.unknown()).optional(),
+}).superRefine((value, ctx) => {
+  if (value.capability !== "image.layer-separation" && value.prompt.length < 1) {
+    ctx.addIssue({ code: "custom", message: "String must contain at least 1 character(s)", path: ["prompt"] })
+  }
 })
 
 const StudioEditorEntryInput = z.object({
@@ -267,16 +277,7 @@ export const StudioRoutes = lazy(() =>
           },
         },
       }),
-      validator(
-        "json",
-        z.object({
-          revision: z.number().int().nonnegative(),
-          cardID: z.string().min(1),
-          submissionID: z.string().min(1),
-          generationID: z.string().min(1),
-          mediaID: z.string().min(1),
-        }),
-      ),
+      validator("json", BoardImport),
       (c) => {
         return Promise.resolve()
           .then(() => c.json(importBoardGeneration(c.req.param("sessionID"), c.req.valid("json"))))
@@ -349,6 +350,23 @@ export const StudioRoutes = lazy(() =>
       }),
       validator("json", StudioPromptGenInput),
       async (c) => c.json(await createPromptGen(c.req.valid("json"))),
+    )
+    .post(
+      "/layer-decompose",
+      describeRoute({
+        summary: "Decompose an image into layers",
+        description: "Creates a layer decomposition task for a single image, waits for it to finish, and returns the base image and the layers.",
+        operationId: "studio.layer-decompose.create",
+        responses: {
+          200: {
+            description: "Layer decomposition result",
+            content: { "application/json": { schema: resolver(z.unknown()) } },
+          },
+          ...errors(400, 502),
+        },
+      }),
+      validator("json", StudioLayerDecomposeInput),
+      async (c) => c.json(await decomposeLayers(c.req.valid("json"))),
     )
     .post(
       "/style-description-gen",

@@ -1,6 +1,8 @@
+import { octoLog } from "@/utils/octo-log"
 import { createEffect, createMemo, createSignal, For, on, Show } from "solid-js"
 import type { PermissionRequest, Session } from "@opencode-ai/sdk/v2"
 import { Button } from "@opencode-ai/ui/button"
+import { PermissionWaitingNotice } from "@/components/permission-dialog"
 import { DockPrompt } from "@opencode-ai/ui/dock-prompt"
 import { showToast } from "@opencode-ai/ui/toast"
 import { useLanguage } from "@/context/language"
@@ -20,7 +22,7 @@ import "./permission-dock.css"
 //
 // 数据流:permission.asked 事件由全局 event-reducer 写入 sync.data.permission(按 sessionID
 // 分桶);这里取当前会话(含 task 子代理的子会话——insight 保留 task,子会话的询问也要浮上来)
-// 的第一条待答请求渲染;回答走 sdk.client.permission.respond(scoped client 自带 directory)。
+// 的第一条待答请求渲染;回答通过 PermissionProvider 与自动批准去重。
 // 桌面端 auto-accept 开启时 usePermission().autoResponds 会自动应答,此处过滤掉避免闪现。
 
 /** 当前会话及其子会话(task 子代理)中第一条待答权限请求。
@@ -79,6 +81,15 @@ export function InsightPermissionDock(props: { sessionID?: string }) {
     ),
   )
 
+  const waiting = createMemo((): PermissionRequest | undefined =>
+    findPendingPermission(
+      sync.data.session,
+      sync.data.permission,
+      props.sessionID,
+      (item) => permission.waiting(item, sdk.directory),
+    ),
+  )
+
   // 每条请求浮出时打一次(按 id 去重),供内网排查"卡在等权限"与用户反馈对上号
   createEffect(
     on(
@@ -86,7 +97,7 @@ export function InsightPermissionDock(props: { sessionID?: string }) {
       (id) => {
         const perm = request()
         if (!id || !perm) return
-        console.log("[octo:permission] pending", {
+        octoLog("[octo:permission] pending", {
           sessionID: perm.sessionID,
           permissionID: perm.id,
           permission: perm.permission,
@@ -109,10 +120,10 @@ export function InsightPermissionDock(props: { sessionID?: string }) {
     if (responding() === perm.id) return
     const finish = beginInsightOperation("permission-decision", { sessionId: perm.sessionID, decision: response, permission: perm.permission })
     setResponding(perm.id)
-    console.log("[octo:permission] respond", { permissionID: perm.id, permission: perm.permission, response })
-    sdk.client.permission
-      .respond({ sessionID: perm.sessionID, permissionID: perm.id, response })
-      .then((result) => finish(result.error ? "failure" : "success", result.error ? { reason: "request" } : {}))
+    octoLog("[octo:permission] respond", { permissionID: perm.id, permission: perm.permission, response })
+    permission
+      .respond(perm, sdk.directory, response)
+      .then(() => finish("success"))
       .catch((err: unknown) => {
         finish("failure", { reason: "request" })
         const description = err instanceof Error ? err.message : String(err)
@@ -142,7 +153,7 @@ export function InsightPermissionDock(props: { sessionID?: string }) {
     const parentMeta = perm.metadata?.["parentDir"]
     const target = typeof meta === "string" && meta ? meta : pattern.replace(/[\\/]\*$/, "")
     const parentDir = typeof parentMeta === "string" && parentMeta ? parentMeta : undefined
-    console.log("[octo:permission] open", { permissionID: perm.id, target, parentDir })
+    octoLog("[octo:permission] open", { permissionID: perm.id, target, parentDir })
     void openFileOrReveal(target, parentDir, language.t)
   }
 
@@ -153,26 +164,31 @@ export function InsightPermissionDock(props: { sessionID?: string }) {
   }
 
   return (
-    <Show when={request()} keyed>
-      {(perm) => (
-        <PermissionDockView
-          title={language.t("notification.permission.title")}
-          source={source(perm)}
-          hint={hint(perm)}
-          detail={detail(perm)}
-          hideAlways={perm.permission === "plugin_manager"}
-          patterns={perm.patterns}
-          busy={responding() === perm.id}
-          labels={{
-            deny: language.t("ui.permission.deny"),
-            always: language.t("ui.permission.allowAlways"),
-            once: language.t("ui.permission.allowOnce"),
-          }}
-          onDecide={(response) => decide(perm, response)}
-          onOpenPath={(pattern) => openPath(perm, pattern)}
-        />
-      )}
-    </Show>
+    <>
+      <Show when={!request() && waiting()}>
+        <PermissionWaitingNotice />
+      </Show>
+      <Show when={request()} keyed>
+        {(perm) => (
+          <PermissionDockView
+            title={language.t("notification.permission.title")}
+            source={source(perm)}
+            hint={hint(perm)}
+            detail={detail(perm)}
+            hideAlways={perm.permission === "plugin_manager"}
+            patterns={perm.patterns}
+            busy={responding() === perm.id}
+            labels={{
+              deny: language.t("ui.permission.deny"),
+              always: language.t("ui.permission.allowAlways"),
+              once: language.t("ui.permission.allowOnce"),
+            }}
+            onDecide={(response) => decide(perm, response)}
+            onOpenPath={(pattern) => openPath(perm, pattern)}
+          />
+        )}
+      </Show>
+    </>
   )
 }
 

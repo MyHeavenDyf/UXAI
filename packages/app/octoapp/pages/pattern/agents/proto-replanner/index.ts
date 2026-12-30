@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 import { extractJson } from '../../utils/json-parser'
 import { runChildSession } from '../run-child-session'
 import { logAgentParsed } from '../../utils/debug-log'
@@ -29,7 +30,7 @@ export type ReplannerResult = {
 export default async function proto_replanner(input: ProtoReplannerInput): Promise<ReplannerResult> {
   const { sdk, sync, modelKey, rootSession, finalA2UIJson, onSessionCreated } = input
   const humanMessage = buildHumanMessage(finalA2UIJson)
-  console.log("----- 重新生成plannerAgent开始执行 -----")
+  octoLog("----- 重新生成plannerAgent开始执行 -----")
   const startTime = Date.now()
 
   const result = await runChildSession({
@@ -44,7 +45,7 @@ export default async function proto_replanner(input: ProtoReplannerInput): Promi
     schema: REPLANNER_FORMAT.schema,
   })
 
-  console.log("----- 重新生成plannerAgent运行结束，耗时：", (Date.now() - startTime) / 1000, 's -----')
+  octoLog("----- 重新生成plannerAgent运行结束，耗时：", (Date.now() - startTime) / 1000, 's -----')
 
   const replannerJson = extractJson(result.text)
   if (!replannerJson) {

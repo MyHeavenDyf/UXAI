@@ -61,3 +61,8 @@ codegraph/
 docs/testing/*
 
 .tmp/*
+
+# 本地生成的桌面运行时/图标缓存/UI 测试产物,不入库
+packages/desktop/runtime/
+packages/desktop/resources/.icons-cache.json
+packages/ui/.artifacts/

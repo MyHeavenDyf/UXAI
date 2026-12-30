@@ -106,6 +106,7 @@ interface Props {
   visible?: boolean
   onOpenFile: (file: ArtifactFile) => void
   onAddToSession?: (file: ArtifactFile) => void
+  onAddToNewSession?: (file: ArtifactFile) => void
   onCloseTabsByPath?: (paths: string[]) => void
   onRemoveAttachmentsByPath?: (paths: string[]) => void
   onFilesRefresh?: () => void
@@ -136,8 +137,11 @@ export function DesignFilesPanel(props: Props): JSX.Element {
   const isExternal = createMemo(() => !!local.model.current()?.isExternal)
 
   // 代码工作区「拉取/提交代码」:git 经桌面端 git-command IPC 执行(白名单子命令),
-  // 浏览器 dev 环境无 window.api.gitCommand 时按钮保持禁用
+  // 浏览器 dev 环境无 window.api.gitCommand 时按钮保持禁用。
+  // gitMissing 区分「机器上没找到 git 二进制」与「目录不是代码仓/未关联远程」；
+  // 置灰提示统一走 i18n（designFiles.gitUnavailable）。
   const [gitAvailable, setGitAvailable] = createSignal(false)
+  const [gitMissing, setGitMissing] = createSignal(false)
   const [gitBusy, setGitBusy] = createSignal<"pull" | "commit" | null>(null)
 
   // 外网模型上传限制:仅允许 .txt .html .md .png .jpg .jpeg,单文件 ≤ 2MB;不符合 toast 提示并跳过
@@ -519,7 +523,8 @@ export function DesignFilesPanel(props: Props): JSX.Element {
     tracker.interaction({ module: "design", name: "files-open-in-explorer" })
   }
 
-  // git 执行入口:桌面端 git-command IPC;不可用(浏览器 dev/无目录)或 spawn 级失败返回 undefined
+  // git 执行入口:桌面端 git-command IPC;不可用(浏览器 dev/无目录)或 spawn 级失败返回 undefined。
+  // IPC 报 GIT_NOT_FOUND(主进程没找到 git 二进制)时置 gitMissing 供置灰提示区分真因。
   async function runGit(args: string[]): Promise<{ ok: boolean; code: number; stdout: string; stderr: string } | undefined> {
     const api = getDesktopApi()
     const dir = sdk.directory
@@ -527,6 +532,13 @@ export function DesignFilesPanel(props: Props): JSX.Element {
     try {
       return await api.gitCommand(dir, args)
     } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      if (message.startsWith("GIT_NOT_FOUND")) {
+        setGitMissing(true)
+        setGitAvailable(false)
+        console.error("[DesignFilesPanel] git not found:", message)
+        return undefined
+      }
       console.error("[DesignFilesPanel] git spawn failed:", args.join(" "), err)
       return undefined
     }
@@ -534,7 +546,9 @@ export function DesignFilesPanel(props: Props): JSX.Element {
 
   async function detectGit() {
     if (!projectScope()) return
+    setGitMissing(false)
     const result = await runGit(["remote", "-v"])
+    if (gitMissing()) return
     setGitAvailable(!!result && result.ok && result.stdout.trim() !== "")
   }
 
@@ -1100,6 +1114,7 @@ export function DesignFilesPanel(props: Props): JSX.Element {
           onBatchDelete={handleBatchDelete}
           showDelete={!projectScope()}
           gitEnabled={projectScope() ? gitAvailable : undefined}
+          gitMissing={projectScope() ? gitMissing : undefined}
           gitBusy={projectScope() ? gitBusy : undefined}
           onGitPull={projectScope() ? handleGitPull : undefined}
           onGitPush={projectScope() ? handleGitCommitPush : undefined}
@@ -1453,7 +1468,9 @@ export function DesignFilesPanel(props: Props): JSX.Element {
                     onOpenInExplorer={() => handleOpenInExplorer(row.file)}
                     onNavigateFolder={row.file.isFolder ? () => fileStore.navigateToFolder(row.file, row.category) : undefined}
                     onAddToSession={props.onAddToSession && !row.file.isFolder ? () => props.onAddToSession!(row.file) : undefined}
+                    onAddToNewSession={props.onAddToNewSession && !row.file.isFolder ? () => props.onAddToNewSession!(row.file) : undefined}
                     requestAddToSession={request}
+                    requestAddToNewSession={request}
                     language={language}
                   />
                 )
@@ -1548,7 +1565,9 @@ function FileRow(props: {
   onOpenInExplorer: () => void
   onNavigateFolder?: () => void
   onAddToSession?: () => void
+  onAddToNewSession?: () => void
   requestAddToSession: (action: () => void) => void
+  requestAddToNewSession: (action: () => void) => void
   language: ReturnType<typeof useLanguage>
 }): JSX.Element {
   const [showMenu, setShowMenu] = createSignal(false)
@@ -1605,13 +1624,14 @@ function FileRow(props: {
               if ((props.file.kind === "image" || props.file.kind === "svg") && !imageError()) {
                 const imgSrc = `${pathToLocalUrl(props.file.path)}?v=${props.file.mtime}`
                 return (
+                  // 尺寸必须用内联 CSS:全局 preflight(base.css)的 `img{height:auto}`
+                  // 会覆盖 height 属性——长截图等极端比例图会渲染成 32×N00px 溢出盖住
+                  // 其它行。object-fit 用 scale-down:极端比例图保留完整形状可辨认。
                   <img
                     src={imgSrc}
-                    width={32}
-                    height={32}
                     loading="lazy"
                     decoding="async"
-                    style={{ "object-fit": "cover", "border-radius": "4px", "flex-shrink": "0" }}
+                    style={{ width: "32px", height: "32px", "object-fit": "scale-down", "border-radius": "4px", "flex-shrink": "0" }}
                     alt={props.file.name}
                     onError={() => setImageError(true)}
                   />
@@ -1681,6 +1701,22 @@ function FileRow(props: {
                   style={{ color: "rgba(0,0,0,0.9)" }}
                 >
                   {props.language.t("fileManager.menu.openInTab")}
+                </button>
+              </Show>
+              <Show when={props.onAddToNewSession}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMenu(false)
+                    props.requestAddToNewSession(() => {
+                      props.onAddToNewSession!()
+                      tracker.interaction({ module: "design", name: "files-add-to-new-session" })
+                    })
+                  }}
+                  class="w-full h-[36px] px-3 rounded-[8px] text-left text-[14px] leading-[22px] hover:bg-[#eee] transition-colors"
+                  style={{ color: "rgba(0,0,0,0.9)" }}
+                >
+                  添加至新会话区
                 </button>
               </Show>
               <Show when={typeof (window as any).api?.showItemInFolder === "function"}>

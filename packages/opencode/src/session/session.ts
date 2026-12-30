@@ -31,6 +31,7 @@ import { zod } from "@/util/effect-zod"
 import { NonNegativeInt, optionalOmitUndefined, withStatics } from "@/util/schema"
 import * as CategoryQuery from "./session-category-query"
 import { CATEGORY_VALUES } from "./session-category"
+import { SessionRunState } from "./run-state"
 import { gcStudioHistoryThumbnails, snapshotSessionMedia } from "@/studio/studio-history-service"
 
 const log = Log.create({ service: "session" })
@@ -38,8 +39,25 @@ const log = Log.create({ service: "session" })
 const parentTitlePrefix = "New session - "
 const childTitlePrefix = "Child session - "
 
+// remove 先停后删的等待上限。见 remove 内注释;数值需覆盖 shell 工具的
+// 3s forceKill 窗口,再留出 interrupt 传播余量。
+const REMOVE_CANCEL_TIMEOUT = "3 seconds"
+
 function createDefaultTitle(isChild = false) {
   return (isChild ? childTitlePrefix : parentTitlePrefix) + new Date().toISOString()
+}
+
+/**
+ * 独立子会话的 agent:有 parentID(挂在主对话下,随主对话删除、权限询问走父子树),但**不是**
+ * 主对话某一轮回复派出的 task,与主对话并行、自成一条时间线。回退 / 清理 / 分支按「子会话属于
+ * 某一轮回复」的口径处理 task 子会话,对它们不适用:
+ *  - octo_critic(SPEC-DES-013):make 页「评估 → DMG预审」直接建的评审会话
+ *  - octo_critic_fix(SPEC-DES-014):评审报告里勾选问题后,在修改稿上修改的会话
+ */
+export const DETACHED_CHILD_AGENTS: ReadonlySet<string> = new Set(["octo_critic", "octo_critic_fix"])
+
+export function isDetachedChild(info: { agent?: string | null }) {
+  return !!info.agent && DETACHED_CHILD_AGENTS.has(info.agent)
 }
 
 export function isDefaultTitle(title: string) {
@@ -70,6 +88,7 @@ export function fromRow(row: SessionRow, category?: string): Info {
     directory: row.directory,
     path: row.path ?? undefined,
     parentID: row.parent_id ?? undefined,
+    forkedFrom: row.forked_from ?? undefined,
     title: row.title,
     agent: row.agent ?? undefined,
     studio_mode: row.studio_mode ?? (row.agent === "octo_studio" ? "conversation" : undefined),
@@ -103,6 +122,7 @@ export function toRow(info: Info) {
     project_id: info.projectID,
     workspace_id: info.workspaceID,
     parent_id: info.parentID,
+    forked_from: info.forkedFrom,
     slug: info.slug,
     directory: info.directory,
     path: info.path,
@@ -182,6 +202,9 @@ export const Info = Schema.Struct({
   directory: Schema.String,
   path: optionalOmitUndefined(Schema.String),
   parentID: optionalOmitUndefined(SessionID),
+  /** 会话分支(fork)来源:点击「在新对话中继续」创建的会话记录其来源会话。
+   *  独立于 parentID(子任务语义,受级联删除影响),源会话删除后分支仍存活。 */
+  forkedFrom: optionalOmitUndefined(SessionID),
   summary: optionalOmitUndefined(Summary),
   share: optionalOmitUndefined(Share),
   title: Schema.String,
@@ -246,6 +269,8 @@ export const ForkInput = Schema.Struct({
   messageID: Schema.optional(MessageID),
   /** Fork before the message (exclude it and everything after) instead of at it. */
   before: Schema.optional(Schema.Boolean),
+  /** 新会话标题;缺省沿用 "(fork #N)" 规则 */
+  title: Schema.optional(Schema.String),
 }).pipe(withStatics((s) => ({ zod: zod(s) })))
 export const GetInput = SessionID
 export const ChildrenInput = SessionID
@@ -464,7 +489,7 @@ export class BusyError extends Error {
 export type NotFound = InstanceType<typeof NotFoundError>
 
 export interface Interface {
-  readonly list: (input?: ListInput) => Effect.Effect<Info[]>
+  readonly list: (input?: ListInput, trace?: { traceId?: string }) => Effect.Effect<Info[]>
   readonly create: (input?: {
     parentID?: SessionID
     title?: string
@@ -473,7 +498,7 @@ export interface Interface {
     permission?: Permission.Ruleset
     workspaceID?: WorkspaceID
   }) => Effect.Effect<Info>
-  readonly fork: (input: { sessionID: SessionID; messageID?: MessageID }) => Effect.Effect<Info, NotFound>
+  readonly fork: (input: { sessionID: SessionID; messageID?: MessageID; title?: string }) => Effect.Effect<Info, NotFound>
   readonly touch: (sessionID: SessionID) => Effect.Effect<void>
   readonly get: (id: SessionID) => Effect.Effect<Info, NotFound>
   readonly setTitle: (input: { sessionID: SessionID; title: string }) => Effect.Effect<void>
@@ -484,12 +509,15 @@ export interface Interface {
   readonly setRevert: (input: {
     sessionID: SessionID
     revert: Info["revert"]
-    summary: Info["summary"]
+    summary: Info["summary"] | null
   }) => Effect.Effect<void>
   readonly clearRevert: (sessionID: SessionID) => Effect.Effect<void>
   readonly setSummary: (input: { sessionID: SessionID; summary: Info["summary"] }) => Effect.Effect<void>
   readonly diff: (sessionID: SessionID) => Effect.Effect<Snapshot.FileDiff[]>
-  readonly messages: (input: { sessionID: SessionID; limit?: number }) => Effect.Effect<MessageV2.WithParts[]>
+  readonly messages: (
+    input: { sessionID: SessionID; limit?: number },
+    trace?: { traceId?: string },
+  ) => Effect.Effect<MessageV2.WithParts[]>
   readonly children: (parentID: SessionID) => Effect.Effect<Info[]>
   readonly remove: (sessionID: SessionID) => Effect.Effect<void, NotFound>
   readonly updateMessage: <T extends MessageV2.Info>(msg: T) => Effect.Effect<T>
@@ -539,12 +567,17 @@ export function touchPatch(sessionID: SessionID): Patch {
 const db = <T>(fn: (d: Parameters<typeof Database.use>[0] extends (trx: infer D) => any ? D : never) => T) =>
   Effect.sync(() => Database.use(fn))
 
-export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | SyncEvent.Service> = Layer.effect(
+export const layer: Layer.Layer<
+  Service,
+  never,
+  Bus.Service | Storage.Service | SyncEvent.Service | SessionRunState.Service
+> = Layer.effect(
   Service,
   Effect.gen(function* () {
     const bus = yield* Bus.Service
     const storage = yield* Storage.Service
     const sync = yield* SyncEvent.Service
+    const runstate = yield* SessionRunState.Service
 
     const createNext = Effect.fn("Session.createNext")(function* (input: {
       id?: SessionID
@@ -553,6 +586,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
       studio_mode?: "conversation" | "board"
       model?: Schema.Schema.Type<typeof Model>
       parentID?: SessionID
+      forkedFrom?: SessionID
       workspaceID?: WorkspaceID
       directory: string
       path?: string
@@ -568,6 +602,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
         path: input.path,
         workspaceID: input.workspaceID,
         parentID: input.parentID,
+        forkedFrom: input.forkedFrom,
         title: input.title ?? createDefaultTitle(!!input.parentID),
         agent: input.agent,
         studio_mode: input.agent === "octo_studio" ? (input.studio_mode ?? "conversation") : undefined,
@@ -584,22 +619,13 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
 
       yield* sync.run(Event.Created, { sessionID: result.id, info: result })
 
-      if (result.agent) {
-        try {
-          CategoryQuery.insertCategory(result.id, result.agent!)
-        } catch (err) {
-          log.error("failed to set session category", { sessionID: result.id, agent: result.agent, err })
-        }
-      }
+      // 分类写入已并入 session.created projector(同一事务):每次 create 少一次
+      // 磁盘级提交。studio/task 等其他入口仍用 CategoryQuery.insertCategory。
 
-      if (!Flag.OPENCODE_EXPERIMENTAL_WORKSPACES) {
-        // This only exist for backwards compatibility. We should not be
-        // manually publishing this event; it is a sync event now
-        yield* bus.publish(Event.Updated, {
-          sessionID: result.id,
-          info: result,
-        })
-      }
+      // 不再 legacy 补发 bus.publish(Event.Updated):同步事件总线已发布
+      // session.created(ProjectBus→GlobalBus,客户端 reducer 与 TUI 均处理),
+      // 双发布 = 每 create 多一整份 stringify+全局帧+回放记录(热点 #3 的
+      // create 切面)。标题/状态等更新路径的 session.updated 发布保持不变。
 
       return result
     })
@@ -610,9 +636,9 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
       return info
     })
 
-    const list = Effect.fn("Session.list")(function* (input?: ListInput) {
+    const list = Effect.fn("Session.list")(function* (input?: ListInput, trace?: { traceId?: string }) {
       const ctx = yield* InstanceState.context
-      return Array.from(CategoryQuery.listByProjectWithCategory({ projectID: ctx.project.id, ...input }))
+      return Array.from(CategoryQuery.listByProjectWithCategory({ projectID: ctx.project.id, ...input }, trace))
     })
 
     const children = Effect.fn("Session.children")(function* (parentID: SessionID) {
@@ -622,6 +648,11 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
     const remove: Interface["remove"] = Effect.fnUntraced(function* (sessionID: SessionID) {
       const session = yield* get(sessionID)
       try {
+        // 先停后删:正在跑的会话(含子会话)若不停,数据删除后模型轮次仍会继续执行
+        // (继续烧 token),写入则因 FK 级联缺失而报错丢失。取消收敛依赖各工具
+        // 响应 abort(shell kill 最长 3s forceKill),故设超时兜底,超时后照常删除
+        // ——残余写入自灭,不差于旧行为。子会话由下方递归 remove 自行停止。
+        yield* runstate.cancelIfRunning(sessionID).pipe(Effect.timeout(REMOVE_CANCEL_TIMEOUT), Effect.ignore)
         const kids = yield* children(sessionID)
         for (const child of kids) {
           yield* remove(child.id)
@@ -756,50 +787,152 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
       })
     })
 
-    const fork = Effect.fn("Session.fork")(function* (input: { sessionID: SessionID; messageID?: MessageID }) {
+    /** 截止线元组:消息时间在 fork 复制时原样保留(时间序 = 原始时间序),所有截止比较统一用 (time, id) 元组。 */
+    type Boundary = { time: number; id: string }
+    const isBefore = (msg: { time: { created: number }; id: string }, boundary: Boundary) =>
+      msg.time.created < boundary.time || (msg.time.created === boundary.time && msg.id < boundary.id)
+
+    const fork = Effect.fn("Session.fork")(function* (input: {
+      sessionID: SessionID
+      messageID?: MessageID
+      title?: string
+    }) {
       const ctx = yield* InstanceState.context
-      const original = yield* get(input.sessionID)
-      const title = getForkedTitle(original.title)
-      const session = yield* createNext({
-        directory: ctx.directory,
-        path: sessionPath(ctx.worktree, ctx.directory),
-        workspaceID: original.workspaceID,
-        title,
+
+      const resolveBoundary: (
+        sessionID: SessionID,
+        messageID: MessageID,
+      ) => Effect.Effect<Boundary | undefined, NotFound> = Effect.fn("Session.fork.resolveBoundary")(function* (
+        sessionID,
+        messageID,
+      ) {
+        const msgs = yield* messages({ sessionID })
+        const found = msgs.find((m) => m.info.id === messageID)
+        if (found) return { time: found.info.time.created, id: found.info.id }
+        for (const kid of yield* children(sessionID)) {
+          const nested = yield* resolveBoundary(kid.id, messageID)
+          if (nested) return nested
+        }
+        return undefined
       })
-      const msgs = yield* messages({ sessionID: input.sessionID })
-      const idMap = new Map<string, MessageID>()
 
-      for (const msg of msgs) {
-        if (input.messageID && msg.info.id >= input.messageID) break
-        const newID = MessageID.ascending()
-        idMap.set(msg.info.id, newID)
-
-        const parentID = msg.info.role === "assistant" && msg.info.parentID ? idMap.get(msg.info.parentID) : undefined
-        const cloned = yield* updateMessage({
-          ...msg.info,
-          sessionID: session.id,
-          id: newID,
-          ...(parentID && { parentID }),
+      /** 深拷贝会话树:Make 对话的可见时间线混排主会话与子会话(task 工具派生)turn,
+       *  只 fork 主会话会丢子会话内容、且被复制的 task part 仍引用原子会话(截止线后的
+       *  内容照常内联)。因此:先递归 fork 子会话树(拿到 原始→新 映射),再复制本会话
+       *  截止线之前的消息,并把 task part 内嵌的子会话引用重写到新子会话。
+       *  截止线用 (time, id) 元组统一切所有层级;全部消息落在截止线之后的
+       *  子会话连同其子树整个跳过。
+       *  独立子会话(octo_critic 等,见 DETACHED_CHILD_AGENTS)与主对话并行,不属于某一轮回复:
+       *  发起早于截止线的连同子树整个复制(不截断,否则进行到一半的评审被切成「中断」);
+       *  发起晚于截止线的跳过。 */
+      const forkTree: (
+        srcID: SessionID,
+        opts: { parentID?: SessionID; forkedFrom?: SessionID; title?: string; cutoff?: Boundary },
+      ) => Effect.Effect<readonly [Info, Map<SessionID, SessionID>], NotFound> = Effect.fn("Session.fork.tree")(function* (
+        srcID,
+        opts,
+      ) {
+        const original = yield* get(srcID)
+        const cutoff = opts.cutoff
+        // 回退指针之后的消息在源会话已逻辑隐藏(物理删除发生在下一条 prompt),分支不应复活它们
+        // (回退消息在本会话内,就地解析为元组)
+        let revertBoundary: Boundary | undefined
+        if (original.revert?.messageID) {
+          const msgs0 = yield* messages({ sessionID: srcID })
+          const found = msgs0.find((m) => m.info.id === original.revert!.messageID)
+          if (found) revertBoundary = { time: found.info.time.created, id: found.info.id }
+        }
+        const session = yield* createNext({
+          directory: ctx.directory,
+          path: sessionPath(ctx.worktree, ctx.directory),
+          workspaceID: original.workspaceID,
+          agent: original.agent,
+          parentID: opts.parentID,
+          forkedFrom: opts.forkedFrom,
+          title: opts.title ?? original.title,
         })
 
-        const partIDs = new Map<string, PartID>(msg.parts.map((part) => [part.id, PartID.ascending()]))
-        for (const part of msg.parts) {
-          const p: MessageV2.Part = {
-            ...part,
-            id: partIDs.get(part.id)!,
-            messageID: cloned.id,
-            sessionID: session.id,
+        // 递归 fork 子会话:仅当其有截止线之前的消息(全在其后的连同子树跳过)
+        const childMap = new Map<SessionID, SessionID>()
+        const kids = yield* children(srcID)
+        const skippedKids = new Set<SessionID>()
+        for (const kid of kids) {
+          if (cutoff) {
+            const kidMsgs = yield* messages({ sessionID: kid.id })
+            if (!kidMsgs.some((m) => isBefore(m.info, cutoff))) {
+              skippedKids.add(kid.id)
+              continue
+            }
           }
-          if (p.type === "reasoning" && typeof p.metadata?.leadingTextPartID === "string") {
-            const source = partIDs.get(p.metadata.leadingTextPartID)
-            if (source) p.metadata = { ...p.metadata, leadingTextPartID: source }
-          }
-          if (p.type === "compaction" && p.tail_start_id) {
-            p.tail_start_id = idMap.get(p.tail_start_id)
-          }
-          yield* updatePart(p)
+          const [forkedKid] = yield* forkTree(kid.id, {
+            parentID: session.id,
+            cutoff: isDetachedChild(kid) ? undefined : cutoff,
+          })
+          childMap.set(kid.id, forkedKid.id)
         }
-      }
+
+        const msgs = yield* messages({ sessionID: srcID })
+        const idMap = new Map<string, MessageID>()
+        for (const msg of msgs) {
+          if (cutoff && !isBefore(msg.info, cutoff)) break
+          if (revertBoundary && !isBefore(msg.info, revertBoundary)) break
+          const newID = MessageID.ascending()
+          idMap.set(msg.info.id, newID)
+
+          const parentID = msg.info.role === "assistant" && msg.info.parentID ? idMap.get(msg.info.parentID) : undefined
+          const cloned = yield* updateMessage({
+            ...msg.info,
+            sessionID: session.id,
+            id: newID,
+            ...(parentID && { parentID }),
+          })
+
+          const partIDs = new Map<string, PartID>(msg.parts.map((part) => [part.id, PartID.ascending()]))
+          for (const part of msg.parts) {
+            const p: MessageV2.Part = {
+              ...part,
+              id: partIDs.get(part.id)!,
+              messageID: cloned.id,
+              sessionID: session.id,
+            }
+            if (p.type === "reasoning" && typeof p.metadata?.leadingTextPartID === "string") {
+              const source = partIDs.get(p.metadata.leadingTextPartID)
+              if (source) p.metadata = { ...p.metadata, leadingTextPartID: source }
+            }
+            if (p.type === "compaction" && p.tail_start_id) {
+              p.tail_start_id = idMap.get(p.tail_start_id)
+            }
+            if (p.type === "tool" && (childMap.size > 0 || skippedKids.size > 0)) {
+              // task 工具 part 内嵌子会话引用(state.metadata.sessionId 为主源,output 的
+              // task_id: 为兜底):已 fork 的重写到新子会话;截止线后被跳过的子会话,
+              // 其 task part 整段丢弃——保留会让卡片引用原子会话,把截止线后的内容漏进分支
+              const state = { ...(p.state as Record<string, unknown>) }
+              const meta = state.metadata as Record<string, unknown> | undefined
+              const ref =
+                meta && typeof meta.sessionId === "string"
+                  ? meta.sessionId
+                  : typeof state.output === "string"
+                    ? state.output.match(/task_id:\s*(\S+)/)?.[1]
+                    : undefined
+              if (ref && skippedKids.has(ref as SessionID)) continue
+              if (ref && childMap.has(ref as SessionID)) {
+                if (meta) state.metadata = { ...meta, sessionId: childMap.get(ref as SessionID)! }
+                if (typeof state.output === "string") {
+                  state.output = state.output.split(ref).join(childMap.get(ref as SessionID)!)
+                }
+                ;(p as Record<string, unknown>).state = state
+              }
+            }
+            yield* updatePart(p)
+          }
+        }
+        return [session, childMap] as const
+      })
+
+      const original = yield* get(input.sessionID)
+      const title = input.title ?? getForkedTitle(original.title)
+      const cutoff = input.messageID ? yield* resolveBoundary(input.sessionID, input.messageID) : undefined
+      const [session, childMap] = yield* forkTree(input.sessionID, { forkedFrom: original.id, title, cutoff })
       return session
     })
 
@@ -835,7 +968,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
     const setRevert = Effect.fn("Session.setRevert")(function* (input: {
       sessionID: SessionID
       revert: Info["revert"]
-      summary: Info["summary"]
+      summary: Info["summary"] | null
     }) {
       yield* patch(input.sessionID, { summary: input.summary, time: { updated: Date.now() }, revert: input.revert })
     })
@@ -857,9 +990,12 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
         .pipe(Effect.orElseSucceed((): Snapshot.FileDiff[] => []))
     })
 
-    const messages = Effect.fn("Session.messages")(function* (input: { sessionID: SessionID; limit?: number }) {
+    const messages = Effect.fn("Session.messages")(function* (
+      input: { sessionID: SessionID; limit?: number },
+      trace?: { traceId?: string },
+    ) {
       if (input.limit) {
-        return MessageV2.page({ sessionID: input.sessionID, limit: input.limit }).items
+        return MessageV2.page({ sessionID: input.sessionID, limit: input.limit, traceId: trace?.traceId }).items
       }
       return Array.from(MessageV2.stream(input.sessionID)).reverse()
     })
@@ -942,6 +1078,10 @@ export const defaultLayer = layer.pipe(
   Layer.provide(Bus.layer),
   Layer.provide(Storage.defaultLayer),
   Layer.provide(SyncEvent.defaultLayer),
+  // 与 app-runtime/httpapi 等组合里并列的 SessionRunState.defaultLayer 是同一
+  // 模块级 layer 引用,shared memoMap 按 layer 去重后所有消费方共享同一实例
+  // (prompt.defaultLayer 对 RunState 的 provide 是同样先例),不会产生双 runner 表。
+  Layer.provide(SessionRunState.defaultLayer),
 )
 
 function* listByProject(

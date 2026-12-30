@@ -1,3 +1,5 @@
+import { sanitizeErrorText } from "@opencode-ai/core/error-business"
+
 export type ConfigInvalidError = {
   name: "ConfigInvalidError"
   data: {
@@ -25,6 +27,30 @@ function tr(translator: Translator | undefined, key: string, text: string, vars?
   return out
 }
 
+export function readableErrorMessage(message: string) {
+  const stack = message.search(/\n\s+at\s/)
+  return stack === -1 ? message : message.slice(0, stack).trim()
+}
+
+function rawErrorMessage(error: unknown, depth = 0): string | undefined {
+  if (depth > 3 || error === undefined || error === null) return undefined
+  if (typeof error === "string") return error.trim() || undefined
+  if (error instanceof Error) return error.message.trim() || undefined
+  if (typeof error !== "object") return undefined
+
+  const record = error as Record<string, unknown>
+  if (record.data !== undefined) {
+    const nested = rawErrorMessage(record.data, depth + 1)
+    if (nested) return nested
+  }
+  if (typeof record.message === "string" && record.message.trim()) return record.message.trim()
+  if (record.error !== undefined) {
+    const nested = rawErrorMessage(record.error, depth + 1)
+    if (nested) return nested
+  }
+  return undefined
+}
+
 /**
  * Extract a human-readable message from an unknown error.
  *
@@ -34,30 +60,18 @@ function tr(translator: Translator | undefined, key: string, text: string, vars?
  * (hand-written API errors), so `String(error)` would only show
  * `[object Object]`. Keep this extraction in one place for every error surface.
  */
-function readableMessage(error: unknown, depth = 0): string | undefined {
-  if (depth > 3 || error === undefined || error === null) return undefined
-  if (typeof error === "string") return error.trim() || undefined
-  if (error instanceof Error) return error.message.trim() || undefined
-  if (typeof error !== "object") return undefined
-
-  const record = error as Record<string, unknown>
-  if (record.data !== undefined) {
-    const nested = readableMessage(record.data, depth + 1)
-    if (nested) return nested
-  }
-  if (typeof record.message === "string" && record.message.trim()) return record.message.trim()
-  if (record.error !== undefined) {
-    const nested = readableMessage(record.error, depth + 1)
-    if (nested) return nested
-  }
-  return undefined
+export function extractErrorMessage(error: unknown) {
+  const raw = rawErrorMessage(error)
+  if (!raw) return undefined
+  const message = sanitizeErrorText(readableErrorMessage(raw))
+  if (message) return message
 }
 
 export function formatServerError(error: unknown, translate?: Translator, fallback?: string) {
   if (isConfigInvalidErrorLike(error)) return parseReadableConfigInvalidError(error, translate)
   if (isProviderModelNotFoundErrorLike(error)) return parseReadableProviderModelNotFoundError(error, translate)
-  const readable = readableMessage(error)
-  if (readable) return readable
+  const message = extractErrorMessage(error)
+  if (message) return message
   if (fallback) return fallback
   return tr(translate, "error.chain.unknown", "Unknown error")
 }

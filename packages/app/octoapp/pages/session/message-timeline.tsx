@@ -17,6 +17,7 @@ import { TextField } from "@opencode-ai/ui/text-field"
 import type { AssistantMessage, Message as MessageType, Part, TextPart, UserMessage } from "@opencode-ai/sdk/v2"
 import { showToast } from "@opencode-ai/ui/toast"
 import { Binary } from "@opencode-ai/core/util/binary"
+import { sanitizeErrorText } from "@opencode-ai/core/error-business"
 import { getFilename } from "@opencode-ai/core/util/path"
 import { Popover as KobaltePopover } from "@kobalte/core/popover"
 import { shouldMarkBoundaryGesture, normalizeWheelDelta } from "@/pages/session/message-gesture"
@@ -389,9 +390,15 @@ export function MessageTimeline(props: {
   const errorMessage = (err: unknown) => {
     if (err && typeof err === "object" && "data" in err) {
       const data = (err as { data?: { message?: string } }).data
-      if (data?.message) return data.message
+      if (data?.message) {
+        const message = sanitizeErrorText(data.message)
+        if (message) return message
+      }
     }
-    if (err instanceof Error) return err.message
+    if (err instanceof Error) {
+      const message = sanitizeErrorText(err.message)
+      if (message) return message
+    }
     return language.t("common.requestFailed")
   }
 

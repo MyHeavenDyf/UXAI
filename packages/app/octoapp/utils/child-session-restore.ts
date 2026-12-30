@@ -91,16 +91,24 @@ export type RestoreChildSessionsOptions = {
   concurrency?: number
   retries?: number
   retryDelayMs?: number
+  /**
+   * 「已标记 loaded 且缓存仍有效」的校验
+   */
+  validate?: (id: string) => boolean
 }
 
 const wait = (ms: number) => (ms > 0 ? new Promise<void>((resolve) => setTimeout(resolve, ms)) : Promise.resolve())
+
+/** loaded 标记 + validate(若提供)都通过才算「无需再加载」。 */
+const isSettled = (options: RestoreChildSessionsOptions, id: string) =>
+  options.loaded.has(id) && (!options.validate || options.validate(id))
 
 /**
  * 加载单个子会话：成功后标记 loaded，并发复用同一 Promise，失败/取消清理 in-flight。
  * 之前是「先 add 后 await」，且 in-flight 期间调用方拿到伪成功 true。
  */
 async function syncOne(id: string, options: RestoreChildSessionsOptions): Promise<boolean> {
-  if (options.loaded.has(id)) return true
+  if (isSettled(options, id)) return true
   const existing = options.inflight?.get(id)
   if (existing) {
     try {
@@ -174,7 +182,8 @@ export async function restoreChildSessions(
   const children = Array.isArray(response) ? response : response.data
   const selected = selectRestorableChildren(options.sessionID, children)
   // 不再提前标记 loaded：只有真正加载成功才标记，避免失败后被永久跳过。
-  const pending = selected.all.filter((child) => !options.loaded.has(child.id))
+  // loaded 标记须通过 validate(缓存仍有效)才跳过。
+  const pending = selected.all.filter((child) => !isSettled(options, child.id))
   const failed = await syncChildren(pending, options)
   if (!options.isCurrent()) return null
   return {

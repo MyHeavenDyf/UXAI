@@ -1,3 +1,4 @@
+import { octoInfo, octoLog, octoLogLazy, octoWarn } from "@/utils/octo-log"
 import "./octo-tokens.css"
 import type { FilePartInput, Message, Part, Session, SessionStatus, TextPartInput, UserMessage } from "@opencode-ai/sdk/v2/client"
 import { DataProvider } from "@opencode-ai/ui/context/data"
@@ -34,6 +35,8 @@ import { Identifier } from "@/utils/id"
 import { createAgentTaskClient } from "@/utils/agent-task-client"
 import { projectionUnit, useRuntimeComposition } from "@/utils/runtime-composition"
 import { same } from "@/utils/same"
+import { createSessionSingleFlight } from "@/utils/create-session"
+import { consumePendingSessionJump } from "@/utils/open-session"
 import { Icon } from "@opencode-ai/ui/icon"
 import { IconNotepad } from "@/pages/_shell/icons"
 import { IconButton } from "@opencode-ai/ui/icon-button"
@@ -43,11 +46,14 @@ import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { useTheme } from "@opencode-ai/ui/theme/context"
 import { resolveThemeVariant, themeToCss } from "@opencode-ai/ui/theme"
 import { LocalProvider, useLocal } from "@/context/local"
+import { getCommandRequest } from "@/context/model-variant"
 import { useTabModel } from "@/hooks/use-tab-model"
 import { syncSessionModel } from "@/pages/session/session-model-helpers"
 import { useLanguage } from "@/context/language"
 import { useProviders } from "@/hooks/use-providers"
 import { MODEL_TRIGGER_BASE_CLASS, ModelSelectorPopover, ModelTriggerLabel } from "@/components/dialog-select-model"
+import { createPermissionApprovalDraft, PermissionApprovalSelect } from "@/components/permission-approval-select"
+import { usePermission } from "@/context/permission"
 import { MakeModelRiskDialog } from "@/pages/make/make-model-risk-dialog"
 import { ComplianceNotice } from "@/components/compliance-notice"
 import { useUploadRiskGate } from "@/components/upload-risk-gate"
@@ -116,22 +122,23 @@ import { copyLastError, recordError, setBeaconContext } from "./lib/error-beacon
 import { ScrollView } from "@opencode-ai/ui/scroll-view"
 import { aggregateTaskCards, readTaskInfo, toolDisplayName, type TaskCardEntry } from "./utils/task-detect"
 import { tracker } from "@/utils/tracker"
+import { MANUAL_CONTINUE_HEADERS } from "@/utils/manual-interaction"
 import { beginInsightOperation, trackInsight } from "./utils/interaction-tracking"
 import { linkToOutputType } from "./utils/resource-link"
 import { markRefreshed, isInCooldown } from "./utils/task-refresh"
 import { sessionQueue, updateSessionQueue } from "./utils/send-queue"
 import { assembleInsightParts, decideInlineStrategy, INLINE_BUDGET, SINGLE_DOC_LIMIT } from "./utils/build-prompt-parts"
-import { currentAccount, currentUserId } from "./utils/account"
-import { artifactTrackingExtra } from "./utils/artifact-tracking"
+import { buildInsightPromptExtra } from "./utils/prompt-extra"
 import { sendQueuedItem, snapshotAttachmentsForQueue } from "./utils/queue-drain"
 import { splitMentions, queuedMentions, queuedDoc } from "./utils/mention"
+import { createMentionFiles } from "./utils/mention-files"
 import { formatPromptLocalDocuments, resolvePromptLocalDocuments } from "./utils/prompt-local-files"
 import { showToast } from "@opencode-ai/ui/toast"
 import { compressImageWithNotice, ImageCompressNotice } from "@/components/image-compress-notice"
 import { resolveOutputType, isPreviewableMedia } from "./utils/output-type"
 import { isPendingUploadPath } from "./utils/worktree-layout"
 import type { InsightFile, InsightFileEntry } from "./utils/insight-file-api"
-import { mimeForName, pathToLocalUrl, fetchInsightFiles, fetchInsightContent } from "./utils/insight-file-api"
+import { mimeForName, pathToLocalUrl, fetchInsightContent } from "./utils/insight-file-api"
 import { type FileReference, type MentionSelection, type MentionSkill } from "./components/mention-popover"
 import { ProseMirrorEditor, type InsightEditorRef, type MentionAttrs } from "./components/prosemirror-editor"
 import type { InsightSlashCommand } from "./components/prosemirror-editor/slash-popover"
@@ -294,6 +301,9 @@ function InsightContent() {
   const routeParams = useParams<{ id?: string }>()
   const navigate = useNavigate()
   const sdk = useSDK()
+  const permission = usePermission()
+  const approvalDraft = createPermissionApprovalDraft()
+  const [creatingSession, setCreatingSession] = createSignal(false)
   const sync = useSync()
   const routeSession = createMemo(() => (routeParams.id ? sync.session.get(routeParams.id) : undefined))
   const isChildSession = createMemo(() => !!routeSession()?.parentID)
@@ -389,7 +399,9 @@ function InsightContent() {
   lastInsightDir = sdk.directory
   onMount(() => {
     if (prevInsightDir === undefined || prevInsightDir === sdk.directory || !routeParams.id) return
-    console.log("[octo:sync] dir-switched", { from: prevInsightDir, to: sdk.directory, staleSessionID: routeParams.id })
+    // 记忆弹窗等入口的跨项目跳转:路由上的会话本就属于新目录,放行(凭证一次性消费)
+    if (consumePendingSessionJump(sdk.directory, routeParams.id)) return
+    octoLog("[octo:sync] dir-switched", { from: prevInsightDir, to: sdk.directory, staleSessionID: routeParams.id })
     navigate("/insight", { replace: true })
   })
 
@@ -472,7 +484,7 @@ function InsightContent() {
         if (!id || !missing || child) return
         let cancelled = false
         onCleanup(() => { cancelled = true })
-        console.log("[octo:sync] session.sync", { sessionID: id })
+        octoLog("[octo:sync] session.sync", { sessionID: id })
         void sync.session.sync(id)
           .catch(error => { console.warn("[octo:sync] session load failed", { sessionID: id, error }) })
           .then(() => {
@@ -654,7 +666,7 @@ function InsightContent() {
     on(
       sessionStatus,
       (status) => {
-        console.log("[octo:sync] status", { sessionID: params.id, type: status.type })
+        octoLog("[octo:sync] status", { sessionID: params.id, type: status.type })
       },
       { defer: true },
     ),
@@ -722,7 +734,7 @@ function InsightContent() {
   const contextCompactionDisabled = createMemo(() => isWorking() || sessionSettling())
 
   async function compactContext(sessionID: string, command: "compact" | "summarize" = "compact") {
-    const model = local.model.current()
+    const request = local.model.request()
     if (sessionID !== params.id || contextCompactionDisabled()) return
 
     const finish = beginInsightOperation("context-compact", { sessionId: sessionID, command })
@@ -734,7 +746,7 @@ function InsightContent() {
         command,
         arguments: "",
         agent: sync.session.get(sessionID)?.agent ?? INSIGHT_AGENT,
-        model: model ? `${model.provider.id}/${model.id}` : undefined,
+        ...getCommandRequest(request),
       })
       const info = result.data?.info
       if (info && isSuccessfulCompaction(info)) {
@@ -1003,19 +1015,19 @@ function InsightContent() {
       Part & { tool?: string; state?: { status?: string; output?: string; metadata?: unknown; input?: unknown } }
     >
 
-    console.log("[octo:assistant] turn-complete", {
+    octoLogLazy(() => ["[octo:assistant] turn-complete", {
       sessionID: sid,
       msgID: lastAssistant.id,
       partsCount: parts.length,
       textPartsCount: textParts.length,
       toolPartsCount: toolParts.length,
       toolNames: toolParts.map((p) => p.tool),
-    })
+    }])
 
     // 每个 text part 单独打,完整内容(不截断)
     for (let i = 0; i < textParts.length; i++) {
       const p = textParts[i]
-      console.log("[octo:assistant] text-part-detail", {
+      octoLog("[octo:assistant] text-part-detail", {
         msgID: lastAssistant.id,
         partIdx: i,
         partID: p.id,
@@ -1034,7 +1046,7 @@ function InsightContent() {
       } catch {
         parsedOutput = state.output  // 非 JSON,保持原样
       }
-      console.log("[octo:assistant] tool-part-detail", {
+      octoLog("[octo:assistant] tool-part-detail", {
         msgID: lastAssistant.id,
         partIdx: i,
         partID: p.id,
@@ -1082,7 +1094,7 @@ function InsightContent() {
         // not-called 不一定是失败:调用与否归模型判断(可能在向用户要材料/确认分桶/回应别的意图),
         // 埋点原样上报,命中率结论交给内网评测(结合用户是否复述"你调一下"看)。激活态不做任何自动清除。
         const status = states.includes("error") ? "error" : called ? "completed" : "not-called"
-        console.log("[octo:chip] chip-result", { functionId: pending.functionId, toolKey: pending.toolKey, called, status })
+        octoLog("[octo:chip] chip-result", { functionId: pending.functionId, toolKey: pending.toolKey, called, status })
         tracker.interaction({
           module: "insight",
           name: "mcp-chip-result",
@@ -1248,8 +1260,9 @@ function InsightContent() {
   // 见下方 effect),所以面板不会自动重拉、看不到刚落的文件。在回合结束统一刷一次,覆盖所有产文件的
   // 工具(bash / write / edit),不漏不重(幂等 fetch,无文件即空列)。用 isWorking 而非 isBusy:
   // busy → retry 是同一轮内的重试,不是一轮结束;用 isBusy 会在 retry 中途多刷一次。
-  createEffect(on(isWorking, (working, prev) => {
-    if (working || !prev) return
+  // 从工作中的会话切到空闲会话时，新会话挂载文件管理器已刷新一次。
+  createEffect(on([activeSessionID, isWorking], ([id, working], prev) => {
+    if (!prev || id !== prev[0] || working || !prev[1]) return
     setFilesRefreshKey((k) => k + 1)
   }))
 
@@ -1318,31 +1331,12 @@ function InsightContent() {
     }
   }
 
-  // 会话文件数据源:生成 = outputs、上传 = uploads;挂 filesRefreshKey(带附件发送后自动重拉)。
-  const [mentionFiles] = createResource(
-    () => ({ sid: params.id, url: sdk.url, dir: sdk.directory, refreshKey: filesRefreshKey() }),
-    async ({ sid, url, dir }) => {
-      if (!sid) return null
-      try {
-        const [outputs, uploads] = await Promise.all([
-          fetchInsightFiles(url, dir, sid, "outputs", { recursive: true }),
-          fetchInsightFiles(url, dir, sid, "uploads", { recursive: true }),
-        ])
-        return {
-          generated: outputs.filter((f) => !f.isFolder),
-          uploaded: uploads.filter((f) => !f.isFolder),
-        }
-      } catch (err) {
-        console.error("[octo:mention] load files failed", err)
-        return null
-      }
-    },
-  )
-
-  // 与 design 一样在 effect 中读取 resource，避免回合结束刷新文件时触发整页 Suspense。
-  // JSX 只读取镜像；加载状态仍由 mentionFiles.loading 提供。
-  const [mentionFilesMirror, setMentionFilesMirror] = createStore<{ value: ReturnType<typeof mentionFiles> }>({ value: null })
-  createEffect(on(mentionFiles, (value) => setMentionFilesMirror("value", value ?? null)))
+  const mentionFiles = createMentionFiles(() => ({
+    sessionId: params.id,
+    url: sdk.url,
+    directory: sdk.directory,
+    refreshKey: filesRefreshKey(),
+  }))
 
   // 打点:面板首次唤起 / 选中一项(编辑器内部触发回调,transition 判据在编辑器里)
   function trackMentionOpen() {
@@ -1606,7 +1600,7 @@ function InsightContent() {
    *  再回写 chip 路径;读不到/压不动保留原路径并 toast。 */
   async function compressInsightMentionImageIfNeeded(selection: MentionSelection) {
     if (selection.type !== "file" || selection.isFolder || !isImageFile(selection.filename)) return
-    const listed = mentionFilesMirror.value
+    const listed = mentionFiles().value
     const size = (listed ? [...listed.generated, ...listed.uploaded] : []).find(f => f.path === selection.path)?.size
       ?? (await getDesktopApi()?.statFile?.(selection.path).catch(() => null))?.size
     if (size === undefined || size <= INSIGHT_IMAGE_MAX) return
@@ -1719,7 +1713,7 @@ function InsightContent() {
       setAttachments([])
       setMcpSelection(null)
     }
-    console.log("[octo:task] session switched, view state reset (refresh cooldown preserved)", { sessionID: params.id })
+    octoLog("[octo:task] session switched, view state reset (refresh cooldown preserved)", { sessionID: params.id })
   }, { defer: true }))
 
   // 切换 / 打开 session 后把对话区滚到底部：消息异步加载(message[id] 先 undefined),
@@ -1773,8 +1767,13 @@ function InsightContent() {
   async function createAndNavigate(): Promise<string | undefined> {
     const dir = projectDir()
     if (!dir) return
+    const autoAccept = approvalDraft.value
+    setCreatingSession(true)
     try {
-      const result = await sdk.client.session.create({ agent: INSIGHT_AGENT })
+      // 单飞 key 与侧栏「新建对话」一致:双击/跨入口并发只创建一次
+      const result = await createSessionSingleFlight(`insight:${dir}`, () =>
+        sdk.client.session.create({ agent: INSIGHT_AGENT }),
+      )
       const session = result.data as Session | undefined
       if (session) {
         // 导航前先把新会话 seed 进 sync store。否则 navigate 触发的 sync.session.sync
@@ -1788,6 +1787,8 @@ function InsightContent() {
             if (!match.found) draft.splice(match.index, 0, session)
           }),
         )
+        permission.initializeSession(session.id, dir, autoAccept)
+        approvalDraft.set(undefined)
         local.session.promote(dir, session.id)
 
         // Auto-assign to pending group (from "新建对话" in group context menu)
@@ -1810,6 +1811,8 @@ function InsightContent() {
         title: language.t("toast.insight.createSessionFailed"),
         description: errorDescription(err),
       })
+    } finally {
+      setCreatingSession(false)
     }
     return undefined
   }
@@ -1819,12 +1822,7 @@ function InsightContent() {
    * SDK 错误通常带 data.message,其次取 err.message,最后回落到通用提示
    */
   function errorDescription(err: unknown): string {
-    if (err && typeof err === "object" && "data" in err) {
-      const data = (err as { data?: { message?: string } }).data
-      if (data?.message) return data.message
-    }
-    if (err instanceof Error) return err.message
-    return language.t("toast.insight.tryAgain")
+    return sessionErrorMessage(err, language.t("toast.insight.tryAgain"))
   }
 
   // 发送后"无反馈"探测:promptAsync 成功返回后启动,NO_FEEDBACK_WATCHDOG_MS 内若 session
@@ -1851,7 +1849,7 @@ function InsightContent() {
           },
         )
       } else {
-        console.log("[octo:prompt] feedback-ok", { sessionID: sessionId, messageID, status, assistantBefore, assistantNow })
+        octoLog("[octo:prompt] feedback-ok", { sessionID: sessionId, messageID, status, assistantBefore, assistantNow })
       }
     }, NO_FEEDBACK_WATCHDOG_MS)
   }
@@ -1925,7 +1923,7 @@ function InsightContent() {
                 const newPath = await api.movePendingUploadToSession!(a.path!, baseDir, sessionId)
                 movedPaths.set(a.id, newPath)
               } catch (err) {
-                console.warn("[octo:worktree] upload-move failed, keep pending path", { id: a.id, path: a.path, err })
+                octoWarn("[octo:worktree] upload-move failed, keep pending path", { id: a.id, path: a.path, err })
               }
             }),
         )
@@ -1951,19 +1949,19 @@ function InsightContent() {
 
     // SPEC-INS-032 §2.3:内联分层判定 —— 附件、@引用和正文里已确认存在的本地文件一起判定；
     // 文本材料总字节超预算或 office/pdf 达到份数阈值时，改由父代理逐份派 insight_reader 通读。
-    // 字节数:附件直接用 Attachment.size;`@` 引用的会话文件没有 size 字段,用 readFileBuffer 补
-    // (读失败按未知计 → 计 0 字节,该文件本就内联不进上下文,不该因此把整批拖进分治)。
+    // 字节数:附件直接用 Attachment.size;`@` 引用的会话文件没有 size 字段,用 stat-file 补
+    // (只 stat 拿 size,不把整份文件读进内存再跨 IPC 传;stat 失败按未知计 → 计 0 字节,
+    // 该文件本就内联不进上下文,不该因此把整批拖进分治)。
     const mentionBytes = new Map<string, number>()
     if (mentionFiles.length > 0) {
       const api = getDesktopApi()
       await Promise.all(
         mentionFiles.map(async (f) => {
-          try {
-            const buf = await api?.readFileBuffer?.(f.path)
-            if (buf) mentionBytes.set(f.path, buf.byteLength)
-          } catch (err) {
-            console.warn("[octo:attach] mention file size unavailable", { path: f.path, err })
-          }
+          const stat = await api?.statFile?.(f.path).catch((err: unknown) => {
+            octoWarn("[octo:attach] mention file size unavailable", { path: f.path, err })
+            return null
+          })
+          if (stat) mentionBytes.set(f.path, stat.size)
         }),
       )
     }
@@ -1976,7 +1974,7 @@ function InsightContent() {
     ]
     const inlineDecision = decideInlineStrategy(inlineFiles)
     if (inlineDecision.mode === "dispatch") {
-      console.log("[octo:attach] 内联预算超限,转子代理分治", {
+      octoLogLazy(() => ["[octo:attach] 内联预算超限,转子代理分治", {
         count: inlineDecision.files.length,
         totalBytes: inlineDecision.totalBytes,
         budget: INLINE_BUDGET,
@@ -1985,7 +1983,7 @@ function InsightContent() {
         oversized: inlineDecision.oversized.map((f) => f.filename),
         largeDocs: inlineDecision.largeDocs.map((f) => f.filename),
         unknownCount: inlineDecision.unknownCount,
-      })
+      }])
     }
     if (inlineDecision.oversized.length > 0) {
       // SPEC-INS-032 §2.4 v3：单份超上界**不再拦截、不再让用户拆文件**。
@@ -1993,10 +1991,10 @@ function InsightContent() {
       // 而这件事本地完全兜得住：extract_document 精确知道字数、落盘正文又是折行的，
       // 按行切段是纯算术；子代理按段读、父代理按段派，中间没有一步需要用户参与。
       // 故这里只留观测，用户侧不再弹错误提示。
-      console.log("[octo:attach] 单份超出单次通读量,将走切段", {
+      octoLogLazy(() => ["[octo:attach] 单份超出单次通读量,将走切段", {
         files: inlineDecision.oversized.map((f) => ({ filename: f.filename, bytes: f.bytes })),
         limit: SINGLE_DOC_LIMIT,
-      })
+      }])
     }
     const dispatchNote =
       inlineDecision.mode === "dispatch"
@@ -2035,11 +2033,11 @@ function InsightContent() {
             injectedSkills.push(name)
           } else {
             failedSkills.push(name)
-            console.warn("[octo:mention] skill content missing, skip inject", { name, ok: res?.success })
+            octoWarn("[octo:mention] skill content missing, skip inject", { name, ok: res?.success })
           }
         } catch (err) {
           failedSkills.push(name)
-          console.warn("[octo:mention] getSkillContent failed, skip inject", { name, err })
+          octoWarn("[octo:mention] getSkillContent failed, skip inject", { name, err })
         }
       }
     }
@@ -2135,7 +2133,7 @@ function InsightContent() {
     // file:// 形态不同,insight-turn 按 url 去重会失效 → 同一张图画两遍。缩略图由 server part
     // 事件(SSE)到达后渲染(本地 sidecar,延迟 <1s);txt/md FilePart 本就不镜像(由 [附件] 卡片覆盖)。
 
-    console.log("[octo:prompt] send", {
+    octoLogLazy(() => ["[octo:prompt] send", {
       source: opts.source,
       sessionID: sessionId,
       messageID,
@@ -2148,9 +2146,9 @@ function InsightContent() {
       attachmentsCount: done.length,
       localFiles: localFiles.map((a) => ({ name: a.filename, path: resolvedPath(a) })),
       images: imageFiles.map((a) => ({ name: a.filename, path: resolvedPath(a) })),
-    })
+    }])
     // 完整 text 单独 dump(不截断),便于内网把怪 case 粘到外网定位
-    console.log("[octo:prompt] send-full", {
+    octoLog("[octo:prompt] send-full", {
       source: opts.source,
       messageID,
       cleanText: text,         // 用户可见文本
@@ -2163,7 +2161,7 @@ function InsightContent() {
     // chip turn 只放行所选那一个。服务端会把它转成 session.permission,逐 turn 覆盖。
     const toolGate = buildToolGate(opts.chip?.selection.preset.expectedTool)
     if (opts.chip) {
-      console.log("[octo:chip] chip-send", {
+      octoLog("[octo:chip] chip-send", {
         sessionID: sessionId,
         messageID,
         functionId: opts.chip.selection.preset.id,
@@ -2187,22 +2185,16 @@ function InsightContent() {
       endpoint: `${sdk.url}/session/${sessionId}/prompt_async`,
     } satisfies SendRecord)
 
-    // SPEC-INS-030 §5:工号只在 renderer 拿得到(sidecar 无 localStorage),随请求 extra 递进去。
-    // 缺失不阻断发送——只是本轮 knowledge_search 会明确拒答;其余能力(读材料/MCP/技能)与工号无关。
-    const account = currentAccount()
-    const userId = currentUserId()
-    const promptExtra = {
-      ...(injectedSkills.length ? { skills: injectedSkills } : {}),
-      ...(account ? { account } : {}),
-      ...(userId ? { userId } : {}),
-    }
+    // 即时发送与排队 drain 共用同一个 extra 构建器，保留 skills/account/userId/artifactTracking，
+    // 并带上本次手动选模来源标记；服务端读取后会从 sessionExtras 剥离，不污染后续请求。
+    const promptExtra = buildInsightPromptExtra({ skills: injectedSkills })
 
     sync.session.optimistic.add({
       sessionID: sessionId,
       message: optimisticMessage,
       parts: optimisticParts,
     })
-    console.log("[octo:prompt] optimistic added", { messageID, partsCount: optimisticParts.length })
+    octoLog("[octo:prompt] optimistic added", { messageID, partsCount: optimisticParts.length })
 
     if (opts.consumeAttachments) {
       revokeAllPreviews()
@@ -2222,14 +2214,12 @@ function InsightContent() {
         tools: toolGate,
         // extra 是共享自由字段(服务端按 sessionID 存进 sessionExtras,再原样铺进工具的 ctx.extra):
         //   - skills(SPEC-INS-029):本轮激活的技能,服务端据此 publish skill.used。
-        //   - account(SPEC-INS-030 §5):当前登录工号,供 knowledge_search 按真实用户调内网知识库(该接口按
-        //     account 限流)。拿不到工号就不传,由工具侧显式告知,不塞兜底值。
-        //   - userId(SPEC-INS-033):当前登录用户 ID,供 get_session_identity 原样交给模型(skill 调内部接口用)。
-        //     同样拿不到就不传,由工具侧显式失败。
-        // **每轮都传,字段都没有时传空对象**(SPEC-INS-033 §1):服务端只在收到 extra 时才覆盖 sessionExtras,
-        // 某轮不传就会沿用上一轮的值——登录态丢失后工具仍拿到旧身份,而不是显式失败。空对象只进 insight
-        // 会话的 sessionExtras,不影响 make / studio。
-        extra: { ...promptExtra, ...artifactTrackingExtra() },
+        //   - account(SPEC-INS-030 §5):当前登录工号,供 knowledge_search 按真实用户调内网知识库。
+        //   - userId(SPEC-INS-033):当前登录用户 ID,供 get_session_identity 原样交给模型。
+        //   - artifactTracking:交付件跟踪上下文。
+        //   - octoInteraction:本次用户主动发送的恢复来源,服务端读取后剥离,不进入 sessionExtras。
+        // **每轮都传,字段都没有时也传对象**(SPEC-INS-033 §1),否则服务端会沿用上一轮的值。
+        extra: promptExtra,
       })
       // chip turn 结果对账登记(spec §5:chip turn 工具调用结果):busy→idle 时消费
       if (opts.chip) {
@@ -2239,7 +2229,7 @@ function InsightContent() {
           toolKey: mcpToolKey(opts.chip.selection.preset.expectedTool),
         }
       }
-      console.log("[octo:prompt] sent (async)", {
+      octoLog("[octo:prompt] sent (async)", {
         messageID,
         sessionID: sessionId,
         statusAfterSend: sync.data.session_status[sessionId]?.type ?? "idle",
@@ -2310,7 +2300,7 @@ function InsightContent() {
 
   function handleMcpSelect(sel: McpSelection) {
     setMcpSelection(sel)
-    console.log("[octo:chip] chip-select", {
+    octoLog("[octo:chip] chip-select", {
       functionId: sel.preset.id,
       candidateCount: mcpCandidateFiles().length,
     })
@@ -2336,11 +2326,12 @@ function InsightContent() {
     const sel = mcpSelection()
     if (!sel) return
     setMcpSelection(null)
-    console.log("[octo:chip] chip-clear", { functionId: sel.preset.id })
+    octoLog("[octo:chip] chip-clear", { functionId: sel.preset.id })
     tracker.interaction({ module: "insight", name: "mcp-chip-clear", extend: JSON.stringify({ functionId: sel.preset.id }) })
   }
 
   async function handleSubmit(trigger: "button" | "enter" = "button") {
+    if (creatingSession()) return
     const text = prompt().trim()
     const chipSel = mcpSelection()
     // SPEC-INS-023 @ 引用:发送前拆桶(技能 / 文件),清空选择;可见文本保持 @名 原样(text 已含,不额外处理)。
@@ -2609,7 +2600,7 @@ function InsightContent() {
           images: snap.images.length ? snap.images : undefined,
         },
       ])
-      console.log("[octo:queue] enqueued", {
+      octoLog("[octo:queue] enqueued", {
         sessionID: params.id,
         len: text.length,
         depth: queue().length,
@@ -2702,7 +2693,33 @@ function InsightContent() {
       ]
       setAttachments(restored)
     }
-    console.log("[octo:queue] removed", { index, remaining: queue().length })
+    octoLog("[octo:queue] removed", { index, remaining: queue().length })
+  }
+
+  const continuing = new Set<string>()
+  async function continueSession(sessionID: string, messageID?: string) {
+    if (!sessionID || continuing.has(sessionID)) return
+    const status = sync.data.session_status[sessionID]?.type
+    if (status === "busy" || status === "retry") return
+    if (messageID) {
+      const messages = (sync.data.message?.[sessionID] ?? []) as Message[]
+      const last = messages.at(-1)
+      const lastUser = [...messages].reverse().find((item) => item.role === "user")
+      if (lastUser?.id !== messageID) return
+      if (!last || last.role !== "assistant" || last.parentID !== messageID) return
+    }
+    continuing.add(sessionID)
+    try {
+      await sdk.client.session.continue({ sessionID }, { headers: MANUAL_CONTINUE_HEADERS })
+    } catch (error) {
+      showOctoToast({
+        title: "继续生成失败",
+        description: error instanceof Error ? error.message : String(error),
+        variant: "error",
+      })
+    } finally {
+      continuing.delete(sessionID)
+    }
   }
 
   // M15 T8: turn one local queued item into native guidance. The local row is
@@ -2852,7 +2869,7 @@ function InsightContent() {
       const validationErr = isExternal ? null : validateInsightFile(file)
       if (validationErr) {
         // 客户端校验失败:不存 File,标 retriable=false → chip 不显示重试,只能删除重选
-        console.warn("[octo:upload] client-validate rejected", {
+        octoWarn("[octo:upload] client-validate rejected", {
           id, filename: file.name, code: validationErr.code, message: validationErr.message,
         })
         setAttachments((prev) => [
@@ -2923,7 +2940,7 @@ function InsightContent() {
     try {
       const dest = await copySourceToWorktree(filename, rawFile)
       if (!dest) {
-        console.warn("[octo:upload] imported without local path (degraded: no projectDir / non-desktop / old preload)", {
+        octoWarn("[octo:upload] imported without local path (degraded: no projectDir / non-desktop / old preload)", {
           id, filename,
         })
         if (isImageFile(filename)) {
@@ -3010,7 +3027,7 @@ function InsightContent() {
     if (!file || !att) {
       // 客户端 validate 失败的 chip 没有原 File，无法重试；用户应删除重新选。
       // 正常情况下这类 chip 已隐藏重试按钮(retriable=false),走到这里属兜底,打日志便于排查。
-      console.warn("[octo:upload] retry skipped: no original File (client-validation chip)", { id })
+      octoWarn("[octo:upload] retry skipped: no original File (client-validation chip)", { id })
       return
     }
     tracker.interaction({ module: "insight", name: "attachment-retry" })
@@ -3018,7 +3035,7 @@ function InsightContent() {
       prev.map((a) => (a.id === id ? { ...a, status: "uploading", error: undefined, retriable: undefined } : a)),
     )
     // 图片与非图片同链路:重新导入 worktree(2026-09 起图片不再有独立的 S3 重传路径)。
-    console.log("[octo:upload] retry import", { id, filename: att.filename })
+    octoLog("[octo:upload] retry import", { id, filename: att.filename })
     void doImport(id, file, att.filename)
   }
 
@@ -3141,11 +3158,11 @@ function InsightContent() {
     const sid = params.id
     if (!sid) return
     if (isBusy()) {
-      console.log("[octo:task] refresh blocked: busy", { taskId })
+      octoLog("[octo:task] refresh blocked: busy", { taskId })
       return
     }
     if (isInCooldown(taskId)) {
-      console.log("[octo:task] refresh blocked: cooldown", { taskId })
+      octoLog("[octo:task] refresh blocked: cooldown", { taskId })
       return
     }
     markRefreshed(taskId)
@@ -3157,7 +3174,7 @@ function InsightContent() {
     const sid = params.id
     if (!sid) return
     if (isBusy()) {
-      console.log("[octo:task] stop blocked: busy", { taskId })
+      octoLog("[octo:task] stop blocked: busy", { taskId })
       return
     }
     tracker.interaction({ module: "insight", name: "task-stop", extend: JSON.stringify({ taskId }) })
@@ -3204,7 +3221,7 @@ function InsightContent() {
   function handleTaskOpenResult(taskId: string) {
     const card = taskCards().get(taskId)
     if (!card) {
-      console.warn("[octo:task] openResult: card not found", { taskId })
+      octoWarn("[octo:task] openResult: card not found", { taskId })
       return
     }
     const ocs = buildOutputCardsFromTask(card)
@@ -3212,7 +3229,9 @@ function InsightContent() {
       // completed 但本地无交付物:典型场景是「对已完成任务点过终止」,拿回的是 stop_task 控制响应而非文件,
       // 用户也从未调过 get_task_result。此时主动发起一次查询,产物到达后由 pendingOpen effect 兑现打开,
       // 而不是让右侧栏空白或显示控制文案。(需求 #72)
-      console.warn("[octo:task] openResult: no deliverable yet, querying", { taskId, status: card.status })
+      // completed 仍无产物属于异常缺失，保留 warn；其余状态属于正常等待。
+      const log = card.status === "completed" ? octoWarn : octoInfo
+      log("[octo:task] openResult: no deliverable yet, querying", { taskId, status: card.status })
       const sid = params.id
       if (sid && card.status === "completed" && !isBusy()) {
         setPendingOpenTaskId(taskId)
@@ -3221,11 +3240,11 @@ function InsightContent() {
       }
       return
     }
-    console.log("[octo:task] openResult", {
+    octoLogLazy(() => ["[octo:task] openResult", {
       taskId,
       count: ocs.length,
       tabs: ocs.map((oc) => ({ type: oc.type, source: oc.source, file: oc.fileName })),
-    })
+    }])
     tracker.interaction({ module: "insight", name: "task-open-result", extend: JSON.stringify({ taskId }) })
     // 多文件:全部 openTab,激活第一张。
     // 注意:openTab 会按 (uri,type) 去重,ocs[0].id 不一定真进了 tabs(可能命中已有 tab),
@@ -3257,8 +3276,9 @@ function InsightContent() {
         // 落盘后通知文件管理表格重拉:否则任务产物进了 outputs 目录,列表仍要手动切面板才看得到。
         void materializeUriCardToOutputs(oc, dir, sid).then((r) => {
           notifyMaterializeFailure(r, language.t)
+          if (!r.ok || params.id !== sid) return
           // 身份转正(§6.2):任务产物在 pending 期间被点开时,tab 用的是临时 id,此刻绑定磁盘路径
-          if (r.ok) tabStore.bindLocalPath(r.cardId, r.path)
+          tabStore.bindLocalPath(r.cardId, r.path)
           setFilesRefreshKey((k) => k + 1)
         })
       }
@@ -3274,7 +3294,7 @@ function InsightContent() {
     const ocs = buildOutputCardsFromTask(card)
     if (ocs.length === 0) return // 仍未拿到产物,等下一次 taskCards 更新
     setPendingOpenTaskId(null)
-    console.log("[octo:task] openResult fulfilled after query", { taskId: tid, count: ocs.length })
+    octoLog("[octo:task] openResult fulfilled after query", { taskId: tid, count: ocs.length })
     const openedIds = ocs.map((oc) => tabStore.openTab(oc))
     tabStore.activate(openedIds[0])
     focusResultTabs()
@@ -3293,11 +3313,11 @@ function InsightContent() {
       const ocs = buildOutputCardsFromTask(card)
       if (ocs.length === 0) continue
       autoOpenedTaskIds.add(card.taskId)
-      console.log("[octo:task] auto-openResult (viewer empty)", {
+      octoLogLazy(() => ["[octo:task] auto-openResult (viewer empty)", {
         taskId: card.taskId,
         count: ocs.length,
         tabs: ocs.map((oc) => ({ type: oc.type, file: oc.fileName })),
-      })
+      }])
       const openedIds = ocs.map((oc) => tabStore.openTab(oc))
       if (firstOpenedId === undefined) firstOpenedId = openedIds[0]
     }
@@ -3325,7 +3345,7 @@ function InsightContent() {
       if (!currentSnap.has(id)) changes.push({ taskId: id, from: lastTaskSnapshot.get(id)!, to: "gone" })
     }
     if (changes.length > 0) {
-      console.log("[octo:task] aggregate diff", {
+      octoLogLazy(() => ["[octo:task] aggregate diff", {
         sessionID: params.id,
         total: current.size,
         changes,
@@ -3338,7 +3358,7 @@ function InsightContent() {
           resourceLinkCount: c.resourceLinks.length,
           hasResultText: !!c.resultText,
         })),
-      })
+      }])
     }
     lastTaskSnapshot = currentSnap
   })
@@ -3529,9 +3549,8 @@ function InsightContent() {
                         autofocus
                         platformSkills={insightSkills().platform}
                         customSkills={insightSkills().custom}
-                        files={mentionFilesMirror.value ?? null}
+                        files={mentionFiles()}
                         skillsLoading={skillsLoading()}
-                        filesLoading={mentionFiles.loading}
                         mentionSelections={mentionSelections()}
                         setMentionSelections={setMentionSelections}
                         initialDocJSON={promptDoc()}
@@ -3549,7 +3568,7 @@ function InsightContent() {
                         slashPopoverHint={language.t("prompt.slash.hint")}
                       />
 
-                      <div class="flex items-center gap-2 px-4 pb-4 relative z-10">
+                      <div class="prompt-approval-toolbar flex items-center gap-2 px-4 pb-4 relative z-10">
                         <Show when={!voice.recording()}>
                           <input
                             ref={fileInputRef!}
@@ -3597,6 +3616,7 @@ function InsightContent() {
                                 synthetic 占位图标,跟 UXAI chat 一致(屏蔽 icon 只显示模型名)。 */}
                             <ModelTriggerLabel model={local.model} />
                           </ModelSelectorPopover>
+                          <PermissionApprovalSelect sessionID={params.id} draft={approvalDraft} creatingSession={creatingSession()} />
                         </Show>
                         <VoiceWave input={voice} />
 
@@ -3704,6 +3724,7 @@ function InsightContent() {
                           active={isBusy()}
                           compactDisabled={contextCompactionDisabled()}
                           onCompact={confirmCompactContext}
+                          onSessionContinue={() => continueSession(params.id!, msgID)}
                           onOpenResult={handleOpenResult}
                           onOpenAttachment={handleOpenAttachment}
                           onPluginInstall={(intent) => {
@@ -3870,9 +3891,8 @@ function InsightContent() {
                     autofocus
                     platformSkills={insightSkills().platform}
                     customSkills={insightSkills().custom}
-                    files={mentionFilesMirror.value ?? null}
+                    files={mentionFiles()}
                     skillsLoading={skillsLoading()}
-                    filesLoading={mentionFiles.loading}
                     mentionSelections={mentionSelections()}
                     setMentionSelections={setMentionSelections}
                     initialDocJSON={promptDoc()}
@@ -3890,7 +3910,7 @@ function InsightContent() {
                     slashPopoverHint={language.t("prompt.slash.hint")}
                   />
 
-                   <div class="flex items-center gap-2 px-4 pb-4 relative z-10">
+                   <div class="prompt-approval-toolbar flex items-center gap-2 px-4 pb-4 relative z-10">
                      <Show when={!voice.recording()}>
                        <input
                          ref={fileInputRef!}
@@ -3938,6 +3958,7 @@ function InsightContent() {
                              synthetic 占位图标,跟 UXAI chat 一致(屏蔽 icon 只显示模型名)。 */}
                          <ModelTriggerLabel model={local.model} />
                        </ModelSelectorPopover>
+                       <PermissionApprovalSelect sessionID={params.id} draft={approvalDraft} creatingSession={creatingSession()} />
                      </Show>
                      <VoiceWave input={voice} />
 

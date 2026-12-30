@@ -1,6 +1,10 @@
 import type { NamedError } from "@opencode-ai/core/util/error"
 import { Cause, Clock, Duration, Effect, Schedule } from "effect"
 import { MessageV2 } from "./message-v2"
+import { SessionRecovery } from "./recovery"
+import { RECOVERY_STATUS_DELAY_MS } from "@opencode-ai/core/recovery"
+import { ErrorBusiness, parseMetadataRetryAt, parseRetryAfterAt } from "@opencode-ai/core/error-business"
+import { ModelStatusClassify } from "@/model-status/classify"
 import { iife } from "@/util/iife"
 import { isRecord } from "@/util/record"
 
@@ -22,17 +26,28 @@ export type Retryable = {
   }
 }
 
-export const RETRY_INITIAL_DELAY = 2000
+export const RETRY_INITIAL_DELAY = 500
+export const SECOND_RETRY_DELAY = 1_500
 export const RETRY_BACKOFF_FACTOR = 2
-export const RETRY_JITTER_FACTOR = 0.25
-export const RETRY_MAX_DELAY_NO_HEADERS = 30_000 // 30 seconds
+export const RETRY_JITTER_FACTOR = 0.2
+export const MAX_CUMULATIVE_BACKOFF_MS = 10_000
+export { RECOVERY_STATUS_DELAY_MS }
+export const RETRY_MAX_DELAY_NO_HEADERS = MAX_CUMULATIVE_BACKOFF_MS
 export const RETRY_MAX_DELAY = 2_147_483_647 // max 32-bit signed integer for setTimeout
-export const RETRY_MAX_RETRIES = 5
+export const RETRY_MAX_RETRIES = 2
+/** Stream-incomplete retries are bounded separately; they recover once and then stop. */
+export const STREAM_INCOMPLETE_MAX_RETRIES = 1
+/** 空成功响应的恢复次数与流不完整共享总预算，但单独限制为额外一次。 */
+export const EMPTY_RESPONSE_MAX_RETRIES = 1
+/** 手动前台高峰期重试：累计退避上限 60 秒，只给一次额外发送机会。 */
+export const MANUAL_PEAK_MAX_CUMULATIVE_BACKOFF_MS = 60_000
+export const MANUAL_PEAK_MIN_DELAY_MS = 8_000
+export const MANUAL_PEAK_MAX_DELAY_MS = 12_000
+export const MANUAL_PEAK_JITTER_MAX_MS = 2_000
 
 const RETRYABLE_MESSAGE_PATTERNS = [
-  /429|500|502|503|504|524/i,
   /rate increased too quickly|rate limit|rate-limit|rate_limit|too many requests/i,
-  /overloaded|service unavailable|service_unavailable|service-unavailable|internal error|internal_error|internal server error|server error|server_error|server-error|provider returned error|provider_returned_error|provider-returned-error/i,
+  /overloaded|system cpu overloaded|service unavailable|service_unavailable|service-unavailable|temporarily unavailable|temporarily at capacity/i,
   /terminated|fetch failed|failed to fetch|network[-_\s]error|upstream connect|connection error|connection refused|connection lost|socket connection was closed|socket hang up|reset before headers|getaddrinfo|enotfound|eai_again|econnrefused|econnreset|etimedout/i,
   /^timeout$|\b(?:request|response|connection|network|stream|read) (?:timeout|timed out|time out)\b/i,
   /try your request again|retry your request|resource exhausted|resource_exhausted/i,
@@ -43,58 +58,50 @@ function cap(ms: number) {
   return Math.min(ms, RETRY_MAX_DELAY)
 }
 
-export function delay(attempt: number, error?: MessageV2.APIError, random = Math.random()) {
-  if (error) {
-    const headers = error.data.responseHeaders
-    if (headers) {
-      const retryAfterMs = headers["retry-after-ms"]
-      if (retryAfterMs) {
-        const parsedMs = Number.parseFloat(retryAfterMs)
-        if (!Number.isNaN(parsedMs)) {
-          return cap(parsedMs)
-        }
-      }
-
-      const retryAfter = headers["retry-after"]
-      if (retryAfter) {
-        const parsedSeconds = Number.parseFloat(retryAfter)
-        if (!Number.isNaN(parsedSeconds)) {
-          // convert seconds to milliseconds
-          return cap(Math.ceil(parsedSeconds * 1000))
-        }
-        // Try parsing as HTTP date format
-        const parsed = Date.parse(retryAfter) - Date.now()
-        if (!Number.isNaN(parsed) && parsed > 0) {
-          return cap(Math.ceil(parsed))
-        }
-      }
-
-      return cap(exponential(attempt, random))
-    }
-  }
-
-  return cap(Math.min(exponential(attempt, random), RETRY_MAX_DELAY_NO_HEADERS))
-}
-
-function exponential(attempt: number, random: number) {
-  const base = RETRY_INITIAL_DELAY * Math.pow(RETRY_BACKOFF_FACTOR, attempt - 1)
+function scheduledDelay(attempt: number, random: number) {
+  const base = attempt <= 1 ? RETRY_INITIAL_DELAY : SECOND_RETRY_DELAY
   return Math.ceil(base + base * RETRY_JITTER_FACTOR * random)
 }
 
+type RetryError = {
+  data?: { responseHeaders?: Record<string, string>; metadata?: Record<string, unknown> }
+  responseHeaders?: Record<string, string>
+  metadata?: Record<string, unknown>
+}
+
+function serverWaitMs(error: RetryError | undefined) {
+  if (!error) return undefined
+  const now = Date.now()
+  const meta = error.data?.metadata ?? error.metadata
+  const recorded = parseMetadataRetryAt(meta, now)
+  if (recorded.retryAt !== undefined) return cap(Math.max(0, recorded.retryAt - now))
+  const headers = error.data?.responseHeaders ?? error.responseHeaders
+  const at = parseRetryAfterAt(headers, now)
+  if (at !== undefined && at >= now) return cap(at - now)
+  return undefined
+}
+
+export function delay(attempt: number, error?: RetryError, random = Math.random()) {
+  const server = serverWaitMs(error)
+  if (server !== undefined) return server
+  return cap(Math.min(scheduledDelay(attempt, random), RETRY_MAX_DELAY_NO_HEADERS))
+}
+
 export function retryable(error: Err, provider: string) {
-  // context overflow errors should not be retried
+  // context overflow and cancellation errors should not be retried
   if (MessageV2.ContextOverflowError.isInstance(error)) return undefined
+  if (MessageV2.AbortedError.isInstance(error)) return undefined
+  if (MessageV2.StreamIncompleteError.isInstance(error)) return { message: error.data.message }
   if (MessageV2.APIError.isInstance(error)) {
-    const status = error.data.statusCode
-    // 5xx errors are transient server failures and should always be retried,
-    // even when the provider SDK doesn't explicitly mark them as retryable.
+    const classification = ModelStatusClassify.classify(ModelStatusClassify.extract(error))
     if (
-      !error.data.isRetryable &&
-      !(status !== undefined && status >= 500) &&
-      !matchesRetryableMessage(error.data.message) &&
-      !matchesRetryableMessage(error.data.responseBody)
+      classification.kind === "definitive" ||
+      classification.kind === "ignore" ||
+      classification.kind === "client_stream" ||
+      classification.kind === "sdk_error"
     )
       return undefined
+    if (SessionRecovery.maxExtraRetries(error) <= 0) return undefined
     if (error.data.responseBody?.includes("FreeUsageLimitError")) {
       return {
         message: GO_UPSELL_MESSAGE,
@@ -179,19 +186,72 @@ function parseJSON(value: unknown) {
   })
 }
 
+function manualPeakKind(error: Err): "server" | "busy" | "timeout" | undefined {
+  const classification = ModelStatusClassify.classify(ModelStatusClassify.extract(error))
+  const business = ErrorBusiness.classifyBusinessError(error)
+  const server = serverWaitMs(error)
+  const rateLimited =
+    classification.kind === "rate_limited" ||
+    business?.reason === "rate_limit" ||
+    business?.reason === "minute_limit" ||
+    business?.reason === "hourly_limit"
+  const busy =
+    classification.kind === "busy" ||
+    business?.reason === "busy" ||
+    business?.reason === "concurrency_limit"
+  const timeout = classification.kind === "timeout"
+  if (server !== undefined && (rateLimited || busy || timeout)) return "server"
+  if (timeout) return "timeout"
+  if (busy) return "busy"
+  return undefined
+}
+
 export function policy(opts: {
   provider: string
+  disabled?: boolean
+  manualInteractive?: boolean
+  random?: () => number
   parse: (error: unknown) => Err
+  canRetry?: (input: { error: unknown; parsed: Err; attempt: number }) => boolean
   set: (input: { attempt: number; message: string; action?: Retryable["action"]; next: number }) => Effect.Effect<void>
 }) {
+  let waitedMs = 0
+  let manualRetries = 0
+  let manualPeakUsed = false
+  const random = opts.random ?? Math.random
+  const manual = opts.manualInteractive === true
   return Schedule.fromStepWithMetadata(
     Effect.succeed((meta: Schedule.InputMetadata<unknown>) => {
+      if (opts.disabled) return Cause.done(meta.attempt)
       const error = opts.parse(meta.input)
       const retry = retryable(error, opts.provider)
       if (!retry) return Cause.done(meta.attempt)
-      if (meta.attempt > RETRY_MAX_RETRIES) return Cause.done(meta.attempt)
+      if (opts.canRetry && !opts.canRetry({ error: meta.input, parsed: error, attempt: meta.attempt }))
+        return Cause.done(meta.attempt)
+      if (manual && manualPeakUsed) return Cause.done(meta.attempt)
+      const limit = Math.min(RETRY_MAX_RETRIES, SessionRecovery.maxExtraRetries(error))
+      if (meta.attempt > limit) return Cause.done(meta.attempt)
+      const peak = manual && manualRetries === 0 && meta.attempt === 1 ? manualPeakKind(error) : undefined
+      let wait: number
+      if (peak === "server") {
+        const server = serverWaitMs(error)
+        if (server === undefined || server > MANUAL_PEAK_MAX_CUMULATIVE_BACKOFF_MS) return Cause.done(meta.attempt)
+        const remaining = MANUAL_PEAK_MAX_CUMULATIVE_BACKOFF_MS - waitedMs - server
+        if (remaining < 0) return Cause.done(meta.attempt)
+        const jitter = remaining > 0 ? Math.floor(Math.min(MANUAL_PEAK_JITTER_MAX_MS, remaining) * random()) : 0
+        wait = server + jitter
+        if (waitedMs + wait > MANUAL_PEAK_MAX_CUMULATIVE_BACKOFF_MS) return Cause.done(meta.attempt)
+      } else if (peak === "busy" || peak === "timeout") {
+        wait = MANUAL_PEAK_MIN_DELAY_MS + Math.floor(random() * (MANUAL_PEAK_MAX_DELAY_MS - MANUAL_PEAK_MIN_DELAY_MS))
+        if (waitedMs + wait > MANUAL_PEAK_MAX_CUMULATIVE_BACKOFF_MS) return Cause.done(meta.attempt)
+      } else {
+        wait = delay(meta.attempt, MessageV2.APIError.isInstance(error) ? error : undefined, random())
+        if (waitedMs + wait > MAX_CUMULATIVE_BACKOFF_MS) return Cause.done(meta.attempt)
+      }
+      waitedMs += wait
+      if (manual) manualRetries += 1
+      if (peak) manualPeakUsed = true
       return Effect.gen(function* () {
-        const wait = delay(meta.attempt, MessageV2.APIError.isInstance(error) ? error : undefined)
         const now = yield* Clock.currentTimeMillis
         yield* opts.set({
           attempt: meta.attempt,
@@ -203,6 +263,16 @@ export function policy(opts: {
       })
     }),
   )
+}
+
+/** 自动续写等待：服务端要求超过 60 秒则不自动等待；无服务端时间时错开 8～12 秒。 */
+export function continuationDelay(error: Err, random = Math.random) {
+  const server = serverWaitMs(error)
+  if (server !== undefined) {
+    if (server > MANUAL_PEAK_MAX_CUMULATIVE_BACKOFF_MS) return undefined
+    return server
+  }
+  return MANUAL_PEAK_MIN_DELAY_MS + Math.floor(random() * (MANUAL_PEAK_MAX_DELAY_MS - MANUAL_PEAK_MIN_DELAY_MS))
 }
 
 export * as SessionRetry from "./retry"

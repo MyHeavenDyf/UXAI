@@ -1,11 +1,7 @@
 import { dirname, join } from "node:path"
-// jk-j60099994-replace-with-dyf-bridge-server-import-url-start
 import { fileURLToPath } from "node:url"
-// jk-j60099994-replace-with-dyf-bridge-server-import-url-end
 import { app, utilityProcess } from "electron"
 import type { Details } from "electron"
-// jk-j60099994-replace-with-dyf-bridge-server-import-fs-start
-// jk-j60099994-replace-with-dyf-bridge-server-import-fs-end
 import { DEFAULT_SERVER_URL_KEY, WSL_ENABLED_KEY } from "./constants"
 import { getUserShell, loadShellEnv, mergeShellEnv } from "./shell-env"
 import { maskProxyUrl, proxyConfigFile } from "./proxy-config"
@@ -15,6 +11,7 @@ import { getStore } from "./store"
 import { resolveRuntimeEnv } from "./runtime-env"
 import type { DesktopStorage } from "./storage"
 import type { SqliteMigrationProgress } from "../preload/types"
+import { handleScheduleResources, type ScheduleDownload } from "./schedule-resources"
 
 export type WslConfig = { enabled: boolean }
 
@@ -40,6 +37,7 @@ type SpawnLocalServerOptions = {
   onStdout?: (message: string) => void
   onStderr?: (message: string) => void
   onExit?: (code: number) => void
+  onScheduleResource?: ScheduleDownload
 }
 
 export function getDefaultServerUrl(): string | null {
@@ -124,6 +122,11 @@ export async function spawnLocalServer(
     exit.resolve(code)
   })
   child.on("error", (error) => options.onStderr?.(`utility process error: ${serializeError(error).message}`))
+  child.on("message", async (message: unknown) => {
+    if (!options.onScheduleResource) return
+    const reply = await handleScheduleResources(message, options.onScheduleResource)
+    if (reply && !exited) child.postMessage(reply)
+  })
 
   child.stdout?.on("data", (chunk: Buffer) => options.onStdout?.(chunk.toString("utf8").trimEnd()))
   child.stderr?.on("data", (chunk: Buffer) => options.onStderr?.(chunk.toString("utf8").trimEnd()))
@@ -283,6 +286,12 @@ function createSidecarEnv(proxyEnv: ResolvedProxyEnv | null, userDataPath: strin
     no_proxy: proxyEnv?.noProxy,
   })
 
+  // DB checkpoint 去 fsync(桌面端默认开启;系统级 OPENCODE_DB_SYNCHRONOUS 显式
+  // 设置可覆盖,设 "NORMAL" 恢复默认持久性):慢盘/杀毒机器上 1MB WAL
+  // checkpoint 实测 ~1s,关 fsync 后降到 ~0.2s。代价:仅掉电场景丢失最近
+  // 几秒已提交事务(进程崩溃不丢);会话/消息数据可再生,桌面端接受该权衡。
+  if (!env.OPENCODE_DB_SYNCHRONOUS) env.OPENCODE_DB_SYNCHRONOUS = "off"
+
   // 把内网知识库 base 注入 sidecar 供 knowledge_search 读(sidecar 进程读不到 .env / VITE_,
   // 故从 main 的编译期常量 import.meta.env.OCTO_KB_BASE_URL 透传)。
   // 已通过 shell/cross-env 显式设置 OCTO_KB_BASE_URL(如外网指 mock)时不覆盖。
@@ -308,6 +317,10 @@ function createSidecarEnv(proxyEnv: ResolvedProxyEnv | null, userDataPath: strin
   if (!env.OCTO_UPLOAD_ENDPOINT && import.meta.env.OCTO_UPLOAD_ENDPOINT) {
     env.OCTO_UPLOAD_ENDPOINT = import.meta.env.OCTO_UPLOAD_ENDPOINT
   }
+  // 模型用量上报接口地址,经 sidecar 读取;留空时后端不上报。
+  if (!env.OCTO_MODEL_USAGE_URL && import.meta.env.OCTO_MODEL_USAGE_URL) {
+    env.OCTO_MODEL_USAGE_URL = import.meta.env.OCTO_MODEL_USAGE_URL
+  }
   if (!env.OCTO_REPORT_BASE_URL && import.meta.env.OCTO_REPORT_BASE_URL) {
     env.OCTO_REPORT_BASE_URL = import.meta.env.OCTO_REPORT_BASE_URL
   }
@@ -318,8 +331,6 @@ function createSidecarEnv(proxyEnv: ResolvedProxyEnv | null, userDataPath: strin
   // 重启都会重新走到这里)一律生效,不依赖用户或系统设置环境变量。显式值保留为现场
   // 逃生阀——系统 env 设 OCTO_TOOL_SEARCH=0/false 时关闭,排查两步链路问题无需发版。
   if (!env.OCTO_TOOL_SEARCH) env.OCTO_TOOL_SEARCH = "1"
-  // jk-j60099994-replace-with-dyf-bridge-server-env-start
-  // jk-j60099994-replace-with-dyf-bridge-server-env-end
   // 捆绑 rg 二进制的绝对路径。~/.cache/opencode/bin 不可写时(如曾用 sudo 跑 CLI 留下
   // root 属主目录),deployRipgrep 的预装拷贝与服务端 GitHub 兜底下载都会 EACCES 失败,
   // skill/glob/grep 全部不可用。显式告知路径让服务端跳过 which/缓存/下载三级解析。

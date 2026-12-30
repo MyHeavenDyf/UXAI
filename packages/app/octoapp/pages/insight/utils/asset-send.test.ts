@@ -6,12 +6,12 @@ import { tmpdir } from "node:os"
 import ts from "typescript"
 import { INSIGHT_AGENT } from "@/constants/agent"
 import { Identifier } from "@/utils/id"
+import { octoLog, octoLogLazy, octoWarn } from "@/utils/octo-log"
 import { buildChipDeclaration, buildChipTemplate, buildToolGate } from "../store/mcp-trigger"
 import { PRESET_PROMPTS } from "../store/preset-prompts"
 import { formatUploadsForPrompt, formatMentionedFilesForPrompt, formatDispatchNote, parseUploadedFiles } from "../lib/upload"
 import { assembleInsightParts, decideInlineStrategy, INLINE_BUDGET, SINGLE_DOC_LIMIT } from "./build-prompt-parts"
-import { artifactTrackingExtra } from "./artifact-tracking"
-import { currentAccount, currentUserId } from "./account"
+import { buildInsightPromptExtra } from "./prompt-extra"
 import { formatPromptLocalDocuments, resolvePromptLocalDocuments } from "./prompt-local-files"
 import { containsProductAssetPath, prepareAssetReferences } from "./asset-references"
 import { pluginToolIntentText } from "@/utils/plugin-tool-intent"
@@ -27,10 +27,10 @@ afterEach(async () => {
 function sender(api: { readFileBuffer: (path: string) => Promise<ArrayBuffer> }) {
   const toasts: unknown[] = []
   const dependencies = {
-    INSIGHT_AGENT, Identifier, buildChipDeclaration, buildChipTemplate, buildToolGate,
+    INSIGHT_AGENT, Identifier, buildChipDeclaration, buildChipTemplate, buildToolGate, octoLog, octoLogLazy, octoWarn,
     formatUploadsForPrompt, formatMentionedFilesForPrompt, formatDispatchNote,
     assembleInsightParts, decideInlineStrategy, INLINE_BUDGET, SINGLE_DOC_LIMIT,
-    artifactTrackingExtra, currentAccount, currentUserId, formatPromptLocalDocuments, resolvePromptLocalDocuments,
+    buildInsightPromptExtra, formatPromptLocalDocuments, resolvePromptLocalDocuments,
     containsProductAssetPath, prepareAssetReferences, pluginToolIntentText, workflowIntentText, getDesktopApi: () => api,
     showToast: (toast: unknown) => toasts.push(toast),
   }
@@ -38,7 +38,15 @@ function sender(api: { readFileBuffer: (path: string) => Promise<ArrayBuffer> })
   const declaration = source.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === "sendQueuedItem")!
   const code = ts.transpileModule(declaration.getText(source).replace(/^export\s+/, ""), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
   const send = new Function(...Object.keys(dependencies), `${code}; return sendQueuedItem`)(...Object.values(dependencies)) as typeof sendQueuedItem
-  const sent: { sessionID: string; messageID?: string; model?: { providerID: string; modelID: string }; variant?: string; parts: ReturnType<typeof assembleInsightParts>["parts"]; tools?: Record<string, boolean> }[] = []
+  const sent: {
+    sessionID: string
+    messageID?: string
+    model?: { providerID: string; modelID: string; candidates?: string[] }
+    variant?: string
+    autoCandidates?: string[]
+    parts: ReturnType<typeof assembleInsightParts>["parts"]
+    tools?: Record<string, boolean>
+  }[] = []
   const sdk = { createClient: () => ({ session: { promptAsync: async (input: typeof sent[number]) => { sent.push(input) } } }) } as unknown as Parameters<typeof sendQueuedItem>[0]
   return {
     dependencies,
@@ -94,6 +102,20 @@ describe("产品资产按地址发送", () => {
     expect(part?.type === "text" ? part.text : "").toContain("(background)")
   })
 
+  test("WeLink 队列中的本地路径保持为纯文本，不探测或内联桌面文件", async () => {
+    const source = await asset()
+    const path = join(source.reference.path, "a.txt")
+    const probes: string[] = []
+    const api = { ...source.api, statFile: async (file: string) => { probes.push(file); return { size: 9 } } }
+    const result = sender(api)
+    await result.send({ directory: source.directory, text: path, assistantActive: () => true })
+    expect(result.sent[0].parts).toEqual([{ type: "text", text: path }])
+    expect(probes).toEqual([])
+    expect(source.reads).toEqual([])
+    await result.send({ directory: source.directory, text: path })
+    expect(probes).toContain(path)
+  })
+
   test("排队发送透传每条消息保存的推理等级，包括关闭推理", async () => {
     const source = await asset()
     const result = sender(source.api)
@@ -117,6 +139,19 @@ describe("产品资产按地址发送", () => {
     const sentID = result.sent[0]?.messageID
     if (!sentID) throw new Error("messageID missing")
     expect(seen[0]).toBe(sentID)
+  })
+
+  test("排队发送保留 Auto 候选列表", async () => {
+    const source = await asset()
+    const result = sender(source.api)
+    const model = {
+      providerID: "auto",
+      modelID: "auto",
+      candidates: ["provider-a/model-a", "provider-b/model-b"],
+    }
+    const autoCandidates = ["provider-a/model-a", "provider-b/model-b"]
+    await result.send({ directory: source.directory, text: "queued auto", model, variant: "none", autoCandidates })
+    expect(result.sent[0]).toMatchObject({ model, variant: "none", autoCandidates })
   })
 
   test("普通发送与排队发送采用相同路径指令和显示元数据", async () => {

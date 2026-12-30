@@ -468,8 +468,10 @@
 .octo-action-bar { container-type: inline-size; container-name: octo-action-bar; }
 
 @container octo-action-bar (max-width: 780px) {
-  .octo-action-bar-collapsible .octo-action-btn span { display: none; }
-  .octo-action-bar-collapsible .octo-action-btn.octo-action-btn-download span { display: inline; }
+  .octo-action-bar-collapsible .octo-action-btn span,
+  .octo-action-bar-fixed .octo-action-btn span { display: none; }
+  .octo-action-btn.octo-action-btn-download span,
+  .octo-action-btn.octo-action-btn-archive span { display: inline; }
 }
 
 /* ── Dropdown ──────────────────── */
@@ -610,6 +612,40 @@
 
 .octo-assessment-item:disabled:hover {
   background: transparent;
+}
+
+/* 「DMG预审」不可点时,悬停显示原因 */
+.octo-assessment-row {
+  position: relative;
+}
+
+.octo-assessment-tip {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  display: none;
+  padding: 4px 10px;
+  background: #ffffff;
+  border: 1px solid #E5E7EB;
+  border-radius: 6px;
+  box-shadow: 0 4px 12px 0 rgba(0, 0, 0, 0.16);
+  color: rgba(0, 0, 0, 0.6);
+  font-size: 13px;
+  line-height: 20px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.octo-assessment-tip[data-side="right"] {
+  left: calc(100% + 16px);
+}
+
+.octo-assessment-tip[data-side="left"] {
+  right: calc(100% + 16px);
+}
+
+.octo-assessment-row:hover .octo-assessment-tip {
+  display: block;
 }
 
 .octo-assessment-item--active,

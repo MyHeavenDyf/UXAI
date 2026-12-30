@@ -508,6 +508,74 @@ describe("revert + compact workflow", () => {
     ),
   )
 
+  // SPEC-DES-013:octo_critic 评审会话与主对话并行,不属于任何一轮回复 —— 回退主对话不动它的消息、
+  // 会话与文件(评审中发主对话消息 → 回退该轮 → 再发消息,评审卡片与报告仍在)
+  it.live(
+    "revert and cleanup leave detached octo_critic sessions untouched",
+    provideTmpdirInstance(
+      (dir) =>
+        Effect.gen(function* () {
+          const session = yield* Session.Service
+          const revert = yield* SessionRevert.Service
+          const snapshot = yield* Snapshot.Service
+
+          const info = yield* session.create({})
+          const sid = info.id
+
+          const u1 = yield* user(sid)
+          yield* text(sid, u1.id, "生成页面")
+          yield* assistant(sid, u1.id, dir)
+
+          // 评审在第 1 轮之后发起,跨越第 2 轮继续执行
+          const critic = yield* session.create({ parentID: sid, agent: "octo_critic" })
+          const criticPrompt = yield* user(critic.id, "octo_critic")
+          yield* text(critic.id, criticPrompt.id, "# Skill: dmg-review-v2")
+          const criticStep1 = yield* assistant(critic.id, criticPrompt.id, dir)
+
+          const u2 = yield* user(sid)
+          yield* text(sid, u2.id, "改标题")
+          yield* assistant(sid, u2.id, dir)
+
+          // 第 2 轮开始之后,评审继续写快照目录并交付报告(带 patch:git 项目里会被收进回退)
+          const criticStep2 = yield* assistant(critic.id, criticPrompt.id, dir)
+          const before = yield* snapshot.track()
+          if (!before) throw new Error("expected snapshot")
+          yield* write(path.join(dir, "report.html"), "report")
+          const patch = yield* snapshot.patch(before)
+          yield* session.updatePart({
+            id: PartID.ascending(),
+            messageID: criticStep2.id,
+            sessionID: critic.id,
+            type: "patch",
+            hash: patch.hash,
+            files: patch.files,
+          })
+          yield* text(critic.id, criticStep2.id, '<artifact type="text/link">report.html</artifact>')
+
+          // 第 2 轮之后才发起的评审:整会话落在回退点之后
+          const lateCritic = yield* session.create({ parentID: sid, agent: "octo_critic" })
+          const latePrompt = yield* user(lateCritic.id, "octo_critic")
+          yield* assistant(lateCritic.id, latePrompt.id, dir)
+
+          yield* revert.revert({ sessionID: sid, messageID: u2.id })
+          // 评审写的文件不随主对话回退
+          expect(yield* read(path.join(dir, "report.html"))).toBe("report")
+
+          yield* revert.cleanup(yield* session.get(sid))
+
+          const mainIds = (yield* session.messages({ sessionID: sid })).map((m) => m.info.id)
+          expect(mainIds).not.toContain(u2.id)
+          const criticIds = (yield* session.messages({ sessionID: critic.id })).map((m) => m.info.id)
+          expect(criticIds).toEqual([criticPrompt.id, criticStep1.id, criticStep2.id])
+          const kidIds = (yield* session.children(sid)).map((k) => k.id)
+          expect(kidIds).toContain(critic.id)
+          expect(kidIds).toContain(lateCritic.id)
+          expect((yield* session.messages({ sessionID: lateCritic.id })).length).toBe(2)
+        }),
+      { git: true },
+    ),
+  )
+
   it.live(
     "revert restores and deletes files written by child task sessions",
     provideTmpdirInstance(

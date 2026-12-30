@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import type { Message, Part, PermissionRequest, Project, QuestionRequest, Session } from "@opencode-ai/sdk/v2/client"
 import { createStore } from "solid-js/store"
 import type { State } from "./types"
+import { activeSessions } from "./active-sessions"
 import { applyDirectoryEvent, applyGlobalEvent, cleanupDroppedSessionCaches } from "./event-reducer"
 
 const rootSession = (input: { id: string; parentID?: string; archived?: number }) =>
@@ -349,6 +350,29 @@ describe("applyDirectoryEvent", () => {
     expect(store.session_status[dropped.id]).toEqual({ type: "busy" })
   })
 
+  test("creating a session does not drop the caches of the session being viewed", () => {
+    const viewing = rootSession({ id: "ses_b" })
+    const message = userMessage("msg_1", viewing.id)
+    const [store, setStore] = createStore(
+      baseState({ limit: 1, session: [viewing], message: { [viewing.id]: [message] } }),
+    )
+    const active = activeSessions("/tmp/viewing")
+    active.add(viewing.id)
+
+    applyDirectoryEvent({
+      event: { type: "session.created", properties: { info: rootSession({ id: "ses_a" }) } },
+      store,
+      setStore,
+      push() {},
+      directory: "/tmp/viewing",
+      loadLsp() {},
+    })
+    active.clear()
+
+    expect(store.session.map((x) => x.id)).toEqual(["ses_a", viewing.id])
+    expect(store.message[viewing.id]).toEqual([message])
+  })
+
   test("cleanupDroppedSessionCaches clears part-only orphan state", () => {
     const [store, setStore] = createStore(
       baseState({
@@ -606,6 +630,51 @@ describe("applyDirectoryEvent", () => {
       loadLsp() {},
     })
     expect(store.part[messageID]?.[0]).toMatchObject({ id: "prt_1", text: "hello world!" })
+  })
+
+  test("honors thinking_cleared marker: intentional clear replaces longer local text", () => {
+    const sessionID = "ses_1"
+    const messageID = "msg_thinking_clear"
+   
+    const [store, setStore] = createStore(
+      baseState({
+        part: {
+          [messageID]: [{ ...textPart("prt_1", sessionID, messageID), text: "思考过程内容".repeat(50) } as Part],
+        },
+      }),
+    )
+
+    applyDirectoryEvent({
+      event: {
+        type: "message.part.updated",
+        properties: {
+          part: {
+            ...textPart("prt_1", sessionID, messageID),
+            text: "",
+            metadata: { thinking_cleared: true },
+          } as Part,
+        },
+      },
+      store,
+      setStore,
+      push() {},
+      directory: "/tmp",
+      loadLsp() {},
+    })
+    expect(store.part[messageID]?.[0]).toMatchObject({ id: "prt_1", text: "" })
+    // 后续回答 delta 正常追加
+    applyDirectoryEvent({
+      event: {
+        type: "message.part.delta",
+        properties: { messageID, partID: "prt_1", field: "text", delta: "回答" },
+      },
+      store,
+      setStore,
+      push() {},
+      directory: "/tmp",
+      loadLsp() {},
+    })
+    expect(store.part[messageID]?.[0]).toMatchObject({ id: "prt_1", text: "回答" })
   })
 
   test("tracks permission and question request lifecycles", () => {

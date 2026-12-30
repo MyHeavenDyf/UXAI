@@ -3,6 +3,7 @@ import { Icon } from "@opencode-ai/ui/icon"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { ProjectInfo } from "@/components/project-info"
 import { DialogSettings } from "@/components/dialog-settings"
+import { DialogMemory } from "@/components/dialog-memory"
 import { UpdateButton } from "@/components/update-button"
 import {
   IconSkill, IconSkill1,
@@ -14,6 +15,7 @@ import {
 } from "@/pages/_shell/icons"
 import { ScheduleBadge } from "@/components/schedule-badge"
 import { useLanguage } from "@/context/language"
+import { isNavItemActive, resolveNavItems } from "@/components/sidebar-shell-nav"
 
 type IconName = ComponentProps<typeof Icon>["name"]
 
@@ -123,6 +125,13 @@ export function SidebarSectionHeader(props: {
 // ── NAV_ITEMS config ──
 const DEFAULT_NAV_ITEMS = [
   { key: "schedule", label: "sidebar.schedule", Icon: IconSchedule, IconActive: IconSchedule1, trailingIcon: ScheduleBadge },
+  // 记忆图标:从设计稿导出(public/ 下的静态资源按仓库惯例用字符串路径引用,便于 bun 测试解析)
+  {
+    key: "memory",
+    label: "sidebar.memory",
+    Icon: (props: { size?: number }) => <img src="/memory-sidebar.svg" width={props.size ?? 20} height={props.size ?? 20} alt="" />,
+    IconActive: (props: { size?: number }) => <img src="/memory-sidebar-active.svg" width={props.size ?? 20} height={props.size ?? 20} alt="" />,
+  },
   { key: "design_system", label: "sidebar.designSystem", Icon: IconDesignSystem, IconActive: IconDesignSystem1 /*, trailingIcon: NavTrailingBetaIcon */ },
   { key: "skill_market", label: "sidebar.skills", Icon: IconSkill, IconActive: IconSkill1 },
   { key: "knowledge_base", label: "sidebar.assets", Icon: IconAsset, IconActive: IconAsset1 },
@@ -178,6 +187,8 @@ export type SidebarShellProps = ParentProps & {
   onNavClick?: (key: string) => void
   /** Override NAV_ITEMS. Default: 技能库 + 资产库(hidden). */
   navItems?: Array<{ key: string; label: string; Icon: typeof IconSkill; IconActive: typeof IconSkill1; trailingIcon?: () => JSX.Element; hidden?: boolean }>
+  /** 是否显示"记忆"入口(打开独立的记忆弹窗)。共享侧边栏默认不显示,由需要该能力的页面显式开启 */
+  showMemoryEntry?: boolean
 
   // ── Settings ──
   /** Custom settings click handler. Default: opens DialogSettings. */
@@ -220,10 +231,19 @@ export function SidebarShell(props: SidebarShellProps) {
   const language = useLanguage()
 
   const collapsed = () => props.collapsed
-  const navItems = () => props.navItems ?? DEFAULT_NAV_ITEMS as unknown as SidebarShellProps["navItems"]
+  type NavItem = NonNullable<SidebarShellProps["navItems"]>[number]
+  const navItems = () =>
+    resolveNavItems<NavItem>({
+      custom: props.navItems,
+      defaults: DEFAULT_NAV_ITEMS as unknown as readonly NavItem[],
+      showMemoryEntry: !!props.showMemoryEntry,
+    })
   const navLabel = (item: { label: string }) =>
     item.label.startsWith("sidebar.") ? language.t(item.label as never) : item.label
+  const showScheduleShortcut = () =>
+    props.showBottomNav !== false && !props.newButtonSuffix && navItems().some((item) => item.key === "schedule" && !item.hidden)
   const [settingsActive, setSettingsActive] = createSignal(false)
+  const [memoryActive, setMemoryActive] = createSignal(false)
 
   return (
     <div
@@ -245,14 +265,15 @@ export function SidebarShell(props: SidebarShellProps) {
         <div class="relative mb-2 flex h-9 items-center gap-2">
           <button
             type="button"
-            class="flex min-w-0 flex-1 items-center gap-2 rounded-full text-left font-medium transition-colors hover:bg-[rgba(25,25,25,0.06)]"
+            class="flex min-w-0 flex-1 items-center gap-2 text-left font-medium transition-colors hover:bg-[rgba(25,25,25,0.06)]"
+            classList={{ "rounded-lg": showScheduleShortcut(), "rounded-full": !showScheduleShortcut() }}
             style={{ height: "36px", padding: "0 12px", color: "#191919", "font-size": "12px", "line-height": "20px" }}
             onClick={props.onNewClick}
           >
             <Icon name={props.newButtonIcon ?? "plus"} size="normal" class="shrink-0" />
             <span>{props.newButtonText ?? language.t("sidebar.newChat")}</span>
           </button>
-          <Show when={props.showBottomNav !== false && !props.newButtonSuffix && navItems()?.some(item => item.key === "schedule" && !item.hidden)}>
+          <Show when={showScheduleShortcut()}>
             <span
               aria-hidden="true"
               style={{ display: "block", flex: "0 0 1px", height: "16px", "align-self": "center", background: "rgba(0, 0, 0, 0.1)" }}
@@ -328,12 +349,26 @@ export function SidebarShell(props: SidebarShellProps) {
       <div class="shrink-0 flex flex-col gap-[2px] px-[12px] pt-[12px]">
         <For each={navItems()}>
           {(item) => {
-            const isActive = () => props.activeNav === item.key && !settingsActive()
+            // 记忆入口打开独立的记忆对话框(不参与路由,选中态由对话框开关维护)。
+            // 弹窗打开期间记忆是唯一选中项:路由项的选中态暂时让位,关闭后自动恢复
+            // ——否则会出现"记忆"与当前路由项(如设计系统)同时选中的情况。
+            const isActive = () =>
+              isNavItemActive({
+                key: item.key,
+                activeNav: props.activeNav,
+                memoryActive: memoryActive(),
+                settingsActive: settingsActive(),
+              })
             return (
               <Show when={!item.hidden && (item.key !== "schedule" || !!props.newButtonSuffix)}>
                 <button
                   type="button"
                   onClick={() => {
+                    if (item.key === "memory") {
+                      setMemoryActive(true)
+                      dialog.show(() => <DialogMemory />, () => setMemoryActive(false))
+                      return
+                    }
                     const navTarget = NAV_TARGET[item.key]
                     if (navTarget) props.onNavigation?.(navTarget)
                     props.onNavClick?.(item.key)

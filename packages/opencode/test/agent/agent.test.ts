@@ -1,4 +1,4 @@
-import { afterEach, test, expect } from "bun:test"
+import { afterEach, beforeEach, describe, test, expect } from "bun:test"
 import { Effect } from "effect"
 import path from "path"
 import { disposeAllInstances, provideInstance, tmpdir } from "../fixture/fixture"
@@ -7,6 +7,8 @@ import { WithInstance } from "../../src/project/with-instance"
 import { Agent } from "../../src/agent/agent"
 import { Permission } from "../../src/permission"
 import { Global } from "@opencode-ai/core/global"
+import { MemoryStore } from "../../src/memory/store"
+import { paths as memoryPaths } from "../../src/memory/persist"
 
 // Helper to evaluate permission for a tool with wildcard pattern
 function evalPerm(agent: Agent.Info | undefined, permission: string): Permission.Action | undefined {
@@ -492,6 +494,8 @@ test("octo_insight denies escape-hatch tools and keeps analysis toolset", async 
       expect(evalPerm(insight, "skill")).toBe("allow")
       expect(evalPerm(insight, "webfetch")).toBe("allow")
       expect(evalPerm(insight, "websearch")).toBe("allow")
+      // 内置 MCP 绑定:uxr-tool(用研)+ octo-d2c(与 make 链同源,洞察页取设计数据)
+      expect(insight?.mcp).toEqual(["uxr-tool", "octo-d2c"])
       // 外部目录询问不放宽(SPEC-INS-021 §2)
       expect(evalPerm(insight, "external_directory")).toBe("ask")
     },
@@ -672,6 +676,205 @@ description: Permission skill.
   } finally {
     process.env.OCTO_TEST_HOME = home
   }
+})
+
+describe("built-in memory auto-approval", () => {
+  // preload 对整个测试进程设置了 OCTO_DISABLE_MEMORY=1;记忆规则只在记忆功能开启时追加
+  const envDisabled = process.env.OCTO_DISABLE_MEMORY
+  beforeEach(() => {
+    delete process.env.OCTO_DISABLE_MEMORY
+  })
+  afterEach(() => {
+    process.env.OCTO_DISABLE_MEMORY = envDisabled
+  })
+
+  const project = (dir: string) => memoryPaths(MemoryStore.scopeID(dir))
+  const personal = () => memoryPaths(MemoryStore.PERSONAL_SCOPE_ID)
+  // read 工具询问 external_directory 时用的是所在目录的 `<dir>/*`
+  const askGlob = (file: string) => path.join(path.dirname(file), "*")
+  const writeConfig = (dir: string, config: Record<string, unknown>) =>
+    Bun.write(
+      path.join(dir, "opencode.json"),
+      JSON.stringify({ $schema: "https://opencode.ai/config.json", ...config }),
+    )
+
+  test("当前项目的记忆索引与正文自动放行,内部状态文件与普通文件的权限不变", async () => {
+    await using tmp = await tmpdir()
+    await WithInstance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const octoAi = await load(tmp.path, (svc) => svc.get("octo_ai"))
+        const { dir, index, topics } = project(tmp.path)
+        const topic = path.join(topics, "pkg_manager.md")
+        // 索引与正文:read 与 external_directory 两道检查都放行,不会弹授权
+        for (const file of [index, topic]) {
+          expect(evalPermPattern(octoAi, "read", file)).toBe("allow")
+          expect(evalPermPattern(octoAi, "external_directory", askGlob(file))).toBe("allow")
+        }
+        // 作用域目录及其下的锁/墓碑/游标等内部文件、topics 下的非记忆文件仍需用户确认
+        for (const file of [
+          dir,
+          path.join(dir, ".lock"),
+          path.join(dir, ".tombstones.json"),
+          path.join(dir, ".cursors", "ses_1"),
+          path.join(dir, ".migrations", "journal.json"),
+          path.join(topics, "notes.txt"),
+        ]) {
+          expect(evalPermPattern(octoAi, "read", file)).toBe("ask")
+        }
+        // 普通文件保持原有行为
+        expect(evalPermPattern(octoAi, "read", path.join(tmp.path, "notes.md"))).toBe("allow")
+        expect(evalPermPattern(octoAi, "read", path.join(tmp.path, ".env"))).toBe("ask")
+        expect(evalPermPattern(octoAi, "external_directory", "/some/other/path")).toBe("ask")
+      },
+    })
+  })
+
+  test("启用个人记忆时,个人作用域的索引与正文同样自动放行", async () => {
+    await using tmp = await tmpdir()
+    await WithInstance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const octoAi = await load(tmp.path, (svc) => svc.get("octo_ai"))
+        const { index, topics } = personal()
+        for (const file of [index, path.join(topics, "language_preference.md")]) {
+          expect(evalPermPattern(octoAi, "read", file)).toBe("allow")
+          expect(evalPermPattern(octoAi, "external_directory", askGlob(file))).toBe("allow")
+        }
+      },
+    })
+  })
+
+  test("关闭个人记忆时不授予个人作用域的读取权限", async () => {
+    await using tmp = await tmpdir({ config: { memory: { personal: false } } })
+    await WithInstance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const octoAi = await load(tmp.path, (svc) => svc.get("octo_ai"))
+        const { index, topics } = personal()
+        expect(evalPermPattern(octoAi, "external_directory", askGlob(index))).toBe("ask")
+        expect(evalPermPattern(octoAi, "external_directory", askGlob(path.join(topics, "x.md")))).toBe("ask")
+        // 当前项目的记忆不受影响
+        expect(evalPermPattern(octoAi, "external_directory", askGlob(project(tmp.path).index))).toBe("allow")
+      },
+    })
+  })
+
+  test("其他项目的记忆不获得自动授权", async () => {
+    await using tmp = await tmpdir()
+    await WithInstance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const octoAi = await load(tmp.path, (svc) => svc.get("octo_ai"))
+        const other = memoryPaths(MemoryStore.scopeID(path.join(tmp.path, "other-project")))
+        expect(evalPermPattern(octoAi, "external_directory", askGlob(other.index))).toBe("ask")
+        expect(evalPermPattern(octoAi, "external_directory", askGlob(path.join(other.topics, "x.md")))).toBe("ask")
+      },
+    })
+  })
+
+  test("用户为 agent 显式配置的 read: ask 同样优先于记忆放行", async () => {
+    // 内置 agent 的默认 ask(external_directory)会被记忆放行覆盖(见上方用例);
+    // 配置文件里为 agent 写的 permission 属于用户配置,与 deny 一样保持优先
+    await using tmp = await tmpdir({
+      config: { agent: { planner: { mode: "primary", permission: { read: "ask" } } } },
+    })
+    await WithInstance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const planner = await load(tmp.path, (svc) => svc.get("planner"))
+        const { index, topics } = project(tmp.path)
+        expect(evalPermPattern(planner, "read", index)).toBe("ask")
+        expect(evalPermPattern(planner, "read", path.join(topics, "pkg_manager.md"))).toBe("ask")
+        expect(evalPermPattern(planner, "read", path.join(tmp.path, "notes.md"))).toBe("ask")
+        // 用户未触及的 external_directory 默认 ask 仍被覆盖为放行
+        expect(evalPermPattern(planner, "external_directory", askGlob(path.join(topics, "pkg_manager.md")))).toBe(
+          "allow",
+        )
+      },
+    })
+  })
+
+  test("用户显式配置的 external_directory deny 不被放宽", async () => {
+    await using tmp = await tmpdir({ config: { permission: { external_directory: "deny" } } })
+    await WithInstance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const octoAi = await load(tmp.path, (svc) => svc.get("octo_ai"))
+        const { index, topics } = project(tmp.path)
+        expect(evalPermPattern(octoAi, "external_directory", askGlob(index))).toBe("deny")
+        expect(evalPermPattern(octoAi, "external_directory", askGlob(path.join(topics, "pkg_manager.md")))).toBe(
+          "deny",
+        )
+      },
+    })
+  })
+
+  test("用户显式配置的 read deny 仍然优先于记忆放行", async () => {
+    await using tmp = await tmpdir()
+    const { index, topics } = project(tmp.path)
+    const denied = path.join(topics, "pkg_manager.md")
+    await writeConfig(tmp.path, { permission: { read: { [denied]: "deny" } } })
+    await WithInstance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const octoAi = await load(tmp.path, (svc) => svc.get("octo_ai"))
+        expect(evalPermPattern(octoAi, "read", denied)).toBe("deny")
+        // 未被 deny 的记忆照常放行
+        expect(evalPermPattern(octoAi, "read", index)).toBe("allow")
+        expect(evalPermPattern(octoAi, "read", path.join(topics, "deploy_flow.md"))).toBe("allow")
+      },
+    })
+  })
+
+  test("agent 级 read: deny 使 read 工具整体禁用,不追加记忆规则", async () => {
+    await using tmp = await tmpdir({ config: { agent: { octo_ai: { permission: { read: "deny" } } } } })
+    await WithInstance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const octoAi = await load(tmp.path, (svc) => svc.get("octo_ai"))
+        expect(Permission.disabled(["read"], octoAi.permission).has("read")).toBe(true)
+        expect(evalPermPattern(octoAi, "read", project(tmp.path).index)).toBe("deny")
+      },
+    })
+  })
+
+  test("read 被整体禁用的内置 agent 不追加记忆规则", async () => {
+    await using tmp = await tmpdir()
+    await WithInstance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const compaction = await load(tmp.path, (svc) => svc.get("compaction"))
+        // 追加带具体路径的 read 规则会让 Permission.disabled 误判为可用,把 read 工具暴露给模型
+        expect(Permission.disabled(["read"], compaction.permission).has("read")).toBe(true)
+        expect(evalPermPattern(compaction, "read", project(tmp.path).index)).toBe("deny")
+        // octo_make_plan 的 external_directory 本就是 deny:不放宽,read 仍为其自带的 ask
+        const plan = await load(tmp.path, (svc) => svc.get("octo_make_plan"))
+        const { index, topics } = project(tmp.path)
+        expect(evalPermPattern(plan, "external_directory", askGlob(index))).toBe("deny")
+        expect(evalPermPattern(plan, "read", path.join(topics, "pkg_manager.md"))).toBe("ask")
+      },
+    })
+  })
+
+  test("路径分隔符不影响权限匹配(Windows 与 Linux 行为一致)", async () => {
+    await using tmp = await tmpdir()
+    await WithInstance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const octoAi = await load(tmp.path, (svc) => svc.get("octo_ai"))
+        const { index, topics } = project(tmp.path)
+        const variants = (file: string) => [file.replaceAll("\\", "/"), file.replaceAll("/", "\\")]
+        for (const file of variants(index)) expect(evalPermPattern(octoAi, "read", file)).toBe("allow")
+        for (const file of variants(path.join(topics, "pkg_manager.md"))) {
+          expect(evalPermPattern(octoAi, "read", file)).toBe("allow")
+        }
+        for (const file of variants(askGlob(index))) {
+          expect(evalPermPattern(octoAi, "external_directory", file)).toBe("allow")
+        }
+      },
+    })
+  })
 })
 
 test("defaultAgent returns octo_ai when no default_agent config", async () => {
@@ -951,8 +1154,9 @@ test("octo_make router: task candidates converge to octo_design/octo_code/plan",
       expect(Permission.disabled(["task"], make!.permission).has("task")).toBe(false)
       // skill 不能 deny:@skill 的 session.command 模板注入链路依赖(prompt.ts command() 守卫)
       expect(evalPerm(make, "skill")).toBe("allow")
-      // pixso MCP 与 skills 声明随设计职责移交 octo_design
-      expect(make?.mcp).toBeUndefined()
+      // pixso MCP 与 skills 声明随设计职责移交 octo_design;octo-d2c 自 0fdfe9606 起
+      // 绑定给设计页全链(含路由 agent octo_make,见 builtin-mcp.ts 注释)
+      expect(make?.mcp).toEqual(["octo-d2c"])
     },
   })
 })
@@ -976,18 +1180,216 @@ test("octo_design/octo_code subagents carry design/code toolset", async () => {
       expect(evalPerm(design, "edit")).toBe("ask")
       expect(evalPerm(code, "write")).toBe("allow")
       expect(evalPerm(code, "edit")).toBe("ask")
-      // 防套娃 + 子代理默认不与用户交互
+      // 防套娃 + 子代理默认不与用户交互(DMG 评审已移交 octo_critic,见 SPEC-DES-013 用例)
       expect(evalPerm(design, "task")).toBe("deny")
       expect(evalPerm(code, "task")).toBe("deny")
+      expect(Permission.disabled(["task"], design!.permission).has("task")).toBe(true)
+      expect(Permission.disabled(["task"], code!.permission).has("task")).toBe(true)
       // question 唯一例外:skill 在子会话内加载执行,需要用户确认的 skill(fastui 等)
       // 必须能在子会话里问——应答走前端树感知 dock,使用范围由提示词收窄
       expect(evalPerm(design, "question")).toBe("allow")
       expect(evalPerm(code, "question")).toBe("allow")
       // 路由转发 skill 名后由子代理自行加载,skill 必须可用
       expect(evalPerm(design, "skill")).toBe("allow")
-      // pixso MCP 绑定随设计职责移交 design
-      expect(design?.mcp).toEqual(["pixso"])
-      expect(code?.mcp).toBeUndefined()
+      // pixso MCP 绑定随设计职责移交 design;octo-d2c 自 0fdfe9606 起随设计页全链绑定
+      expect(design?.mcp).toEqual(["pixso", "octo-d2c"])
+      expect(code?.mcp).toEqual(["octo-d2c"])
+    },
+  })
+})
+
+// ── SPEC-DES-012:DMG 深评按批次派子代理 ─────────────────────────────────────
+
+// SPEC-DES-013 起只有 octo_critic 能派 critic_batch;octo_design / octo_code 恢复 deny,
+// critic_batch 不进其他 agent 的候选。
+test("SPEC-DES-013: critic_batch is only a task candidate for octo_critic", async () => {
+  await using tmp = await tmpdir()
+  await WithInstance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      const critic = await load(tmp.path, (svc) => svc.get("octo_critic"))
+      expect(evalPermPattern(critic, "task", "critic_batch")).toBe("allow")
+      for (const other of ["general", "explore", "octo_design", "octo_code", "insight_reader", "octo_critic"]) {
+        expect(evalPermPattern(critic, "task", other)).toBe("deny")
+      }
+      // 顺序锁:allow 排在 "*": "deny" 之后,task 工具本身可见
+      expect(Permission.disabled(["task"], critic!.permission).has("task")).toBe(false)
+      for (const name of ["octo_design", "octo_code", "octo_make", "general", "octo_insight"]) {
+        const agent = await load(tmp.path, (svc) => svc.get(name))
+        expect(evalPermPattern(agent, "task", "critic_batch")).toBe("deny")
+        // octo_critic 只由 make 页直接建会话执行,不能被派发
+        expect(evalPermPattern(agent, "task", "octo_critic")).toBe("deny")
+        expect(evalPermPattern(agent, "task", "octo_critic_fix")).toBe("deny")
+      }
+    },
+  })
+})
+
+// 黑名单写法:skill 命令注入、bash 跑脚本、派深评;文件工具只能写评审目录(.critic/),原页面不可写。
+test("SPEC-DES-013: octo_critic runs the skill and writes only under .critic/", async () => {
+  await using tmp = await tmpdir()
+  await WithInstance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      const critic = await load(tmp.path, (svc) => svc.get("octo_critic"))
+      expect(critic).toBeDefined()
+      // primary:前端对其会话执行 session.command,subagent 会被转成 subtask
+      expect(critic?.mode).toBe("primary")
+      expect(critic?.hidden).toBe(true)
+      for (const p of ["read", "glob", "grep", "bash", "skill"]) {
+        expect(evalPerm(critic, p)).toBe("allow")
+      }
+      // skill 不能被关:prompt.ts command() 注入 skill 模板前检查它
+      expect(Permission.disabled(["skill"], critic!.permission).has("skill")).toBe(false)
+      for (const p of [
+        "question",
+        "doom_loop",
+        "todowrite",
+        "webfetch",
+        "websearch",
+        "lsp",
+        "plan_exit",
+        "jimeng_image_generate",
+        "internel_image_generate",
+        "extract_document",
+      ]) {
+        expect(evalPerm(critic, p)).toBe("deny")
+      }
+      // 回归锁:黑名单写法,基础设施工具不能被连带关掉(同 critic_batch)
+      expect(Permission.disabled(["search_tools", "execute_tool", "invalid"], critic!.permission).size).toBe(0)
+      for (const ok of [
+        ".critic/首页-20261217-103000/report.md",
+        "outputs/.critic/首页-20261217-103000/quick/tasks.json",
+        "private/tmp/ws/.octo/ses_1/outputs/.critic/p-20261217-103000/quick/judgments.json",
+        "../../ws/pages/.critic/p-20261217-103000/visual_answers.json",
+        "outputs\\.critic\\p-20261217-103000\\tasks.json",
+      ]) {
+        expect(evalPermPattern(critic, "edit", ok)).toBe("allow")
+      }
+      for (const bad of [
+        "outputs/首页.html",
+        "private/tmp/ws/.octo/ses_1/outputs/approval.html",
+        "outputs/.history/首页.20261217-103000.agent/self.html",
+        "src/app.tsx",
+        // 与原页面同目录的快照副本:前端拷贝,评审只读
+        "outputs/.critic-20261217-103000-首页.html",
+        ".critic-20261217-103000-index.html",
+      ]) {
+        expect(evalPermPattern(critic, "edit", bad)).toBe("deny")
+      }
+      expect(evalPerm(critic, "external_directory")).toBe("ask")
+    },
+  })
+})
+
+// SPEC-DES-014:修改代理只能写修改稿;会话创建时带的 permission 再收窄到这一次的修改稿
+test("SPEC-DES-014: octo_critic_fix writes only the draft of its own session", async () => {
+  await using tmp = await tmpdir()
+  await WithInstance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      const fix = await load(tmp.path, (svc) => svc.get("octo_critic_fix"))
+      expect(fix?.mode).toBe("primary")
+      expect(fix?.hidden).toBe(true)
+      for (const p of ["read", "glob", "grep"]) expect(evalPerm(fix, p)).toBe("allow")
+      for (const p of [
+        "bash",
+        "task",
+        "skill",
+        "question",
+        "doom_loop",
+        "todowrite",
+        "webfetch",
+        "websearch",
+        "lsp",
+        "plan_exit",
+        "jimeng_image_generate",
+        "internel_image_generate",
+      ]) {
+        expect(evalPerm(fix, p)).toBe("deny")
+      }
+      expect(Permission.disabled(["edit", "search_tools", "execute_tool", "invalid"], fix!.permission).size).toBe(0)
+
+      const draft = ".critic-fix-20261224-103000-出库(审批).html"
+      const pages = ["outputs/出库(审批).html", "outputs/.critic-20261224-103000-出库(审批).html", "src/app.tsx"]
+      for (const page of pages) expect(evalPermPattern(fix, "edit", page)).toBe("deny")
+      expect(evalPermPattern(fix, "edit", `outputs/${draft}`)).toBe("allow")
+
+      // 与 make/utils/critic-fix.ts 的 fixPermission 同形:会话规则排在代理规则之后
+      const ruleset = Permission.merge(fix!.permission, [
+        { permission: "edit", pattern: "*", action: "deny" },
+        { permission: "edit", pattern: `*/${draft}`, action: "allow" },
+        { permission: "edit", pattern: draft, action: "allow" },
+      ])
+      const action = (pattern: string) => Permission.evaluate("edit", pattern, ruleset).action
+      for (const ok of [draft, `outputs/${draft}`, `private/tmp/ws/${draft}`, `D:\\ws\\outputs\\${draft}`]) {
+        expect(action(ok)).toBe("allow")
+      }
+      for (const bad of [...pages, "outputs/.critic-fix-20261224-110000-其他.html"]) expect(action(bad)).toBe("deny")
+      expect(Permission.disabled(["edit", "write"], ruleset).size).toBe(0)
+    },
+  })
+})
+
+// 黑名单写法:关掉不该用的工具,写权限只放行唯一结果文件;基础设施工具不能被连带关掉。
+test("SPEC-DES-012: critic_batch reads freely and writes only deep/deep-N.json", async () => {
+  await using tmp = await tmpdir()
+  await WithInstance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      const batch = await load(tmp.path, (svc) => svc.get("critic_batch"))
+      expect(batch).toBeDefined()
+      expect(batch?.mode).toBe("subagent")
+      expect(batch?.hidden).toBe(true)
+      expect(batch?.description).toContain("批次文件")
+      expect(evalPerm(batch, "read")).toBe("allow")
+      expect(evalPerm(batch, "glob")).toBe("allow")
+      expect(evalPerm(batch, "grep")).toBe("allow")
+      // 显式关掉的工具(生图工具同样关掉,与其他 agent 一致)
+      for (const p of [
+        "bash",
+        "task",
+        "skill",
+        "question",
+        "todowrite",
+        "webfetch",
+        "websearch",
+        "lsp",
+        "jimeng_image_generate",
+        "internel_image_generate",
+        "extract_document",
+      ]) {
+        expect(evalPerm(batch, p)).toBe("deny")
+      }
+      const off = Permission.disabled(
+        ["read", "glob", "grep", "write", "bash", "task", "skill", "question", "webfetch"],
+        batch!.permission,
+      )
+      expect([...off].sort()).toEqual(["bash", "question", "skill", "task", "webfetch"])
+      // 回归锁:llm.ts resolveTools 按权限过滤全部工具名。工具渐进式披露(OCTO_TOOL_SEARCH)下业务/MCP
+      // 工具只能经 search_tools/execute_tool 调用,基础工具直传;invalid 负责调错工具时兜底纠错 —— 都不能被连带关掉
+      // (曾用 "*": "deny" 白名单,会导致内网子代理一个工具都用不了)
+      expect(Permission.disabled(["search_tools", "execute_tool", "invalid"], batch!.permission).size).toBe(0)
+      // edit 权限的 pattern 是相对 worktree 的路径;worktree 外/非 git 时为长相对路径,Windows 反斜杠由 Wildcard 归一
+      for (const ok of [
+        "review/quick/deep/deep-1.json",
+        "deep/deep-4.json",
+        "private/tmp/ws/.octo/ses_1/outputs/quick/deep/deep-2.json",
+        "../../ws/pages/p1/quick/deep/deep-3.json",
+        "review\\quick\\deep\\deep-1.json",
+      ]) {
+        expect(evalPermPattern(batch, "edit", ok)).toBe("allow")
+      }
+      for (const bad of [
+        "approval.html",
+        "review/quick/findings.json",
+        "review/quick/deep-batches/batch-1.md",
+        "review/quick/cross-deep.json",
+      ]) {
+        expect(evalPermPattern(batch, "edit", bad)).toBe("deny")
+      }
+      // 外部目录沿用 defaults 口径(ask + 白名单)
+      expect(evalPerm(batch, "external_directory")).toBe("ask")
     },
   })
 })

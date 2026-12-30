@@ -6,6 +6,7 @@ export type StudioCapability =
   | "image.inpaint"
   | "image.outpaint"
   | "image.fusion"
+  | "image.layer-separation"
 
 // 请求档位优先，合法结果档位兜底。
 // 旧 provider 只落在 std/pro 两档，按产品口径归一化：std→480P、pro→720P，
@@ -41,6 +42,17 @@ export type ImageGenerateInput = {
   extra?: Record<string, unknown>
 }
 
+export type ImageGenerationLayer = {
+  image: string
+  zIndex: number
+  size?: string
+  outputFormat?: string
+  // 图层在底图上的位置 [左, 上, 右, 下]：absolute 是底图像素坐标，normalized 是 0~1000 的归一化坐标
+  boundingBox?: { absolute?: number[]; normalized?: number[] }
+  name?: string
+  description?: string
+}
+
 export type ImageGenerateOutput = {
   provider: "jimeng" | "internel"
   model: string
@@ -49,6 +61,7 @@ export type ImageGenerateOutput = {
   taskId?: string
   duration?: string
   images: { kind?: "image" | "video"; url: string; thumbnailUrl?: string; width?: number; height?: number; duration?: number }[]
+  layers?: ImageGenerationLayer[]
   request?: unknown
   statusCode?: number
   rawBody?: string
@@ -78,4 +91,18 @@ export type ImageGenerationQuery = ImageGenerateOutput & {
 export type ImageGenerationProvider = {
   generate: (input: ImageGenerateInput) => Promise<ImageGenerateOutput>
   edit: (input: ImageGenerateInput) => Promise<ImageGenerateOutput>
+}
+
+// The wire request preserves the submitted slots even in records whose task input
+// was polluted by history enrichment. An explicit empty array means no references.
+export function generationImageReferences(input: Pick<ImageGenerateInput, "referenceImages">, task?: Pick<ImageGenerationTask, "input" | "request">) {
+  const request = task?.request
+  const args = request && typeof request === "object" && "args" in request ? request.args : undefined
+  if (args && typeof args === "object" && "ref_img_list" in args && Array.isArray(args.ref_img_list))
+    return args.ref_img_list.map((item: unknown, index) => {
+      const image = item && typeof item === "object" && "image_base64" in item ? item.image_base64 : undefined
+      if (typeof image === "string" && /^https?:\/\//i.test(image)) return image
+      return task?.input?.referenceImages?.[index] ?? input.referenceImages?.[index] ?? (typeof image === "string" ? image : "")
+    })
+  return task?.input?.referenceImages?.length ? task.input.referenceImages : input.referenceImages
 }

@@ -27,12 +27,24 @@ async function readFirstChunk(response: Response) {
   return new TextDecoder().decode(result.value)
 }
 
-async function readFirstEvent(response: Response) {
-  return JSON.parse((await readFirstChunk(response)).replace(/^data: /, "")) as {
-    id?: string
-    type: string
-    properties: Record<string, unknown>
+/** 解析 SSE 帧。`server.connected` 刻意不带 id（每次连接新生成，写入缓冲只会让游标指向无人续传的 id）。 */
+function parseFrame(raw: string) {
+  // 一个 chunk 可能包含多帧，只取第一帧。
+  const frame = raw.split("\n\n")[0] ?? ""
+  const lines = frame.split("\n")
+  const id = lines.find((line) => line.startsWith("id:"))?.slice(3).trim()
+  const data = lines
+    .filter((line) => line.startsWith("data:"))
+    .map((line) => line.slice(5).trim())
+    .join("\n")
+  return {
+    id,
+    event: JSON.parse(data) as { id?: string; type: string; properties: Record<string, unknown> },
   }
+}
+
+async function readFirstEvent(response: Response) {
+  return parseFrame(await readFirstChunk(response)).event
 }
 
 afterEach(async () => {
@@ -51,7 +63,15 @@ describe("event HttpApi bridge", () => {
     expect(response.headers.get("cache-control")).toBe("no-cache, no-transform")
     expect(response.headers.get("x-accel-buffering")).toBe("no")
     expect(response.headers.get("x-content-type-options")).toBe("nosniff")
-    expect(await readFirstEvent(response)).toMatchObject({ type: "server.connected", properties: {} })
+    const first = await readFirstEvent(response)
+    expect(first.type).toBe("server.connected")
+    expect(typeof first.properties.connectionId).toBe("string")
+    expect(first.properties.connectionId).not.toBe("")
+
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    const text = await Bun.file(Log.file()).text()
+    expect(text).toContain("[OCTO-PERF][SSE][event]")
+    expect(text).toContain(`connectionId=${first.properties.connectionId}`)
   })
 
   test("matches legacy first event frame", async () => {
@@ -60,9 +80,17 @@ describe("event HttpApi bridge", () => {
     const legacy = await app(false).request(EventPaths.event, { headers })
     const effect = await app(true).request(EventPaths.event, { headers })
 
-    const legacyEvent = await readFirstEvent(legacy)
-    const effectEvent = await readFirstEvent(effect)
-    expect(effectEvent.type).toBe(legacyEvent.type)
-    expect(effectEvent.properties).toEqual(legacyEvent.properties)
+    const legacyFrame = parseFrame(await readFirstChunk(legacy))
+    const effectFrame = parseFrame(await readFirstChunk(effect))
+    expect(effectFrame.event.type).toBe(legacyFrame.event.type)
+    expect(typeof legacyFrame.event.properties.connectionId).toBe("string")
+    expect(typeof effectFrame.event.properties.connectionId).toBe("string")
+    // 首帧是 server.connected，两个后端都不得给它 id：它每次连接新生成，
+    // 写入回放缓冲只会让客户端游标指向一个无人续传的 id，下次重连 has() 恒为 false。
+    expect(legacyFrame.id).toBeUndefined()
+    expect(effectFrame.id).toBeUndefined()
+    // 首次连接没有 Last-Event-ID，两个后端都必须标记为不可续传。
+    expect(legacyFrame.event.properties.resumed).toBe(false)
+    expect(effectFrame.event.properties.resumed).toBe(false)
   })
 })

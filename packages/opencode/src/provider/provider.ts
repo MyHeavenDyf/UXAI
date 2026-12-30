@@ -1,8 +1,9 @@
 import os from "os"
+import { createHash } from "node:crypto"
 import fuzzysort from "fuzzysort"
 import { Config } from "@/config/config"
 import { mapValues, mergeDeep, omit, pickBy, sortBy } from "remeda"
-import { NoSuchModelError, type Provider as SDK } from "ai"
+import { APICallError, EmptyResponseBodyError, NoSuchModelError, type Provider as SDK } from "ai"
 import * as Log from "@opencode-ai/core/util/log"
 import { Npm } from "@opencode-ai/core/npm"
 import { Hash } from "@opencode-ai/core/util/hash"
@@ -25,14 +26,29 @@ import { InstanceState } from "@/effect/instance-state"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
 import { isRecord } from "@/util/record"
 import { optionalOmitUndefined, withStatics } from "@/util/schema"
+import { Bus } from "@/bus"
+import { BusEvent } from "@/bus/bus-event"
 
 import * as ProviderTransform from "./transform"
 import { ModelID, ProviderID } from "./schema"
 import { AuthError } from "@/session/message"
-import { modelRequestBody, modelsApiCatalog, modelsApiProviderUrl } from "@/plugin/model-headers"
+import {
+  modelRequestBody,
+  modelsApiCatalog,
+  modelsApiCatalogCached,
+  modelsApiGeneration,
+  modelsApiProviderUrlCached,
+} from "@/plugin/model-headers"
 
 const log = Log.create({ service: "provider" })
 const decodeModelsApiProvider = Schema.decodeUnknownOption(ModelsDev.Provider)
+
+export const Event = {
+  Updated: BusEvent.define(
+    "provider.updated",
+    Schema.Struct({ providerIDs: Schema.optional(Schema.Array(Schema.String)) }),
+  ),
+}
 
 function shouldUseCopilotResponsesApi(modelID: string): boolean {
   const match = /^gpt-(\d+)/.exec(modelID)
@@ -123,6 +139,9 @@ const SENSITIVE_HEADER_KEYS = new Set([
   "x-auth-token",
   "proxy-authorization",
 ])
+
+/** Headers that count as an explicit credential when judging "is a key configured". */
+const AUTH_HEADER_KEYS = new Set(["authorization", "x-api-key", "api-key", "apikey"])
 
 function sanitizeHeaders(input: Headers | Record<string, string> | undefined | null): Record<string, string> {
   if (!input) return {}
@@ -224,27 +243,50 @@ function attachSourceListener(
   return () => sig.removeEventListener("abort", listener)
 }
 
-function wrapBodyForDebug(res: Response, seq: number, startMs: number): Response {
-  if (!res.body) return res
+export function wrapBodyForDebug(
+  res: Response,
+  seq: number,
+  startMs: number,
+  enabled = process.env.OPENCODE_FETCH_BODY_DEBUG === "1",
+): Response {
+  if (!enabled || !res.body) return res
+  let debugBody: ReadableStream<Uint8Array>
+  let passthroughBody: ReadableStream<Uint8Array>
   try {
-    // 用 tee() 复制流：debug 分支异步消费，passthrough 分支返回给消费者。
-    // 比手写 ReadableStream pull 稳定得多：不会改 backpressure、cancel 行为，
-    // 也不会因为 pull 抛错破坏消费者读取。
-    const [debugBody, passthroughBody] = res.body.tee()
-    void consumeForDebug(debugBody, seq, startMs)
-    return new Response(passthroughBody, {
+    ;[debugBody, passthroughBody] = res.body.tee()
+  } catch (e) {
+    try {
+      fetchDebug.error(`fetch #${seq} wrapBodyForDebug tee threw`, {
+        seq,
+        error: describeError(e),
+        locked: res.body.locked,
+      })
+    } catch {}
+    // tee() failed before creating branches. Only the untouched original
+    // response is safe to return; a locked body must keep its real error.
+    if (!res.body.locked) return res
+    throw e
+  }
+  try {
+    const wrapped = new Response(passthroughBody, {
       headers: new Headers(res.headers),
       status: res.status,
       statusText: res.statusText,
     })
+    void consumeForDebug(debugBody, seq, startMs)
+    return wrapped
   } catch (e) {
+    // After a successful tee(), res.body is locked/disturbed. Never fall back
+    // to it; cancel both branches and preserve the construction error.
+    void debugBody.cancel(e).catch(() => {})
+    void passthroughBody.cancel(e).catch(() => {})
     try {
-      fetchDebug.error(`fetch #${seq} wrapBodyForDebug init threw`, {
+      fetchDebug.error(`fetch #${seq} wrapBodyForDebug init threw after tee`, {
         seq,
         error: describeError(e),
       })
     } catch {}
-    return res
+    throw e
   }
 }
 
@@ -307,6 +349,10 @@ async function consumeForDebug(stream: ReadableStream<Uint8Array>, seq: number, 
         error: describeError(e),
       })
     } catch {}
+  } finally {
+    try {
+      reader.releaseLock()
+    } catch {}
   }
 }
 
@@ -315,12 +361,13 @@ async function consumeForDebug(stream: ReadableStream<Uint8Array>, seq: number, 
 // 在某些用户机器上（系统代理 / ClashX 增强模式 / Surge / TUN 模式 / 公司网关）会出现
 // 6 秒规律 fetch failed with "Request was cancelled." code: 0（signal 全程未 abort），
 // 参见 https://github.com/nodejs/undici/issues/2161。
-// 解决方案：针对本地 provider 强制使用无代理 dispatcher，禁用所有 timeout，绕过系统代理。
+// 解决方案：针对本地 provider 强制使用无代理 dispatcher，并保留有限的 header/body/connect timeout，绕过系统代理。
 //
 // 可通过环境变量关闭：OPENCODE_DISABLE_BYPASS_DISPATCHER=1
 const LOCAL_PROVIDER_IDS = new Set(["bpit-beta"])
 const REMOVED_PROVIDER_IDS = new Set(["opencode", "bpit"])
 const LOCAL_PROVIDER_HOST_PATTERNS = [/\.huawei\.com$/i, /^localhost$/i, /^127\.0\.0\.\d+$/, /^::1$/]
+const LOCAL_PROVIDER_DISPATCHER_TIMEOUT_MS = 10 * 60 * 1000
 
 let _bypassDispatcher: any = null
 let _bypassDispatcherInited = false
@@ -333,9 +380,9 @@ async function getBypassDispatcher(): Promise<any | null> {
   try {
     const mod = await import("undici")
     _bypassDispatcher = new mod.Agent({
-      // 5 分钟兜底：覆盖 6 秒问题（远高于），同时防止服务端死锁导致 fetch 假死
-      headersTimeout: 5 * 60 * 1000,
-      bodyTimeout: 5 * 60 * 1000,
+      // Undici dispatcher 超时（当前 10 分钟；不是本地 SSE idle fallback）：覆盖上游长时间不返回 header/body 的情况。
+      headersTimeout: LOCAL_PROVIDER_DISPATCHER_TIMEOUT_MS,
+      bodyTimeout: LOCAL_PROVIDER_DISPATCHER_TIMEOUT_MS,
       // 连接建立仍给 30s 兜底
       connectTimeout: 30_000,
       // 短 keepalive，避免连接池里的陈旧连接被服务端 RST
@@ -359,79 +406,233 @@ function shouldUseBypassDispatcher(providerID: string, url: string): boolean {
   return false
 }
 
-function wrapSSE(res: Response, ms: number, ctl: AbortController, seq?: number) {
-  if (typeof ms !== "number" || ms <= 0) return res
-  if (!res.body) return res
-  if (!res.headers.get("content-type")?.includes("text/event-stream")) return res
+export type SSEStreamContext = {
+  providerID?: string
+  modelID?: string
+  sessionID?: string
+  parentSessionID?: string
+  gatewayRequestID?: string
+  dispatcherActive?: boolean
+  optionsTimeoutMs?: number | false | null
+  chunkTimeoutMs?: number | null
+  responseHeadersMs?: number
+  requestStartedAt?: number
+}
 
-  const reader = res.body.getReader()
+function sseContextFields(context: SSEStreamContext | undefined) {
+  return {
+    provider_id: context?.providerID ?? null,
+    model_id: context?.modelID ?? null,
+    session_id: context?.sessionID ?? null,
+    parent_session_id: context?.parentSessionID ?? null,
+    gateway_request_id: context?.gatewayRequestID ?? null,
+    dispatcher_active: context?.dispatcherActive ?? null,
+    options_timeout_ms: context?.optionsTimeoutMs ?? null,
+    chunk_timeout_ms: context?.chunkTimeoutMs ?? null,
+    response_headers_ms: context?.responseHeadersMs ?? null,
+    request_started_at: context?.requestStartedAt ?? null,
+  }
+}
+
+export function wrapSSE(
+  res: Response,
+  ms: number,
+  ctl: AbortController | undefined,
+  seq?: number,
+  cleanup?: () => void,
+  context?: SSEStreamContext,
+) {
+  let cleaned = false
+  const done = () => {
+    if (cleaned) return
+    cleaned = true
+    try {
+      cleanup?.()
+    } catch {}
+  }
+  if (!res.body) {
+    done()
+    return res
+  }
+  if (!res.headers.get("content-type")?.includes("text/event-stream")) {
+    done()
+    return res
+  }
+
+  let reader: ReadableStreamDefaultReader<Uint8Array>
+  try {
+    reader = res.body.getReader()
+  } catch (error) {
+    done()
+    throw error
+  }
   let pullCount = 0
   const pullStartMs = Date.now()
+  let finished = false
+  let cancelled = false
+  let readerReleased = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeoutMs = typeof ms === "number" && ms > 0 ? ms : 0
+  const timed = timeoutMs > 0 && ctl !== undefined
+  let timedOut = false
+  let chunkCount = 0
+  let totalBytes = 0
+  let firstChunkAt: number | undefined
+  let lastChunkAt: number | undefined
+
+  const clearTimer = () => {
+    if (timer === undefined) return
+    clearTimeout(timer)
+    timer = undefined
+  }
+  const releaseReader = () => {
+    if (readerReleased) return
+    readerReleased = true
+    try {
+      reader.releaseLock()
+    } catch {}
+  }
+  const summary = (reason: "ended" | "error" | "timeout" | "cancelled", extra: Record<string, unknown> = {}) => ({
+    seq,
+    reason,
+    pull_count: pullCount,
+    chunk_count: chunkCount,
+    received_bytes: totalBytes,
+    first_body_chunk_ms: firstChunkAt ?? null,
+    last_body_chunk_ms: lastChunkAt ?? null,
+    body_ended: reason === "ended",
+    total_ms: Date.now() - pullStartMs,
+    ...sseContextFields(context),
+    ...extra,
+  })
+
   const body = new ReadableStream<Uint8Array>({
     async pull(ctrl) {
+      if (finished || cancelled) return
       pullCount++
-      const part = await new Promise<Awaited<ReturnType<typeof reader.read>>>((resolve, reject) => {
-        const id = setTimeout(() => {
-          const err = new Error("SSE read timed out")
-          if (seq !== undefined) {
-            fetchDebug.error(`fetch #${seq} SSE chunk timeout fired`, {
-              seq,
-              pull_count: pullCount,
-              chunk_timeout_ms: ms,
-              at_ms: Date.now() - pullStartMs,
-              message: err.message,
+      let part: { done: boolean; value?: Uint8Array }
+      try {
+        part = await (timed
+          ? new Promise<{ done: boolean; value?: Uint8Array }>((resolve, reject) => {
+              const id = setTimeout(() => {
+                if (timer === id) timer = undefined
+                timedOut = true
+                const err = new Error("SSE read timed out")
+                if (seq !== undefined) {
+                  fetchDebug.error(`fetch #${seq} SSE chunk timeout fired`, {
+                    ...summary("timeout", { message: err.message }),
+                  })
+                }
+                ctl?.abort(err)
+                reject(err)
+              }, timeoutMs)
+              timer = id
+              reader.read().then(
+                (value) => {
+                  if (timer === id) {
+                    clearTimeout(id)
+                    timer = undefined
+                  }
+                  resolve(value)
+                },
+                (err) => {
+                  if (timer === id) {
+                    clearTimeout(id)
+                    timer = undefined
+                  }
+                  reject(err)
+                },
+              )
             })
-          }
-          ctl.abort(err)
-          reader.cancel(err).catch(() => {})
-          reject(err)
-        }, ms)
-
-        reader.read().then(
-          (part) => {
-            clearTimeout(id)
-            resolve(part)
-          },
-          (err) => {
-            clearTimeout(id)
-            reject(err)
-          },
-        )
-      })
-
-      if (part.done) {
-        if (seq !== undefined) {
-          fetchDebug.info(`fetch #${seq} SSE stream ended`, {
-            seq,
-            pull_count: pullCount,
-            total_ms: Date.now() - pullStartMs,
+          : reader.read())
+      } catch (error) {
+        clearTimer()
+        if (finished || cancelled) return
+        finished = true
+        if (seq !== undefined && !timedOut) {
+          fetchDebug.error(`fetch #${seq} SSE body read failed`, {
+            ...summary("error", { body_error: describeError(error) }),
           })
         }
-        ctrl.close()
+        try {
+          await reader.cancel(error)
+        } catch {}
+        releaseReader()
+        done()
+        throw error
+      }
+      if (finished || cancelled) return
+      if (part.value !== undefined) {
+        chunkCount++
+        totalBytes += part.value.byteLength
+        const at = Date.now() - pullStartMs
+        firstChunkAt ??= at
+        lastChunkAt = at
+      }
+      if (part.done) {
+        finished = true
+        clearTimer()
+        if (seq !== undefined) {
+          fetchDebug.info(`fetch #${seq} SSE stream ended`, summary("ended"))
+        }
+        releaseReader()
+        done()
+        try {
+          ctrl.close()
+        } catch {}
         return
       }
-
-      ctrl.enqueue(part.value)
+      try {
+        if (part.value !== undefined) ctrl.enqueue(part.value)
+      } catch (error) {
+        finished = true
+        clearTimer()
+        if (seq !== undefined) {
+          fetchDebug.error(`fetch #${seq} SSE enqueue failed`, {
+            ...summary("error", { body_error: describeError(error) }),
+          })
+        }
+        ctl?.abort(error)
+        try {
+          await reader.cancel(error)
+        } catch {}
+        releaseReader()
+        done()
+      }
     },
     async cancel(reason) {
+      if (cancelled) return
+      cancelled = true
+      clearTimer()
       if (seq !== undefined) {
         fetchDebug.warn(`fetch #${seq} SSE consumer cancelled`, {
-          seq,
-          pull_count: pullCount,
-          reason: describeAbortReason({ reason } as any),
-          at_ms: Date.now() - pullStartMs,
+          ...summary("cancelled", { abort_reason: describeAbortReason({ reason } as any) }),
         })
       }
-      ctl.abort(reason)
-      await reader.cancel(reason)
+      ctl?.abort(reason)
+      try {
+        await reader.cancel(reason)
+      } catch {}
+      releaseReader()
+      done()
     },
   })
 
-  return new Response(body, {
-    headers: new Headers(res.headers),
-    status: res.status,
-    statusText: res.statusText,
-  })
+  try {
+    return new Response(body, {
+      headers: new Headers(res.headers),
+      status: res.status,
+      statusText: res.statusText,
+    })
+  } catch (error) {
+    cancelled = true
+    clearTimer()
+    ctl?.abort(error)
+    void reader.cancel(error).catch(() => {})
+    releaseReader()
+    done()
+    throw error
+  }
 }
 
 function googleVertexAnthropicBaseURL(project: string | undefined, location: string | undefined) {
@@ -1371,6 +1572,7 @@ export function defaultModelIDs<T extends { models: Record<string, { id: string 
 }
 
 export interface Interface {
+  readonly routingModels?: () => Effect.Effect<{ models: Model[]; scope: string }>
   readonly list: () => Effect.Effect<Record<ProviderID, Info>>
   readonly getProvider: (providerID: ProviderID) => Effect.Effect<Info>
   readonly getModel: (providerID: ProviderID, modelID: ModelID) => Effect.Effect<Model>
@@ -1382,13 +1584,33 @@ export interface Interface {
   ) => Effect.Effect<{ providerID: ProviderID; modelID: string } | undefined>
   readonly getSmallModel: (providerID: ProviderID) => Effect.Effect<Model | undefined>
   readonly defaultModel: () => Effect.Effect<{ providerID: ProviderID; modelID: ModelID }>
+  /**
+   * Resolve the endpoint a real request for `model` would hit, using the exact
+   * same baseURL / apiKey / headers / env / dispatcher logic as `resolveSDK`.
+   * Used by model status probing so probes cannot diverge from real calls.
+   */
+  readonly probeEndpoint: (model: Model) => Effect.Effect<ProbeEndpoint | undefined>
+}
+
+export interface ProbeEndpoint {
+  url: string
+  headers: Record<string, string>
+  npm: string
+  fetchImpl?: typeof fetch
+  dispatcher?: unknown
+  requiresApiKey: boolean
+  hasApiKey: boolean
 }
 
 interface State {
+  authGeneration: number
   remoteCatalogSignature?: string
+  remoteCatalogGeneration?: number
+  remoteCatalog?: Record<string, unknown>
   models: Map<string, LanguageModelV3>
   providers: Record<ProviderID, Info>
   sdk: Map<string, BundledSDK>
+  sdkProviders: Map<string, string>
   modelLoaders: Record<string, CustomModelLoader>
   varsLoaders: Record<string, CustomVarsLoader>
 }
@@ -1467,14 +1689,14 @@ function fromModelsDevModel(provider: ModelsDev.Provider, model: ModelsDev.Model
       attachment: model.attachment ?? false,
       toolcall: model.tool_call ?? true,
       input: {
-        text: model.modalities?.input?.includes("text") ?? false,
+        text: model.modalities?.input?.includes("text") ?? true,
         audio: model.modalities?.input?.includes("audio") ?? false,
         image: model.modalities?.input?.includes("image") ?? false,
         video: model.modalities?.input?.includes("video") ?? false,
         pdf: model.modalities?.input?.includes("pdf") ?? false,
       },
       output: {
-        text: model.modalities?.output?.includes("text") ?? false,
+        text: model.modalities?.output?.includes("text") ?? true,
         audio: model.modalities?.output?.includes("audio") ?? false,
         image: model.modalities?.output?.includes("image") ?? false,
         video: model.modalities?.output?.includes("video") ?? false,
@@ -1551,6 +1773,7 @@ const layer: Layer.Layer<
 
     const state = yield* InstanceState.make<State>(() =>
       Effect.gen(function* () {
+        const authGeneration = Auth.authorizationGeneration()
         using _ = log.time("state")
         const bridge = yield* EffectBridge.make()
         const cfg = yield* config.get()
@@ -1805,6 +2028,7 @@ const layer: Layer.Layer<
           mergeProvider(providerID, patch)
         }
 
+        const missingFromModelList: string[] = []
         for (const [id, fn] of Object.entries(custom(dep))) {
           const providerID = ProviderID.make(id)
           if (disabled.has(providerID)) continue
@@ -1813,7 +2037,8 @@ const layer: Layer.Layer<
           // Special case: bpit-beta custom loader can run without database entry
           // because it self-constructs all model data
           if (!data && providerID !== "bpit-beta") {
-            log.error("Provider does not exist in model list " + providerID)
+            // 逐条 ERROR 会在每次目录刷新时刷屏(本次日志 40 条),收集后统一输出一条汇总。
+            missingFromModelList.push(providerID)
             continue
           }
 
@@ -1834,6 +2059,13 @@ const layer: Layer.Layer<
             const patch: Partial<Info> = providers[providerID] ? { options: opts } : { source: "custom", options: opts }
             mergeProvider(providerID, patch)
           }
+        }
+
+        if (missingFromModelList.length > 0) {
+          log.warn("providers missing from model list", {
+            count: missingFromModelList.length,
+            providers: missingFromModelList.join(","),
+          })
         }
 
         // load config - re-apply with updated data
@@ -1931,22 +2163,21 @@ const layer: Layer.Layer<
         log.info("state:deleted-providers", { deletedIDs })
 
         return {
+          authGeneration,
           models: languages,
           providers,
           sdk,
+          sdkProviders: new Map<string, string>(),
           modelLoaders,
           varsLoaders,
         }
       }),
     )
 
-    const syncRemoteProviders = Effect.fn("Provider.syncRemoteProviders")(function* () {
-      const catalog = yield* Effect.promise(modelsApiCatalog)
-      if (!catalog) return
-
+    const applyRemoteCatalog = (current: State, catalog: Record<string, unknown>) => {
+      current.remoteCatalogGeneration = modelsApiGeneration()
       const signature = JSON.stringify(catalog)
-      const current = yield* InstanceState.get(state)
-      if (signature === current.remoteCatalogSignature) return
+      if (signature === current.remoteCatalogSignature) return undefined
 
       const incoming = Object.values(catalog).flatMap((item) => {
         const provider = Option.getOrUndefined(decodeModelsApiProvider(item))
@@ -1954,8 +2185,19 @@ const layer: Layer.Layer<
         return provider ? [fromModelsDevProvider(provider, "remote")] : []
       })
       const remoteIDs = new Set(incoming.map((provider) => provider.id))
+      const previous = current.providers
+      const removed = Object.entries(previous).flatMap(([id, provider]) => {
+        if (provider.source === "config") return []
+        return remoteIDs.has(ProviderID.make(id)) ? [] : [ProviderID.make(id)]
+      })
+      const changed = incoming.flatMap((provider) => {
+        const existing = previous[provider.id]
+        if (!existing) return [provider.id]
+        return JSON.stringify(existing) === JSON.stringify(provider) ? [] : [provider.id]
+      })
+      const affected = [...new Set([...removed, ...changed])]
 
-      Object.entries(current.providers).forEach(([id, provider]) => {
+      Object.entries(previous).forEach(([id, provider]) => {
         if (provider.source === "config") return
         if (remoteIDs.has(ProviderID.make(id))) return
         delete current.providers[ProviderID.make(id)]
@@ -1963,15 +2205,97 @@ const layer: Layer.Layer<
       incoming.forEach((provider) => {
         current.providers[provider.id] = provider
       })
-      current.models.clear()
-      current.sdk.clear()
+      if (affected.length > 0) {
+        const providers = new Set(affected)
+        for (const key of [...current.models.keys()]) {
+          const separator = key.indexOf("/")
+          if (separator > 0 && providers.has(ProviderID.make(key.slice(0, separator)))) current.models.delete(key)
+        }
+        for (const [sdkKey, providerID] of [...current.sdkProviders]) {
+          if (!providers.has(ProviderID.make(providerID))) continue
+          current.sdk.delete(sdkKey)
+          current.sdkProviders.delete(sdkKey)
+        }
+      }
       current.remoteCatalogSignature = signature
+      current.remoteCatalog = catalog
+      return affected
+    }
+
+    // 后台刷新完成后通知客户端重新拉取 provider 列表；本地 provider 已经在 list 中返回，
+    // 远程目录就绪后只需增量刷新，不阻塞首包。
+    const notifyProviderUpdated = InstanceState.bind((providerIDs: ProviderID[]) => {
+      try {
+        void Bus.publish(Event.Updated, { providerIDs }).catch((error) =>
+          log.warn("provider:updated-event-failed", { error: String(error) }),
+        )
+      } catch (error) {
+        log.warn("provider:updated-event-failed", { error: String(error) })
+      }
+    })
+
+    // list 会给已经能快速返回的远程目录一个短暂的合流窗口；超过窗口则本地优先返回，
+    // 远程刷新继续在后台完成并通过 provider.updated 通知客户端。
+    const REMOTE_LIST_GRACE_MS = 300
+    const withGrace = (promise: Promise<void>) =>
+      new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, REMOTE_LIST_GRACE_MS)
+        const done = () => {
+          clearTimeout(timer)
+          resolve()
+        }
+        void promise.then(done, done)
+      })
+
+    let remoteRefresh: { generation: number; promise: Promise<void> } | undefined
+    const refreshRemoteProviders = (current: State) => {
+      const generation = modelsApiGeneration()
+      if (remoteRefresh?.generation === generation) return remoteRefresh.promise
+      const startedAt = Date.now()
+      const promise = modelsApiCatalog()
+        .then((catalog) => {
+          log.debug("provider:remote-refresh", {
+            durationMs: Date.now() - startedAt,
+            providers: catalog ? Object.keys(catalog).length : 0,
+            generation,
+          })
+          if (!catalog) return
+          const affected = applyRemoteCatalog(current, catalog)
+          if (affected === undefined) return
+          notifyProviderUpdated(affected)
+        })
+        .catch((error) => log.warn("provider:remote-refresh-failed", { error: String(error) }))
+        .finally(() => {
+          if (remoteRefresh?.promise === promise) remoteRefresh = undefined
+        })
+      remoteRefresh = { generation, promise }
+      return promise
+    }
+
+    const syncRemoteProviders = Effect.fn("Provider.syncRemoteProviders")(function* () {
+      const startedAt = Date.now()
+      const catalog = yield* Effect.promise(modelsApiCatalog)
+      log.debug("provider:remote-catalog", {
+        durationMs: Date.now() - startedAt,
+        providers: catalog ? Object.keys(catalog).length : 0,
+      })
+      if (!catalog) return
+
+      const current = yield* InstanceState.get(state)
+      if (applyRemoteCatalog(current, catalog) === undefined) {
+        log.debug("provider:remote-catalog-unchanged")
+      }
     })
 
     const list = Effect.fn("Provider.list")(function* () {
-      yield* syncRemoteProviders()
+      const startedAt = Date.now()
+      // 本地 provider 先返回；远程 Models API 在后台刷新，完成后通过 provider.updated 通知客户端。
+      const current = yield* InstanceState.get(state)
+      yield* Effect.promise(() => withGrace(refreshRemoteProviders(current)))
       yield* syncRequiredApiKeys()
-      return yield* InstanceState.use(state, (s) => s.providers)
+      const providers = yield* InstanceState.use(state, (s) => s.providers)
+      log.debug("provider:list", { durationMs: Date.now() - startedAt, providers: Object.keys(providers).length })
+      return providers
     })
 
     const syncRequiredApiKeys = Effect.fn("Provider.syncRequiredApiKeys")(function* () {
@@ -1989,8 +2313,15 @@ const layer: Layer.Layer<
           (typeof configured === "string" ? configured.trim() : "") ||
           provider.env.map((name) => envs[name]?.trim()).find(Boolean)
         if (provider.key !== key) {
-          current.models.clear()
-          current.sdk.clear()
+          const providerID = provider.id
+          for (const modelKey of [...current.models.keys()]) {
+            if (modelKey.startsWith(`${providerID}/`)) current.models.delete(modelKey)
+          }
+          for (const [sdkKey, sdkProviderID] of [...current.sdkProviders]) {
+            if (sdkProviderID !== providerID) continue
+            current.sdk.delete(sdkKey)
+            current.sdkProviders.delete(sdkKey)
+          }
         }
         provider.key = key || undefined
         delete provider.options.apiKey
@@ -1998,13 +2329,66 @@ const layer: Layer.Layer<
       })
     })
 
+    /**
+     * Single source of truth for "where would a request for this model go":
+     * baseURL precedence (remote api > configured baseURL > model api url),
+     * provider var loaders, `${ENV}` substitution, api key and headers.
+     * `resolveSDK` and `probeEndpoint` both consume it.
+     */
+    function resolveEndpoint(model: Model, s: State, envs: Record<string, string | undefined>, remoteApi?: string) {
+      const provider = s.providers[model.providerID]
+      const options = { ...provider.options }
+      const configuredBaseURL =
+        typeof options["baseURL"] === "string" && options["baseURL"] !== "" ? options["baseURL"] : undefined
+      const remote = remoteApi ?? (provider.source === "remote" ? modelsApiProviderUrlCached(model.providerID) : undefined)
+      const baseURL = iife(() => {
+        let url = remote ?? configuredBaseURL ?? model.api.url
+        if (!url) return
+
+        const loader = s.varsLoaders[model.providerID]
+        if (loader) {
+          const vars = loader(options)
+          for (const [key, value] of Object.entries(vars)) {
+            const field = "${" + key + "}"
+            url = url.replaceAll(field, value)
+          }
+        }
+
+        url = url.replace(/\$\{([^}]+)\}/g, (item, key) => {
+          const val = envs[String(key)]
+          return val ?? item
+        })
+        return url
+      })
+      const apiKey =
+        typeof options["apiKey"] === "string" && options["apiKey"] !== "" ? (options["apiKey"] as string) : provider.key
+      const headers: Record<string, string> = {}
+      const configuredHeaders = options["headers"]
+      if (configuredHeaders && typeof configuredHeaders === "object") {
+        for (const [key, value] of Object.entries(configuredHeaders as Record<string, unknown>)) {
+          if (typeof value === "string") headers[key] = value
+        }
+      }
+      for (const [key, value] of Object.entries(model.headers ?? {})) headers[key] = value
+      return {
+        provider,
+        options,
+        baseURL,
+        apiKey,
+        headers,
+        customFetch: options["fetch"] as typeof fetch | undefined,
+        npm: model.api.npm,
+      }
+    }
+
     async function resolveSDK(model: Model, s: State, envs: Record<string, string | undefined>, remoteApi?: string) {
       try {
         using _ = log.time("getSDK", {
           providerID: model.providerID,
         })
-        const provider = s.providers[model.providerID]
-        const options = { ...provider.options }
+        const resolved = resolveEndpoint(model, s, envs, remoteApi)
+        const provider = resolved.provider
+        const options = resolved.options
 
         if (model.providerID === "google-vertex" && !model.api.npm.includes("@ai-sdk/openai-compatible")) {
           delete options.fetch
@@ -2014,28 +2398,7 @@ const layer: Layer.Layer<
           options["includeUsage"] = true
         }
 
-        const configuredBaseURL =
-          typeof options["baseURL"] === "string" && options["baseURL"] !== "" ? options["baseURL"] : undefined
-        remoteApi ??= provider.source === "remote" ? await modelsApiProviderUrl(model.providerID) : undefined
-        const baseURL = iife(() => {
-          let url = remoteApi ?? configuredBaseURL ?? model.api.url
-          if (!url) return
-
-          const loader = s.varsLoaders[model.providerID]
-          if (loader) {
-            const vars = loader(options)
-            for (const [key, value] of Object.entries(vars)) {
-              const field = "${" + key + "}"
-              url = url.replaceAll(field, value)
-            }
-          }
-
-          url = url.replace(/\$\{([^}]+)\}/g, (item, key) => {
-            const val = envs[String(key)]
-            return val ?? item
-          })
-          return url
-        })
+        const baseURL = resolved.baseURL
 
         if (baseURL !== undefined) options["baseURL"] = baseURL
         if (options["apiKey"] === undefined && provider.key) options["apiKey"] = provider.key
@@ -2070,19 +2433,20 @@ const layer: Layer.Layer<
               opts.headers = headers
             }
           }
-          const chunkAbortCtl = typeof chunkTimeout === "number" && chunkTimeout > 0 ? new AbortController() : undefined
+          const url = typeof input === "string" ? input : (input?.url ?? String(input))
+          const requestHeaders = new Headers(opts.headers)
+          const chunkTimeoutMs = typeof chunkTimeout === "number" && chunkTimeout > 0 ? chunkTimeout : 0
+          const chunkAbortCtl = chunkTimeoutMs > 0 ? new AbortController() : undefined
 
           // ===== fetch-debug: capture LLM fetch lifecycle =====
           // 所有诊断代码包 try/catch，确保诊断崩了不影响 fetch 本身
           const seq = ++fetchDebugSeq
           const startMs = Date.now()
           let callerStack = ""
-          let url = "<unknown>"
           let method = "GET"
           let userSignal: AbortSignal | null = null
           let chunkSignal: AbortSignal | null = null
           let optionsTimeoutSignal: AbortSignal | null = null
-          let chunkIdleTimeoutMs: number | undefined
           let combined: AbortSignal | null = null
           let firstAbortSource: { source: string; at_ms: number; reason: string } | undefined
           const sourcesSeen = new Set<string>()
@@ -2096,17 +2460,10 @@ const layer: Layer.Layer<
           }
           try {
             callerStack = (new Error().stack ?? "").slice(0, 2000)
-            url = typeof input === "string" ? input : (input?.url ?? String(input))
             method = opts.method ?? (typeof input === "object" && input?.method) ?? "GET"
 
             userSignal = (opts.signal as AbortSignal | undefined) ?? null
             chunkSignal = chunkAbortCtl?.signal ?? null
-            // 本地 provider 兜底 idle timeout：不设固定 wall-clock 超时，
-            // 改由 wrapSSE 对每个 chunk 设 idle timeout —— 最后一个 chunk 之后
-            // 持续无新数据才 abort，防止服务端死锁且不打断正常长输出。
-            // 用户可通过 options.timeout 显式覆盖（设为 false 禁用）。
-            chunkIdleTimeoutMs =
-              chunkTimeout ?? (shouldUseBypassDispatcher(model.providerID, url) ? 5 * 60 * 1000 : undefined)
             if (options["timeout"] !== undefined && options["timeout"] !== null && options["timeout"] !== false) {
               optionsTimeoutSignal = AbortSignal.timeout(options["timeout"] as number)
             }
@@ -2227,10 +2584,12 @@ const layer: Layer.Layer<
 
           let res: Response
           // 本地 provider 直连：用自定义 undici dispatcher 绕过系统代理
+          let dispatcherActive = false
           let dispatcherOpt: Record<string, unknown> = {}
           if (shouldUseBypassDispatcher(model.providerID, url)) {
             const dispatcher = await getBypassDispatcher()
             if (dispatcher) {
+              dispatcherActive = true
               dispatcherOpt = { dispatcher }
               try {
                 fetchDebug.info(`fetch #${seq} using bypass dispatcher`, {
@@ -2270,8 +2629,8 @@ const layer: Layer.Layer<
             throw e
           }
 
+          const responseHeadersMs = Date.now() - startMs
           try {
-            const headersMs = Date.now() - startMs
             fetchDebug.info(`fetch #${seq} response headers`, {
               seq,
               provider_id: model.providerID,
@@ -2281,7 +2640,7 @@ const layer: Layer.Layer<
               ok: res.ok,
               type: res.type,
               headers: sanitizeHeaders(res.headers),
-              duration_ms: headersMs,
+              duration_ms: responseHeadersMs,
             })
           } catch (e) {
             try {
@@ -2289,12 +2648,35 @@ const layer: Layer.Layer<
             } catch {}
           }
 
-          // body 包装用 tee() 实现，不会破坏消费者读取链路
+          // An empty 2xx body cannot be a valid model response. Surface it as the same
+          // SDK response-processing failure that Bun/non-Bun produce for 204/empty body.
+          if (
+            method === "POST" &&
+            res.ok &&
+            (res.status === 204 || res.headers.get("content-length") === "0")
+          ) {
+            void res.body?.cancel().catch(() => {})
+            detachAll()
+            throw new APICallError({
+              message: "Failed to process successful response",
+              url,
+              requestBodyValues: {},
+              statusCode: res.status,
+              responseHeaders: sanitizeHeaders(res.headers),
+              cause: new EmptyResponseBodyError(),
+              isRetryable: false,
+            })
+          }
+
+          // 调试 tee 默认关闭；正常生成路径保持单消费者。
           const resOrWrapped = wrapBodyForDebug(res, seq, startMs)
 
-          if (!chunkAbortCtl) {
+          const sse =
+            resOrWrapped.body !== null &&
+            resOrWrapped.headers.get("content-type")?.includes("text/event-stream") === true
+          if (!sse) {
             try {
-              fetchDebug.info(`fetch #${seq} done (no chunk wrap)`, {
+              fetchDebug.info(`fetch #${seq} done (no SSE wrap)`, {
                 seq,
                 duration_ms: Date.now() - startMs,
               })
@@ -2303,11 +2685,31 @@ const layer: Layer.Layer<
             return resOrWrapped
           }
 
-          const wrapped = wrapSSE(resOrWrapped, chunkIdleTimeoutMs ?? 0, chunkAbortCtl, seq)
+          const wrapped = wrapSSE(resOrWrapped, chunkTimeoutMs, chunkAbortCtl, seq, detachAll, {
+            providerID: model.providerID,
+            modelID: model.id,
+            sessionID: requestHeaders.get("x-session-affinity") ?? undefined,
+            parentSessionID: requestHeaders.get("x-parent-session-id") ?? undefined,
+            gatewayRequestID:
+              resOrWrapped.headers.get("x-oneapi-request-id") ??
+              resOrWrapped.headers.get("x-request-id") ??
+              undefined,
+            dispatcherActive,
+            optionsTimeoutMs:
+              typeof options["timeout"] === "number"
+                ? options["timeout"]
+                : options["timeout"] === false
+                  ? false
+                  : null,
+            chunkTimeoutMs: chunkTimeoutMs > 0 ? chunkTimeoutMs : null,
+            responseHeadersMs,
+            requestStartedAt: startMs,
+          })
           try {
             fetchDebug.info(`fetch #${seq} wrapped SSE`, {
               seq,
-              chunk_timeout_ms: chunkTimeout,
+              chunk_timeout_ms: chunkTimeoutMs > 0 ? chunkTimeoutMs : null,
+              dispatcher_active: dispatcherActive,
             })
           } catch {}
           return wrapped
@@ -2326,6 +2728,7 @@ const layer: Layer.Layer<
             ...options,
           })
           s.sdk.set(key, loaded)
+          s.sdkProviders.set(key, model.providerID)
           return loaded as SDK
         }
 
@@ -2350,6 +2753,7 @@ const layer: Layer.Layer<
           ...options,
         })
         s.sdk.set(key, loaded)
+        s.sdkProviders.set(key, model.providerID)
         return loaded as SDK
       } catch (e) {
         if (e instanceof AuthError) throw e
@@ -2358,18 +2762,35 @@ const layer: Layer.Layer<
     }
 
     const getProvider = Effect.fn("Provider.getProvider")(function* (providerID: ProviderID) {
+      const current = yield* InstanceState.get(state)
+      if (current.providers[providerID]) {
+        // 本地已可用：只给远程刷新一个短暂的合流窗口，慢 API 不会长时间阻塞。
+        yield* Effect.promise(() => withGrace(refreshRemoteProviders(current)))
+        return yield* InstanceState.use(state, (s) => s.providers[providerID])
+      }
       yield* syncRemoteProviders()
       return yield* InstanceState.use(state, (s) => s.providers[providerID])
     })
 
     const getModel = Effect.fn("Provider.getModel")(function* (providerID: ProviderID, modelID: ModelID) {
+      const initial = yield* InstanceState.get(state)
+      const configured = initial.providers[providerID]?.source === "config"
+        ? initial.providers[providerID].models[modelID]
+        : undefined
+      if (configured) return configured
+
+      // 本地已有模型时优先解析；只给远程刷新一个短暂的合流窗口，慢 API 不会长时间阻塞。
+      const local = initial.providers[providerID]?.models[modelID]
+      if (local) {
+        yield* Effect.promise(() => withGrace(refreshRemoteProviders(initial)))
+        const refreshed = yield* InstanceState.get(state)
+        return refreshed.providers[providerID]?.models[modelID] ?? local
+      }
+
       yield* syncRemoteProviders()
       const s = yield* InstanceState.get(state)
       const provider = s.providers[providerID]
-      const configured = provider?.source === "config" ? provider.models[modelID] : undefined
-      if (configured) return configured
-
-      const catalog = yield* Effect.promise(modelsApiCatalog)
+      const catalog = s.remoteCatalog
       if (catalog) {
         const remote = Option.getOrUndefined(decodeModelsApiProvider(catalog[providerID]))
         const remoteModel =
@@ -2394,8 +2815,8 @@ const layer: Layer.Layer<
         throw new ModelNotFoundError({ providerID, modelID, suggestions: matches.map((match) => match.target) })
       }
 
-      const local = provider?.models[modelID]
-      if (local) return local
+      const resolvedLocal = provider?.models[modelID]
+      if (resolvedLocal) return resolvedLocal
 
       if (!provider) {
         const available = Object.keys(s.providers)
@@ -2409,11 +2830,18 @@ const layer: Layer.Layer<
     })
 
     const getLanguage = Effect.fn("Provider.getLanguage")(function* (model: Model) {
-      yield* syncRemoteProviders()
+      const initial = yield* InstanceState.get(state)
+      // 本地已有 Provider 时只等一个短暂的远程合流窗口；缺失时才同步补齐。
+      if (initial.providers[model.providerID]) {
+        yield* Effect.promise(() => withGrace(refreshRemoteProviders(initial)))
+      } else {
+        yield* syncRemoteProviders()
+      }
       yield* syncRequiredApiKeys()
       const s = yield* InstanceState.get(state)
       const envs = yield* env.all()
       const provider = s.providers[model.providerID]
+      if (!provider) return yield* Effect.die(new Error(`Provider not found: ${model.providerID}`))
       if (provider.options.requires_api_key === true && provider.options.api_key_configured !== true) {
         return yield* Effect.die(new Error(`请先为提供商 ${provider.name} 配置 API Key`))
       }
@@ -2421,8 +2849,7 @@ const layer: Layer.Layer<
         typeof provider.options["baseURL"] === "string" && provider.options["baseURL"] !== ""
           ? provider.options["baseURL"]
           : undefined
-      const remoteApi =
-        provider.source === "remote" ? yield* Effect.promise(() => modelsApiProviderUrl(model.providerID)) : undefined
+      const remoteApi = provider.source === "remote" ? modelsApiProviderUrlCached(model.providerID) : undefined
       const key = `${model.providerID}/${model.id}/${remoteApi ?? configuredBaseURL ?? model.api.url}`
       if (s.models.has(key)) return s.models.get(key)!
 
@@ -2526,7 +2953,12 @@ const layer: Layer.Layer<
     })
 
     const getTitleModel = Effect.fn("Provider.getTitleModel")(function* (providerID: ProviderID, modelID: ModelID) {
-      yield* syncRemoteProviders()
+      const initial = yield* InstanceState.get(state)
+      if (initial.providers[providerID]) {
+        yield* Effect.promise(() => withGrace(refreshRemoteProviders(initial)))
+      } else {
+        yield* syncRemoteProviders()
+      }
       const s = yield* InstanceState.get(state)
       const provider = s.providers[providerID]
       const selected = resolveTitleModelID(provider, modelID)
@@ -2583,7 +3015,111 @@ const layer: Layer.Layer<
       }
     })
 
-    return Service.of({ list, getProvider, getModel, getTitleModel, getLanguage, closest, getSmallModel, defaultModel })
+    const probeEndpoint = Effect.fn("Provider.probeEndpoint")(function* (model: Model) {
+      const s = yield* InstanceState.get(state)
+      const envs = yield* env.all()
+      const resolved = resolveEndpoint(model, s, envs)
+      if (!resolved.baseURL) return undefined
+      const base = resolved.baseURL
+        .replace(/\/+$/, "")
+        .replace(/\/(?:chat\/completions|completions|responses|messages)$/i, "")
+      const url = `${base}/models`
+      if (!url.startsWith("http")) return undefined
+      const headers = { ...resolved.headers }
+      if (resolved.apiKey && !Object.keys(headers).some((key) => key.toLowerCase() === "authorization")) {
+        headers["Authorization"] = `Bearer ${resolved.apiKey}`
+      }
+      // 与 resolveSDK 的 fetch 包装器保持一致：OpenAI 兼容网关可能依赖
+      // Octo-Authorization 透传 Bearer token，探测请求也必须带上。
+      if (resolved.npm === "@ai-sdk/openai-compatible") {
+        const authorization = Object.entries(headers).find(([key]) => key.toLowerCase() === "authorization")?.[1]
+        if (authorization?.startsWith("Bearer ")) headers["Octo-Authorization"] = authorization
+      }
+      const dispatcher = shouldUseBypassDispatcher(model.providerID, url)
+        ? yield* Effect.promise(() => getBypassDispatcher())
+        : undefined
+      // 凭据不只在 apiKey 字段里：显式 Authorization / api-key 头同样是有效鉴权。
+      // 只认标准鉴权头，不把任意自定义头当作有效认证。
+      const hasAuthHeader = Object.keys(headers).some((key) => AUTH_HEADER_KEYS.has(key.toLowerCase()))
+      return {
+        url,
+        headers,
+        npm: resolved.npm,
+        fetchImpl: resolved.customFetch,
+        dispatcher: dispatcher ?? undefined,
+        requiresApiKey: resolved.options["requires_api_key"] === true,
+        hasApiKey: Boolean(resolved.apiKey) || hasAuthHeader,
+      } satisfies ProbeEndpoint
+    })
+
+    const routingModels = Effect.fn("Provider.routingModels")(function* () {
+      const current = yield* InstanceState.get(state)
+      const cfg = yield* config.get()
+      const envs = yield* env.all()
+      const catalog =
+        modelsApiCatalogCached() ??
+        (current.remoteCatalogGeneration === modelsApiGeneration() ? current.remoteCatalog : undefined)
+      const models = Object.values(current.providers).flatMap((info) => {
+        if (typeof info.options.fetch === "function") return []
+        if (Auth.authorizationRevision(info.id) > current.authGeneration) return []
+        if (cfg.disabled_providers?.includes(info.id)) return []
+        if (cfg.enabled_providers && !cfg.enabled_providers.includes(info.id)) return []
+        // Reuse the accepted Provider catalog across refresh TTLs, but never across account/config generations.
+        const remote = catalog ? Option.getOrUndefined(decodeModelsApiProvider(catalog[info.id])) : undefined
+        const authorized = remote ? new Set(Object.values(remote.models).map((model) => model.id)) : undefined
+        if (info.source === "remote" && !remote) return []
+        if (info.options.requires_api_key === true && !info.key) return []
+        if (
+          info.source !== "remote" &&
+          !info.key &&
+          info.source !== "api" &&
+          !info.options.apiKey &&
+          !info.env.some((name) => envs[name])
+        )
+          return []
+        return Object.values(info.models).filter((model) => {
+          if (model.status === "deprecated") return false
+          if (authorized && !authorized.has(model.id)) return false
+          if (cfg.provider?.[info.id]?.blacklist?.includes(model.id)) return false
+          const whitelist = cfg.provider?.[info.id]?.whitelist
+          return !whitelist || whitelist.includes(model.id)
+        })
+      })
+      return {
+        models,
+        // Digest is memory-only; never expose endpoints or credentials in diagnostics.
+        scope: createHash("sha256")
+          .update(
+            // 普通目录刷新不改变授权/服务身份：scope 只包含会影响授权的状态，
+            // 模型集合变化由下一次 select/validate 基于最新快照重新校验，避免误判为 RoutingBlocked。
+            JSON.stringify([
+              modelsApiGeneration(),
+              cfg.provider,
+              Object.values(current.providers).map((info) => [
+                info.id,
+                info.key,
+                info.options,
+                Auth.revision(info.id),
+                info.env.map((name) => envs[name]),
+              ]),
+            ]),
+          )
+          .digest("hex"),
+      }
+    })
+
+    return Service.of({
+      routingModels,
+      list,
+      getProvider,
+      getModel,
+      getTitleModel,
+      getLanguage,
+      closest,
+      getSmallModel,
+      defaultModel,
+      probeEndpoint,
+    })
   }),
 )
 

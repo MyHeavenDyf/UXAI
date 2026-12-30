@@ -130,6 +130,18 @@
   border-radius: 0 1px 0 0;
 }
 
+.studio-composer-icon-tool-ratio-icon-l {
+  position: absolute;
+  bottom: 2px;
+  left: 2px;
+  width: 2px;
+  height: 2px;
+  border: 0;
+  border-bottom: 0.5px solid #191919;
+  border-left: 0.5px solid #191919;
+  border-radius: 0 0 0 1px;
+}
+
 .studio-composer-icon-tool-text {
   color: #191919;
   white-space: nowrap;
@@ -491,6 +503,9 @@
   height: 36px;
   display: flex;
   align-items: center;
+  /* 文字不换行、不随操作栏变窄而收缩：放不下时整个操作栏收进「AI修图」下拉菜单 */
+  flex-shrink: 0;
+  white-space: nowrap;
   gap: 6px;
   padding: 0 12px;
   border: none;
@@ -513,6 +528,18 @@
   height: 20px;
   flex: 0 0 20px;
   background: currentColor;
+}
+
+/* 「涂鸦编辑」的图标：与旁边的图标一样作为遮罩使用，颜色跟随文字（平时深色，悬浮时变蓝）。
+   原图是 56×56，显示时缩到 20px，边缘清晰 */
+.studio-canvas-icon-doodle {
+  mask: url("./AI_paintbrush.png") center / contain no-repeat;
+  -webkit-mask: url("./AI_paintbrush.png") center / contain no-repeat;
+}
+
+.studio-canvas-icon-layer {
+  mask: url("./layer.png") center / contain no-repeat;
+  -webkit-mask: url("./layer.png") center / contain no-repeat;
 }
 
 .studio-canvas-icon-upscale {
@@ -1231,6 +1258,33 @@
   outline: none;
 }
 
+.studio-layer-separation-ratios {
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+}
+
+.studio-layer-separation-ratios .studio-image-settings-ratio {
+  width: 100%;
+}
+
+.studio-layer-separation-ratios .studio-image-settings-ratio:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.studio-layer-separation-ratios .studio-image-settings-ratio:disabled:hover {
+  background: transparent;
+}
+
+.studio-layer-separation-ratios .studio-image-settings-ratio:disabled.active,
+.studio-layer-separation-ratios .studio-image-settings-ratio:disabled.active:hover {
+  opacity: 1;
+  background: #fff;
+}
+
+.studio-layer-separation-resolution-label {
+  margin-top: 16px;
+}
+
 .studio-video-settings-quality {
   margin-bottom: 0;
 }
@@ -1268,6 +1322,7 @@
 .studio-capability-icon-5 { background-image: url("/studio/imgCreate5.svg"); }
 .studio-capability-icon-6 { background-image: url("/studio/imgCreate6.svg"); }
 .studio-capability-icon-7 { background-image: url("/studio/imgCreate7.svg"); }
+.studio-capability-icon-layer-separation { background-image: url("./layer_separation.png"); }
 
 .studio-style-option {
   width: 204px;

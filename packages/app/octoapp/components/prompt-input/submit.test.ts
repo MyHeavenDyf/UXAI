@@ -2,10 +2,12 @@ import { afterAll, beforeAll, beforeEach, describe, expect, mock, spyOn, test } 
 import type { Prompt } from "@/context/prompt"
 
 let createPromptSubmit: typeof import("./submit").createPromptSubmit
+let sendFollowupDraft: typeof import("./submit").sendFollowupDraft
 
 const createdClients: string[] = []
 const createdSessions: string[] = []
 const enabledAutoAccept: Array<{ sessionID: string; directory: string }> = []
+const disabledAutoAccept: Array<{ sessionID: string; directory: string }> = []
 const optimistic: Array<{
   directory?: string
   sessionID?: string
@@ -20,12 +22,20 @@ const storedSessions: Record<string, Array<{ id: string; title?: string }>> = {}
 const promoted: Array<{ directory: string; sessionID: string }> = []
 const sentShell: string[] = []
 const syncedDirectories: string[] = []
+const sentCommands: Array<Record<string, any>> = []
+const sentPrompts: Array<Record<string, any>> = []
 
 let params: { id?: string } = {}
 let selected = "/repo/worktree-a"
 let variant: string | undefined
+let modelSelection: { providerID: string; modelID: string; candidates?: string[] } = {
+  providerID: "provider",
+  modelID: "model",
+}
+let autoCandidatesSnapshot: string[] | undefined = ["provider-a/model-a", "provider-b/model-b"]
+let commandList: Array<{ name: string }> = []
 
-const promptValue: Prompt = [{ type: "text", content: "ls", start: 0, end: 2 }]
+let promptValue: Prompt = [{ type: "text", content: "ls", start: 0, end: 2 }]
 
 const clientFor = (directory: string) => {
   createdClients.push(directory)
@@ -44,9 +54,18 @@ const clientFor = (directory: string) => {
         sentShell.push(directory)
         return { data: undefined }
       },
-      prompt: async () => ({ data: undefined }),
-      promptAsync: async () => ({ data: undefined }),
-      command: async () => ({ data: undefined }),
+      prompt: async (input: Record<string, any>) => {
+        sentPrompts.push(input)
+        return { data: undefined }
+      },
+      promptAsync: async (input: Record<string, any>) => {
+        sentPrompts.push(input)
+        return { data: undefined }
+      },
+      command: async (input: Record<string, any>) => {
+        sentCommands.push(input)
+        return { data: undefined }
+      },
       abort: async () => ({ data: undefined }),
     },
     worktree: {
@@ -64,7 +83,7 @@ beforeAll(async () => {
   // mock.restore() in afterAll.
   const router = await import("@solidjs/router")
   spyOn(router, "useNavigate").mockReturnValue(() => undefined as never)
-  spyOn(router, "useParams").mockReturnValue(params as never)
+  spyOn(router, "useParams").mockImplementation(() => params as never)
 
   const toast = await import("@opencode-ai/ui/toast")
   spyOn(toast, "showToast").mockReturnValue(0 as never)
@@ -72,7 +91,12 @@ beforeAll(async () => {
   const localContext = await import("@/context/local")
   spyOn(localContext, "useLocal").mockReturnValue({
     model: {
-      current: () => ({ id: "model", provider: { id: "provider" } }),
+      current: () => ({ id: modelSelection.modelID, provider: { id: modelSelection.providerID } }),
+      request: () => ({
+        model: { ...modelSelection },
+        variant,
+        ...(autoCandidatesSnapshot !== undefined ? { autoCandidates: autoCandidatesSnapshot } : {}),
+      }),
       variant: { current: () => variant },
     },
     agent: {
@@ -87,8 +111,9 @@ beforeAll(async () => {
 
   const permissionContext = await import("@/context/permission")
   spyOn(permissionContext, "usePermission").mockReturnValue({
-    enableAutoAccept(sessionID: string, directory: string) {
-      enabledAutoAccept.push({ sessionID, directory })
+    initializeSession(sessionID: string, directory: string, choice: boolean | undefined) {
+      if (choice === true) enabledAutoAccept.push({ sessionID, directory })
+      if (choice === false) disabledAutoAccept.push({ sessionID, directory })
     },
   } as never)
 
@@ -123,7 +148,9 @@ beforeAll(async () => {
 
   const syncContext = await import("@/context/sync")
   spyOn(syncContext, "useSync").mockReturnValue({
-    data: { command: [] },
+    get data() {
+      return { command: commandList }
+    },
     session: {
       optimistic: {
         add: (value: {
@@ -146,6 +173,7 @@ beforeAll(async () => {
 
   const globalSyncContext = await import("@/context/global-sync")
   spyOn(globalSyncContext, "useGlobalSync").mockReturnValue({
+    todo: { set: () => undefined },
     child: (directory: string) => {
       syncedDirectories.push(directory)
       storedSessions[directory] ??= []
@@ -179,20 +207,28 @@ beforeAll(async () => {
 
   const mod = await import("./submit")
   createPromptSubmit = mod.createPromptSubmit
+  sendFollowupDraft = mod.sendFollowupDraft
 })
 
 beforeEach(() => {
   createdClients.length = 0
   createdSessions.length = 0
   enabledAutoAccept.length = 0
+  disabledAutoAccept.length = 0
   optimistic.length = 0
   optimisticSeeded.length = 0
   promoted.length = 0
   params = {}
   sentShell.length = 0
   syncedDirectories.length = 0
+  sentCommands.length = 0
+  sentPrompts.length = 0
   selected = "/repo/worktree-a"
   variant = undefined
+  modelSelection = { providerID: "provider", modelID: "model" }
+  autoCandidatesSnapshot = ["provider-a/model-a", "provider-b/model-b"]
+  commandList = []
+  promptValue = [{ type: "text", content: "ls", start: 0, end: 2 }]
   for (const key of Object.keys(storedSessions)) delete storedSessions[key]
 })
 
@@ -219,7 +255,11 @@ describe("prompt submit worktree selection", () => {
 
     const event = { preventDefault: () => undefined } as unknown as Event
 
+    const first = submit.handleSubmit(event)
+    expect(submit.creatingSession()).toBe(true)
     await submit.handleSubmit(event)
+    await first
+    expect(submit.creatingSession()).toBe(false)
     selected = "/repo/worktree-b"
     await submit.handleSubmit(event)
 
@@ -234,12 +274,12 @@ describe("prompt submit worktree selection", () => {
     expect(syncedDirectories).toEqual(["/repo/worktree-a", "/repo/worktree-a", "/repo/worktree-b", "/repo/worktree-b"])
   })
 
-  test("applies auto-accept to newly created sessions", async () => {
+  test.each([true, false, undefined])("applies the draft approval choice %s only to the new session", async (choice) => {
     const submit = createPromptSubmit({
       info: () => undefined,
       imageAttachments: () => [],
       commentCount: () => 0,
-      autoAccept: () => true,
+      autoAccept: () => choice,
       mode: () => "shell",
       working: () => false,
       editor: () => undefined,
@@ -258,7 +298,9 @@ describe("prompt submit worktree selection", () => {
 
     await submit.handleSubmit(event)
 
-    expect(enabledAutoAccept).toEqual([{ sessionID: "session-1", directory: "/repo/worktree-a" }])
+    const created = { sessionID: "session-1", directory: "/repo/worktree-a" }
+    expect(enabledAutoAccept).toEqual(choice === true ? [created] : [])
+    expect(disabledAutoAccept).toEqual(choice === false ? [created] : [])
   })
 
   test("includes the selected variant on optimistic prompts", async () => {
@@ -321,6 +363,202 @@ describe("prompt submit worktree selection", () => {
 
     expect(storedSessions["/repo/worktree-a"]).toEqual([{ id: "session-1", title: "New session 1" }])
     expect(optimisticSeeded).toEqual([true])
+  })
+})
+
+describe("prompt submit Auto command candidates", () => {
+  const makeSubmit = (overrides: Partial<Parameters<typeof createPromptSubmit>[0]> = {}) =>
+    createPromptSubmit({
+      info: () => ({ id: "session-1" }),
+      imageAttachments: () => [],
+      commentCount: () => 0,
+      autoAccept: () => false,
+      mode: () => "normal",
+      working: () => false,
+      editor: () => undefined,
+      queueScroll: () => undefined,
+      promptLength: (value) => value.reduce((sum, part) => sum + ("content" in part ? part.content.length : 0), 0),
+      addToHistory: () => undefined,
+      resetHistoryNavigation: () => undefined,
+      setMode: () => undefined,
+      setPopover: () => undefined,
+      onSubmit: () => undefined,
+      ...overrides,
+    })
+
+  const event = { preventDefault: () => undefined } as unknown as Event
+
+  beforeEach(() => {
+    params = { id: "session-1" }
+    commandList = [{ name: "ICT" }]
+    promptValue = [{ type: "text", content: "/ICT 领域规范评估", start: 0, end: 16 }]
+  })
+
+  test("sends Auto candidates and the selected variant with slash commands", async () => {
+    modelSelection = {
+      providerID: "auto",
+      modelID: "auto",
+      candidates: ["provider-a/model-a", "provider-b/model-b"],
+    }
+    variant = "none"
+
+    await makeSubmit().handleSubmit(event)
+
+    expect(sentCommands).toHaveLength(1)
+    expect(sentCommands[0]).toMatchObject({
+      sessionID: "session-1",
+      command: "ICT",
+      arguments: "领域规范评估",
+      agent: "agent",
+      model: "auto/auto",
+      variant: "none",
+      candidates: ["provider-a/model-a", "provider-b/model-b"],
+    })
+  })
+
+  test("keeps Auto candidates when a slash command carries image attachments", async () => {
+    modelSelection = { providerID: "auto", modelID: "auto", candidates: ["provider-a/model-a"] }
+    variant = "high"
+    const images = [
+      {
+        id: "img-1",
+        type: "image" as const,
+        filename: "shot.png",
+        mime: "image/png",
+        dataUrl: "data:image/png;base64,AAA",
+      },
+    ]
+
+    await makeSubmit({ imageAttachments: () => images }).handleSubmit(event)
+
+    expect(sentCommands[0]).toMatchObject({
+      model: "auto/auto",
+      variant: "high",
+      candidates: ["provider-a/model-a"],
+      parts: [
+        expect.objectContaining({
+          type: "file",
+          mime: "image/png",
+          filename: "shot.png",
+          url: "data:image/png;base64,AAA",
+        }),
+      ],
+    })
+  })
+
+  test("does not send model candidates for a manual model but preserves the Auto scope", async () => {
+    modelSelection = { providerID: "provider", modelID: "manual" }
+    autoCandidatesSnapshot = ["provider-a/model-a", "provider-b/model-b"]
+    variant = "high"
+
+    await makeSubmit().handleSubmit(event)
+
+    expect(sentCommands[0]).toMatchObject({
+      model: "provider/manual",
+      variant: "high",
+      autoCandidates: ["provider-a/model-a", "provider-b/model-b"],
+    })
+    expect("candidates" in sentCommands[0]!).toBe(false)
+  })
+
+  test("snapshots Auto candidates into queued drafts", async () => {
+    modelSelection = { providerID: "auto", modelID: "auto", candidates: ["provider-a/model-a"] }
+    autoCandidatesSnapshot = ["provider-a/model-a"]
+    variant = "low"
+    const queued: any[] = []
+
+    await makeSubmit({
+      shouldQueue: () => true,
+      onQueue: (draft) => queued.push(draft),
+    }).handleSubmit(event)
+
+    expect(queued).toHaveLength(1)
+    expect(queued[0].model).toEqual({ providerID: "auto", modelID: "auto", candidates: ["provider-a/model-a"] })
+    expect(queued[0].autoCandidates).toEqual(["provider-a/model-a"])
+    expect(queued[0].variant).toBe("low")
+  })
+
+  test("queued draft sends keep Auto candidates on the followed-up command", async () => {
+    promptValue = [{ type: "text", content: "/ICT 领域规范评估", start: 0, end: 16 }]
+    modelSelection = { providerID: "auto", modelID: "auto", candidates: ["provider-a/model-a", "provider-b/model-b"] }
+    autoCandidatesSnapshot = ["provider-a/model-a", "provider-b/model-b"]
+    variant = "none"
+    const draft: any = {
+      sessionID: "session-1",
+      sessionDirectory: "/repo/main",
+      prompt: promptValue,
+      context: [],
+      agent: "agent",
+      model: { providerID: "auto", modelID: "auto", candidates: ["provider-a/model-a", "provider-b/model-b"] },
+      variant: "none",
+      autoCandidates: ["provider-a/model-a", "provider-b/model-b"],
+    }
+    const client = {
+      session: {
+        command: async (input: Record<string, any>) => {
+          sentCommands.push(input)
+          return { data: undefined }
+        },
+        promptAsync: async (input: Record<string, any>) => {
+          sentPrompts.push(input)
+          return { data: undefined }
+        },
+      },
+    }
+    const globalSync = {
+      child: () => [{ session: [] }, () => undefined],
+    }
+    const sync = {
+      data: { command: [{ name: "ICT" }] },
+      session: { optimistic: { add: () => undefined, remove: () => undefined } },
+    }
+
+    const ok = await sendFollowupDraft({
+      client: client as any,
+      globalSync: globalSync as any,
+      sync: sync as any,
+      draft,
+    } as any)
+
+    expect(ok).toBe(true)
+    expect(sentCommands[0]).toMatchObject({
+      sessionID: "session-1",
+      command: "ICT",
+      arguments: "领域规范评估",
+      model: "auto/auto",
+      variant: "none",
+      candidates: ["provider-a/model-a", "provider-b/model-b"],
+      autoCandidates: ["provider-a/model-a", "provider-b/model-b"],
+    })
+  })
+
+  test("keeps Auto candidates on ordinary prompts", async () => {
+    promptValue = [{ type: "text", content: "hello", start: 0, end: 5 }]
+    modelSelection = {
+      providerID: "auto",
+      modelID: "auto",
+      candidates: ["provider-a/model-a", "provider-b/model-b"],
+    }
+    variant = "max"
+
+    await makeSubmit().handleSubmit(event)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(sentPrompts[0]).toMatchObject({
+      model: { providerID: "auto", modelID: "auto", candidates: ["provider-a/model-a", "provider-b/model-b"] },
+      variant: "max",
+      autoCandidates: ["provider-a/model-a", "provider-b/model-b"],
+    })
+    expect(optimistic[0]).toMatchObject({
+      message: {
+        model: {
+          providerID: "auto",
+          modelID: "auto",
+          candidates: ["provider-a/model-a", "provider-b/model-b"],
+          variant: "max",
+        },
+      },
+    })
   })
 })
 

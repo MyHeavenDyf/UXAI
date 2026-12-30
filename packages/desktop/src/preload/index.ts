@@ -1,7 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron"
-// jk-j60099994-replace-with-dyf-bridge-preload-import-start
-import type { AsrResultEvent, DownloadSavePathInfo, ElectronAPI, InitStep, SessionTransferProgress, SqliteMigrationProgress } from "./types"
-// jk-j60099994-replace-with-dyf-bridge-preload-import-end
+import type { UpdateProgress, AsrResultEvent, DownloadSavePathInfo, ElectronAPI, InitStep, SessionTransferProgress, SqliteMigrationProgress } from "./types"
 
 const api: ElectronAPI = {
   killSidecar: () => ipcRenderer.invoke("kill-sidecar"),
@@ -79,6 +77,8 @@ const api: ElectronAPI = {
     return () => ipcRenderer.removeListener("asr-result", handler)
   },
   openPath: (path, app) => ipcRenderer.invoke("open-path", path, app),
+  getMacAddress: () => ipcRenderer.invoke("get-mac-address"),
+  getIpAddress: () => ipcRenderer.invoke("get-ip-address"),
   fastuiPreviewOpen: (target) => ipcRenderer.invoke("fastui-preview-open", target),
   fastuiPreviewRestart: (target) => ipcRenderer.invoke("fastui-preview-restart", target),
   fastuiPreviewPrepare: (target) => ipcRenderer.invoke("fastui-preview-prepare", target),
@@ -133,7 +133,7 @@ const api: ElectronAPI = {
   checkUpdateReadiness: () => ipcRenderer.invoke("check-update-readiness"),
   installUpdate: () => ipcRenderer.invoke("install-update"),
   onUpdateDownloadProgress: (callback) => {
-    const handler = (_event: Electron.IpcRendererEvent, percent: number) => callback(percent)
+    const handler = (_event: Electron.IpcRendererEvent, progress: UpdateProgress) => callback(progress)
     ipcRenderer.on("update-download-progress", handler)
     return () => ipcRenderer.removeListener("update-download-progress", handler)
   },
@@ -145,12 +145,9 @@ const api: ElectronAPI = {
     ipcRenderer.on("app-reopen", callback)
     return () => ipcRenderer.removeListener("app-reopen", callback)
   },
-  // jk-j60099994-replace-with-dyf-bridge-preload-api-start
-  // jk-j60099994-replace-with-dyf-bridge-preload-api-end
   setBackgroundColor: (color: string) => ipcRenderer.invoke("set-background-color", color),
   getSkillsConfig: () => ipcRenderer.invoke("get-skills-config"),
   setSkillsConfig: (config) => ipcRenderer.invoke("set-skills-config", config),
-  mcpConfigWrite: (input) => ipcRenderer.invoke("mcp-config-write", input),
   getSkillConfig: () => ipcRenderer.invoke("get-skill-config"),
   setSkillConfig: (config) => ipcRenderer.invoke("set-skill-config", config),
   // jk-j60099994-replace-with-60062650-preload-index-1-start
@@ -210,8 +207,8 @@ const api: ElectronAPI = {
   // D-SEC-6①(6-3):文件类 IPC 的显式授权通道 —— 主进程弹窗选目录,本次会话放行(不落盘)。
   authorizeFileRoot: () => ipcRenderer.invoke("authorize-file-root"),
   // Pipeline API IPC bridge — renderer 内网调用时通过此通道请求主进程 net.fetch(绕 CORS)
-  pipelineRequest: (url, method, uiplusToken, body, headers) =>
-    ipcRenderer.invoke("pipeline-request", url, method, uiplusToken, body, headers),
+  pipelineRequest: (url, method, uiplusToken, body, headers, timeoutMs) =>
+    ipcRenderer.invoke("pipeline-request", url, method, uiplusToken, body, headers, timeoutMs),
   getAssetsConfig: () => ipcRenderer.invoke("get-assets-config"),
   // jk-j60099994-replace-with-index-1-start
   startLogin: () => ipcRenderer.invoke("auth:start-login"),
@@ -259,6 +256,14 @@ const api: ElectronAPI = {
     ipcRenderer.invoke("configure-proxy", account, password, noProxy, proxyHost, proxyOptionId),
   // jk-j60099994-replace-with-yjt-pixso-preload-index-1-start
   // jk-j60099994-replace-with-yjt-pixso-preload-index-1-end
+}
+
+// mcpConfigWrite 按需兜底(原 dyf-bridge 标记块注入时代的历史遗留:流水线可能注入
+// 同名定义,字面量内重复 key 会让 esbuild 报 duplicate key,故改为创建后按需补齐)。
+// 标记块已于 2026-12-26 删除(记录见 opencode_modify/dyf-bridge-markers.md),
+// 此兜底保留为唯一定义,防御写法维持不变。
+if (!api.mcpConfigWrite) {
+  api.mcpConfigWrite = (input) => ipcRenderer.invoke("mcp-config-write", input)
 }
 
 contextBridge.exposeInMainWorld("api", api)

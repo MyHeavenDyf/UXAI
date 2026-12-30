@@ -1202,6 +1202,7 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     const { Bus } = await import("../../src/bus")
     const { Session } = await import("../../src/session/session")
     const { SessionPrompt } = await import("../../src/session/prompt")
+    const { Provider } = await import("../../src/provider/provider")
     const { Database } = await import("../../src/storage/db")
     const { WithInstance } = await import("../../src/project/with-instance")
     const { AppRuntime } = await import("../../src/effect/app-runtime")
@@ -1241,9 +1242,10 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
             const schedule = yield* Schedule.Service
             const sessions = yield* Session.Service
             const prompts = yield* SessionPrompt.Service
+            const provider = yield* Provider.Service
             const bus = yield* Bus.Service
             const state = { directory: workspace, active: new Set<string>(), workerScope: yield* Scope.make() }
-            yield* tick({ bus, schedule, sessions, prompts }, state)
+            yield* tick({ bus, schedule, sessions, prompts, provider }, state)
             // Wait for the forked run to settle before closing its scope.
             for (let attempt = 0; attempt < 120; attempt += 1) {
               const row = Database.use((db) =>

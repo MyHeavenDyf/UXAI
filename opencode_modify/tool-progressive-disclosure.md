@@ -310,3 +310,55 @@ metaBlocked = toolSearch && MCP keys 与保留名有交集 → elog.warn 一次
 **二次否决（MCP Schema 校验缺口）：** 复审换了个说法（dynamicTool 创建）再提。实测：`dynamicTool(tool) = {...tool, type: "dynamic"}`（provider-utils dist 源码）——纯 type 标记，不包装 inputSchema；本仓库 MCP 工具的 inputSchema 是 `jsonSchema(schema)`（无 validate 选项 → `validate == null`），AI SDK 核心层 `doParseToolCall` 对无校验器 schema 走 `safeValidateTypes`/`safeParseJSON` 直接放行（只做 JSON 解析）。**直传与信封路径行为一致：都不做客户端参数校验，校验责任在 MCP Server 端，无回归。** 按需加校验是新增行为（需引 JSON-Schema 校验依赖），仍不随本 PR 引入。
 
 **验证：** prompt `-t "tool search"` 6 过（含新增 studio 用例）、portable-insight-files 1 过、restore-draft 17 过、opencode/app typecheck 过。portable.test.ts 全文件并行跑的 3 个超时/FK 约束失败经 stash 基线对比确认为预存本地抖动（隔离单跑即过或基线同败），与改动无关。
+
+## 十三、基础工具回归直传（2026-12-26）
+
+全局 defer（§十一）放量后实测**工具调用失败率上升**：两步链路（search_tools → execute_tool 信封）是主要失败面——
+
+- 信封参数嵌套错位（目标参数放信封层而非 `params` 内）静默变空参发给工具/MCP 服务端，报与根因无关的错误（guardExecuteParams 只能拦后自纠一次，失败已发生）；
+- 模型从重放历史学错形态后裸传内层参数（tool_name 为空 → Unknown tool → 重搜循环）；
+- `select:` 名字拼写偏差 / 关键词搜索未命中引发反复 search，多轮往返浪费且可能触发 failure policy 提前放弃。
+
+**决策**：高频基础工具回归直传，defer 桶收缩到业务/长尾工具 + 全部 MCP。
+
+### 实现（一行集合 + 注释/测试同步）
+
+`tool/tool-search.ts` 的 `CORE_DIRECT_TOOLS` 从 `{invalid, question, task, plan_exit, skill}` 扩为三层：
+
+```
+交互协议层: invalid, question, task, plan_exit, skill
+基础工作层: bash, read, write, edit, apply_patch, glob, grep, lsp, webfetch, websearch
+insight 层: knowledge_search, insight_report_search, get_session_identity, extract_document
+```
+
+- **todowrite 留在 defer 桶**（8.8KB 全库最大单工具描述,低频长描述,继续按需支付）。
+- insight 层的可见性本身由 registry（agent=octo_insight 三件）与 permission（extract_document defaults deny、insight 链显式 allow）限定,进 CORE 只对 insight 会话生效,等效 insight 专属直传。
+- insight 的 MCP（uxr-tool）另经 `BUILTIN_DIRECT_MCP` 直传（`config/builtin-mcp.ts` 加一个名字）。其 5 个业务工具（key_findings/run_guide_analysis/run_usability_analysis/mindmap/search_reports）在非 chip turn 本就由 buildToolGate 按 `user.tools=false` 关闭——llm.ts resolveTools 在 wire 层过滤,直传/defer 同效;常驻 wire 的只有 get_task_result/stop_task 查询类工具,chip turn 单次直调语义不变。
+
+`session/prompt.ts` 的 `deferBuiltin` 过滤逻辑零改动（它本就按 CORE_DIRECT_TOOLS 排除）——直传工具走 flag-off 同款直传分支，权限过滤仍在 llm.ts wire 层。defer 桶剩余：`schedule_*`、生图（jimeng/internel，生图轮直传例外不变）、todowrite、`components_docs`（默认 deny）+ 全部用户 MCP（octo-d2c/uxr-tool 白名单直传不变）。
+
+### 成本
+
+- 固定成本回归：基础工具描述文本约 15KB（bash 6.3K 居首，≈4.5K token）+ JSON schema，每轮无条件支付——这是该功能当初要消除的成本，可靠性优先的明确取舍；
+- insight 会话额外常驻：insight 四件 + uxr-tool 查询类工具的 schema（业务工具被 chip gate 关闭,不占 wire）；
+- 长尾工具（schedule/生图/todowrite/用户 MCP）继续享受按需支付，元工具与公告机制不变。
+
+### 测试适配（prompt.test.ts 五处）
+
+| 用例 | 适配 |
+|---|---|
+| defers only non-basic tools（原 defers all non-core） | 断言反转：bash/read/webfetch **直传**；defer 名单断言改 schedule_*；公告不含 `- bash`/`- read` |
+| two-step workflow | bash 已直传无法走两步链路，改用仍 defer 的 `schedule_list`（空参安全、无副作用）；信封形态断言同构保留 |
+| deny before bucket | deny 目标从 bash 改为 schedule_list（deny 直传工具测不到桶剔除语义） |
+| MCP defer（agent=build） | `not.toContain("bash")` → `toContain("bash")`（基础直传全局生效）；MCP defer 断言不变 |
+| 撞名降级 | 断言不变；注释更新：bash 直传已是常态，降级证据 = MCP 直传 + 无元工具 + 无公告 |
+
+agent.test.ts / agent.ts 注释同步（"read/write 只能经 search/execute 调用"已过时）。studio 生图用例、信封解包系列（delivery/instruction/portable）零改动——后者测的是解包逻辑本身，历史会话仍可含信封形态 part。builtin-mcp.test.ts 白名单前缀断言同步（uxr-tool 转正例,pixso 转负例）。
+
+### 验证
+
+- `bunx --bun bun@1.3.13 test test/tool/tool-search.test.ts`：41 pass；
+- `bunx --bun bun@1.3.13 test test/session/prompt.test.ts -t "tool search"`：6 pass；
+- `bunx --bun bun@1.3.13 test test/config/builtin-mcp.test.ts`：全过；
+- `test/agent/`：3 fail 均预存（stash 基线同败：octo-d2c MCP 绑定断言过期 2 例 + plugin-agent 超时 1 例，与本次无关）；
+- `bunx --bun bun@1.3.13 run typecheck` 过。

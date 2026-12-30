@@ -1,3 +1,4 @@
+import { octoWarn } from "@/utils/octo-log"
 export type SharedSessionModule = "design" | "insight" | "pattern" | "studio"
 export type PreparedSharedSession = { token: string; agent?: string; module: SharedSessionModule }
 
@@ -22,6 +23,6 @@ export async function openPreparedSharedSession<T>(input: {
     if (result) input.open(result, prepared.module)
     return result
   } finally {
-    await input.release(prepared.token).catch((error) => console.warn("[octo:share] release failed", error))
+    await input.release(prepared.token).catch((error) => octoWarn("[octo:share] release failed", error))
   }
 }

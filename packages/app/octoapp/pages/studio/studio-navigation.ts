@@ -1,3 +1,31 @@
+import { clearPendingGroup, setPendingGroup } from "@/context/pending-group"
+
+export function studioNewBoard(search: string) {
+  // entry=board alone is also used when exiting back to the board list.
+  return new URLSearchParams(search).get("new") === "board"
+}
+
+export function startStudioBoard(input: {
+  base: string
+  directory: string
+  current: { pathname: string; search: string }
+  groupID?: string
+  navigate: (url: string) => void
+}) {
+  clearPendingGroup("studio")
+  if (input.groupID) setPendingGroup("studio", input.groupID, input.directory)
+  const query = new URLSearchParams({ hint: crypto.randomUUID(), entry: "board", new: "board" })
+  if (studioCollection(input.current.search) === "board") {
+    query.set("from", "assets")
+    query.set("returnTo", input.current.pathname + input.current.search)
+  }
+  if (new URLSearchParams(input.current.search).get("from") === "assets") {
+    query.set("from", "assets")
+    query.set("returnTo", studioCollectionReturn(input.base, input.current.search))
+  }
+  input.navigate(`${input.base}?${query}`)
+}
+
 export function studioCollection(search: string) {
   const query = new URLSearchParams(search)
   if (query.get("list") === "board" || (query.has("history") && query.get("tab") === "board")) return "board"

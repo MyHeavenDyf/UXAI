@@ -7,6 +7,7 @@ import { Button } from "@opencode-ai/ui/button"
 import { useLanguage } from "@/context/language"
 import { highlightCode, getLanguageFromFilename } from "../../utils/code-highlight"
 import { timeAgoLabel } from "./labels"
+import { Markdown } from "@opencode-ai/ui/markdown"
 
 interface Props {
   file: ArtifactFile
@@ -187,8 +188,8 @@ export function PreviewPane(props: Props): JSX.Element {
             </Match>
 
             <Match when={isMarkdown()}>
-              <div class="prose prose-sm max-w-none text-[13px] p-3">
-                {content()?.content ?? ""}
+              <div class="prose prose-sm max-w-none text-[13px] p-3 h-full overflow-auto">
+                <Markdown text={content()?.content ?? ""} />
               </div>
             </Match>
 

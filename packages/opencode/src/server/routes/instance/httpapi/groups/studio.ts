@@ -60,10 +60,17 @@ export const StudioPaths = {
   historyDelete: `${root}/history/delete`,
   historyExcluded: `${root}/history/excluded`,
   historyRevision: `${root}/history/revision`,
+  layerDecompose: `${root}/layer-decompose`,
 } as const
 
 export const StudioPromptGenPayload = Schema.Struct({
   base64img: Schema.String,
+})
+
+// 涂鸦编辑的主体识别：一张图和输出分辨率，返回底图和各个图层
+export const StudioLayerDecomposePayload = Schema.Struct({
+  image: Schema.String,
+  resolution: Schema.optional(Schema.String),
 })
 
 const StudioStyleDimensionId = Schema.Literals([
@@ -184,6 +191,7 @@ export const StudioGenerationPayload = Schema.Struct({
     "image.inpaint",
     "image.outpaint",
     "image.fusion",
+    "image.layer-separation",
   ]),
   prompt: Schema.String,
   displayPrompt: Schema.optional(Schema.String),
@@ -243,6 +251,19 @@ const StudioGenerationImage = Schema.Struct({
   duration: Schema.optional(Schema.Number),
 })
 
+const StudioGenerationLayer = Schema.Struct({
+  image: Schema.String,
+  zIndex: Schema.Number,
+  size: Schema.optional(Schema.String),
+  outputFormat: Schema.optional(Schema.String),
+  boundingBox: Schema.optional(Schema.Struct({
+    absolute: Schema.optional(Schema.Array(Schema.Number)),
+    normalized: Schema.optional(Schema.Array(Schema.Number)),
+  })),
+  name: Schema.optional(Schema.String),
+  description: Schema.optional(Schema.String),
+})
+
 const StudioGenerationResult = Schema.Struct({
   id: Schema.String,
   sessionID: Schema.String,
@@ -284,11 +305,14 @@ const StudioGenerationResult = Schema.Struct({
   duration: Schema.optional(Schema.String),
   videoQualityMode: Schema.optional(Schema.Union([Schema.Literal("480"), Schema.Literal("720"), Schema.Literal("1080"), Schema.Literal("4k")])),
   images: Schema.Array(StudioGenerationImage),
+  layers: Schema.optional(Schema.Array(StudioGenerationLayer)),
   progress: Schema.Number,
   order: Schema.optional(Schema.Number),
   rawStatus: Schema.optional(Schema.Union([Schema.Number, Schema.String])),
   error: Schema.optional(Schema.String),
   request: Schema.optional(Schema.Unknown),
+  restorationInput: Schema.optional(Schema.Unknown),
+  restorationError: Schema.optional(Schema.String),
   response: Schema.optional(Schema.Unknown),
   rawBody: Schema.optional(Schema.String),
   createdAt: Schema.Number,
@@ -391,6 +415,14 @@ export const StudioApi = HttpApi.make("studio")
             submissionID: Schema.String,
             generationID: Schema.String,
             mediaID: Schema.String,
+            styleTemplate: Schema.optional(Schema.Unknown),
+            position: Schema.optional(Schema.Struct({ x: Schema.Finite, y: Schema.Finite })),
+            assets: Schema.optional(Schema.Array(Schema.Struct({
+              id: Schema.String,
+              name: Schema.String,
+              url: Schema.String,
+              role: Schema.Literals(["reference", "firstFrame", "lastFrame"]),
+            }))),
           }),
           success: Schema.Unknown,
           error: [ApiStudioGenerationError, ...boardErrors],
@@ -440,6 +472,17 @@ export const StudioApi = HttpApi.make("studio")
             identifier: "studio.prompt-gen.create",
             summary: "Generate prompt from reference image",
             description: "Returns generated prompt text from the internal image prompt generation API.",
+          }),
+        ),
+        HttpApiEndpoint.post("createLayerDecompose", StudioPaths.layerDecompose, {
+          payload: StudioLayerDecomposePayload,
+          success: described(Schema.Unknown, "Layer decomposition result"),
+          error: ApiStudioGenerationError,
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "studio.layer-decompose.create",
+            summary: "Decompose an image into layers",
+            description: "Creates a layer decomposition task for a single image, waits for it to finish, and returns the base image and the layers.",
           }),
         ),
         HttpApiEndpoint.post("createStyleDescriptionGen", StudioPaths.styleDescriptionGen, {

@@ -345,7 +345,8 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
       return
     }
 
-    const model = local.model.current()
+    const request = local.model.request()
+    const model = request.model
     if (!model) {
       showToast({
         title: language.t("toast.model.none.title"),
@@ -356,8 +357,11 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
 
     await sdk.client.session.summarize({
       sessionID,
-      modelID: model.id,
-      providerID: model.provider.id,
+      modelID: model.modelID,
+      providerID: model.providerID,
+      ...(model.candidates !== undefined ? { candidates: model.candidates } : {}),
+      ...(request.autoCandidates !== undefined ? { autoCandidates: request.autoCandidates } : {}),
+      ...(request.variant !== undefined ? { variant: request.variant } : {}),
     })
   }
 

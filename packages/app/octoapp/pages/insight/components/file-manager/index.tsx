@@ -8,6 +8,7 @@
 // insight 自包含:不 import make 目录下的组件;图标用 design-files-icons(拷贝自 make)。
 // 颜色/圆角统一走 --octo-* 主题变量。
 
+import { octoWarn } from "@/utils/octo-log"
 import { createEffect, createMemo, createSignal, For, Show, Switch, Match, on, onCleanup, batch } from "solid-js"
 import type { JSX } from "solid-js"
 import { Popover as Kobalte } from "@kobalte/core/popover"
@@ -83,7 +84,7 @@ function insightFileToArchiveTarget(file: InsightFile, sdkUrl: string, sdkDirect
           const buf = await api.readFileBuffer(file.path)
           if (buf) return new File([buf], file.name, { type: file.mime || undefined })
         } catch (err) {
-          console.warn("[octo:archive] read-local-failed", { path: file.path, err })
+          octoWarn("[octo:archive] read-local-failed", { path: file.path, err })
         }
       }
       // 兜底:走 SDK content 端点(非桌面端 / 读盘失败),base64 解码为二进制 → File。
@@ -97,7 +98,7 @@ function insightFileToArchiveTarget(file: InsightFile, sdkUrl: string, sdkDirect
         }
         return new File([c.content], file.name, { type: c.mimeType || file.mime || undefined })
       } catch (err) {
-        console.warn("[octo:archive] fetch-content-failed", { path: file.path, err })
+        octoWarn("[octo:archive] fetch-content-failed", { path: file.path, err })
       }
       return null
     },
@@ -123,7 +124,7 @@ function showFolderUploadResult(
     })
     return
   }
-  if (errors.length > 1) console.warn("[octo:files] folder-upload partial failures", { folderName, okCount, total, errors })
+  if (errors.length > 1) octoWarn("[octo:files] folder-upload partial failures", { folderName, okCount, total, errors })
   const summary =
     errors.length > 1 ? t("fileManager.toast.errors", { first: errors[0], count: errors.length }) : errors[0]
   if (okCount > 0) {
@@ -656,7 +657,7 @@ function FileManagerInner(props: {
         const buf = await api.readFileBuffer(file.path)
         if (buf) return new Blob([buf], { type: file.mime || undefined })
       } catch (err) {
-        console.warn("[octo:files] download-read-local-failed", { path: file.path, err })
+        octoWarn("[octo:files] download-read-local-failed", { path: file.path, err })
       }
     }
     const content = await fetchInsightContent(sdk.url, sdk.directory, file.path)

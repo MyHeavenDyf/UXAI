@@ -1,5 +1,6 @@
 import { createEffect, createSignal, on, onCleanup, onMount, Show, type JSX } from "solid-js"
 import { Portal } from "solid-js/web"
+import { createStore } from "solid-js/store"
 import { tracker } from "@/utils/tracker"
 
 const CONTROL_HIDE_DELAY_MS = 2500
@@ -17,7 +18,9 @@ export function StudioVideoPlayer(props: {
   class?: string
   mount: () => HTMLElement
   inline?: boolean
+  selected?: boolean
   initialFullscreen?: boolean
+  onRequestFullscreen?: () => void
   onExitFullscreen?: () => void
   onMetadata?: (media: { width: number; height: number; duration: number }) => void
   onPlay?: (video: HTMLVideoElement) => void
@@ -36,13 +39,24 @@ export function StudioVideoPlayer(props: {
   const [error, setError] = createSignal("")
   const [position, setPosition] = createSignal({ top: 0, left: 0, width: 0, height: 0, visible: false })
   const [mediaRatio, setMediaRatio] = createSignal(16 / 9)
+  const [pointer, setPointer] = createStore({ hovered: false, x: 0, y: 0 })
+  let playerRef!: HTMLDivElement
   let anchorRef!: HTMLDivElement
   let videoRef!: HTMLVideoElement
   let positionFrame = 0
   let disposed = false
+  let playbackAllowed = true
   let controlsTimer: ReturnType<typeof setTimeout> | undefined
   let playbackClickTimer: ReturnType<typeof setTimeout> | undefined
   const playing = () => playbackState() === "playing"
+  const compact = () => props.inline && !fullscreen()
+  const cardControlsVisible = () => pointer.hovered || props.selected
+
+  function pausePlayback() {
+    playbackAllowed = false
+    clearPlaybackClickTimer()
+    videoRef.pause()
+  }
 
   function updatePosition() {
     if (disposed || props.inline) return
@@ -64,8 +78,7 @@ export function StudioVideoPlayer(props: {
         )
         if (availableWidth <= 0 || availableHeight <= 0) {
           setPosition((position) => (position.visible ? { ...position, visible: false } : position))
-          clearPlaybackClickTimer()
-          if (!videoRef.paused) videoRef.pause()
+          pausePlayback()
           return
         }
         // 容器比视频宽 → 高度撑满；容器比视频高 → 宽度撑满
@@ -112,20 +125,26 @@ export function StudioVideoPlayer(props: {
   }
 
   function startPlayback(reportError: boolean) {
+    playbackAllowed = true
     if (videoRef.ended) {
       videoRef.currentTime = 0
       setCurrentTime(0)
     }
     setError("")
-    void videoRef.play().catch(() => {
-      if (reportError) setError("视频播放失败，请重试")
-    })
+    void videoRef.play().then(
+      () => {
+        if (disposed || !playbackAllowed) videoRef.pause()
+      },
+      () => {
+        if (reportError && !disposed && playbackAllowed) setError("视频播放失败，请重试")
+      },
+    )
   }
 
   function togglePlayback() {
     if (!videoRef.paused) {
       tracker.interaction({ module: "studio", name: "video-pause" })
-      videoRef.pause()
+      pausePlayback()
       return
     }
     tracker.interaction({ module: "studio", name: "video-play" })
@@ -140,8 +159,9 @@ export function StudioVideoPlayer(props: {
     }, PLAYBACK_CLICK_DELAY_MS)
   }
 
-  function playOnHover() {
-    if (props.inline || !videoRef.paused || error()) return
+  function playOnHover(event: MouseEvent) {
+    setPointer({ hovered: true, x: event.clientX, y: event.clientY })
+    if (fullscreen() || !videoRef.paused || error()) return
     if (!audioPreferenceTouched()) videoRef.muted = true
     startPlayback(false)
   }
@@ -162,9 +182,20 @@ export function StudioVideoPlayer(props: {
   }
 
   function exitFullscreen() {
+    const wasFullscreen = fullscreen()
     setFullscreen(false)
     setControlsVisible(true)
     props.onExitFullscreen?.()
+    if (!wasFullscreen) return
+    // The inline host has moved back into the card before checking the pointer.
+    queueMicrotask(() => {
+      if (disposed || fullscreen()) return
+      const rect = playerRef.getBoundingClientRect()
+      const hovered =
+        pointer.x >= rect.left && pointer.x < rect.right && pointer.y >= rect.top && pointer.y < rect.bottom
+      setPointer("hovered", hovered)
+      if (!hovered) pausePlayback()
+    })
   }
 
   function toggleFullscreen() {
@@ -174,6 +205,7 @@ export function StudioVideoPlayer(props: {
       return
     }
     tracker.interaction({ module: "studio", name: "video-fullscreen-enter" })
+    if (props.onRequestFullscreen) return props.onRequestFullscreen()
     setFullscreen(true)
     setControlsVisible(true)
   }
@@ -184,7 +216,7 @@ export function StudioVideoPlayer(props: {
         disposed = true
         clearControlsTimer()
         clearPlaybackClickTimer()
-        videoRef.pause()
+        pausePlayback()
         inlineHost.remove()
       })
       return
@@ -219,7 +251,7 @@ export function StudioVideoPlayer(props: {
       cancelAnimationFrame(positionFrame)
       clearControlsTimer()
       clearPlaybackClickTimer()
-      videoRef.pause()
+      pausePlayback()
     })
   })
 
@@ -244,7 +276,7 @@ export function StudioVideoPlayer(props: {
         setError("")
         setMediaRatio(16 / 9)
         if (videoRef) {
-          videoRef.pause()
+          pausePlayback()
           videoRef.load()
         }
       },
@@ -281,12 +313,13 @@ export function StudioVideoPlayer(props: {
       />
       <Portal mount={inlineHost ?? props.mount()}>
         <div
+          ref={playerRef!}
           class="studio-video-player"
           classList={{
             fullscreen: fullscreen(),
             "controls-hidden": !controlsVisible(),
             "studio-video-player-inline": props.inline,
-            compact: props.inline && !fullscreen(),
+            compact: compact(),
           }}
           style={
             fullscreen() || props.inline
@@ -300,22 +333,42 @@ export function StudioVideoPlayer(props: {
                 }
           }
           on:pointerdown={(event) => {
-            if (props.inline) event.stopPropagation()
+            if (
+              props.inline &&
+              (!compact() || (event.target instanceof Element && event.target.closest("button, input")))
+            )
+              event.stopPropagation()
           }}
           on:mousedown={(event) => {
-            if (props.inline) event.stopPropagation()
+            if (
+              props.inline &&
+              (!compact() || (event.target instanceof Element && event.target.closest("button, input")))
+            )
+              event.stopPropagation()
           }}
           on:keydown={(event) => {
-            if (props.inline) event.stopPropagation()
+            if (
+              props.inline &&
+              (!compact() || (event.target instanceof Element && event.target.closest("button, input")))
+            )
+              event.stopPropagation()
           }}
           on:wheel={(event) => {
             if (props.inline && event.target instanceof Element && event.target.closest("input, button"))
               event.stopPropagation()
           }}
-          onMouseMove={scheduleControlsHide}
+          onMouseMove={(event) => {
+            setPointer({ x: event.clientX, y: event.clientY })
+            scheduleControlsHide()
+          }}
           onMouseEnter={playOnHover}
-          onMouseLeave={() => {
-            if (fullscreen() && playing() && !focused()) setControlsVisible(false)
+          onMouseLeave={(event) => {
+            setPointer({ hovered: false, x: event.clientX, y: event.clientY })
+            if (fullscreen()) {
+              if (playing() && !focused()) setControlsVisible(false)
+              return
+            }
+            pausePlayback()
           }}
           onFocusIn={() => {
             setFocused(true)
@@ -334,12 +387,19 @@ export function StudioVideoPlayer(props: {
             class={`studio-video-player-media ${props.class ?? ""}`}
             playsinline
             preload={props.inline ? "metadata" : "auto"}
-            onClick={schedulePlaybackToggle}
+            onClick={() => {
+              if (!compact()) schedulePlaybackToggle()
+            }}
             onDblClick={() => {
+              if (compact()) return
               clearPlaybackClickTimer()
               toggleFullscreen()
             }}
             onPlay={(event) => {
+              if (disposed || !playbackAllowed) {
+                event.currentTarget.pause()
+                return
+              }
               setPlaybackState("playing")
               scheduleControlsHide()
               props.onPlay?.(event.currentTarget)
@@ -354,11 +414,7 @@ export function StudioVideoPlayer(props: {
               setDuration(Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration : 0)
             }
             onLoadedMetadata={(event) => {
-              if (
-                event.currentTarget.currentSrc &&
-                event.currentTarget.currentSrc !== event.currentTarget.src
-              )
-                return
+              if (event.currentTarget.currentSrc && event.currentTarget.currentSrc !== event.currentTarget.src) return
               if (event.currentTarget.videoWidth && event.currentTarget.videoHeight) {
                 setMediaRatio(event.currentTarget.videoWidth / event.currentTarget.videoHeight)
                 props.onMetadata?.({
@@ -381,10 +437,24 @@ export function StudioVideoPlayer(props: {
             }
           />
 
-          <Show when={playbackState() !== "playing" && !error()}>
-            <button type="button" class="studio-video-player-center-play" aria-label="播放" onClick={togglePlayback}>
-              <PlayIcon />
-            </button>
+          <Show when={(compact() ? !cardControlsVisible() : !playing()) && !error()}>
+            <Show
+              when={compact()}
+              fallback={
+                <button
+                  type="button"
+                  class="studio-video-player-center-play"
+                  aria-label="播放"
+                  onClick={togglePlayback}
+                >
+                  <PlayIcon />
+                </button>
+              }
+            >
+              <span class="studio-video-player-center-play" aria-hidden="true">
+                <PlayIcon />
+              </span>
+            </Show>
           </Show>
 
           <Show when={error()}>
@@ -408,72 +478,116 @@ export function StudioVideoPlayer(props: {
             </button>
           </Show>
 
-          <div class="studio-video-player-controls">
-            <input
-              type="range"
-              class="studio-video-player-progress"
-              min="0"
-              max={Math.max(duration(), 0)}
-              step="0.01"
-              value={Math.min(currentTime(), duration() || 0)}
-              aria-label="视频进度"
-              style={{ "--studio-video-progress": `${duration() ? (currentTime() / duration()) * 100 : 0}%` }}
-              onInput={(event) => {
-                videoRef.currentTime = Number(event.currentTarget.value)
-                setCurrentTime(videoRef.currentTime)
-              }}
-            />
-            <div class="studio-video-player-control-row">
-              <button
-                type="button"
-                class="studio-video-player-button"
-                aria-label={playing() ? "暂停" : "播放"}
-                title={playing() ? "暂停" : "播放"}
-                onClick={togglePlayback}
-              >
-                <Show when={playing()} fallback={<PlayIcon />}>
-                  <PauseIcon />
-                </Show>
-              </button>
-              <button
-                type="button"
-                class="studio-video-player-button"
-                aria-label={muted() ? "取消静音" : "静音"}
-                title={muted() ? "取消静音" : "静音"}
-                onClick={toggleMuted}
-              >
-                <VolumeIcon muted={muted()} />
-              </button>
-              <input
-                type="range"
-                class="studio-video-player-volume"
-                min="0"
-                max="1"
-                step="0.01"
-                value={muted() ? 0 : volume()}
-                aria-label="音量"
-                style={{ "--studio-video-volume": `${(muted() ? 0 : volume()) * 100}%` }}
-                onInput={(event) => {
-                  setAudioPreferenceTouched(true)
-                  videoRef.volume = Number(event.currentTarget.value)
-                  videoRef.muted = videoRef.volume === 0
-                }}
-              />
-              <span class="studio-video-player-time">
-                {formatStudioMediaTime(currentTime())}
-                <span class="studio-video-player-duration"> / {formatStudioMediaTime(duration())}</span>
-              </span>
-              <button
-                type="button"
-                class="studio-video-player-button studio-video-player-fullscreen"
-                aria-label={fullscreen() ? "退出全屏" : "进入全屏"}
-                title={fullscreen() ? "退出全屏" : "进入全屏"}
-                onClick={toggleFullscreen}
-              >
-                <FullscreenIcon active={fullscreen()} />
-              </button>
-            </div>
-          </div>
+          <Show
+            when={compact()}
+            fallback={
+              <div class="studio-video-player-controls">
+                <input
+                  type="range"
+                  class="studio-video-player-progress"
+                  min="0"
+                  max={Math.max(duration(), 0)}
+                  step="0.01"
+                  value={Math.min(currentTime(), duration() || 0)}
+                  aria-label="视频进度"
+                  style={{ "--studio-video-progress": `${duration() ? (currentTime() / duration()) * 100 : 0}%` }}
+                  onInput={(event) => {
+                    videoRef.currentTime = Number(event.currentTarget.value)
+                    setCurrentTime(videoRef.currentTime)
+                  }}
+                />
+                <div class="studio-video-player-control-row">
+                  <button
+                    type="button"
+                    class="studio-video-player-button"
+                    aria-label={playing() ? "暂停" : "播放"}
+                    title={playing() ? "暂停" : "播放"}
+                    onClick={togglePlayback}
+                  >
+                    <Show when={playing()} fallback={<PlayIcon />}>
+                      <PauseIcon />
+                    </Show>
+                  </button>
+                  <button
+                    type="button"
+                    class="studio-video-player-button"
+                    aria-label={muted() ? "取消静音" : "静音"}
+                    title={muted() ? "取消静音" : "静音"}
+                    onClick={toggleMuted}
+                  >
+                    <VolumeIcon muted={muted()} />
+                  </button>
+                  <input
+                    type="range"
+                    class="studio-video-player-volume"
+                    min="0"
+                    max="1"
+                    step="0.01"
+                    value={muted() ? 0 : volume()}
+                    aria-label="音量"
+                    style={{ "--studio-video-volume": `${(muted() ? 0 : volume()) * 100}%` }}
+                    onInput={(event) => {
+                      setAudioPreferenceTouched(true)
+                      videoRef.volume = Number(event.currentTarget.value)
+                      videoRef.muted = videoRef.volume === 0
+                    }}
+                  />
+                  <span class="studio-video-player-time">
+                    {formatStudioMediaTime(currentTime())}
+                    <span class="studio-video-player-duration"> / {formatStudioMediaTime(duration())}</span>
+                  </span>
+                  <button
+                    type="button"
+                    class="studio-video-player-button studio-video-player-fullscreen"
+                    aria-label={fullscreen() ? "退出全屏" : "进入全屏"}
+                    title={fullscreen() ? "退出全屏" : "进入全屏"}
+                    onClick={toggleFullscreen}
+                  >
+                    <FullscreenIcon active={fullscreen()} />
+                  </button>
+                </div>
+              </div>
+            }
+          >
+            <Show when={cardControlsVisible()}>
+              <div class="studio-video-player-card-controls">
+                <div class="studio-video-player-card-time">
+                  <button
+                    type="button"
+                    class="studio-video-player-button"
+                    aria-label={playing() ? "暂停" : "播放"}
+                    title={playing() ? "暂停" : "播放"}
+                    onClick={togglePlayback}
+                  >
+                    <Show when={playing()} fallback={<PlayIcon />}>
+                      <PauseIcon />
+                    </Show>
+                  </button>
+                  <span class="studio-video-player-time">
+                    {formatStudioMediaTime(currentTime())} / {formatStudioMediaTime(duration())}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  class="studio-video-player-button"
+                  aria-label={muted() ? "取消静音" : "静音"}
+                  title={muted() ? "取消静音" : "静音"}
+                  onClick={toggleMuted}
+                >
+                  <VolumeIcon muted={muted()} />
+                </button>
+                <button
+                  type="button"
+                  class="studio-video-player-button"
+                  aria-label="进入全屏"
+                  title="进入全屏"
+                  onClick={toggleFullscreen}
+                >
+                  <FullscreenIcon active={false} />
+                </button>
+              </div>
+            </Show>
+          </Show>
         </div>
       </Portal>
     </>

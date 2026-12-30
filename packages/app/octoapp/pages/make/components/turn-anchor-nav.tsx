@@ -18,6 +18,12 @@ export function TurnAnchorNav(props: {
   sessionID?: string
   viewport: () => HTMLElement | undefined
   content: () => HTMLElement | undefined
+  /** 上方还有未加载的历史时显示「回顶部」按钮(⤒):拉完全部历史后跳顶 */
+  hasMore?: boolean
+  jumpLoading?: boolean
+  onJumpToTop?: () => void
+  /** 虚拟化路径:锚点跳转改走父组件(scrollToIndex),替代内部 querySelector+scrollTo */
+  onAnchorClick?: (msg: Message) => void
 }) {
   const data = useData()
   const [state, setState] = createStore({ activeId: "", tip: null as HoverTip | null })
@@ -36,7 +42,12 @@ export function TurnAnchorNav(props: {
 
   const tipText = (msg: Message) => turnAnchorText(partStore[msg.id])
 
-  const turnEls = (content: HTMLElement) => Array.from(content.querySelectorAll<HTMLElement>("[data-turn-id]"))
+  // P1 虚拟化适配:去掉元素缓存,每次侦测直接 querySelectorAll。
+  // 缓存模式下滚动时元素数组全是已卸载的 DOM(getBoundingClientRect 返回 0)→
+  // 选中项恒为最后一条。虚拟化下 DOM 内只有可见 ±overscan 轮次(~15-25 个),
+  // querySelectorAll 成本可忽略,不需要缓存。
+  const turnEls = (content: HTMLElement) =>
+    Array.from(content.querySelectorAll<HTMLElement>("[data-turn-id]"))
 
   const scrollRailToActive = () => {
     const rail = railRef
@@ -146,8 +157,27 @@ export function TurnAnchorNav(props: {
     setState("activeId", msg.id)
     setState("tip", null)
     stickyClick = undefined
+    // 虚拟化:锚点跳转改走父组件的 onAnchorClick(scrollToIndex)。
+    if (props.onAnchorClick) {
+      stickyClick = msg.id
+      props.onAnchorClick(msg)
+      scrollRailToActive()
+      return
+    }
+    // fallback:非虚拟化路径保留原逻辑(querySelector + scrollTo)
     const el = content?.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(msg.id)}"]`)
     if (!vp || !content || !el) return
+    
+    const forced: HTMLElement[] = []
+    for (const t of turnEls(content)) {
+      if (t.style.contentVisibility !== "visible") {
+        t.style.contentVisibility = "visible"
+        forced.push(t)
+      }
+    }
+    requestAnimationFrame(() => {
+      for (const t of forced) t.style.contentVisibility = ""
+    })
     const target = el.getBoundingClientRect().top - vp.getBoundingClientRect().top + vp.scrollTop
     const top = Math.max(0, Math.min(target, vp.scrollHeight - vp.clientHeight))
     pendingClick = { id: msg.id, top, at: Date.now() }
@@ -175,6 +205,25 @@ export function TurnAnchorNav(props: {
   return (
     <Show when={props.messages.length >= 3}>
       <div class="octo-turn-anchor-nav" ref={navRef}>
+        <Show when={props.hasMore && props.onJumpToTop}>
+          <button
+            type="button"
+            class="octo-turn-anchor-top"
+            title={props.jumpLoading ? "加载历史中…" : "回到顶部"}
+            disabled={props.jumpLoading}
+            onClick={() => props.onJumpToTop?.()}
+          >
+            <Show
+              when={!props.jumpLoading}
+              fallback={<span class="octo-turn-anchor-top-spin" />}
+            >
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+                <path d="M8 12.5V3.5M8 3.5L3.5 8M8 3.5L12.5 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                <path d="M3 14.5H13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+              </svg>
+            </Show>
+          </button>
+        </Show>
         <div class="octo-turn-anchor-list" ref={railRef}>
           <For each={props.messages}>
             {(msg) => (

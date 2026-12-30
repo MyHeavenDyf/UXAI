@@ -7,7 +7,11 @@ import {
   BOARD_UPSCALE_PROMPT,
   BOARD_CUTOUT_PROMPT,
   boardEdgeError,
+  boardSavedEdgeError,
+  boardReferenceCapacityError,
   boardDraftReferences,
+  boardReferenceSlots,
+  changeBoardVideoInputMode,
   boardFrameSourceCount,
   boardGenerationError,
   uniqueBoardReferences,
@@ -16,6 +20,155 @@ import {
   recoverBoardDraft,
   boardImageUploadError,
 } from "../src/studio-board"
+import { copyBoardCards, boardEdit, undoBoardEdit } from "../src/studio-board-edit"
+
+test.each(["image", "video"] as const)("legacy over-capacity %s edges survive edits and recovery while new edges remain limited", (kind) => {
+  const sources = Array.from({ length: 6 }, (_, index) => newBoardCard(`source-${index}`, "image"))
+  const target = newBoardCard("target", kind)
+  target.draft.settings.styleModel = "seedream-5-pro"
+  target.draft.settings.videoInputMode = "multi-reference"
+  const original = BoardDocument.parse({ ...emptyBoard(), cards: [...sources, target], draftEdges:
+    sources.slice(0, 5).map((source, index) => ({ id: `edge-${index}`, sourceID: source.id, targetID: target.id, role: "reference" })) })
+  const edited = BoardDocument.parse(original)
+  edited.cards.at(-1)!.position.x = 400
+  expect(edited.draftEdges.map((edge) => boardSavedEdgeError(edited, edge, original.draftEdges)))
+    .toEqual(Array(5).fill(undefined))
+  expect(recoverBoardDraft(original, edited).draftEdges).toEqual(original.draftEdges)
+  expect(boardReferenceCapacityError(edited, target.id, original)).toBeUndefined()
+  expect(boardReferenceCapacityError(edited, target.id)).toBe("参考图数量超过当前模型上限")
+  const uploaded = BoardDocument.parse(edited)
+  uploaded.cards.at(-1)!.draft.assets.push({ id: "added-upload", name: "added.png", url: "/added.png", role: "reference" })
+  expect(boardReferenceCapacityError(uploaded, target.id, original)).toBe("参考图数量超过当前模型上限")
+  expect(boardReferenceCapacityError(uploaded, target.id, uploaded)).toBeUndefined()
+  const fixed = BoardDocument.parse(edited)
+  fixed.cards.at(-1)!.draft.references = [{ sourceID: "fixed", generationID: "g", mediaID: "m", title: "固定参考",
+    image: "/fixed.png", role: "reference" }]
+  expect(boardReferenceCapacityError(fixed, target.id, original)).toBe("参考图数量超过当前模型上限")
+  expect(boardReferenceCapacityError(fixed, target.id, fixed)).toBeUndefined()
+  expect(undoBoardEdit(edited, boardEdit(original, edited)).draftEdges).toEqual(original.draftEdges)
+  expect(boardEdgeError(edited, sources[5].id, target.id)).toBe("参考图数量超过当前模型上限")
+  const added = { ...edited, draftEdges: [...edited.draftEdges,
+    { id: "added", sourceID: sources[5].id, targetID: target.id, role: "reference" as const }] }
+  expect(boardSavedEdgeError(added, added.draftEdges.at(-1)!, original.draftEdges)).toBe("参考图数量超过当前模型上限")
+  expect(recoverBoardDraft(original, added).draftEdges).toEqual(original.draftEdges)
+  const removed = { ...edited, draftEdges: edited.draftEdges.slice(1) }
+  expect(removed.draftEdges.every((edge) => !boardSavedEdgeError(removed, edge, original.draftEdges))).toBe(true)
+  expect(boardSavedEdgeError(edited, edited.draftEdges[0], removed.draftEdges)).toBe("参考图数量超过当前模型上限")
+  const rebound = { ...edited, draftEdges: edited.draftEdges.map((edge, index) => index ? edge : { ...edge, sourceID: sources[5].id }) }
+  expect(boardSavedEdgeError(rebound, rebound.draftEdges[0], original.draftEdges)).toBe("参考图数量超过当前模型上限")
+  const cyclic = { ...edited, draftEdges: [...edited.draftEdges,
+    { id: "cycle", sourceID: target.id, targetID: sources[0].id, role: "reference" as const }] }
+  expect(boardSavedEdgeError(cyclic, cyclic.draftEdges[0], original.draftEdges)).toBe("不能创建循环连接")
+})
+
+test.each(["image", "video"] as const)("empty %s reference connections count towards capacity and resolve without duplicate slots", (kind) => {
+  const sources = Array.from({ length: 5 }, (_, index) => newBoardCard(`source-${index}`, "image"))
+  const target = newBoardCard("target", kind)
+  target.draft.settings.styleModel = "seedream-5-pro"
+  target.draft.settings.videoInputMode = "multi-reference"
+  target.draft.assets = [{ id: "uploaded", name: "uploaded.png", url: "/uploaded.png", role: "reference" }]
+  const document = BoardDocument.parse({ ...emptyBoard(), cards: [...sources, target], draftEdges:
+    sources.slice(0, 3).map((source, index) => ({ id: `edge-${index}`, sourceID: source.id, targetID: target.id, role: "reference" })) })
+  expect(boardReferenceSlots(document, target.id, boardDraftReferences(document, target.id, () => undefined))).toHaveLength(4)
+  expect(boardEdgeError(document, sources[3].id, target.id)).toBe("参考图数量超过当前模型上限")
+  document.cards[0].cover = { generationID: "success", mediaID: "image" }
+  const ready = boardDraftReferences(document, target.id, (source) => source?.id === sources[0].id ? "/success.png" : undefined)
+  const slots = boardReferenceSlots(document, target.id, ready)
+  expect(ready).toHaveLength(2)
+  expect(slots).toHaveLength(4)
+  expect(slots.filter((slot) => "pending" in slot)).toHaveLength(2)
+  expect(boardEdgeError(document, sources[3].id, target.id)).toBe("参考图数量超过当前模型上限")
+  document.draftEdges = document.draftEdges.slice(1)
+  expect(boardEdgeError(document, sources[3].id, target.id)).toBeUndefined()
+})
+
+test.each(["firstFrame", "lastFrame"] as const)("a %s connection prevents a second connection between the same cards on another port", (role) => {
+  const source = newBoardCard("source", "image")
+  const other = newBoardCard("other", "image")
+  const target = newBoardCard("target", "video")
+  target.draft.settings.videoInputMode = "first-last-frame"
+  const document = BoardDocument.parse({ ...emptyBoard(), cards: [source, other, target],
+    draftEdges: [{ id: "existing", sourceID: source.id, targetID: target.id, role }] })
+  const next = role === "firstFrame" ? "lastFrame" : "firstFrame"
+  expect(boardEdgeError(document, source.id, target.id, next)).toBe("参考连接已存在")
+  expect(boardEdgeError(document, other.id, target.id, next)).toBeUndefined()
+  document.cards[2].draft.settings.videoInputMode = "multi-reference"
+  expect(boardEdgeError(document, source.id, target.id, "reference")).toBe("参考连接已存在")
+  expect(boardEdgeError(document, other.id, target.id, "reference")).toBeUndefined()
+})
+
+test.each([false, true])("video mode changes convert slots in order and drop excess edges (pending: %s)", (pending) => {
+  const sources = Array.from({ length: 4 }, (_, index) => {
+    const card = newBoardCard(`source-${index}`, "image")
+    if (!pending) card.uploadedImage = { id: `image-${index}`, name: `${index}.png`, url: `/${index}.png`, mime: "image/png", width: 300, height: 300 }
+    return card
+  })
+  const target = newBoardCard("target", "video")
+  target.draft.settings.videoInputMode = "multi-reference"
+  const document = BoardDocument.parse({ ...emptyBoard(), cards: [...sources, target], draftEdges:
+    sources.map((source, index) => ({ id: `edge-${index}`, sourceID: source.id, targetID: target.id, role: "reference" })) })
+  const frames = changeBoardVideoInputMode(document, target.id, "first-last-frame", boardDraftReferences(document, target.id, (source) => source?.uploadedImage?.url))
+  expect(frames.draftEdges.map((edge) => [edge.id, edge.role])).toEqual([["edge-0", "firstFrame"], ["edge-1", "lastFrame"]])
+  expect(boardReferenceSlots(frames, target.id, boardDraftReferences(frames, target.id, (source) => source?.uploadedImage?.url))).toHaveLength(2)
+  const multi = changeBoardVideoInputMode(frames, target.id, "multi-reference", boardDraftReferences(frames, target.id, (source) => source?.uploadedImage?.url))
+  expect(multi.draftEdges.map((edge) => [edge.id, edge.role])).toEqual([["edge-0", "reference"], ["edge-1", "reference"]])
+  expect(multi.cards).toHaveLength(5)
+  expect(undoBoardEdit(frames, boardEdit(document, frames))).toEqual(document)
+  expect(document.draftEdges).toHaveLength(4)
+})
+
+test("video mode conversion treats uploads, pinned references and pending edges as one capacity", () => {
+  const source = newBoardCard("source", "image")
+  const target = newBoardCard("target", "video")
+  target.draft.settings.videoInputMode = "multi-reference"
+  target.draft.references = [{ sourceID: "historical", generationID: "old", mediaID: "image", title: "历史图片", image: "/old.png", role: "reference" }]
+  target.draft.assets = [{ id: "upload", name: "upload.png", url: "/upload.png", role: "reference" }]
+  const document = BoardDocument.parse({ ...emptyBoard(), cards: [source, target],
+    draftEdges: [{ id: "pending", sourceID: source.id, targetID: target.id, role: "reference" }] })
+  const frames = changeBoardVideoInputMode(document, target.id, "first-last-frame", boardDraftReferences(document, target.id, () => undefined))
+  expect(frames.cards[1].draft.references?.map((ref) => ref.role)).toEqual(["firstFrame"])
+  expect(frames.cards[1].draft.assets.map((asset) => asset.role)).toEqual(["lastFrame"])
+  expect(frames.draftEdges).toHaveLength(0)
+})
+
+test("a pinned frame converts its stored edge and reference roles without changing media provenance", () => {
+  const source = newBoardCard("source", "image")
+  const target = newBoardCard("target", "video")
+  target.draft.settings.videoInputMode = "first-last-frame"
+  const reference = { sourceID: source.id, generationID: "old", mediaID: "image", title: "固定首帧", image: "/old.png", role: "firstFrame" as const }
+  const document = BoardDocument.parse({ ...emptyBoard(), cards: [source, target],
+    draftEdges: [{ id: "pinned", sourceID: source.id, targetID: target.id, role: "firstFrame", reference }] })
+  const multi = changeBoardVideoInputMode(document, target.id, "multi-reference", boardDraftReferences(document, target.id, () => undefined))
+  expect(multi.draftEdges[0]).toMatchObject({ id: "pinned", role: "reference", reference: { ...reference, role: "reference" } })
+  expect(changeBoardVideoInputMode(multi, target.id, "first-last-frame", boardDraftReferences(multi, target.id, () => undefined)).draftEdges).toEqual(document.draftEdges)
+})
+
+test("video conversion discards legacy inactive uploads and never resurrects hidden material", () => {
+  const target = newBoardCard("target", "video")
+  target.draft.settings.videoInputMode = "first-last-frame"
+  target.draft.assets = [
+    { id: "first", name: "first.png", url: "/first.png", role: "firstFrame" },
+    ...Array.from({ length: 4 }, (_, index) => ({ id: String(index), name: `${index}.png`, url: `/${index}.png`, role: "reference" as const })),
+  ]
+  const document = BoardDocument.parse({ ...emptyBoard(), cards: [target] })
+  const multi = changeBoardVideoInputMode(document, target.id, "multi-reference", boardDraftReferences(document, target.id, () => undefined))
+  expect(multi.cards[0].draft.assets.map((asset) => [asset.id, asset.role])).toEqual([["first", "reference"]])
+  expect(changeBoardVideoInputMode(multi, target.id, "first-last-frame", boardDraftReferences(multi, target.id, () => undefined)).cards[0].draft.assets).toEqual([target.draft.assets[0]])
+})
+
+test("legacy material continuation survives parsing, recovery, copying, archives and undo", () => {
+  const card = newBoardCard("legacy", "image")
+  card.continuation = { prompt: "尚未发送的续创 @参考图2", settings: card.draft.settings,
+    assets: [{ id: "ref", name: "ref.png", url: ".octo/session/uploads/ref.png", role: "reference" }] }
+  const before = BoardDocument.parse({ ...emptyBoard(), cards: [card],
+    archivedCards: [{ token: crypto.randomUUID(), card }] })
+  expect(before.cards[0].continuation).toEqual(card.continuation)
+  expect(before.archivedCards[0].card.continuation).toEqual(card.continuation)
+  expect(recoverBoardDraft(before, { ...before, cards: [{ ...card, continuation: undefined }] }).cards[0].continuation).toEqual(card.continuation)
+  expect(copyBoardCards(before, [card.id], { x: 10, y: 20 }).cards[0].continuation).toEqual(card.continuation)
+  const after = { ...before, cards: [{ ...card, continuation: undefined }] }
+  expect(undoBoardEdit(after, boardEdit(before, after)).cards[0].continuation).toEqual(card.continuation)
+})
 
 test("board image uploads allow ten files and reject excess, unsupported, empty or oversized files", () => {
   const files = Array.from({ length: 10 }, () => ({ type: "image/png", size: 10 * 1024 * 1024 }))

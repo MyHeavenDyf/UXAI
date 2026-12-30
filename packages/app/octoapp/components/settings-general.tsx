@@ -158,6 +158,7 @@ export const SettingsGeneral: Component = () => {
 
   const [store, setStore] = createStore({
     checking: false,
+    checkFailed: false,
   })
 
   const [proxyAccount, setProxyAccount] = createSignal("")
@@ -225,11 +226,15 @@ export const SettingsGeneral: Component = () => {
   const desktop = createMemo(() => platform.platform === "desktop")
   const check = () => {
     if (!platform.checkUpdate) return
-    setStore("checking", true)
+    setStore({ checking: true, checkFailed: false })
 
     void platform
       .checkUpdate()
       .then((result) => {
+        if (result.failed) {
+          setStore("checkFailed", true)
+          return
+        }
         if (!result.updateAvailable) {
           showToast({
             variant: "success",
@@ -244,8 +249,8 @@ export const SettingsGeneral: Component = () => {
         openAvailableUpdate({ version: result.version ?? "", releaseNotes: result.releaseNotes, forceUpdate: result.forceUpdate })
       })
       .catch((err: unknown) => {
-        const message = err instanceof Error ? err.message : String(err)
-        showToast({ title: language.t("common.requestFailed"), description: message })
+        console.warn("Update check failed", err)
+        setStore("checkFailed", true)
       })
       .finally(() => setStore("checking", false))
   }
@@ -792,18 +797,6 @@ export const SettingsGeneral: Component = () => {
         </SettingsRow>
 
         <SettingsRow
-          title={language.t("settings.general.row.releaseNotes.title")}
-          description={language.t("settings.general.row.releaseNotes.description")}
-        >
-          <div data-action="settings-release-notes">
-            <Switch
-              checked={settings.general.releaseNotes()}
-              onChange={(checked) => settings.general.setReleaseNotes(checked)}
-            />
-          </div>
-        </SettingsRow>
-
-        <SettingsRow
           title={language.t("settings.updates.row.check.title")}
           description={language.t("settings.updates.row.check.description")}
         >
@@ -813,6 +806,9 @@ export const SettingsGeneral: Component = () => {
               : language.t("settings.updates.action.checkNow")}
           </Button>
         </SettingsRow>
+        <Show when={store.checkFailed}>
+          <p role="status" class="px-4 pb-3 text-[13px] text-[#cf1322]">暂时无法检查更新，请稍后再试。</p>
+        </Show>
       </SettingsList>
     </div>
   )

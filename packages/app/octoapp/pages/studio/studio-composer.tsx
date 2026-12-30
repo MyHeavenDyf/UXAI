@@ -1,3 +1,7 @@
+import { supportsStyleTemplate } from "@opencode-ai/core/studio-style-template"
+import { SelectedTemplateButton, StyleTemplatePresetEditor, StudioRecipeInput } from "./studio-style-template-parts"
+import { createStudioMentionEditor, readStudioMentionContent } from "./studio-mentions"
+import { studioMentionName } from "@opencode-ai/core/studio-mentions"
 import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, type JSX, type Resource } from "solid-js"
 import IconHost from "@/pages/_shell/icons/IconHost.svg"
 import audioNewPng from "./audio_new.png"
@@ -5,25 +9,24 @@ import questionmarkCirclePng from "./questionmark_circle.png"
 import audioSpeakerPng from "./audio_speaker.png"
 import { usePlatform } from "@/context/platform"
 import { tracker } from "@/utils/tracker"
-import { STUDIO_ASPECT_RATIOS, STUDIO_CAPABILITIES, STUDIO_STYLE_MODELS, capabilityLabel, isSeedreamStyleModel, styleModelLabel } from "./data"
-import { getDefaultDimensions, getStudioImageAreaLimits, getStudioImageDimensionRange, isStudioCustomSizeValid, STUDIO_VIDEO_ASPECT_RATIOS, STUDIO_VIDEO_INPUT_MODES, STUDIO_VIDEO_MODES, SUPPORTED_STUDIO_CAPABILITIES, workspaceModeForCapability, type StudioVideoDuration, type StudioVideoFrameSlot, type StudioVideoInputMode, type StudioVideoMode, type StudioVideoQualityMode } from "./studio-shared"
+import { DOODLE_EDIT_STYLE_MODEL } from "./studio-doodle-edit-model"
+import { STUDIO_ASPECT_RATIOS, STUDIO_CAPABILITIES, STUDIO_STYLE_MODELS, capabilityIconClass, capabilityLabel, isSeedreamStyleModel, styleModelId, styleModelLabel } from "./data"
+import { getDefaultDimensions, getStudioImageAreaLimits, getStudioImageDimensionRange, isStudioCustomSizeValid, layerSeparationAspectRatioLabel, matchStudioLayerSeparationAspectRatio, STUDIO_LAYER_SEPARATION_RESOLUTIONS, STUDIO_VIDEO_ASPECT_RATIOS, STUDIO_VIDEO_INPUT_MODES, STUDIO_VIDEO_MODES, SUPPORTED_STUDIO_CAPABILITIES, workspaceModeForCapability, type StudioLayerSeparationAspectRatio, type StudioLayerSeparationResolution, type StudioVideoDuration, type StudioVideoFrameSlot, type StudioVideoInputMode, type StudioVideoMode, type StudioVideoQualityMode } from "./studio-shared"
 import { MaterialMenu, type MaterialWordBook } from "./MaterialMenu"
 import { appendTagToPrompt, removeTagFromPrompt } from "./material-tags"
 import { StudioStyleTemplateMenu, type StudioStyleTemplateListInput, type StudioStyleTemplateListItem, type StudioStyleTemplateListResult } from "./studio-style-template-menu"
 import {
-  STUDIO_STYLE_TEMPLATE_DESCRIPTION_FIELDS,
   splitStyleTemplatePlayDescription,
   type StudioStyleDescriptionFieldId,
   type StudioTemplateStyleDescription,
 } from "./studio-style-template-utils"
-import { ScrollView } from "@opencode-ai/ui/scroll-view"
 import { Tooltip } from "@opencode-ai/ui/tooltip"
 import { showFloatingNotice } from "@/components/floating-notice"
 import { createVoiceInput, VoiceInputButton, VoiceWave } from "../make/components/voice-input"
 import type { StudioAsset, StudioAspectRatio, StudioCapability, StudioGenerationStatus } from "./types"
 import { composerText, composerHTML, createRecommendationInput, stripComposerMentions } from "./studio-recommendation-input"
 import { StudioVideoRiskContent } from "./studio-video-risk-dialog"
-import { StudioReferenceImages, StudioImageSettingsLabel, StudioMentionMenu } from "./studio-composer-parts"
+import { StudioReferenceImages, StudioImageSettingsLabel, StudioLayerSeparationSettingsLabel, StudioMentionMenu, StudioReferencePreview } from "./studio-composer-parts"
 
 const STUDIO_VIDEO_GUIDE_URL = "https://www.volcengine.com/docs/82379/2222480?lang=zh"
 const STUDIO_IMAGE_DRAG_TYPE = "application/x-octo-studio-image"
@@ -33,14 +36,11 @@ const STUDIO_AUDIO_PRESETS = [
   { tag: "旁白", label: "平静男声", text: "用平静的男声中文旁白" },
   { tag: "音效", label: "ASMR 细节声", text: "清晰的磨砂玻璃刮擦声、绒布揉搓声" },
 ]
-type StudioExtractStyleTemplate = Extract<StudioStyleTemplateListItem, { template_type: "extract_style" }>
-
 export type StudioComposerMenu = "capability" | "style" | "settings" | "material" | "style-template" | null
 export type StudioComposerInputField = "prompt" | "recipeMain" | "recipeExtra"
 export type StudioComposerInputApi = {
   serialize: (field?: StudioComposerInputField) => string
-  serializeText: (field?: StudioComposerInputField) => string
-  serializeMentionImages: () => Record<string, string>
+  snapshot: () => Record<StudioComposerInputField, string> & { mentionImages: Record<string, string> }
   restore: (html: string, field?: StudioComposerInputField) => void
   stripMentions: () => void
 }
@@ -70,6 +70,7 @@ export function StudioComposer(props: {
   maxReferenceImages: number
   aspectRatio: StudioAspectRatio
   count: 1 | 2 | 3 | 4
+  layerSeparationResolution: StudioLayerSeparationResolution
   customWidth: number
   customHeight: number
   isCustom: boolean
@@ -96,6 +97,7 @@ export function StudioComposer(props: {
   onStyleModel: (value: string) => void
   onAspectRatio: (value: StudioAspectRatio) => void
   onCount: (value: 1 | 2 | 3 | 4) => void
+  onLayerSeparationResolution: (value: StudioLayerSeparationResolution) => void
   onCustomWidth: (value: number) => void
   onCustomHeight: (value: number) => void
   onIsCustom: (value: boolean) => void
@@ -135,6 +137,7 @@ export function StudioComposer(props: {
   onDropFiles: (files: File[], slot?: StudioVideoFrameSlot) => void
   onDropImageUrl: (url: string, slot?: StudioVideoFrameSlot) => void
   onRemoveAsset: (id: string) => void
+  onDoodleEdit?: (asset: StudioAsset) => void
   onRemoveVideoFrame: (slot: StudioVideoFrameSlot) => void
   onSwapVideoFrames: () => void
   onToolClick?: () => void
@@ -157,6 +160,12 @@ export function StudioComposer(props: {
   const [refPreview, setRefPreview] = createSignal<{ src: string; name: string; left: number; top: number } | null>(null)
   const referenceAssets = createMemo(() => props.assets.slice(0, props.maxReferenceImages))
   const isImageGeneration = createMemo(() => props.capability === "image.generate")
+  const isLayerSeparation = createMemo(() => props.capability === "image.layer-separation")
+  const layerSeparationAspectRatio = createMemo<StudioLayerSeparationAspectRatio>(() => {
+    if (!isLayerSeparation()) return "auto"
+    const asset = props.assets[0]
+    return matchStudioLayerSeparationAspectRatio(asset?.width, asset?.height)
+  })
   const isVideoGeneration = createMemo(() => props.capability === "video.generate")
   const isVideoFirstLastFrame = createMemo(() => isVideoGeneration() && props.videoInputMode === "first-last-frame")
   const isVideoMultiReference = createMemo(() => isVideoGeneration() && props.videoInputMode === "multi-reference")
@@ -226,30 +235,9 @@ export function StudioComposer(props: {
     },
     disabled: () => voiceField() === undefined,
   })
-  createEffect(on(() => props.sessionKey, () => {
+  createEffect(on(() => [props.sessionKey, props.entryMode], () => {
     voice.stop()
   }))
-  const serializeMentionText = (element?: HTMLElement) => {
-    if (!element) return ""
-    let result = ""
-    const walk = (node: Node) => {
-      if (node.nodeType === Node.TEXT_NODE) {
-        result += node.textContent ?? ""
-        return
-      }
-      if (node.nodeType !== Node.ELEMENT_NODE) return
-      const item = node as HTMLElement
-      if (item.matches("[data-studio-recommendation-chip], [data-studio-recommendation-placeholder]")) return
-      if (item.classList.contains("studio-composer-at-chip")) {
-        result += `@${item.getAttribute("data-mention") ?? ""}`
-        return
-      }
-      if (item.tagName === "BR") result += "\n"
-      Array.from(item.childNodes).forEach(walk)
-    }
-    Array.from(element.childNodes).forEach(walk)
-    return result.replace(/\u200B/g, "")
-  }
   const syncInputField = (field: StudioComposerInputField) => {
     const element = inputElement(field)
     if (!element) return
@@ -267,111 +255,23 @@ export function StudioComposer(props: {
     props.onPrompt(text)
     resizeInput()
   }
-  const attachMentionHover = (chip: HTMLElement, asset: StudioAsset) => {
-    const img = chip.querySelector("img")
-    if (!img) return
-    const name = asset.name.replace(/\.[^.]+$/, "")
-    chip.addEventListener("mouseenter", () => {
-      const rect = img.getBoundingClientRect()
-      const size = 140
-      let left = rect.left + rect.width / 2 - size / 2
-      let top = rect.top - size - 8
-      left = Math.max(8, Math.min(left, window.innerWidth - size - 8))
-      if (top < 8) top = 8
-      setRefPreview({ src: asset.dataUrl, name, left, top })
-    })
-    chip.addEventListener("mouseleave", () => setRefPreview(null))
+  const mentionItem = (asset: StudioAsset) => ({ key: asset.id, name: studioMentionName(asset.name), src: asset.dataUrl })
+  const mentionEditor = (field: StudioComposerInputField) => createStudioMentionEditor(() => inputElement(field), {
+    enabled: () => activeInputFields().includes(field) && !isEditingCapability(),
+    mentionsEnabled: canInsertMention,
+    changed: () => syncInputField(field),
+    preview: (value) => setRefPreview(value ?? null),
+    unresolved: () => showFloatingNotice("info", "历史引用存在同名或缺失素材，请通过 @ 菜单重新选择参考图"),
+  })
+  const mentionEditors = {
+    prompt: mentionEditor("prompt"),
+    recipeMain: mentionEditor("recipeMain"),
+    recipeExtra: mentionEditor("recipeExtra"),
   }
   const insertMention = (asset: StudioAsset) => {
     if (!canInsertMention()) return
-    const field = isRecipeTemplate()
-      ? activeMentionField === "recipeExtra" ? "recipeExtra" : "recipeMain"
-      : "prompt"
-    const element = inputElement(field)
-    if (!element) return
-    element.focus()
-    const sel = window.getSelection()
-    if (!sel) return
-    let range: Range
-    if (sel.rangeCount && element.contains(sel.anchorNode)) {
-      range = sel.getRangeAt(0)
-      const node = range.startContainer
-      if (node.nodeType === Node.TEXT_NODE && range.startOffset > 0 && (node.textContent ?? "")[range.startOffset - 1] === "@") {
-        const offset = range.startOffset
-        const text = node.textContent ?? ""
-        node.textContent = text.slice(0, offset - 1) + text.slice(offset)
-        range.setStart(node, offset - 1)
-        range.collapse(true)
-      }
-      range.deleteContents()
-    } else {
-      range = document.createRange()
-      range.selectNodeContents(element)
-      range.collapse(false)
-    }
-    const name = asset.name.replace(/\.[^.]+$/, "")
-    const chip = document.createElement("span")
-    chip.className = "studio-composer-at-chip"
-    chip.setAttribute("contenteditable", "false")
-    chip.setAttribute("data-mention", name)
-    const img = document.createElement("img")
-    img.src = asset.dataUrl
-    img.alt = asset.name
-    chip.appendChild(img)
-    const label = document.createElement("span")
-    label.className = "studio-composer-at-chip-name"
-    label.textContent = name
-    chip.appendChild(label)
-    attachMentionHover(chip, asset)
-    range.insertNode(chip)
-    const tail = document.createTextNode("\u200B")
-    chip.after(tail)
-    range.setStart(tail, 1)
-    range.collapse(true)
-    sel.removeAllRanges()
-    sel.addRange(range)
-    syncInputField(field)
-  }
-  // 按一次退格直接删除光标前的 @ chip，避免先吃掉零宽空格再删 chip 的两次退格
-  const deleteMentionBeforeCaret = (element?: HTMLElement) => {
-    if (!element) return false
-    const sel = window.getSelection()
-    if (!sel || !sel.isCollapsed || !sel.rangeCount) return false
-    const range = sel.getRangeAt(0)
-    const node = range.startContainer
-    if (node.nodeType !== Node.TEXT_NODE) return false
-    const offset = range.startOffset
-    const text = node.textContent ?? ""
-    if (text[offset - 1] !== "\u200B") return false
-    const chip = node.previousSibling as HTMLElement | null
-    if (!chip || chip.nodeType !== Node.ELEMENT_NODE || !chip.classList.contains("studio-composer-at-chip")) return false
-    const prevText = chip.previousSibling
-    const nextText = node.nextSibling
-    chip.remove()
-    const before = text.slice(0, offset - 1)
-    const after = text.slice(offset)
-    const merged = before + after
-    const caret = document.createRange()
-    if (merged) {
-      node.textContent = merged
-      caret.setStart(node, before.length)
-      caret.collapse(true)
-      sel.removeAllRanges()
-      sel.addRange(caret)
-    } else {
-      node.parentNode?.removeChild(node)
-      sel.removeAllRanges()
-      if (nextText) {
-        caret.setStartBefore(nextText)
-        caret.collapse(true)
-        sel.addRange(caret)
-      } else if (prevText) {
-        caret.setStartAfter(prevText)
-        caret.collapse(true)
-        sel.addRange(caret)
-      }
-    }
-    return true
+    const field = isRecipeTemplate() && activeMentionField === "recipeExtra" ? "recipeExtra" : isRecipeTemplate() ? "recipeMain" : "prompt"
+    mentionEditors[field].insert(mentionItem(asset))
   }
   const openMentionMenu = (triggeredByTyping = false) => {
     const reason = mentionUnavailableReason()
@@ -388,10 +288,10 @@ export function StudioComposer(props: {
   }
   const handleMentionKeyDown = (event: KeyboardEvent, field: StudioComposerInputField) => {
     activeMentionField = field
+    mentionEditors[field].capture()
     if (event.key === "Enter" && isImeComposing(event)) return
-    if (event.key === "Backspace" && !isImeComposing(event) && deleteMentionBeforeCaret(inputElement(field))) {
+    if (event.key === "Backspace" && !isImeComposing(event) && mentionEditors[field].removeBeforeCaret()) {
       event.preventDefault()
-      syncInputField(field)
       return
     }
     if (event.key === "@" && !isImeComposing(event) && canInsertMention()) openMentionMenu(true)
@@ -501,9 +401,10 @@ export function StudioComposer(props: {
   const toolbarItemKeys = createMemo(() => {
     if (isImageGeneration() && props.entryMode === "board") return ["capability", "style", "settings", "reverse", "material"]
     if (isImageGeneration()) return showMentionEntry()
-      ? ["capability", "style", "settings", "at", "style-template", "reverse", "material"]
-      : ["capability", "style", "settings", "style-template", "reverse", "material"]
+      ? ["capability", "style", "settings", "at", ...(supportsStyleTemplate(props.styleModel) ? ["style-template"] : []), "reverse", "material"]
+      : ["capability", "style", "settings", ...(supportsStyleTemplate(props.styleModel) ? ["style-template"] : []), "reverse", "material"]
     if (isVideoGeneration()) return ["capability", "videoMode", "videoInputMode", "settings", "videoAudio"]
+    if (isLayerSeparation()) return ["capability", "settings"]
     return ["capability"]
   })
 
@@ -595,35 +496,21 @@ export function StudioComposer(props: {
   }
 
   onMount(() => {
+    const capture = () => Object.values(mentionEditors).forEach((editor) => editor.capture())
+    document.addEventListener("selectionchange", capture)
+    onCleanup(() => document.removeEventListener("selectionchange", capture))
     if (inputRef && props.prompt && !isTemplatePromptDisabled() && !isRecipeTemplate()) inputRef.innerText = props.prompt
     if (props.inputApi) {
       props.inputApi.serialize = (field = "prompt") => activeInputFields().includes(field) && inputElement(field) ? composerHTML(inputElement(field)!) : ""
-      props.inputApi.serializeText = (field = "prompt") => activeInputFields().includes(field) ? serializeMentionText(inputElement(field)) : ""
-      props.inputApi.serializeMentionImages = () => {
-        const map: Record<string, string> = {}
-        if (props.recommendationEnabled) return map
-        for (const field of activeInputFields()) {
-          const element = inputElement(field)
-          if (!element) continue
-          for (const chip of element.querySelectorAll<HTMLElement>(".studio-composer-at-chip")) {
-            const name = chip.getAttribute("data-mention") ?? ""
-            const img = chip.querySelector("img")
-            if (name && img) map[name] = img.src
-          }
-        }
-        return map
-      }
+      props.inputApi.snapshot = () => activeInputFields().reduce((result, field) => {
+        const snapshot = readStudioMentionContent(inputElement(field))
+        result[field] = snapshot.prompt
+        if (!props.recommendationEnabled) Object.assign(result.mentionImages, snapshot.mentionImages)
+        return result
+      }, { prompt: "", recipeMain: "", recipeExtra: "", mentionImages: {} as Record<string, string> })
       props.inputApi.restore = (html, field = "prompt") => {
         if (!activeInputFields().includes(field)) return
-        const element = inputElement(field)
-        if (!element) return
-        element.innerHTML = html
-        const byName = new Map(referenceAssets().map((a) => [a.name.replace(/\.[^.]+$/, ""), a]))
-        for (const chip of element.querySelectorAll<HTMLElement>(".studio-composer-at-chip")) {
-          const asset = byName.get(chip.getAttribute("data-mention") ?? "")
-          if (asset) attachMentionHover(chip, asset)
-        }
-        syncInputField(field)
+        mentionEditors[field].restore(html, referenceAssets().map(mentionItem))
         queueMicrotask(resizeInput)
       }
       props.inputApi.stripMentions = () => {
@@ -672,20 +559,9 @@ export function StudioComposer(props: {
     recommendationInput?.sync()
   })
   createEffect(() => {
-    const assets = referenceAssets()
-    const validNames = new Set(assets.map((a) => a.name.replace(/\.[^.]+$/, "")))
+    const items = referenceAssets().map(mentionItem)
     for (const field of activeInputFields()) {
-      const element = inputElement(field)
-      if (!element) continue
-      let changed = false
-      for (const chip of element.querySelectorAll<HTMLElement>(".studio-composer-at-chip")) {
-        if (validNames.has(chip.getAttribute("data-mention") ?? "")) continue
-        const next = chip.nextSibling
-        if (next && next.nodeType === Node.TEXT_NODE && (next.textContent ?? "")[0] === "\u200B") next.remove()
-        chip.remove()
-        changed = true
-      }
-      if (changed) syncInputField(field)
+      if (mentionEditors[field].reconcile(items)) syncInputField(field)
     }
   })
 
@@ -995,15 +871,8 @@ export function StudioComposer(props: {
         atAnchorRef.style.bottom = ""
         atAnchorRef.style.height = ""
       }
-      const sel = window.getSelection()
-      if (!sel || !sel.rangeCount) return positionAtButton()
-      const range = sel.getRangeAt(0)
-      const node = range.startContainer
-      if (node.nodeType !== Node.TEXT_NODE || range.startOffset <= 0 || (node.textContent ?? "")[range.startOffset - 1] !== "@") return positionAtButton()
-      const atRange = document.createRange()
-      atRange.setStart(node, range.startOffset - 1)
-      atRange.setEnd(node, range.startOffset)
-      const atRect = atRange.getBoundingClientRect()
+      const atRect = mentionEditors[activeMentionField].atRect()
+      if (!atRect) return positionAtButton()
       const menuWidth = 200
       let left = atRect.right
       if (left + menuWidth > window.innerWidth - 8) left = Math.max(8, window.innerWidth - 8 - menuWidth)
@@ -1048,16 +917,16 @@ export function StudioComposer(props: {
     }
     event.preventDefault()
     const text = event.clipboardData?.getData("text/plain") ?? ""
-    if (text) document.execCommand("insertText", false, text)
+    if (text) mentionEditors[activeMentionField].paste(event, referenceAssets().map(mentionItem))
   }
 
   function handleTextOnlyPaste(event: ClipboardEvent) {
     event.preventDefault()
     const text = event.clipboardData?.getData("text/plain") ?? ""
-    if (text) document.execCommand("insertText", false, text)
+    if (text) mentionEditors[activeMentionField].paste(event, referenceAssets().map(mentionItem))
   }
 
-  const canDropImages = () => isVideoGeneration() || (isImageGeneration() && !isTemplateReferenceDisabled())
+  const canDropImages = () => isVideoGeneration() || ((isImageGeneration() || isLayerSeparation()) && !isTemplateReferenceDisabled())
   const isImageUrl = (value: string) => /^data:image\//i.test(value) || /^https?:\/\//i.test(value) || value.startsWith("/")
   const imageFiles = (dataTransfer: DataTransfer) => Array.from(dataTransfer.files).filter((file) => file.type.startsWith("image/"))
   const draggedImageUrl = (dataTransfer: DataTransfer) => {
@@ -1133,14 +1002,7 @@ export function StudioComposer(props: {
 
   return (
     <div class="studio-composer-wrap relative shrink-0">
-      <Show when={refPreview()}>
-        {(p) => (
-          <div class="studio-composer-ref-preview" style={{ left: `${p().left}px`, top: `${p().top}px` }}>
-            <img src={p().src} alt={p().name} />
-            <span class="studio-composer-ref-preview-name">{p().name}</span>
-          </div>
-        )}
-      </Show>
+      <StudioReferencePreview value={refPreview()} />
       <Show when={selectedExtractStyleTemplate() && props.styleTemplateEditorOpen && props.styleTemplateDescription}>
         <StyleTemplatePresetEditor
           template={selectedExtractStyleTemplate()!}
@@ -1179,14 +1041,17 @@ export function StudioComposer(props: {
             />
           </div>
         </Show>
-        <div class="studio-composer-input-row" classList={{ "with-reference": isImageGeneration() || isVideoMultiReference() }}>
-          <Show when={isImageGeneration() || isVideoMultiReference()}>
+        <div class="studio-composer-input-row" classList={{ "with-reference": isImageGeneration() || isLayerSeparation() || isVideoMultiReference() }}>
+          <Show when={isImageGeneration() || isLayerSeparation() || isVideoMultiReference()}>
             <StudioReferenceImages
               assets={referenceAssets()}
               name={(asset) => asset.name}
               source={(asset) => asset.dataUrl}
+              assetId={(asset) => asset.id}
               canAdd={canAddReferenceAsset()}
               uploadUnavailable={isTemplateReferenceDisabled()}
+              editBadge={isImageGeneration() && styleModelId(props.styleModel) === DOODLE_EDIT_STYLE_MODEL}
+              onDoodleEdit={isImageGeneration() ? props.onDoodleEdit : undefined}
               onPick={pickReferenceFile}
               onRemove={(asset) => {
                 tracker.interaction({ module: "studio", name: "reference-remove" })
@@ -1232,11 +1097,13 @@ export function StudioComposer(props: {
                         syncInputField("prompt")
                       }}
                       onBlur={() => setComposing(false)}
+                      onCopy={mentionEditors.prompt.clipboard}
+                      onCut={mentionEditors.prompt.clipboard}
                       onPaste={handlePaste}
                     />
                     <Show when={!props.recommendationEnabled && !isVideoGeneration() && !props.prompt}>
                       <div class="studio-composer-input-placeholder">
-                        <Show when={props.entryMode !== "board" && !isEditingCapability() && props.capability === "image.generate" && !props.selectedStyleTemplate} fallback={isEditingCapability() ? "请前往编辑区，在右侧进行编辑" : "上传参考图、输入文字，描述你想生成的图片。"}>
+                        <Show when={props.entryMode !== "board" && !isEditingCapability() && props.capability === "image.generate" && !props.selectedStyleTemplate} fallback={isEditingCapability() ? "请前往编辑区，在右侧进行编辑" : isLayerSeparation() ? "上传一张图片，智能分离画面中的主体与图层。" : "上传参考图、输入文字，描述你想生成的图片。"}>
                           上传参考图、输入文字或@主体，描述你想生成的图片，或使用<button type="button" class="studio-prompt-recommendation-button" disabled={props.busy} onClick={(event) => { event.stopPropagation(); props.onRecommend?.() }}>AI推荐</button>描述内容。
                         </Show>
                       </div>
@@ -1244,61 +1111,63 @@ export function StudioComposer(props: {
                   </>
                 }
               >
-                <div
-                  class="studio-composer-recipe-input"
-                  onMouseDown={(event) => {
-                    if (event.target !== event.currentTarget) return
-                    event.preventDefault()
-                    recipeMainRef?.focus()
-                  }}
-                >
-                  <span
-                    ref={recipeMainRef}
-                    class="studio-composer-recipe-main"
-                    contenteditable
-                    tabIndex={0}
-                    role="textbox"
-                    aria-label="模板主体提示词"
-                    data-placeholder={recipeTemplateParts()?.placeholder}
-                    onFocus={() => { activeMentionField = "recipeMain" }}
-                    onInput={(event) => {
-                      const text = event.currentTarget.innerText.replace(/\u200B/g, "")
-                      if (text.trim() === "") event.currentTarget.textContent = ""
-                      props.onRecipeMainPrompt(text)
-                    }}
-                    onKeyDown={(event) => handleMentionKeyDown(event, "recipeMain")}
-                    onCompositionStart={() => setComposing(true)}
-                    onCompositionEnd={(event) => {
-                      setComposing(false)
-                      props.onRecipeMainPrompt(event.currentTarget.innerText.replace(/\u200B/g, ""))
-                    }}
-                    onBlur={() => setComposing(false)}
-                    onPaste={handleTextOnlyPaste}
-                  />
-                  <span
-                    ref={recipeExtraRef}
-                    class="studio-composer-recipe-extra"
-                    contenteditable
-                    tabIndex={0}
-                    role="textbox"
-                    aria-label="模板补充提示词"
-                    data-placeholder="可选输入补充提示词"
-                    onFocus={() => { activeMentionField = "recipeExtra" }}
-                    onInput={(event) => {
-                      const text = event.currentTarget.innerText.replace(/\u200B/g, "")
-                      if (text.trim() === "") event.currentTarget.textContent = ""
-                      props.onRecipeExtraPrompt(text)
-                    }}
-                    onKeyDown={(event) => handleMentionKeyDown(event, "recipeExtra")}
-                    onCompositionStart={() => setComposing(true)}
-                    onCompositionEnd={(event) => {
-                      setComposing(false)
-                      props.onRecipeExtraPrompt(event.currentTarget.innerText.replace(/\u200B/g, ""))
-                    }}
-                    onBlur={() => setComposing(false)}
-                    onPaste={handleTextOnlyPaste}
-                  />
-                </div>
+                <StudioRecipeInput
+                  onFocusMain={() => recipeMainRef?.focus()}
+                  main={
+                    <span
+                      ref={recipeMainRef}
+                      class="studio-composer-recipe-main"
+                      contenteditable
+                      tabIndex={0}
+                      role="textbox"
+                      aria-label="模板主体提示词"
+                      data-placeholder={recipeTemplateParts()?.placeholder}
+                      onFocus={() => { activeMentionField = "recipeMain" }}
+                      onInput={(event) => {
+                        const text = event.currentTarget.innerText.replace(/\u200B/g, "")
+                        if (text.trim() === "") event.currentTarget.textContent = ""
+                        props.onRecipeMainPrompt(text)
+                      }}
+                      onKeyDown={(event) => handleMentionKeyDown(event, "recipeMain")}
+                      onCompositionStart={() => setComposing(true)}
+                      onCompositionEnd={(event) => {
+                        setComposing(false)
+                        props.onRecipeMainPrompt(event.currentTarget.innerText.replace(/\u200B/g, ""))
+                      }}
+                      onBlur={() => setComposing(false)}
+                      onCopy={mentionEditors.recipeMain.clipboard}
+                      onCut={mentionEditors.recipeMain.clipboard}
+                      onPaste={handleTextOnlyPaste}
+                    />
+                  }
+                  extra={
+                    <span
+                      ref={recipeExtraRef}
+                      class="studio-composer-recipe-extra"
+                      contenteditable
+                      tabIndex={0}
+                      role="textbox"
+                      aria-label="模板补充提示词"
+                      data-placeholder="可选输入补充提示词"
+                      onFocus={() => { activeMentionField = "recipeExtra" }}
+                      onInput={(event) => {
+                        const text = event.currentTarget.innerText.replace(/\u200B/g, "")
+                        if (text.trim() === "") event.currentTarget.textContent = ""
+                        props.onRecipeExtraPrompt(text)
+                      }}
+                      onKeyDown={(event) => handleMentionKeyDown(event, "recipeExtra")}
+                      onCompositionStart={() => setComposing(true)}
+                      onCompositionEnd={(event) => {
+                        setComposing(false)
+                        props.onRecipeExtraPrompt(event.currentTarget.innerText.replace(/\u200B/g, ""))
+                      }}
+                      onBlur={() => setComposing(false)}
+                      onCopy={mentionEditors.recipeExtra.clipboard}
+                      onCut={mentionEditors.recipeExtra.clipboard}
+                      onPaste={handleTextOnlyPaste}
+                    />
+                  }
+                />
               </Show>
             </Show>
             <Show when={isVideoGeneration() && !props.prompt}>
@@ -1385,7 +1254,7 @@ export function StudioComposer(props: {
                   </StudioToolbarTooltip>
                 </div>
               </Show>
-              <Show when={props.entryMode !== "board" && !toolbarOverflow().includes("style-template")}>
+              <Show when={props.entryMode !== "board" && supportsStyleTemplate(props.styleModel) && !toolbarOverflow().includes("style-template")}>
                 <div class="relative studio-composer-toolbar-item" ref={(el) => buttonRefs.set("style-template", el)} data-toolbar-item="style-template">
                   <Show
                     when={props.selectedStyleTemplate}
@@ -1441,6 +1310,19 @@ export function StudioComposer(props: {
                       onClick={() => { tracker.interaction({ module: "studio", name: "toolbar-material-open" }); props.onOpenMenu(pointerDownOpenMenu === "material" ? null : "material") }}
                     />
                   </StudioToolbarTooltip>
+                </div>
+              </Show>
+            </Show>
+            <Show when={isLayerSeparation()}>
+              <Show when={!toolbarOverflow().includes("settings")}>
+                <div class="relative studio-composer-toolbar-item studio-composer-toolbar-item--settings" ref={(el) => buttonRefs.set("settings", el)} data-toolbar-item="settings">
+                  <IconTool
+                    label="参数"
+                    children={<StudioLayerSeparationSettingsLabel aspectRatio={layerSeparationAspectRatio()} resolution={props.layerSeparationResolution} />}
+                    disabled={isBusy()}
+                    onPointerDown={() => { pointerDownOpenMenu = props.openMenu }}
+                    onClick={() => { tracker.interaction({ module: "studio", name: "toolbar-settings-open" }); props.onOpenMenu(pointerDownOpenMenu === "settings" ? null : "settings") }}
+                  />
                 </div>
               </Show>
             </Show>
@@ -1589,7 +1471,7 @@ export function StudioComposer(props: {
                       <span>引用参考</span>
                     </button>
                   </Show>
-                  <Show when={props.entryMode !== "board" && toolbarOverflow().includes("style-template")}>
+                  <Show when={props.entryMode !== "board" && supportsStyleTemplate(props.styleModel) && toolbarOverflow().includes("style-template")}>
                     <Show
                       when={props.selectedStyleTemplate}
                       fallback={
@@ -1645,6 +1527,19 @@ export function StudioComposer(props: {
                       <img src="/studio/IconMaterial.svg" alt="" class="studio-composer-toolbar-more-item-icon" />
                       <span>词书</span>
                       <svg class="studio-composer-toolbar-more-item-arrow" viewBox="0 0 6 11" width="5.74" height="10.6"><path d="M0.5 0.5l5 5-5 5" fill="none" stroke="rgba(0,0,0,0.9)" stroke-width="1"/></svg>
+                    </button>
+                  </Show>
+                </Show>
+                <Show when={isLayerSeparation()}>
+                  <Show when={toolbarOverflow().includes("settings")}>
+                    <button
+                      type="button"
+                      class="studio-composer-toolbar-more-item"
+                      classList={{ active: props.openMenu === "settings" }}
+                      onClick={() => { tracker.interaction({ module: "studio", name: "toolbar-settings-open" }); props.onOpenMenu("settings") }}
+                    >
+                      <img src="/studio/IconParameter.svg" alt="" class="studio-composer-toolbar-more-item-icon" />
+                      <span>图片设置</span>
                     </button>
                   </Show>
                 </Show>
@@ -1737,6 +1632,7 @@ export function StudioComposer(props: {
               <CapabilityMenu
                 value={props.capability}
                 canGenerateVideo={props.canGenerateVideo}
+                showLayerSeparation={isSeedreamModel()}
                 onSelect={(value) => { tracker.interaction({ module: "studio", name: "capability-select", extend: JSON.stringify({ capability: value }) }); if (workspaceModeForCapability(value)) props.onToolClick?.(); props.onCapability(value); props.onOpenMenu(null) }}
               />
             </div>
@@ -1769,7 +1665,7 @@ export function StudioComposer(props: {
               />
             </div>
           </Show>
-          <Show when={!props.recommendationEnabled && isImageGeneration() && props.openMenu === "style-template"}>
+          <Show when={!props.recommendationEnabled && isImageGeneration() && supportsStyleTemplate(props.styleModel) && props.openMenu === "style-template"}>
             <div class="studio-composer-dropdown-anchor" ref={(el) => anchorRefs.set("style-template", el)}>
               <StudioStyleTemplateMenu
                 canCreateTemplate={props.canCreateStyleTemplate}
@@ -1800,6 +1696,15 @@ export function StudioComposer(props: {
                   }
                   props.onPrompt(appendTagToPrompt(props.prompt, tag))
                 }}
+              />
+            </div>
+          </Show>
+          <Show when={isLayerSeparation() && props.openMenu === "settings"}>
+            <div class="studio-composer-dropdown-anchor" ref={(el) => anchorRefs.set("settings", el)}>
+              <LayerSeparationSettings
+                aspectRatio={layerSeparationAspectRatio()}
+                resolution={props.layerSeparationResolution}
+                onResolution={props.onLayerSeparationResolution}
               />
             </div>
           </Show>
@@ -1866,7 +1771,7 @@ export function StudioComposer(props: {
             </div>
           </Show>
           <div class="flex items-center gap-1 flex-shrink-0 relative">
-            <Show when={props.entryMode !== "board"}><VoiceInputButton input={voice} disabled={voiceField() === undefined} /></Show>
+            <VoiceInputButton input={voice} disabled={voiceField() === undefined} />
             <Show when={!isBusy()}>
               <button
                 type="button"
@@ -1913,202 +1818,6 @@ export function ToolButton(props: { label: string; active?: boolean; disabled?: 
       <span class="studio-composer-tool-label">{props.label}</span>
       <span class="studio-composer-tool-caret" />
     </button>
-  )
-}
-
-function SelectedTemplateButton(props: {
-  title: string
-  active?: boolean
-  disabled?: boolean
-  editable?: boolean
-  editorOpen?: boolean
-  toolbarMore?: boolean
-  onClick: () => void
-  onPointerDown?: () => void
-  onEdit?: () => void
-  onClear?: () => void
-}): JSX.Element {
-  const displayTitle = () => Array.from(props.title).length > 6
-    ? `${Array.from(props.title).slice(0, 6).join("")}...`
-    : props.title
-
-  return (
-    <div
-      role="button"
-      tabIndex={props.disabled ? undefined : 0}
-      onPointerDown={props.onPointerDown}
-      onClick={() => { if (!props.disabled) props.onClick() }}
-      onKeyDown={(event) => {
-        if (props.disabled || event.key !== "Enter" && event.key !== " ") return
-        event.preventDefault()
-        props.onClick()
-      }}
-      class="studio-composer-template-applied"
-      classList={{ active: props.active, disabled: props.disabled }}
-      aria-disabled={props.disabled ? "true" : undefined}
-    >
-      <Show when={props.toolbarMore}>
-        <img alt="" class="studio-composer-toolbar-more-item-icon studio-composer-template-applied-placeholder" src="/studio/studio-template-icon.svg" />
-      </Show>
-      <span class="studio-composer-template-applied-label">{displayTitle()}</span>
-      <div class="studio-composer-template-applied-actions">
-        <Show when={props.editable}>
-          <StudioTemplateActionTooltip label="编辑模板">
-            <button
-              type="button"
-              class="studio-composer-template-applied-icon"
-              classList={{ active: props.editorOpen }}
-              disabled={props.disabled}
-              aria-label="编辑模板"
-              onClick={(event) => {
-                event.stopPropagation()
-                props.onEdit?.()
-              }}
-            />
-          </StudioTemplateActionTooltip>
-        </Show>
-        <StudioTemplateActionTooltip label="移除模板">
-          <button
-            type="button"
-            class="studio-composer-template-applied-clear"
-            disabled={props.disabled}
-            aria-label="移除模板"
-            onClick={(event) => {
-              event.stopPropagation()
-              props.onClear?.()
-            }}
-          />
-        </StudioTemplateActionTooltip>
-      </div>
-    </div>
-  )
-}
-
-function StudioTemplateActionTooltip(props: { label: string; children: JSX.Element }): JSX.Element {
-  return (
-    <Tooltip
-      placement="top"
-      gutter={6}
-      arrow
-      value={props.label}
-      class="studio-composer-template-applied-tooltip-trigger"
-      contentClass="studio-composer-template-applied-tooltip"
-    >
-      {props.children}
-    </Tooltip>
-  )
-}
-
-function StyleTemplatePresetEditor(props: {
-  template: StudioExtractStyleTemplate
-  value: StudioTemplateStyleDescription
-  onChange: (field: StudioStyleDescriptionFieldId, value: string) => void
-  onRestore: (field: StudioStyleDescriptionFieldId) => void
-  onClose: () => void
-}): JSX.Element {
-  let editorRef!: HTMLDivElement
-  const originalDescription = createMemo(() => props.template.style_description as Record<string, string | undefined>)
-  const fields = createMemo(() =>
-    STUDIO_STYLE_TEMPLATE_DESCRIPTION_FIELDS.filter((field) => Object.prototype.hasOwnProperty.call(originalDescription(), field.id)),
-  )
-
-  onMount(() => {
-    const composer = editorRef.parentElement
-    if (!composer) return
-    const center = composer.closest(".studio-center")
-    const visibleArea = center?.querySelector<HTMLElement>(".studio-center-scroll")
-      ?? composer.closest<HTMLElement>(".studio-empty-workspace")
-      ?? composer.closest<HTMLElement>(".studio-page")
-
-    const updateSize = () => {
-      const composerRect = composer.getBoundingClientRect()
-      const visibleAreaRect = visibleArea?.getBoundingClientRect()
-      const viewportLeft = window.visualViewport?.offsetLeft ?? 0
-      const viewportRight = viewportLeft + (window.visualViewport?.width ?? window.innerWidth)
-      const visibleLeft = Math.max(viewportLeft, visibleAreaRect?.left ?? 0)
-      const visibleRight = Math.min(viewportRight, visibleAreaRect?.right ?? window.innerWidth)
-      const editorCenter = composerRect.left + composerRect.width / 2
-      const availableWidth = Math.max(0, 2 * Math.min(editorCenter - visibleLeft - 24, visibleRight - editorCenter - 24))
-      const visibleTop = Math.max(0, window.visualViewport?.offsetTop ?? 0, visibleAreaRect?.top ?? 0)
-      const availableHeight = Math.max(0, composerRect.top - visibleTop - 24)
-      editorRef.style.width = `${Math.min(556, availableWidth)}px`
-      editorRef.style.height = `${Math.min(590, availableHeight)}px`
-    }
-
-    const observer = new ResizeObserver(updateSize)
-    observer.observe(composer)
-    if (visibleArea) observer.observe(visibleArea)
-    window.addEventListener("resize", updateSize)
-    window.visualViewport?.addEventListener("resize", updateSize)
-    updateSize()
-
-    onCleanup(() => {
-      observer.disconnect()
-      window.removeEventListener("resize", updateSize)
-      window.visualViewport?.removeEventListener("resize", updateSize)
-    })
-  })
-
-  return (
-    <div ref={editorRef} class="studio-composer-template-preset-editor">
-      <div class="studio-composer-template-preset-editor-head">
-        <div>
-          <div class="studio-composer-template-preset-editor-title">预设调整</div>
-          <div class="studio-composer-template-preset-editor-tip">提醒：此处对提示词进行的修改不会影响原始图片模板提示词</div>
-        </div>
-        <button
-          type="button"
-          class="studio-composer-template-preset-editor-close"
-          aria-label="关闭预设调整"
-          title="关闭预设调整"
-          onClick={() => { tracker.interaction({ module: "studio", name: "template-preset-editor-close" }); props.onClose() }}
-        />
-      </div>
-      <div class="studio-composer-template-preset-editor-summary">
-        <Show
-          when={props.template.example_images?.[0]?.url}
-          fallback={<div class="studio-composer-template-preset-editor-cover placeholder" />}
-        >
-          {(src) => <img src={src()} alt="" class="studio-composer-template-preset-editor-cover" />}
-        </Show>
-        <div class="studio-composer-template-preset-editor-meta">
-          <div class="studio-composer-template-preset-editor-name">{props.template.title}</div>
-          <div class="studio-composer-template-preset-editor-usage">{props.template.usage_instructions}</div>
-        </div>
-      </div>
-      <ScrollView class="studio-composer-template-preset-editor-fields">
-        <div class="studio-composer-template-preset-editor-fields-inner">
-          <For each={fields()}>
-            {(field) => {
-              const currentValue = () => (props.value as Record<string, string | undefined>)[field.id] ?? ""
-              const originalValue = () => originalDescription()[field.id] ?? ""
-              const changed = () => currentValue() !== originalValue()
-              return (
-                <div class="studio-composer-template-preset-editor-field">
-                  <div class="studio-composer-template-preset-editor-field-head">
-                    <div class="studio-composer-template-preset-editor-field-label">{field.label}</div>
-                    <button
-                      type="button"
-                      class="studio-composer-template-preset-editor-restore"
-                      disabled={!changed()}
-                      onClick={() => { tracker.interaction({ module: "studio", name: "template-preset-restore", extend: JSON.stringify({ field: field.id }) }); props.onRestore(field.id) }}
-                    >
-                      <span class="studio-composer-template-preset-editor-restore-icon" aria-hidden="true" />
-                      <span>还原</span>
-                    </button>
-                  </div>
-                  <textarea
-                    class="studio-composer-template-preset-editor-textarea"
-                    value={currentValue()}
-                    onInput={(event) => props.onChange(field.id, event.currentTarget.value)}
-                  />
-                </div>
-              )
-            }}
-          </For>
-        </div>
-      </ScrollView>
-    </div>
   )
 }
 
@@ -2161,13 +1870,13 @@ export function StudioToolbarTooltip(props: { label: string; children: JSX.Eleme
   )
 }
 
-export function VideoFrameButton(props: { label: string; asset?: Pick<StudioAsset, "dataUrl" | "name">; disabled?: boolean; onPick: () => void; onRemove: () => void; onDrop: (event: DragEvent) => void }): JSX.Element {
+export function VideoFrameButton(props: { label: string; asset?: Pick<StudioAsset, "dataUrl" | "name">; pending?: string; disabled?: boolean; pickDisabled?: boolean; onPick: () => void; onRemove: () => void; onDrop: (event: DragEvent) => void }): JSX.Element {
   return (
     <div class="studio-composer-video-frame-wrap">
       <button
         type="button"
         onClick={() => { tracker.interaction({ module: "studio", name: "video-frame-pick", extend: JSON.stringify({ label: props.label }) }); props.onPick() }}
-        disabled={props.disabled}
+        disabled={props.disabled || props.pickDisabled}
         class="studio-composer-video-frame"
         classList={{ filled: Boolean(props.asset) }}
         title={props.asset ? `替换${props.label}` : `上传${props.label}`}
@@ -2179,14 +1888,16 @@ export function VideoFrameButton(props: { label: string; asset?: Pick<StudioAsse
       >
         <Show when={props.asset} fallback={
           <>
-            <img src="/studio/studio_public_plus.svg" class="studio-composer-video-plus" alt="" />
-            <span class="studio-composer-video-label">{props.label}</span>
+            <Show when={!props.pending}>
+              <img src="/studio/studio_public_plus.svg" class="studio-composer-video-plus" alt="" />
+            </Show>
+            <span class="studio-composer-video-label" title={props.pending}>{props.label}{props.pending ? " · 待生成" : ""}</span>
           </>
         }>
           {(asset) => <img src={asset().dataUrl} alt={asset().name} class="studio-composer-video-image" />}
         </Show>
       </button>
-      <Show when={props.asset}>
+      <Show when={props.asset || props.pending}>
         <button
           type="button"
           onClick={(event) => {
@@ -2250,13 +1961,17 @@ export function VideoModeMenu<T extends string>(props: { value: T; modes: { labe
 function CapabilityMenu(props: {
   value: StudioCapability
   canGenerateVideo: boolean
+  showLayerSeparation: boolean
   onSelect: (value: StudioCapability) => void
 }): JSX.Element {
   return (
     <div class="studio-menu w-[175px] p-1">
       <For each={STUDIO_CAPABILITIES
         .map((item, index) => ({ item, index }))
-        .filter((entry) => entry.item.id !== "video.generate" || props.canGenerateVideo)}
+        .filter((entry) =>
+          (entry.item.id !== "video.generate" || props.canGenerateVideo) &&
+          (entry.item.id !== "image.layer-separation" || props.showLayerSeparation),
+        )}
       >
         {(entry) => (
           <>
@@ -2271,7 +1986,7 @@ function CapabilityMenu(props: {
               }}
               title={SUPPORTED_STUDIO_CAPABILITIES.has(entry.item.id) ? entry.item.description : "即将支持"}
             >
-              <span class={`studio-capability-icon studio-capability-icon-${entry.index + 1}`} />
+              <span class={capabilityIconClass(entry.item.id)} />
               <span class="studio-capability-label">{entry.item.label}</span>
             </button>
             <Show when={
@@ -2369,10 +2084,18 @@ export function ImageSettings(props: {
   onCustomHeight: (value: number) => void
   onIsCustom: (value: boolean) => void
   onLiveCustomSize?: (width: number, height: number) => void
+  // 预设比例对应的宽高：不传时按 styleModel 的默认尺寸（见 getDefaultDimensions）。
+  // 涂鸦编辑会传入按当前分辨率档位计算宽高的函数
+  presetDimensions?: (aspectRatio: StudioAspectRatio) => { width: number; height: number } | undefined
+  // 按宽高匹配预设（可选同时匹配分辨率），不传时按 styleModel 的各比例默认尺寸匹配
+  matchPresetSize?: (width: number, height: number) => { aspectRatio: StudioAspectRatio; resolution?: string } | undefined
+  onResolution?: (value: string) => void
 }): JSX.Element {
   const isCustom = () => props.isCustom
   const setIsCustom = (v: boolean) => props.onIsCustom(v)
-  const defaultDims = () => getDefaultDimensions(props.styleModel, props.aspectRatio)!
+  const presetDimensions = (aspectRatio: StudioAspectRatio) =>
+    props.presetDimensions?.(aspectRatio) ?? getDefaultDimensions(props.styleModel, aspectRatio)
+  const defaultDims = () => presetDimensions(props.aspectRatio)!
   const [width, setWidth] = createSignal(isCustom() ? props.customWidth : defaultDims().width)
   const [height, setHeight] = createSignal(isCustom() ? props.customHeight : defaultDims().height)
   createEffect(() => {
@@ -2393,13 +2116,29 @@ export function ImageSettings(props: {
   })
   createEffect(() => {
     if (isCustom()) return
-    const dims = getDefaultDimensions(props.styleModel, props.aspectRatio)!
+    const dims = presetDimensions(props.aspectRatio)!
     setWidth(dims.width)
     setHeight(dims.height)
   })
 
   function tryMatchRatio(w: number, h: number) {
     if (!w || !h) return
+    if (props.matchPresetSize) {
+      const match = props.matchPresetSize(w, h)
+      if (!match) {
+        setIsCustom(true)
+        props.onIsCustom(true)
+        return
+      }
+      setIsCustom(false)
+      props.onIsCustom(false)
+      if (match.resolution !== undefined) props.onResolution?.(match.resolution)
+      if (match.aspectRatio !== props.aspectRatio) props.onAspectRatio(match.aspectRatio)
+      // 同步输入框里的宽高到父组件（涂鸦编辑的图片设置里，宽高在预设比例下也代表当前的输出尺寸）
+      props.onCustomWidth(w)
+      props.onCustomHeight(h)
+      return
+    }
     for (const r of STUDIO_ASPECT_RATIOS) {
       const dims = getDefaultDimensions(props.styleModel, r)!
       if (dims.width === w && dims.height === h) {
@@ -2675,6 +2414,86 @@ export function ImageSettings(props: {
           <input type="number" class="studio-image-settings-size-field" placeholder="高" step="1" inputmode="numeric" value={height() || ""} onInput={handleHeightInput} onBlur={() => handleSizeBlur("h")} />
         </div>
         <span class="studio-image-settings-size-unit">PX</span>
+      </div>
+    </div>
+  )
+}
+
+export function LayerSeparationSettings(props: {
+  aspectRatio: StudioLayerSeparationAspectRatio
+  resolution: StudioLayerSeparationResolution
+  onResolution: (value: StudioLayerSeparationResolution) => void
+}): JSX.Element {
+  const ratios = STUDIO_ASPECT_RATIOS.map((item) => ({
+    label: item,
+    w: item === "1:1" ? "20px" : item === "2:3" ? "12px" : item === "3:4" ? "14px" : item === "9:16" ? "10px" : "20px",
+    h: item === "1:1" ? "20px" : item === "3:2" ? "12px" : item === "4:3" ? "14px" : item === "16:9" ? "10px" : "20px",
+  }))
+  const smartRatioTip = "根据上传图片尺寸，智能匹配最佳比例"
+  const lockedRatioTip = "根据输入图片智能匹配比例，不支持调整"
+  const smartResolutionTip = "输出尺寸将根据上传图片和所选分辨率自动调整"
+  const isSmartRatio = () => props.aspectRatio === "auto"
+  return (
+    <div class="studio-menu studio-image-settings-menu studio-layer-separation-settings-menu">
+      <div class="studio-image-settings-title">图片设置</div>
+      <div class="studio-image-settings-label">图片比例</div>
+      <div class="studio-image-settings-ratios studio-layer-separation-ratios">
+        <For each={ratios}>
+          {(item) => (
+            <Tooltip placement="top" gutter={6} arrow openDelay={0} value={lockedRatioTip} contentClass="studio-style-tooltip">
+              <button
+                type="button"
+                disabled
+                class="studio-image-settings-ratio"
+                classList={{ active: item.label === props.aspectRatio }}
+                aria-pressed={item.label === props.aspectRatio}
+              >
+                <span
+                  class="studio-image-settings-ratio-icon"
+                  style={{ "--icon-w": item.w, "--icon-h": item.h }}
+                />
+                <span class="studio-image-settings-ratio-text">{item.label}</span>
+              </button>
+            </Tooltip>
+          )}
+        </For>
+        <Tooltip placement="top" gutter={6} arrow openDelay={0} value={smartRatioTip} contentClass="studio-style-tooltip">
+          <button
+            type="button"
+            disabled={!isSmartRatio()}
+            class="studio-image-settings-ratio"
+            classList={{ active: isSmartRatio() }}
+            aria-pressed={isSmartRatio()}
+          >
+            <span
+              class="studio-image-settings-ratio-icon custom"
+              style={{ "--icon-w": "20px", "--icon-h": "20px" }}
+            >
+              <span class="studio-image-settings-ratio-icon-l" />
+            </span>
+            <span class="studio-image-settings-ratio-text">智能</span>
+          </button>
+        </Tooltip>
+      </div>
+      <div class="studio-image-settings-label studio-layer-separation-resolution-label">选择分辨率</div>
+      <div class="studio-image-settings-counts studio-video-settings-quality">
+        <For each={STUDIO_LAYER_SEPARATION_RESOLUTIONS}>
+          {(item) => (
+            <button
+              type="button"
+              onClick={() => { tracker.interaction({ module: "studio", name: "layer-separation-resolution", extend: JSON.stringify({ resolution: item.value }) }); props.onResolution(item.value) }}
+              class="studio-image-settings-count"
+              classList={{ active: item.value === props.resolution }}
+              aria-pressed={item.value === props.resolution}
+            >
+              <Show when={item.value === "auto"} fallback={<span>{item.label}</span>}>
+                <Tooltip placement="top" gutter={6} arrow openDelay={0} value={smartResolutionTip} contentClass="studio-style-tooltip" class="justify-center">
+                  <span>{item.label}</span>
+                </Tooltip>
+              </Show>
+            </button>
+          )}
+        </For>
       </div>
     </div>
   )

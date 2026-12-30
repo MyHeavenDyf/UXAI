@@ -12,6 +12,8 @@ import { getDesktopApi } from "../../lib/electron-api"
 import { tracker } from "@/utils/tracker"
 import { createHtmlAssetsZip } from "../../utils/html-assets-zip"
 import { sendTextToAgent } from "../../utils/agent-events"
+import { criticPageLockMessage, criticReviewBusy, requestCriticReview } from "../../utils/critic-review-state"
+import { isCriticPath } from "../../utils/critic-review"
 import {
   selectedSkillFor,
   selectAssessmentSkill,
@@ -38,6 +40,9 @@ import type { ActionBarButton, SubtypeHandlerContext, ButtonPosition } from "../
 import { usePixsoTransport, type UploadZipOptions, type PixsoAction } from "@/utils/useZipTransport"
 import type { VersionEntry } from "../../utils/history-store"
 import { HistoryPanel } from "./history-panel"
+import { DialogShareArtifact } from "./dialog-share-artifact"
+import shareSvg from "../../icons/share.svg"
+import { buildShareZip, uploadShareZip, buildShareLink, shareFileName, acquirePageArtifactZip } from "../../utils/share-utils"
 import { useSDK } from "@/context/sdk"
 import { useSync } from "@/context/sync"
 import { useLocal } from "@/context/local"
@@ -291,6 +296,7 @@ function CanvasEditDropdown(props: {
   workspaceKind?: import("@/context/server").WorkspaceKind
   observedUrlsGetter?: () => string[]
     onFilesRefresh?: () => void
+    iframeElementGetter?: () => HTMLIFrameElement | undefined
     disabled?: boolean
    }): JSX.Element {
   const [open, setOpen] = createSignal(false)
@@ -336,6 +342,7 @@ function CanvasEditDropdown(props: {
         extractCodeBlock,
         observedUrlsGetter: props.observedUrlsGetter,
         usePixsoTransport,
+        iframeElementGetter: props.iframeElementGetter,
         sdkDirectory: props.sdkDirectory,
         workspaceKind: props.workspaceKind,
         onFilesRefresh: props.onFilesRefresh,
@@ -422,7 +429,28 @@ function CanvasEditDropdown(props: {
   )
 }
 
+/** 「可用性检查」调用的技能名:须与技能 SKILL.md 的 name 或技能文件夹名逐字一致,否则不会命中技能命令 */
+const USABILITY_SKILL = "任务驱动可用性检查"
+
 function AssessmentDropdown(props: { tab: ResultTab; skillConfig?: SkillConfig; disabled?: boolean; onActivate?: () => void }): JSX.Element {
+  // 主对话回复中(props.disabled)沿用原规则整个按钮不可点。DMG 评审进行中只禁用「DMG预审」这一项
+  // (SPEC-DES-013:同一个对话一次只评一个页面),按钮与「规范遵从性评估」等其他项照常可用
+  const dmgBusy = () => criticReviewBusy()
+  // 这个页面的上一次修改还没处理完,先处理再评审(SPEC-DES-014 §10.5)
+  const dmgLock = () => criticPageLockMessage(props.tab.filePath)
+  // 评审报告与页面快照副本都在 .critic/ 下:不提供「DMG预审」(避免误评审报告本身)
+  const showDmg = () => !isCriticPath(props.tab.filePath)
+
+  /** DMG预审:不再往主对话发提示词,由 make 页拍快照、建 octo_critic 子会话执行(SPEC-DES-013) */
+  const startDmgReview = () => {
+    const filePath = props.tab.filePath ?? ""
+    if (!filePath) {
+      showOctoToast({ title: "当前页面没有关联文件" })
+      return
+    }
+    tracker.interaction({ module: "design", name: "assessment", extend: JSON.stringify({ skill: "DMG预审" }) })
+    requestCriticReview(filePath)
+  }
   const [open, setOpen] = createSignal(false)
   const [expanded, setExpanded] = createSignal(false)
   let btnRef: HTMLButtonElement | undefined
@@ -509,7 +537,7 @@ function AssessmentDropdown(props: { tab: ResultTab; skillConfig?: SkillConfig; 
     ))
   }
 
-  /** 以 @ 技能方式发送评估请求（二级 presetSkills 项与一级 DMG预审 共用）*/
+  /** 以 @ 技能方式发送评估请求（二级 presetSkills 项与一级「可用性检查」共用；DMG预审 已改走 startDmgReview）*/
   const sendAssessment = async (skillName: string) => {
     const fileKey = props.tab.filePath ?? ""
     const filePath = fileKey.replace(/\\/g, "/")
@@ -571,18 +599,42 @@ function AssessmentDropdown(props: { tab: ResultTab; skillConfig?: SkillConfig; 
                 >
                   <span class="octo-assessment-item-text">规范遵从性评估</span>
                 </button>
-                <button
-                  type="button"
-                  class="octo-assessment-item"
-                  onClick={() => {
-                    close()
-                    void sendAssessment("DMG预审")
-                  }}
-                >
-                  <span class="octo-assessment-item-text">DMG预审</span>
-                </button>
+                <Show when={showDmg()}>
+                  <div class="octo-assessment-row">
+                    <button
+                      type="button"
+                      class="octo-assessment-item"
+                      disabled={dmgBusy() || !!dmgLock()}
+                      title={dmgBusy() ? "当前对话已有评审在进行" : undefined}
+                      aria-description={dmgLock()}
+                      onClick={() => {
+                        if (dmgBusy() || dmgLock()) return
+                        close()
+                        startDmgReview()
+                      }}
+                    >
+                      <span class="octo-assessment-item-text">{dmgBusy() ? "DMG预审（评审中）" : "DMG预审"}</span>
+                    </button>
+                    <Show when={!dmgBusy() && dmgLock()}>
+                      {/* 右侧放不下时显示在左侧 */}
+                      <span
+                        class="octo-assessment-tip"
+                        data-side={(rect?.left ?? 0) + 320 > window.innerWidth ? "left" : "right"}
+                      >
+                        {dmgLock()}
+                      </span>
+                    </Show>
+                  </div>
+                </Show>
                 <button type="button" class="octo-assessment-item" disabled>
                   <span class="octo-assessment-item-text">美学评估</span>
+                </button>
+                <button
+                  type="button"
+                  class={`octo-assessment-item${selectedSkill() === USABILITY_SKILL ? " octo-assessment-item--selected" : ""}`}
+                  onClick={() => handleSkillClick({ label: USABILITY_SKILL })}
+                >
+                  <span class="octo-assessment-item-text">可用性检查</span>
                 </button>
                 <Show when={expanded()}>
                   <div class="octo-assessment-secondary">
@@ -741,6 +793,7 @@ export function ActionBar(props: {
     skillConfig?: SkillConfig
     onAssessmentActivate?: () => void
     postMessageToIframe?: (data: unknown) => void
+    iframeElementGetter?: () => HTMLIFrameElement | undefined
     onFilesRefresh?: () => void
     disabled?: boolean
   }): JSX.Element {
@@ -868,6 +921,36 @@ export function ActionBar(props: {
 
   const currentMode = () => props.mode ?? "preview"
   const currentViewport = () => props.viewport ?? "desktop"
+
+  // ── 分享 ────────────────────────────
+  const shareLoggedIn = () => !!localStorage.getItem("uiplusToken")
+  const showShare = () => featureVisible(config().features.share ?? false) && !!props.tab.filePath
+  const [shareOpen, setShareOpen] = createSignal(false)
+  const [shareAnchor, setShareAnchor] = createSignal<{ top: number; bottom: number; left: number; right: number } | null>(null)
+  let shareBtnRef: HTMLButtonElement | undefined
+  const shareName = () => shareFileName({ type: props.tab.type, filePath: props.tab.filePath, content: props.tab.content }, props.tab.title)
+
+  const handleShareToggle = () => {
+    if (!shareLoggedIn()) return
+    const opening = !shareOpen()
+    if (opening && shareBtnRef) {
+      const r = shareBtnRef.getBoundingClientRect()
+      setShareAnchor({ top: r.top, bottom: r.bottom, left: r.left, right: r.right })
+      tracker.interaction({ module: "design", name: "share-artifact", extend: JSON.stringify({ type: props.tab.type }) })
+    }
+    setShareOpen(opening)
+  }
+
+  const createShareLink = async () => {
+    const zip = props.tab.subtype === "page"
+      ? await acquirePageArtifactZip(props.tab.filePath, props.sdkDirectory ?? "", props.sessionId ?? params.id)
+      : await buildShareZip(
+          { type: props.tab.type, filePath: props.tab.filePath, content: props.tab.content },
+          props.observedResourceUrls?.() ?? [],
+        )
+    const { uniqueId } = await uploadShareZip(zip, shareName())
+    return buildShareLink(uniqueId)
+  }
   
   // 获取自定义按钮配置
   const handler = getSubtypeHandler(props.tab.subtype)
@@ -1086,6 +1169,7 @@ export function ActionBar(props: {
               workspaceKind={props.workspaceKind}
               observedUrlsGetter={props.observedResourceUrls}
               onFilesRefresh={props.onFilesRefresh}
+              iframeElementGetter={props.iframeElementGetter}
             />
           )}
           {showAssessment() && (
@@ -1184,6 +1268,21 @@ export function ActionBar(props: {
               </button>
             </Tooltip>
           )}
+          {showShare() && (
+            <Tooltip placement="top" value="分享">
+              <button
+                ref={shareBtnRef}
+                type="button"
+                class="octo-action-btn"
+                classList={{ "octo-viewport-btn-active": shareOpen(), "octo-action-btn-disabled": !shareLoggedIn() || !!props.disabled }}
+                disabled={!shareLoggedIn() || !!props.disabled}
+                onClick={handleShareToggle}
+              >
+                <img src={shareSvg} width="14" height="14" alt="" style={{ "flex-shrink": "0" }} />
+                <span>分享</span>
+              </button>
+            </Tooltip>
+          )}
           {showArchive() && props.onArchiveToggle && (
             <Tooltip placement="top" value="归档">
               <button
@@ -1264,6 +1363,15 @@ export function ActionBar(props: {
         onSwitch={props.onHistorySwitch!}
         onClose={() => setHistoryOpen(false)}
         ignoreRef={() => historyBtnRef}
+      />
+    </Show>
+    <Show when={shareOpen() && shareAnchor()}>
+      <DialogShareArtifact
+        anchorRect={shareAnchor()!}
+        onClose={() => setShareOpen(false)}
+        fileName={shareName()}
+        createLink={createShareLink}
+        ignoreRef={() => shareBtnRef}
       />
     </Show>
     </>

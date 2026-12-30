@@ -80,6 +80,8 @@ async function dialogHarness(props: { task?: ScheduleTask; agent?: string } = {}
   )
   const sdk = {
     url,
+    connected: true,
+    logIdentity: `${url}#anon`,
     client: createOpencodeClient({ baseUrl: url, fetch: transport, throwOnError: true }),
     event: { on: () => () => {}, listen: () => () => {}, start: async () => {} },
     createClient: (options: Parameters<ReturnType<typeof sdkContext.useGlobalSDK>["createClient"]>[0]) =>
@@ -164,7 +166,7 @@ test("编辑模式:预填任务字段并提交部分更新", async () => {
     expect(body.schedule_kind).toBe("weekly")
     expect(body.time).toBe("09:30")
     expect(body.days).toEqual([1, 3, 5])
-    // 无模型选择 → null(清除覆盖)
+    // 无模型选择 → null(清除覆盖);默认模型执行时解析为服务端最近使用模型
     expect(body.model).toBeNull()
     // agent 不随编辑提交(保持原 surface)
     expect(body.agent).toBeUndefined()
@@ -181,6 +183,14 @@ test("新建模式:提交走 create 且带 agent", async () => {
     textarea.value = "写周报"
     textarea.dispatchEvent(new Event("input", { bubbles: true }))
     const save = [...value.container.querySelectorAll("button")].find((el) => el.textContent === "保存")!
+    const time = value.container.querySelector<HTMLInputElement>('input[aria-label="执行时间"]')!
+    time.value = "24:00"
+    time.dispatchEvent(new Event("input", { bubbles: true }))
+    save.click()
+    expect(time.getAttribute("aria-invalid")).toBe("true")
+    expect(value.requests.some((request) => request.method === "POST" && request.path === "/schedule")).toBe(false)
+    time.value = "9:23"
+    time.dispatchEvent(new Event("input", { bubbles: true }))
     save.click()
     await Bun.sleep(50)
 
@@ -188,6 +198,7 @@ test("新建模式:提交走 create 且带 agent", async () => {
     expect(create).toBeDefined()
     const body = create!.body as Record<string, unknown>
     expect(body.prompt).toBe("写周报")
+    expect(body.time).toBe("09:23")
     expect(body.agent).toBe("octo_make")
     expect(create!.body).not.toHaveProperty("model")
   } finally {

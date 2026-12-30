@@ -1,15 +1,17 @@
+import { octoWarn } from "@/utils/octo-log"
 import type { Event } from "@opencode-ai/sdk/v2/client"
 import { createSimpleContext } from "@opencode-ai/ui/context"
 import { createGlobalEmitter } from "@solid-primitives/event-bus"
 import { makeEventListener } from "@solid-primitives/event-listener"
-import { batch, onCleanup, onMount } from "solid-js"
+import { batch, createSignal, onCleanup, onMount } from "solid-js"
 import z from "zod"
 import { createSdkForServer } from "@/utils/server"
 import { setServerAuth } from "@/utils/headers"
+import { markSSEAlive } from "@/utils/sse-liveness"
 import { useLanguage } from "./language"
 import { usePlatform } from "./platform"
-import { useServer } from "./server"
-import { createPerfLogger, PERF_PREFIX } from "@/utils/perf-log"
+import { ServerConnection, useServer } from "./server"
+import { createPerfLogger, disposePerfLogger, perfConnectionKey, PERF_PREFIX } from "@/utils/perf-log"
 import { startLongTaskMonitor } from "@/utils/long-task"
 import { showToast } from "@opencode-ai/ui/toast"
 import { SubmitReceipts } from "./submit-receipt"
@@ -49,14 +51,16 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
     const currentServer = server.current
     if (!currentServer) throw new Error(language.t("error.globalSDK.noServerAvailable"))
     setServerAuth(currentServer.http)
+    // SSE 判活按服务器隔离:本事件流连接的目标服务器 key(health 轮询据此让路)。
+    const sseServerKey = ServerConnection.key(currentServer)
 
     const eventSdk = createSdkForServer({
       signal: abort.signal,
       fetch: eventFetch,
       server: currentServer.http,
     })
-    const perf = createPerfLogger(eventSdk)
-    const stopLongTask = startLongTaskMonitor(perf)
+    const perf = createPerfLogger(eventSdk, { identity: perfConnectionKey(currentServer.http) })
+    const stopLongTaskMonitor = startLongTaskMonitor(perf)
     const alerts = createEventStreamAlerts()
     const resume = createEventStreamResume()
     const notify = (alert: EventStreamAlert | undefined) => {
@@ -79,6 +83,9 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
     const RECONNECT_BASE_MS = 500
     const RECONNECT_MAX_MS = 30_000
     const MAX_CONSECUTIVE_FAILURES = 8
+    // 连接生命周期信号：断连 / 心跳超时 / 重连中都会置为 false，
+    // 订阅方（模型状态等）据此立即失效，而不是继续展示陈旧数据。
+    const [connected, setConnected] = createSignal(false)
 
     let queue: Queued[] = []
     let buffer: Queued[] = []
@@ -182,7 +189,7 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
 
     const start = () => {
       if (started) {
-        console.warn("[global-sdk] event.start() called but already started")
+        octoWarn("[global-sdk] event.start() called but already started")
         return run
       }
       started = true
@@ -231,9 +238,12 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
               },
             })
             let yielded = Date.now()
+            // 建连只启动 watchdog,不判活:「连上但无帧」的服务端停摆要靠 HTTP 探测发现。
             resetHeartbeat()
             for await (const event of events.stream) {
               resetHeartbeat()
+              // 实际数据帧(含心跳)到达 = 该服务器确定活着:health 轮询据此让路。
+              markSSEAlive(sseServerKey)
               streamErrorLogged = false
               eventCount++
               const type: string = event.payload.type
@@ -244,6 +254,7 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
                 if (typeof serverId === "string" && serverId) connectionId = serverId
                 streamConnectionId = connectionId
                 notify(alerts.connected())
+                setConnected(true)
                 // 不在这里清零 consecutiveFailures：建连后立刻断开仍应累计失败次数。
                 if (!firstFrameLogged) {
                   firstFrameLogged = true
@@ -321,6 +332,7 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
             // 只清理自己这一代的 attempt，避免旧循环的 finally 清掉新循环的连接。
             if (attempt === localAttempt) attempt = undefined
             clearHeartbeat()
+            setConnected(false)
             if (watchdogTripped) closeReason = "heartbeat-timeout"
             const lifetimeMs = Math.round((performance.now() - connectStartedAt) * 10) / 10
             perf.info(PERF_PREFIX.sseEvent, "connect.close", {
@@ -384,6 +396,7 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
       attempt?.abort()
       cancelBackoff?.()
       clearHeartbeat()
+      setConnected(false)
     }
 
     onMount(() => {
@@ -410,8 +423,9 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
       abort.abort()
       flush()
       // M10-D-9：卸载后不得再留批量上报定时器，也不得让收据 reconciler 继续轮询。
-      perf.dispose()
-      stopLongTask()
+      // 先停 observer，再释放 logger：避免 observer 继续往已 dispose 的队列写事件。
+      stopLongTaskMonitor()
+      disposePerfLogger(perf)
       SubmitReceipts.dispose()
     })
 
@@ -423,7 +437,12 @@ export const { use: useGlobalSDK, provider: GlobalSDKProvider } = createSimpleCo
 
     return {
       url: currentServer.http.url,
+      // 同一服务器连接（含鉴权身份）共享一个日志调度器，保证最多一个日志请求在途。
+      logIdentity: perfConnectionKey(currentServer.http),
       client: sdk,
+      get connected() {
+        return connected()
+      },
       event: {
         on: emitter.on.bind(emitter),
         listen: emitter.listen.bind(emitter),

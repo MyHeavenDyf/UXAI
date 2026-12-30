@@ -14,6 +14,7 @@
 
 - Use the repo-pinned bun version (`packageManager` in the root package.json, currently 1.3.13) — run via `bunx --bun bun@1.3.13 test --preload ./happydom.ts ./octoapp` from this directory (octoapp tests are not under ./src, pass ./octoapp explicitly).
 - Do NOT use a locally installed bun 1.4+: it transpiles .tsx differently and fails any test file whose import chain includes .tsx (`Export named 'jsxDEV' not found` — a false failure; zero assertions run, so real regressions in those files would be invisible too).
+- Solid DOM tests (the studio `*.test.tsx` series, `octoapp/utils/create-auto-scroll.test.ts`) need `--conditions=browser` (e.g. `bunx --bun bun@1.3.13 test --conditions=browser --preload ./happydom.ts <files>`); otherwise `solid-js/web` resolves to the server build (`isServer=true`) and ResizeObserver-dependent logic silently no-ops.
 
 ## SolidJS
 

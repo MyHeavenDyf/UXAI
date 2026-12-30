@@ -1,3 +1,4 @@
+import { octoLog, octoLogLazy } from "@/utils/octo-log"
 // 上传服务客户端 + 附件清单格式：spec 见 docs/specs/infra/insight-file-passing.md、file-upload.md
 //
 // 2026-09 起 insight 图片改走本地路径（去 S3）：选/粘当下与 Excel 同链路导入 worktree，
@@ -202,7 +203,7 @@ function mapHttpStatus(status: number): UploadError {
 
 export async function uploadFile(file: File): Promise<UploadResult> {
   const meta = { filename: file.name, size: file.size, mime: file.type }
-  console.log(`${LOG} 1/5 start`, meta)
+  octoLog(`${LOG} 1/5 start`, meta)
 
   const validationErr = validateFile(file)
   if (validationErr) {
@@ -223,7 +224,7 @@ export async function uploadFile(file: File): Promise<UploadResult> {
     throw err
   }
 
-  console.log(`${LOG} 2/5 request`, { endpoint: UPLOAD_ENDPOINT, ...meta })
+  octoLog(`${LOG} 2/5 request`, { endpoint: UPLOAD_ENDPOINT, ...meta })
 
   const form = new FormData()
   form.append("file", file)
@@ -248,12 +249,12 @@ export async function uploadFile(file: File): Promise<UploadResult> {
     // 服务端未返回 JSON 或解析失败，body 保持 null，rawText 留作排查用
   }
 
-  console.log(`${LOG} 3/5 response`, {
+  octoLogLazy(() => [`${LOG} 3/5 response`, {
     ...meta,
     httpStatus: res.status,
     httpOk: res.ok,
     body: body ?? { rawText: rawText.slice(0, 500) },
-  })
+  }])
 
   if (!body || typeof body !== "object" || typeof body.success !== "boolean") {
     // 非约定格式：用 HTTP 状态码兜底
@@ -286,7 +287,7 @@ export async function uploadFile(file: File): Promise<UploadResult> {
     throw err
   }
 
-  console.log(`${LOG} 5/5 success`, {
+  octoLog(`${LOG} 5/5 success`, {
     ...meta,
     url: body.content.url,
     fileId: body.content.fileId,
@@ -371,11 +372,7 @@ export function isExtractableDocFile(filename: string): boolean {
 //     执行前按文件名找到本地路径、**按需**上传 S3、把文件名换成精确 URL。模型全程不接触 URL。
 //   格式契约与该插件 parseManifest 同源,改格式需两处同步。
 // 注:图片不进本清单(走 ③ FilePart{url:file://…},由非图片的 isImageFile 过滤天然保证)。
-export function formatUploadsForPrompt(files: Array<{ filename: string; path: string }>): string {
-  if (files.length === 0) return ""
-  const lines = files.map((f) => `- ${f.filename}: ${f.path}`)
-  return `[附件]\n${lines.join("\n")}`
-}
+export { formatUploadsForPrompt } from "@opencode-ai/core/util/file-attachments"
 
 // SPEC-INS-032 §2.3.2 / §2.4:超内联预算时的体量说明,作为**独立 synthetic 块**发送。
 //

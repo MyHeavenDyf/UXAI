@@ -58,6 +58,7 @@
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px;
+  font-family: "HarmonyOS Sans SC", sans-serif;
 }
 .studio-board-recent-grid > button {
   height: 160px;
@@ -72,9 +73,7 @@
   align-items: center;
   justify-content: center;
   gap: 12px;
-  background:
-    radial-gradient(circle, #c9cdd2 0.6px, transparent 0.8px) 0 0 / 15px 15px,
-    #f3f4f5;
+  background: #f3f5f7 url("/studio/board-recent-background.png") left top / 1920px 1080px no-repeat;
   color: #191919;
   font-size: 12px;
   line-height: 20px;
@@ -86,9 +85,12 @@
   height: 40px;
   border-radius: 12px;
   background: #fff;
-  color: #777;
-  font-size: 24px;
-  line-height: 1;
+}
+.studio-board-recent-plus::before {
+  content: "";
+  width: 20px;
+  height: 20px;
+  background: url("/studio/board-recent-plus.svg") center / contain no-repeat;
 }
 .studio-board-recent-card {
   background: #e7e7e7;
@@ -104,18 +106,16 @@
   display: block;
   width: 100%;
   height: 100%;
-  background:
-    radial-gradient(circle, #c9cdd2 0.6px, transparent 0.8px) 0 0 / 15px 15px,
-    #f3f4f5;
+  background: #f3f5f7 url("/studio/board-recent-background.png") left top / 1920px 1080px no-repeat;
 }
 .studio-board-recent-title {
   position: absolute;
   inset: auto 0 0;
-  padding: 24px 12px 10px;
-  background: linear-gradient(transparent, rgba(0, 0, 0, 0.45));
+  padding: 10px;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.5));
   color: #fff;
   font-size: 10px;
-  line-height: 16px;
+  line-height: 18px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -141,71 +141,25 @@
   outline: 2px solid #0a59f7;
   outline-offset: 4px;
 }
-.studio-empty-workspace:has(.studio-board-recent) {
+.studio-empty-workspace {
   overflow-y: auto;
+  scrollbar-gutter: stable;
 }
-.studio-empty-stack.studio-board-home {
-  height: auto;
-  min-height: 100%;
-  justify-content: flex-start;
-  padding: 7vh 0 32px;
-}
-.studio-board-home .studio-intro {
-  gap: 14px;
-  padding: 0 24px;
-}
-.studio-board-home .studio-intro > img {
-  width: 84px;
-  height: 84px;
-}
-.studio-board-home .studio-intro-copy {
-  gap: 6px;
-}
-.studio-board-home .studio-intro-title {
-  font-size: 34px;
-  line-height: 42px;
-  letter-spacing: 0.5px;
-}
-.studio-board-home .studio-intro-subtitle {
-  color: #4b5260;
-  font-size: 14px;
-  line-height: 22px;
-}
-.studio-board-home .studio-entry-tabs {
-  width: auto;
-  min-width: 252px;
-  margin: 22px 0 18px;
-  padding: 3px;
-  background: #f0f1f4;
-}
-.studio-board-home .studio-entry-tabs button {
-  gap: 6px;
-  height: 32px;
-  padding: 5px 34px;
-  font-size: 13px;
+.studio-empty-stack {
+  flex-shrink: 0;
 }
 .studio-board-home .studio-board-recent {
-  width: calc(100% + 40px);
-  margin: 22px 0 0 -20px;
-}
-.studio-board-home .studio-board-recent-grid {
-  gap: 14px;
+  /* Keep recent boards outside the centered intro, tabs, and composer layout. */
+  position: absolute;
+  top: 100%;
+  width: calc(100% + 24px);
+  margin: 22px 0 0 -12px;
+  padding-bottom: 32px;
 }
 .studio-board-home .studio-board-recent-grid > button {
   height: auto;
   min-height: 112px;
   aspect-ratio: 5 / 3;
-  border-radius: 14px;
-}
-.studio-board-home .studio-board-recent-card {
-  box-shadow: 0 2px 10px rgba(20, 30, 60, 0.1);
-}
-.studio-board-home .studio-board-recent-plus {
-  width: 38px;
-  height: 38px;
-  border-radius: 10px;
-  box-shadow: 0 1px 6px rgba(20, 30, 60, 0.1);
-  font-size: 20px;
 }
 .studio-board-home .studio-board-recent-footer {
   font-size: 12px;

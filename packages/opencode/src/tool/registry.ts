@@ -42,6 +42,7 @@ import { Provider } from "@/provider/provider"
 import { ProviderID, type ModelID } from "../provider/schema"
 import { WebSearchTool } from "./websearch"
 import { Flag } from "@opencode-ai/core/flag/flag"
+import * as Log from "@opencode-ai/core/util/log"
 import { LspTool } from "./lsp"
 import * as Truncate from "./truncate"
 import { ApplyPatchTool } from "./apply_patch"
@@ -66,6 +67,7 @@ import { Schedule } from "@/schedule/schedule"
 import { Skill } from "../skill"
 import { Permission } from "@/permission"
 
+const log = Log.create({ service: "tool.registry" })
 const builtinToolNamespaces = new Set(["jimeng_image_generate", "internel_image_generate", "load_components_docs"])
 
 type TaskDef = Tool.InferDef<typeof TaskTool>
@@ -213,16 +215,23 @@ export const layer: Layer.Layer<
         }
 
         const dirs = yield* config.directories()
-        const matches = dirs.flatMap((dir) =>
-          Glob.scanSync("{tool,tools}/*.{js,ts}", { cwd: dir, absolute: true, dot: true, symlink: true }),
-        )
+        // glob 全目录树(dot:true 含 node_modules):必须走异步 walk——同步
+        // scanSync 是单次连续调用,AV 机器上把事件循环冻住数秒(2026-12-21
+        // 实测 2.2s DURING 栈=isWindowsReservedName/normalize);异步版在
+        // 线程池 readdir,主线程不冻。>1s 打慢日志归因。
+        const matches = (
+          yield* Effect.forEach(dirs, (dir) =>
+            Effect.promise(() =>
+              Glob.scan("{tool,tools}/*.{js,ts}", { cwd: dir, absolute: true, dot: true, symlink: true }),
+            ), { concurrency: "unbounded" })
+        ).flat()
         if (matches.length) yield* config.waitForDependencies()
         for (const match of matches) {
           const namespace = path.basename(match, path.extname(match))
           if (builtinToolNamespaces.has(namespace)) {
             continue
           }
-          // `match` is an absolute filesystem path from `Glob.scanSync(..., { absolute: true })`.
+          // `match` is an absolute filesystem path from `Glob.scan(..., { absolute: true })`.
           // Import it as `file://` so Node on Windows accepts the dynamic import.
           const mod = yield* Effect.promise(() => import(pathToFileURL(match).href))
           for (const [id, def] of Object.entries<ToolDefinition>(mod)) {
@@ -405,11 +414,14 @@ export const layer: Layer.Layer<
       return yield* Effect.forEach(
         filtered,
         Effect.fnUntraced(function* (tool: Tool.Def) {
+          // 逐工具 INFO 会刷屏(本次日志 38 条),降级为 DEBUG 计时。
+          const startedAt = performance.now()
           const output = {
             description: tool.description,
             parameters: tool.parameters,
           }
           yield* plugin.trigger("tool.definition", { toolID: tool.id }, output)
+          log.debug(tool.id, { status: "completed", duration: Math.round(performance.now() - startedAt) })
           return {
             id: tool.id,
             origin: registered.custom.includes(tool) ? "plugin" as const : "builtin" as const,

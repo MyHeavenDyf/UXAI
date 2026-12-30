@@ -23,6 +23,7 @@ interface ToolbarProps {
   onBatchDelete: () => void
   showDelete?: boolean
   gitEnabled?: () => boolean
+  gitMissing?: () => boolean
   gitBusy?: () => "pull" | "commit" | null
   onGitPull?: () => void
   onGitPush?: () => void
@@ -42,7 +43,6 @@ export function DesignFilesToolbar(props: ToolbarProps): JSX.Element {
   const pullRunning = createMemo(() => props.gitBusy?.() === "pull")
   const pushRunning = createMemo(() => props.gitBusy?.() === "commit")
   const gitDisabled = createMemo(() => !showGitButtons() || !props.gitEnabled?.() || props.gitBusy?.() != null)
-
   const filterButtonText = createMemo(() => {
     const filterSize = props.fileStore.store.kindFilter.size
     if (filterSize === 0) return language.t("designFiles.filter")
