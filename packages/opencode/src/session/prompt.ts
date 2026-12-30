@@ -215,6 +215,23 @@ const TITLE_TIMEOUT_MS = Number.isFinite(Number(process.env.OPENCODE_TITLE_TIMEO
 // 消息。仍失败则按现状终态,交给手动「继续生成」/父代理重派兜底。
 const AUTO_CONTINUE_MAX_ATTEMPTS = 2
 
+function recoveryNotice(failure: NonNullable<MessageV2.Assistant["error"]>) {
+  if (failure.name === "StreamIncompleteError") return "上一轮响应流在收到结束标记前中断。"
+  if (failure.name === "LocalInterruptionError") return "上一轮生成在本地中断。"
+  if (failure.name === "MessageAbortedError") return "上一轮生成已停止。"
+  // 只使用结构化证据。SDK 包装的重置写入 causeCode，直接抛出的重置写入 code。
+  const metadata = failure.name === "APIError" ? failure.data.metadata : undefined
+  if (metadata?.failureCategory === "timeout") return "上一轮请求超时。"
+  if (metadata?.failureCategory === "empty_response") return "上一轮请求收到空响应。"
+  if (
+    metadata?.failureCategory === "connection_reset" ||
+    (metadata?.failureCategory === undefined &&
+      (metadata?.causeCode === "ECONNRESET" || metadata?.code === "ECONNRESET"))
+  )
+    return "上一轮生成时流式连接被重置。"
+  return "上一轮生成中断，具体原因未确认。"
+}
+
 function isOrphanedInterruptedTool(part: MessageV2.ToolPart) {
   // cleanup() marks abandoned tool_use blocks this way after retries/aborts.
   // They are not pending work and must not trigger an assistant-prefill request.
@@ -2690,13 +2707,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       const messages = yield* sessions.messages({ sessionID })
       const lastUser = messages.findLast((message) => message.info.role === "user")
       if (lastUser?.info.role !== "user") return false
-      // SDK 包装的重置写入 causeCode，直接抛出的重置写入 code。仅凭 terminated 无法判断原因。
-      const metadata = failure.name === "APIError" ? failure.data.metadata : undefined
-      const insightReset =
-        lastUser.info.agent === "octo_insight" &&
-        (metadata?.failureCategory === "connection_reset" ||
-          (metadata?.failureCategory === undefined &&
-            (metadata?.causeCode === "ECONNRESET" || metadata?.code === "ECONNRESET")))
+      const direct = lastUser.info.agent === "octo_make" || lastUser.info.agent === "octo_insight"
       const rootUserMessageID = MessageV2.recoveryRootUserMessageID({
         sessionID,
         userMessageID: lastUser.info.id,
@@ -2719,9 +2730,10 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           [MessageV2.RECOVERY_ROOT_USER_MESSAGE_ID]: rootUserMessageID,
         },
         synthetic: true,
-        text: insightReset
+        text: direct
           ? [
-              "上一轮生成时流式连接被重置。请从中断处直接继续完成用户的原始任务，无需分析或复述中断原因。",
+              recoveryNotice(failure),
+              "请从中断处直接继续完成用户的原始任务，无需分析或复述中断原因。",
               "保留已有产出和已确认的工具结果，只完成剩余工作。不要仅凭中断记录判断工具执行失败或参数有误。",
               "重新调用工具或派发子代理时，根据原任务和当前状态生成完整、有效的参数。",
               "如果上一步可能已修改文件或执行命令，先检查实际结果。无法确认时，不要重复执行可能产生副作用的操作。",

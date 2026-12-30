@@ -6929,34 +6929,36 @@ it.live(
   30_000,
 )
 
-itReset.live(
-  "Insight reset recovery also resumes directly on automatic reconnect",
-  () =>
-    provideTmpdirServer(
-      Effect.fnUntraced(function* ({ llm }) {
-        const prompt = yield* SessionPrompt.Service
-        const sessions = yield* Session.Service
-        const chat = yield* sessions.create({ title: "Automatic reset" })
-        yield* llm.text("continued")
-        yield* prompt.prompt({
-          sessionID: chat.id,
-          agent: "octo_insight",
-          model: ref,
-          parts: [{ type: "text", text: "prepare a report" }],
-        })
-        expect(yield* llm.calls).toBe(1)
-        const wire = JSON.stringify((yield* llm.hits)[0].body.messages)
-        expect(wire).toContain("before reset")
-        expect(wire).toContain("流式连接被重置")
-        expect(wire).not.toContain("请先简要分析该错误的原因")
-      }),
-      { git: true, config: providerCfg },
-    ),
-  30_000,
-)
+for (const agent of ["octo_make", "octo_insight"]) {
+  itReset.live(
+    `Direct recovery resumes after automatic reconnect for ${agent}`,
+    () =>
+      provideTmpdirServer(
+        Effect.fnUntraced(function* ({ llm }) {
+          const prompt = yield* SessionPrompt.Service
+          const sessions = yield* Session.Service
+          const chat = yield* sessions.create({ title: "Automatic reset" })
+          yield* llm.text("continued")
+          yield* prompt.prompt({
+            sessionID: chat.id,
+            agent,
+            model: ref,
+            parts: [{ type: "text", text: "prepare a report" }],
+          })
+          expect(yield* llm.calls).toBe(1)
+          const wire = JSON.stringify((yield* llm.hits)[0].body.messages)
+          expect(wire).toContain("before reset")
+          expect(wire).toContain("流式连接被重置")
+          expect(wire).not.toContain("请先简要分析该错误的原因")
+        }),
+        { git: true, config: providerCfg },
+      ),
+    30_000,
+  )
+}
 
 it.live(
-  "Insight reset recovery uses structured evidence and preserves the original turn",
+  "Direct recovery uses structured evidence and preserves the original turn",
   () =>
     provideTmpdirServer(
       Effect.fnUntraced(function* ({ llm }) {
@@ -6964,12 +6966,17 @@ it.live(
         const sessions = yield* Session.Service
         const reset = { failureCategory: "connection_reset" }
         const cases = [
-          { agent: "octo_insight", metadata: reset, direct: true },
-          { agent: "octo_insight", metadata: { causeCode: "ECONNRESET" }, direct: true },
-          { agent: "octo_insight", metadata: { code: "ECONNRESET" }, direct: true },
-          { agent: "octo_insight", metadata: undefined, direct: false },
-          { agent: "octo_insight", metadata: { failureCategory: "timeout", causeCode: "ECONNRESET" }, direct: false },
-          { agent: "octo_ai", metadata: reset, direct: false },
+          { agent: "octo_insight", metadata: reset, notice: "流式连接被重置" },
+          { agent: "octo_make", metadata: reset, notice: "流式连接被重置" },
+          { agent: "octo_insight", metadata: { causeCode: "ECONNRESET" }, notice: "流式连接被重置" },
+          { agent: "octo_make", metadata: { code: "ECONNRESET" }, notice: "流式连接被重置" },
+          { agent: "octo_insight", metadata: undefined, notice: "具体原因未确认" },
+          { agent: "octo_make", metadata: undefined, notice: "具体原因未确认" },
+          { agent: "octo_insight", metadata: { failureCategory: "timeout", causeCode: "ECONNRESET" }, notice: "请求超时" },
+          { agent: "octo_make", metadata: { failureCategory: "empty_response" }, notice: "收到空响应" },
+          { agent: "octo_make", error: new MessageV2.StreamIncompleteError({ message: "EOF" }), notice: "收到结束标记前中断" },
+          { agent: "octo_insight", error: new MessageV2.LocalInterruptionError({ message: "local" }), notice: "在本地中断" },
+          { agent: "octo_ai", metadata: reset, notice: "terminated" },
         ] as const
         yield* Effect.forEach(
           cases,
@@ -6980,13 +6987,15 @@ it.live(
             yield* sessions.updateMessage({
               ...turn.assistant,
               agent: item.agent,
-              error: new MessageV2.APIError({
-                message: "terminated",
-                isRetryable: true,
-                metadata: item.metadata,
-              }).toObject(),
+              error: "error" in item
+                ? item.error.toObject()
+                : new MessageV2.APIError({
+                    message: "terminated",
+                    isRetryable: true,
+                    metadata: item.metadata,
+                  }).toObject(),
             })
-            const mixed = item.agent === "octo_insight" && item.metadata === reset
+            const mixed = item.agent === "octo_insight" && "metadata" in item && item.metadata === reset
             if (mixed) {
               const calls = [
                 { callID: "invalid", error: "Invalid input for execute_tool: missing name" },
@@ -7031,10 +7040,13 @@ it.live(
             expect(wire).toContain("hi there")
             expect(wire).not.toMatch(/interrupted-\d/)
             if (mixed) expect(wire).toContain("Invalid input for execute_tool: missing name")
-            expect(wire.includes("流式连接被重置")).toBe(item.direct)
-            expect(wire.includes("请先简要分析该错误的原因")).toBe(!item.direct)
-            expect(wire.includes("中断前的残缺调用参数")).toBe(!item.direct)
-            expect(wire.includes("terminated")).toBe(!item.direct)
+            const direct = item.agent !== "octo_ai"
+            expect(wire).toContain(item.notice)
+            expect(wire.includes("流式连接被重置")).toBe(item.notice === "流式连接被重置")
+            expect(wire.includes("请先简要分析该错误的原因")).toBe(!direct)
+            expect(wire.includes("中断前的残缺调用参数")).toBe(!direct)
+            expect(wire.includes("不要重复执行可能产生副作用的操作")).toBe(direct)
+            expect(wire.includes("terminated")).toBe(!direct)
           }),
         )
         expect(yield* llm.calls).toBe(cases.length)
