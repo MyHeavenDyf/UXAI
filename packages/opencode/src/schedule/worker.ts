@@ -24,19 +24,7 @@ const log = Log.create({ service: "schedule.worker" })
 
 const TICK_INTERVAL_MS = 1000
 
-// Grace on top of each task's timeout_ms before an abandoned "running" row
-// without an owner pid (pre-owner_pid builds) is reaped. Effect.timeout
-// already guarantees a live run finishes (with a final row update) within
-// timeout_ms, so such a row can only belong to a dead owner. Reaping at this
-// threshold can never overlap a live run.
-const REAP_GRACE_MS = 60 * 1000
-
-/** A "running" row whose owner pid no longer exists belongs to a crashed or
- *  killed process — reap it on the next tick instead of waiting out
- *  timeout_ms + grace (default 16 minutes). process.kill(pid, 0) throws ESRCH
- *  when the process is gone; EPERM still means it exists. Any other failure
- *  is conservatively treated as "alive" so the time-based rule stays the
- *  backstop. */
+// Only ESRCH confirms an exited owner. Legacy rows without a pid have unknown ownership.
 function ownerIsGone(pid: number | null) {
   if (pid === null) return false
   try {
@@ -61,50 +49,29 @@ export type WorkerState = {
   workerScope: Scope.Scope
 }
 
-/** Mark run rows left "running" by a dead owner as errored, returning the
- *  reaped rows so the caller can broadcast RunFinished (the frontend unlocks
- *  the "执行中" badge and the 立即运行 button from that event). A row is
- *  stale when its owner process is gone (immediate — the owner can never
- *  finish), or when it predates owner tracking and outlived its task's
- *  timeout_ms + grace. A live run can never match either condition: it is
- *  bounded by Effect.timeout and its owner pid exists. */
+/** Finalize runs left by exited processes and return them for RunFinished broadcasts. */
 export const reapStale = Effect.fn("ScheduleWorker.reapStale")(function* (directory: string, now: number) {
   return yield* Effect.sync(() =>
     Database.use((db) => {
       const running = db
         .select({
           id: ScheduleRunTable.id,
-          task_id: ScheduleRunTable.task_id,
           owner_pid: ScheduleRunTable.owner_pid,
-          started_at: ScheduleRunTable.started_at,
-          timeout_ms: ScheduleTaskTable.timeout_ms,
         })
         .from(ScheduleRunTable)
         .innerJoin(ScheduleTaskTable, eq(ScheduleRunTable.task_id, ScheduleTaskTable.id))
-        .where(
-          and(
-            eq(ScheduleTaskTable.directory, directory),
-            eq(ScheduleRunTable.status, "running"),
-          ),
-        )
+        .where(and(eq(ScheduleTaskTable.directory, directory), eq(ScheduleRunTable.status, "running")))
         .all()
-      const stale = running.flatMap((row) => {
-        // Owner pid check cannot run inside SQL; running rows per task are
-        // capped at one, so the JS-side scan is trivially small.
-        if (ownerIsGone(row.owner_pid)) return [{ ...row, error: "run abandoned (owner process exited)" }]
-        if (row.owner_pid === null && row.started_at <= now - row.timeout_ms - REAP_GRACE_MS)
-          return [{ ...row, error: "run abandoned (owner did not finish)" }]
-        return []
-      })
-      if (stale.length === 0) return []
-      stale.forEach((row) =>
-        db
-          .update(ScheduleRunTable)
-          .set({ status: "error", error: row.error, finished_at: now })
-          .where(eq(ScheduleRunTable.id, row.id))
-          .run(),
-      )
-      return stale
+      return running
+        .filter((row) => ownerIsGone(row.owner_pid))
+        .flatMap((row) =>
+          db
+            .update(ScheduleRunTable)
+            .set({ status: "error", error: "run abandoned (owner process exited)", finished_at: now })
+            .where(and(eq(ScheduleRunTable.id, row.id), eq(ScheduleRunTable.status, "running")))
+            .returning({ id: ScheduleRunTable.id, task_id: ScheduleRunTable.task_id, error: ScheduleRunTable.error })
+            .all(),
+        )
     }),
   )
 })
@@ -123,7 +90,7 @@ export const tick = Effect.fn("ScheduleWorker.tick")(function* (services: Servic
         taskID: run.task_id,
         runID: run.id,
         status: "error",
-        error: run.error,
+        error: run.error ?? undefined,
       }),
     { discard: true },
   )
@@ -221,14 +188,7 @@ const claim = Effect.fn("ScheduleWorker.claim")(function* (
   )
 })
 
-/** Terminal update for a run: write the final row state and broadcast
- *  RunFinished. Registered via Effect.onExit so the interrupted path (worker
- *  scope close — instance disposal, process teardown) also lands a terminal
- *  state: previously the finish stage sat behind plain yield*s after
- *  Effect.exit, and an interrupted fiber re-interrupts at every yield, so the
- *  run row stayed "running" forever — the UI showed 执行中, runNow was
- *  rejected with 任务正在执行中, and the only escape was the reaper's
- *  timeout+grace window (default 16 minutes) which did not even broadcast. */
+/** Effect.onExit also finalizes runs interrupted by instance disposal or worker shutdown. */
 const finishRun = Effect.fnUntraced(function* (
   services: Services,
   row: TaskRow,
@@ -313,15 +273,13 @@ const runTask = Effect.fn("ScheduleWorker.runTask")(function* (
     )
     yield* services.bus.publish(Event.RunSession, { taskID: row.id, runID, sessionID: session.id })
     const parts = yield* services.prompts.resolvePromptParts(row.prompt, { agent: row.agent })
-    const execute = services.prompts
-      .prompt({
-        sessionID: session.id,
-        parts,
-        ...(row.agent === "octo_insight" ? { system: insightRunSystem(session.directory, session.id) } : {}),
-        model: { providerID: model.providerID, modelID: model.modelID },
-        ...(row.agent ? { agent: row.agent } : {}),
-      })
-      .pipe(Effect.timeout(row.timeout_ms))
+    const execute = services.prompts.prompt({
+      sessionID: session.id,
+      parts,
+      ...(row.agent === "octo_insight" ? { system: insightRunSystem(session.directory, session.id) } : {}),
+      model: { providerID: model.providerID, modelID: model.modelID },
+      ...(row.agent ? { agent: row.agent } : {}),
+    })
     if (row.agent !== "octo_insight") {
       yield* execute
       return

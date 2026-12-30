@@ -34,6 +34,7 @@ export const ScheduleTaskTable = sqliteTable(
     next_run_at: integer().notNull(),
     last_run_at: integer(),
     expires_at: integer(),
+    // Legacy storage field. Workers ignore it, including values saved by older builds.
     timeout_ms: integer().notNull().default(900_000),
     ...Timestamps,
   },
@@ -56,10 +57,7 @@ export const ScheduleRunTable = sqliteTable(
     error: text(),
     started_at: integer().notNull(),
     finished_at: integer(),
-    // Pid of the worker process that claimed the run. A "running" row whose
-    // owner pid no longer exists belongs to a crashed/killed process and can
-    // be reaped immediately instead of waiting out timeout_ms + grace; rows
-    // from older builds carry null and keep the time-based rule.
+    // Older builds left this null. Only a known, exited owner proves a run was abandoned.
     owner_pid: integer(),
     ...Timestamps,
   },

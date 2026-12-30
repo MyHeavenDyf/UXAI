@@ -318,6 +318,32 @@ describe("schedule", () => {
     }),
   )
 
+  it.instance("history includes active runs older than the 200 most recent runs", () =>
+    Effect.gen(function* () {
+      const svc = yield* Schedule.Service
+      const active = yield* svc.create({ prompt: "long", schedule_kind: "daily", time: "08:00", source: "user" })
+      const other = yield* svc.create({ prompt: "short", schedule_kind: "daily", time: "09:00", source: "user" })
+      Database.use((db) =>
+        db
+          .insert(ScheduleRunTable)
+          .values([
+            { id: ScheduleRunID.ascending(), task_id: active.id, status: "running", started_at: 1 },
+            ...Array.from({ length: 201 }, (_, i) => ({
+              id: ScheduleRunID.ascending(),
+              task_id: other.id,
+              status: "success" as const,
+              started_at: i + 2,
+            })),
+          ])
+          .run(),
+      )
+      const history = yield* Schedule.history()
+      expect(history).toHaveLength(201)
+      expect(history.at(-1)).toMatchObject({ task_id: active.id, status: "running" })
+      expect(history.at(-2)?.started_at).toBe(3)
+    }),
+  )
+
   it.instance("history returns each run's session_id and the task's agent for surface routing", () =>
     Effect.gen(function* () {
       const svc = yield* Schedule.Service

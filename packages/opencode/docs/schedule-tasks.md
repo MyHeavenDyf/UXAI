@@ -62,7 +62,7 @@ curl -X POST http://localhost:4096/schedule ... \
 | `name` | 展示名,默认取 prompt 前 60 字符 |
 | `agent` | 执行会话的 agent——**决定执行会话显示在哪个 surface**(`octo_make` → Design,`octo_insight` → Insight);不传用服务端默认 |
 | `model` | `{providerID, modelID}` 模型覆盖 |
-| `timeout_ms` | 单次执行超时,默认 `900000`(15 分钟) |
+| `timeout_ms` | 旧版兼容字段，调度器忽略该值 |
 | `prompt` | **必填**,任务本体。必须自包含(到点在新会话中无交互执行:写清路径、要跑的命令、汇报什么) |
 
 成功 `200`,返回完整任务对象:
@@ -78,7 +78,7 @@ curl -X POST http://localhost:4096/schedule ... \
   "status": "enabled",
   "next_run_at": 1765292400000,
   "expires_at": 1772598000000,
-  "timeout_ms": 900000,
+  "timeout_ms": 0,
   "agent": null,
   "directory": "/Users/myheaven/Documents/test",
   "time_created": 1765290000000,
@@ -174,7 +174,7 @@ curl http://localhost:4096/schedule/history \
   -H 'x-opencode-directory: /Users/myheaven/Documents/test'
 ```
 
-响应(按开始时间倒序,最多 200 条):
+响应包含最近 200 条记录和所有仍在执行的任务，按开始时间倒序排列。
 
 ```json
 [ { "id": "sru_...", "task_id": "sch_...", "name": "每周构建检查", "status": "success", "started_at": 1765292400000, "session_id": "ses_...", "agent": "octo_insight" } ]
@@ -421,7 +421,7 @@ export function SchedulePanel() {
 - **并发**:上一轮未跑完 → 本轮记 `skipped` 跳过
 - **漏跑**:错过的触发只补跑最近一次(catch-up-once),不逐个补
 - **过期**:按 kind 自动过期(daily 90 天 / weekly 182 天 / monthly 365 天 / interval 30 天 / cron 90 天);`once` 跑完即转 `paused`
-- **超时**:单次执行默认 15 分钟,超时记 error
+- **执行状态** 单次运行不限时。任务执行期间保持 `running`，完成后记为 `success`，报错、中断或执行进程退出后记为 `error`。
 - **附件**:前端把附件序列化成 `@"绝对路径"` 行拼在 prompt 末尾(创建弹窗维护);执行时 `resolvePromptParts(template, { agent })` 把它们变换成与普通会话相同的 parts 结构——正文剥离附件行、非图片附件聚合为 `[附件]` synthetic 清单、txt/md 与图片按 agent(Insight 内联 / Design 仅清单)保留 FilePart(实现见 `src/session/prompt.ts` 与 `@opencode-ai/core/util/file-attachments`),执行会话里的气泡/文件卡片/缩略图与手动发送一致
 - **可靠性**:claim 用 IMMEDIATE 事务原子抢占,多进程共享同一数据库也不会双发;执行会话与 run 记录在任务删除后保留
 - **安全**:对话创建的任务冻结创建会话的权限快照,运行会话 deny `schedule` / `question` / `plan` 权限(headless 无交互、防止任务自我增殖)
