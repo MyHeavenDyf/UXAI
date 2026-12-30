@@ -39,7 +39,7 @@ type OpenTagMatch =
   | { kind: "partial"; start: number }
   | { kind: "none" }
 
-function findOpenTag(buffer: string): OpenTagMatch {
+function findOpenTag(buffer: string, final = false): OpenTagMatch {
   const len = buffer.length
   const { ranges, unclosedFenceStart } = computeSkipRanges(buffer)
 
@@ -85,34 +85,37 @@ function findOpenTag(buffer: string): OpenTagMatch {
     if (pos !== null && pos !== -1 && (holdback === -1 || pos < holdback)) holdback = pos
   }
   note(earliestPartialOpen)
-  note(unclosedFenceStart)
+  if (!final) note(unclosedFenceStart)
 
   const lastNl = buffer.lastIndexOf("\n")
-  if (lastNl < len - 1) {
+  if (!final && lastNl < len - 1) {
     const tailLineStart = lastNl + 1
     const tail = buffer.slice(tailLineStart)
-    if (FENCE_OPEN_RE.test(tail) || /^`{1,2}$/.test(tail)) {
+    if (
+      (FENCE_OPEN_RE.test(tail) || /^`{1,2}$/.test(tail)) &&
+      !rangeContains(ranges, tailLineStart)
+    ) {
       note(tailLineStart)
     }
-  }
-
-  let firstUnmatched = -1
-  let parity = 0
-  for (let k = lastNl + 1; k < len; k++) {
-    if (buffer.charAt(k) !== "`") continue
-    if (rangeContains(ranges, k)) continue
-    if (parity === 0) {
-      firstUnmatched = k
-      parity = 1
-    } else {
-      firstUnmatched = -1
-      parity = 0
+    let firstUnmatched = -1
+    let parity = 0
+    for (let k = lastNl + 1; k < len; k++) {
+      if (buffer.charAt(k) !== "`") continue
+      if (rangeContains(ranges, k)) continue
+      if (parity === 0) {
+        firstUnmatched = k
+        parity = 1
+      } else {
+        firstUnmatched = -1
+        parity = 0
+      }
     }
+    note(firstUnmatched)
   }
-  note(firstUnmatched)
 
   const tailLt = buffer.lastIndexOf("<")
-  if (tailLt !== -1 && !rangeContains(ranges, tailLt)) {
+  const tailLtInUnclosedFence = unclosedFenceStart !== null && tailLt >= unclosedFenceStart
+  if (tailLt !== -1 && !rangeContains(ranges, tailLt) && !(final && tailLtInUnclosedFence)) {
     const slice = buffer.slice(tailLt)
     if (OPEN_PREFIX.startsWith(slice) && slice.length < OPEN_PREFIX.length) {
       note(tailLt)
@@ -133,12 +136,13 @@ export function createArtifactParser() {
     content: "",
   }
 
-  function* feed(delta: string): Generator<ArtifactEvent> {
+  function* feed(delta: string, options?: { final?: boolean }): Generator<ArtifactEvent> {
     state.buffer += delta
+    const final = options?.final === true
 
     while (state.buffer.length > 0) {
       if (!state.inside) {
-        const open = findOpenTag(state.buffer)
+        const open = findOpenTag(state.buffer, final)
         if (open.kind === "none") {
           yield { type: "text", delta: state.buffer }
           state.buffer = ""
@@ -211,5 +215,14 @@ export function createArtifactParser() {
     state.inside = false
   }
 
-  return { feed, flush }
+  function* finish(): Generator<ArtifactEvent> {
+    yield* feed("", { final: true })
+    if (state.inside) {
+      yield* flush()
+      return
+    }
+    state.buffer = ""
+  }
+
+  return { feed, finish, flush }
 }

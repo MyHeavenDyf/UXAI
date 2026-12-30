@@ -431,7 +431,7 @@ function artifactProseText(text: string): string {
   }
   // 降级结果已经结束：消费流式解析器暂存的代码围栏/尾部正文。
   // 只取 text 事件，未闭合 artifact 的 chunk/end 不会进入正文。
-  for (const ev of parser.flush()) {
+  for (const ev of parser.finish()) {
     if (ev.type === "text") prose += ev.delta
   }
   return prose.trim()
@@ -1876,8 +1876,15 @@ export function InsightTurn(props: {
     for (const ev of parser.feed(cleaned)) {
       if (ev.type === "text") prose += ev.delta
     }
-    // Intentionally skip flush() — partial <artifact prefixes held in the buffer
-    // should NOT be emitted as visible text (prevents flicker/duplication).
+    // 流式过程中保留尾部缓冲，避免残缺的 <artifact 前缀闪现；消息/会话已结束
+    // 时再显式收紧一次，释放完整的普通 Markdown 代码块或中断后的可见正文。
+    const final =
+      !isLatestTurn() || !props.active || typeof assistantMsgs().at(-1)?.time?.completed === "number"
+    if (final) {
+      for (const ev of parser.finish()) {
+        if (ev.type === "text") prose += ev.delta
+      }
+    }
     prose = prose.trim()
     // ict_pattern agent：标签内容由 scanner 解析，prose 只输出引导提示语；
     // 标签外的额外文字（含弱模型未按格式输出的纯文字）归入 reasoningTexts

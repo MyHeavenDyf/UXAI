@@ -317,6 +317,34 @@ describe("error-business auth, permission and HTTP classification", () => {
     ).toBe("auth_failed")
   })
 
+  test("explicit OctoAgent login wording covers English and direct re-login prompts", () => {
+    for (const message of [
+      "OctoAgent 登录已过期，请重新登录",
+      "请重新登录 OctoAgent",
+      "OctoAgent login expired",
+    ]) {
+      expect(
+        classifyBusinessError(api({ statusCode: 401, message }), { receivedAt })?.reason,
+        message,
+      ).toBe("auth_login")
+    }
+  })
+
+  test("third-party login wording never triggers OctoAgent re-login", () => {
+    for (const message of [
+      "OctoAgent 调用第三方服务登录失败，请重新登录第三方服务",
+      "OctoAgent 调用模型网关认证失败",
+      "第三方服务登录已过期",
+      "模型服务身份认证失败",
+      "来源不明确的请重新登录",
+      "Unauthorized",
+    ]) {
+      const result = classifyBusinessError(api({ statusCode: 401, message }), { receivedAt })
+      expect(result?.reason, message).toBe("auth_failed")
+      expect(result?.reason, message).not.toBe("auth_login")
+    }
+  })
+
   test("unattributed login wording never triggers OctoAgent re-login", () => {
     for (const message of [
       "登录已失效，请重新登录",
@@ -335,6 +363,13 @@ describe("error-business auth, permission and HTTP classification", () => {
     expect(
       classifyBusinessError(
         { statusCode: 401, error: { type: "authentication_error", message: "当前账号没有使用该模型的权限" } },
+        { receivedAt },
+      ),
+    ).toMatchObject({ reason: "permission", source: "text" })
+
+    expect(
+      classifyBusinessError(
+        { statusCode: 401, error: { type: "authentication_error", message: "Authentication failed: You do not have permission to access this model" } },
         { receivedAt },
       ),
     ).toMatchObject({ reason: "permission", source: "text" })
@@ -362,6 +397,36 @@ describe("error-business auth, permission and HTTP classification", () => {
         { receivedAt },
       )?.reason,
     ).toBe("auth_key")
+  })
+
+  test("generic auth prefixes do not hide concrete model business reasons", () => {
+    expect(
+      classifyBusinessError(
+        { statusCode: 401, error: { type: "authentication_error", message: "认证失败：该模型今日暂停服务" } },
+        { receivedAt },
+      ),
+    ).toMatchObject({ reason: "model_maintenance", source: "text" })
+
+    expect(
+      classifyBusinessError(
+        { statusCode: 401, error: { type: "authentication_error", message: "认证失败：已达到今日调用上限" } },
+        { receivedAt },
+      ),
+    ).toMatchObject({ reason: "daily_limit", source: "text" })
+
+    expect(
+      classifyBusinessError(
+        { statusCode: 401, error: { type: "authentication_error", message: "认证失败：当前模型未开通" } },
+        { receivedAt },
+      ),
+    ).toMatchObject({ reason: "model_unavailable", source: "text" })
+
+    expect(
+      classifyBusinessError(
+        { statusCode: 401, error: { type: "authentication_error", message: "Authentication failed: model access denied" } },
+        { receivedAt },
+      ),
+    ).toMatchObject({ reason: "permission", source: "text" })
   })
 
   test("403 distinguishes generic access denial, file permission and model permission", () => {
