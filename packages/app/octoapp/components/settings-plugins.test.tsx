@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, mock, test } from "bun:test"
 import { plugin } from "bun"
 import solid from "vite-plugin-solid"
-import { createComponent, type JSX } from "solid-js"
+import { Suspense, createComponent, type JSX } from "solid-js"
 import { render } from "solid-js/web"
 import { clearPluginInstallIntent, requestPluginInstall } from "@/utils/plugin-install-intent"
 import { clearPluginInstallState, setPluginInstallState } from "@/utils/plugin-install-state"
@@ -110,9 +110,13 @@ const marketPage = (entries: unknown[], total: number, nextOffset: number | null
   nextOffset,
 })
 
+/** Delay every fake answer, so a loading state (and any Suspense flash) becomes observable. */
+let responseDelayMs = 0
+
 const fakeRuntime = {
   plugins: async (operation: string, args: Record<string, unknown> = {}) => {
     pluginCalls.push({ operation, args })
+    if (responseDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, responseDelayMs))
     if (operation === "list-bundles") return bundles
     if (operation === "list-plugins") return plugins
     if (operation === "market-list-indexes") return marketIndexes
@@ -244,6 +248,7 @@ afterEach(() => {
   marketIndexes = indexes
   marketSearchCalls.length = 0
   marketSearchResponder = undefined
+  responseDelayMs = 0
   localStorage.clear()
 })
 
@@ -656,6 +661,58 @@ describe("M15 plugin settings", () => {
       expect([...versions[0].querySelectorAll("button")].some((button) => button.textContent?.trim() === "settings.plugins.install")).toBe(true)
     } finally {
       mounted.dispose()
+    }
+  })
+
+  skip("never re-suspends the boundary above it while its own data loads", async () => {
+    // The app root wraps everything in one <Suspense> whose fallback is the
+    // full-window Splash. Reading a resource accessor in this panel's JSX used
+    // to re-suspend it, so the session behind the settings dialog went white
+    // whenever the panel mounted, switched tabs or opened a sub-panel.
+    responseDelayMs = 30
+    marketIndexes = { indexes: [{ url: "https://market.test/index.json", title: "Test Market" }] }
+    marketSearchResponder = () => marketPage([marketEntry("octo-git-tools", ["beta"], "git")], 1, null)
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    let flashes = 0
+    const watch = (ms: number) =>
+      new Promise<void>((resolve) => {
+        const timer = setInterval(() => {
+          if (root.querySelector("[data-suspense-fallback]")) flashes += 1
+        }, 5)
+        setTimeout(() => {
+          clearInterval(timer)
+          resolve()
+        }, ms)
+      })
+    const dispose = render(
+      () =>
+        createComponent(Suspense, {
+          fallback: <div data-suspense-fallback>app splash</div>,
+          get children() {
+            return createComponent(SettingsPlugins, {})
+          },
+        }),
+      root,
+    )
+    try {
+      const tabButton = (key: string) =>
+        [...root.querySelectorAll("button")].find((button) => button.textContent?.trim() === key) as HTMLButtonElement
+      await watch(200)
+      tabButton("settings.plugins.tab.discover").click()
+      await watch(200)
+      tabButton("settings.plugins.tab.installed").click()
+      tabButton("settings.plugins.rows").click()
+      await watch(150)
+      const configure = [...root.querySelectorAll("button")].find((button) => button.textContent?.trim() === "settings.plugins.config.action")
+      configure!.click()
+      await watch(200)
+      tabButton("settings.plugins.add").click()
+      await watch(200)
+      expect(flashes).toBe(0)
+    } finally {
+      dispose()
+      root.remove()
     }
   })
 })

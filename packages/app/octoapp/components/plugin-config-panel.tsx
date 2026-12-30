@@ -1,6 +1,6 @@
 import { Button } from "@opencode-ai/ui/button"
 import { Switch } from "@opencode-ai/ui/switch"
-import { For, Show, createResource, type Component, type JSX } from "solid-js"
+import { For, Show, Suspense, createResource, type Component, type JSX } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useLanguage } from "@/context/language"
 import type { useRuntimeComposition } from "@/utils/runtime-composition"
@@ -36,6 +36,23 @@ const inputClass = "w-full rounded-[4px] border border-[rgba(0,0,0,0.12)] px-2 p
  */
 export const PluginConfigPanel: Component<{ entryId: string; directory: string; runtime: Runtime }> = (props) => {
   const language = useLanguage()
+  // Its own boundary: the form and raw reads must not re-suspend the plugin
+  // panel's boundary (and through it, the app-wide one) when this panel opens.
+  return (
+    <Suspense
+      fallback={
+        <div data-plugin-config={props.entryId} class="text-11-regular text-text-weak">
+          {language.t("common.loading.ellipsis")}
+        </div>
+      }
+    >
+      <ConfigPanelBody entryId={props.entryId} directory={props.directory} runtime={props.runtime} />
+    </Suspense>
+  )
+}
+
+const ConfigPanelBody: Component<{ entryId: string; directory: string; runtime: Runtime }> = (props) => {
+  const language = useLanguage()
   const t = (key: Parameters<typeof language.t>[0], values?: Record<string, string>) => language.t(key, values)
 
   const [forms, { refetch: refetchForms }] = createResource(
@@ -52,7 +69,9 @@ export const PluginConfigPanel: Component<{ entryId: string; directory: string; 
       },
   )
 
-  const form = () => forms()?.forms.find((candidate) => candidate.ns === props.entryId)
+  // `.latest` keeps the app-wide <Suspense> boundary out of this panel: a
+  // resource accessor read in JSX would re-suspend it and blank the window.
+  const form = () => forms.latest?.forms?.find((candidate) => candidate.ns === props.entryId)
   const fields = () => pluginConfigFields(form()?.schema)
   const formValue = () => (form()?.value ?? {}) as Record<string, unknown>
   const secretSet = (field: PluginConfigField) =>
@@ -114,7 +133,7 @@ export const PluginConfigPanel: Component<{ entryId: string; directory: string; 
   const saveRaw = async () => {
     const parsed = (() => {
       try {
-        return JSON.parse(state.rawText ?? JSON.stringify(raw()?.override ?? {}, null, 2)) as unknown
+        return JSON.parse(state.rawText ?? JSON.stringify(raw.latest?.override ?? {}, null, 2)) as unknown
       } catch {
         return undefined
       }
@@ -142,7 +161,7 @@ export const PluginConfigPanel: Component<{ entryId: string; directory: string; 
         return (
           <Switch
             checked={state.drafts[field.path] === "true" || (state.drafts[field.path] === undefined && formValue()[field.path] === true)}
-            disabled={forms()?.writable === false || state.busy !== undefined}
+            disabled={forms.latest?.writable === false || state.busy !== undefined}
             onChange={(checked) => edit(field, checked ? "true" : "false")}
             hideLabel
           >
@@ -190,6 +209,9 @@ export const PluginConfigPanel: Component<{ entryId: string; directory: string; 
 
   return (
     <div data-plugin-config={props.entryId} class="flex flex-col gap-3 rounded-[4px] bg-[rgba(0,0,0,0.03)] p-3">
+      <Show when={!settled()}>
+        <div class="text-11-regular text-text-weaker">{t("common.loading.ellipsis")}</div>
+      </Show>
       <Show when={settled() && !hasForm() && !hasRaw()}>
         <div class="text-11-regular text-text-weaker">{t("settings.plugins.config.none")}</div>
       </Show>
@@ -216,12 +238,12 @@ export const PluginConfigPanel: Component<{ entryId: string; directory: string; 
           <div class="flex items-center gap-2">
             <Button
               size="small"
-              disabled={state.busy !== undefined || forms()?.writable === false || Object.keys(changedPatch()).length === 0}
+              disabled={state.busy !== undefined || forms.latest?.writable === false || Object.keys(changedPatch()).length === 0}
               onClick={() => void saveForm()}
             >
               {t("settings.plugins.config.save")}
             </Button>
-            <Show when={forms()?.writable === false}>
+            <Show when={forms.latest?.writable === false}>
               <span class="text-10-regular text-text-weaker">{t("settings.plugins.config.readonly")}</span>
             </Show>
           </div>
@@ -236,7 +258,7 @@ export const PluginConfigPanel: Component<{ entryId: string; directory: string; 
             class={inputClass}
             rows={6}
             spellcheck={false}
-            value={state.rawText ?? JSON.stringify(raw()?.override ?? {}, null, 2)}
+            value={state.rawText ?? JSON.stringify(raw.latest?.override ?? {}, null, 2)}
             onInput={(event) => setState("rawText", event.currentTarget.value)}
           />
           <div>
