@@ -256,7 +256,7 @@ const DESIGN_TOOL = "octo-d2c_get_design_data"
 type DesignTurn = {
   preview?: Pick<OctoDesignPreview, "sessionID" | "scope"> & { messageID: string; directory: string }
   transfer?: { input: string; attempted: boolean; standalone: boolean; html: boolean }
-  completedChild?: { sessionID: SessionID; preview: string }
+  completedChildSessionID?: SessionID
 }
 type DesignContext = DesignTurn | OctoDesignPreview["scope"]
 
@@ -284,21 +284,21 @@ function designTransfer(request: PromptInput, agent: string, skills: string[]): 
 
 // Only a persisted HTML tool result for this turn is a delivery receipt. A screenshot,
 // a mention of index.html, an earlier session's preview or a failed task cannot end it.
-function deliveredPreview(turn: DesignTurn, message: MessageV2.WithParts) {
-  if (!turn.preview || !turn.transfer?.standalone || !turn.transfer.attempted) return undefined
-  const tools = message.parts.filter((part) => part.type === "tool")
-  if (tools.some((part) => part.state.status !== "completed")) return undefined
-  for (const part of tools) {
-    if (part.state.status !== "completed") continue
+function hasDeliveredPreview(turn: DesignTurn, message: MessageV2.WithParts) {
+  if (!turn.preview || !turn.transfer?.standalone || !turn.transfer.attempted) return false
+  let delivered = false
+  for (const part of message.parts) {
+    if (part.type !== "tool") continue
+    if (part.state.status !== "completed") return false
     const metadata = part.state.metadata
-    if (part.tool === "task" && turn.completedChild && message.info.sessionID === turn.preview.sessionID &&
-      metadata.sessionId === turn.completedChild.sessionID) return turn.completedChild.preview
+    if (part.tool === "task" && turn.completedChildSessionID && message.info.sessionID === turn.preview.sessionID &&
+      metadata.sessionId === turn.completedChildSessionID) delivered = true
     if (part.tool !== DESIGN_TOOL || metadata.mcpIsError) continue
     const preview = record(metadata.octoDesignPreview)
     if (preview.kind === "html" && preview.sessionID === turn.preview.sessionID && preview.scope === turn.preview.scope &&
-      typeof preview.id === "string") return preview.id
+      typeof preview.id === "string" && preview.id) delivered = true
   }
-  return undefined
+  return delivered
 }
 
 function designScope(parts: PromptInput["parts"] = []) {
@@ -322,7 +322,6 @@ async function previewResult(request: Parameters<typeof importOctoDesign>[0]) {
     // A failed local copy must not turn a completed download into a failed MCP call.
     const code = error instanceof OctoDesignImportError ? error.code : "copy_failed"
     return {
-      issue: { code, sessionID: request.sessionID },
       text: code === "missing_entry" ? "设计稿已下载，暂无可预览的页面。" : "设计稿已下载，预览副本创建失败。",
     }
   }
@@ -1195,12 +1194,12 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               }).pipe(Effect.catchDefect(() => Effect.logWarning("[octo:artifact] MCP fact capture failed")))
               const text = textParts.join("\n\n")
               const local = design && designTool && !result.isError && !opts.abortSignal?.aborted
-                ? yield* Effect.promise(() => previewResult({ ...design, callID: opts.toolCallId, input: record(args), text }))
+                ? yield* Effect.promise(() => previewResult({ ...design, input: record(args), text }))
                 : undefined
               const truncated = yield* truncate.output(local?.text ?? text, {}, input.agent)
               const metadata = {
                 ...result.metadata,
-                ...(designTool ? { octoDesignPreview: local?.preview, octoDesignIssue: local?.issue } : {}),
+                ...(designTool ? { octoDesignPreview: local?.preview } : {}),
                 ...(designTool && result.isError === true ? { mcpIsError: true } : {}),
                 ...(artifactDelivery ? { artifactDelivery } : {}),
                 truncated: truncated.truncated,
@@ -1406,12 +1405,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         traceStage("prepare.toModelMessages", traceFields, MessageV2.toModelMessagesEffect(input.messages, input.model)),
       ])
       const system = [...env, ...instructions, ...(memory ? [memory] : []), ...(skills ? [skills] : [])]
-      if (transfer && !transfer.attempted) {
-        if (input.agent.name === "octo_make") {
-          system.push("本轮用户已给出设计码。将获取设计数据及单页 HTML 请求派发给 octo_design，在需求原文中原样保留设计码和用户提供的 ## 标记。")
-        } else if (available(DESIGN_TOOL)) {
-          system.push("本轮已提供设计码。先调用 octo-d2c_get_design_data，input 原样使用用户的设计码，projectRoot 使用当前工作区根目录。不要仅列本地文件或再次询问设计稿来源。")
-        }
+      if (transfer && !transfer.attempted && (input.agent.name === "octo_make" || available(DESIGN_TOOL))) {
+        system.push("本轮已识别到用户提供的设计码。")
       }
       const userMcpSummary = Object.keys((yield* config.get()).mcp ?? {})
         .filter((name) => !BuiltinMCP.BUILTIN_MCP_KEYS.has(name))
@@ -2932,8 +2927,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           if (step > 0 && design && lastAssistantMsg && lastAssistant?.parentID === lastUser.id &&
             !lastAssistant.error && (lastAssistant.agent === "octo_design" || lastAssistant.agent === "octo_make") &&
             lastAssistant.finish && ["tool-calls", "stop", "unknown"].includes(lastAssistant.finish)) {
-            const preview = deliveredPreview(design, lastAssistantMsg)
-            if (preview) {
+            if (hasDeliveredPreview(design, lastAssistantMsg)) {
               const now = Date.now()
               const id = MessageID.ascending()
               yield* sessions.updateMessage({
@@ -2948,7 +2942,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 text: "设计稿已导入，HTML 预览已就绪。", time: { start: now, end: now },
               })
               if (session.parentID && session.parentID === design.preview?.sessionID) {
-                design.completedChild = { sessionID, preview }
+                design.completedChildSessionID = sessionID
               }
               break
             }

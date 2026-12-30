@@ -401,6 +401,13 @@ function MakeContent() {
   // 代码类型工作区:session 只隔离对话不隔离产物 (统一文件树:产物/上传落项目根,标注走 .octo/comments)
   const isProjectScope = () => workspaceKind() === "code"
   const designMetadata = () => ({ octoDesignScope: isProjectScope() ? "project" : "session" } as const)
+  const artifactFolderPart = (prefix: string, injected: boolean): TextPartInput => ({
+    type: "text",
+    text: injected ? "" : prefix,
+    synthetic: true,
+    ignored: injected,
+    metadata: designMetadata(),
+  })
 
   // 评估状态上下文:assessment-state 按此推导评审文件路径与状态文件路径。
   
@@ -4580,13 +4587,7 @@ const sessionMessagesLoaded = createMemo(() => {
             arguments: skillPrompt,
             agent: "octo_make",
             ...commandRequest,
-            parts: [{
-              type: "text",
-              text: prefixInjected ? "" : artifactFolderPrefix,
-              synthetic: true,
-              ignored: prefixInjected,
-              metadata: designMetadata(),
-            }],
+            parts: [artifactFolderPart(artifactFolderPrefix, prefixInjected)],
           })
           prefixInjected = true
         }
@@ -6019,13 +6020,7 @@ const sessionMessagesLoaded = createMemo(() => {
 
           // 注入 artifact folder context（仅注入一次）
           if (artifactFolderPrefix) {
-            cmdParts.unshift({
-              type: "text",
-              text: artifactFolderInjected ? "" : artifactFolderPrefix,
-              synthetic: true,
-              ignored: artifactFolderInjected,
-              metadata: designMetadata(),
-            })
+            cmdParts.unshift(artifactFolderPart(artifactFolderPrefix, artifactFolderInjected))
             artifactFolderInjected = true
           }
           

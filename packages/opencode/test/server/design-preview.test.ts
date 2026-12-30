@@ -34,7 +34,7 @@ for (const effect of [false, true]) {
       for (const [name, content] of Object.entries(files)) await Bun.write(path.join(source, name), content)
       for (const scope of ["session", "project"] as const) {
         const preview = await importOctoDesign({
-          sessionID, scope, directory: tmp.path, messageID: "msg_1", callID: "call_1",
+          sessionID, scope, directory: tmp.path, messageID: "msg_1",
           input: { input: "##AbCd1234##", projectRoot: tmp.path },
           text: [
             "# 设计稿下载完成（分享口令模式）",

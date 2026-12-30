@@ -13,7 +13,6 @@ function request(directory: string, paths: string[]) {
     directory,
     sessionID,
     messageID: "msg_user",
-    callID: "call_first",
     scope: "session" as const,
     input: { input: `##${code}##`, projectRoot: directory },
     text: [
@@ -93,6 +92,7 @@ test("fileKey results require the exact source, directory and emitted HTML, incl
     req.text.replace(code, "Other123"),
     req.text.replace("fileKey", "URL"),
     req.text.replace(".octo/支付 完成/", ".octo/其它页面/"),
+    req.text.replace("| 来源 |", "| 页面数 | 2 |\r\n| 来源 |"),
     "总页面数：2，全部成功\n- 共生成 2 个输出文件，0 个资源文件",
     `# 下载完成\n| 保存目录 | \`${path.dirname(entry)}\` |\n目录中的文件：\n- \`${entry}\``,
     `# 设计稿下载完成\n| 来源 | fileKey ${code} |\n| 保存路径 | \`${path.join(path.dirname(entry), "dsl.json")}\` |`,
@@ -105,7 +105,7 @@ test("fileKey results require the exact source, directory and emitted HTML, incl
   expect(getOctoDesignTask(req.input, pending)).toBe(task)
   expect(getOctoDesignTask(req.input, pending.replace(task, "input:Other123"))).toBeUndefined()
   expect(await importOctoDesign({ ...req, text: pending })).toBeUndefined()
-  const poll = { ...req, callID: "call_poll", input: { task } }
+  const poll = { ...req, input: { task } }
   expect(await importOctoDesign({ ...poll, messageID: "msg_next" })).toBeUndefined()
   expect((await importOctoDesign(poll))?.kind).toBe("html")
 })
@@ -182,7 +182,7 @@ test("repeat or concurrent calls preserve the first snapshot, a new user turn cr
   const source = path.join(tmp.path, ".octo", code, "index.html")
   await Bun.write(source, "v1")
   const req = { ...request(tmp.path, ["index.html"]), scope: "project" as const }
-  const [first, second] = await Promise.all([importOctoDesign(req), importOctoDesign({ ...req, callID: "again" })])
+  const [first, second] = await Promise.all([importOctoDesign(req), importOctoDesign(req)])
   expect(first?.path).toMatch(/^output\/0123456789ab\/设计预览-[a-f0-9]{12}\/index\.html$/)
   expect(first).toEqual(second)
   await Bun.write(source, "v2")
@@ -228,7 +228,7 @@ test("only a matching handoff in this workspace, session and turn can resolve ta
   await Bun.write(path.join(tmp.path, ".octo", code, "index.html"), "page")
   const req = request(tmp.path, ["index.html"])
   const task = "input:Export"
-  const poll = { ...req, callID: "poll", input: { task } }
+  const poll = { ...req, input: { task } }
   expect(await importOctoDesign(poll)).toBeUndefined()
   const handoff = "# 任务仍在后台处理中\n\n| taskId | `input:Export` |\n"
   expect(await importOctoDesign({ ...req, input: { ...req.input, saveName: "Export" }, text: handoff })).toBeUndefined()

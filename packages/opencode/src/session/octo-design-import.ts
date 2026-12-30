@@ -16,7 +16,6 @@ type Request = {
   directory: string
   sessionID: string
   messageID: string
-  callID: string
   scope: OctoDesignPreview["scope"]
   input: Record<string, unknown>
   text: string
@@ -170,7 +169,7 @@ function designResultKind(text: string) {
 // 不以标题或正文中任意出现的 index.html 作为下载证据。先绑定返回来源，再按该格式读取本次文件清单。
 function resultFiles(req: Request, code: string) {
   const text = req.text.trimStart().replaceAll("\r\n", "\n").split(/\n# /, 1)[0]
-  const pages = Number(/^总页面数：(\d+)/.exec(text)?.[1] ?? /^\|[ \t]*页面数[ \t]*\|[ \t]*(\d+)[ \t]*\|/m.exec(text)?.[1])
+  const pages = Number(/^\|[ \t]*页面数[ \t]*\|[ \t]*(\d+)[ \t]*\|/m.exec(text)?.[1])
   if (pages > 1) return undefined
   const kind = designResultKind(text)
   if (!kind) return undefined
@@ -279,8 +278,7 @@ async function preview(req: Request, code: string) {
 }
 
 export async function importOctoDesign(req: Request): Promise<OctoDesignPreview | undefined> {
-  if (!path.isAbsolute(req.directory) || !/^ses_[\w-]+$/.test(req.sessionID) || !req.messageID || !req.callID)
-    return undefined
+  if (!path.isAbsolute(req.directory) || !/^ses_[\w-]+$/.test(req.sessionID) || !req.messageID) return undefined
   if (
     req.input.projectRoot !== undefined &&
     (typeof req.input.projectRoot !== "string" ||

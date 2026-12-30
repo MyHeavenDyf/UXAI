@@ -3609,6 +3609,7 @@ itDesign.live(
             const downloads = done.filter((part) => part.tool === designTool)
             expect(downloads).toHaveLength(3)
             expect(downloads[0].state.metadata.octoDesignPreview).toBeUndefined()
+            expect(downloads[0].state.output).toBe("设计稿已下载，暂无可预览的页面。")
             for (const download of downloads.slice(1)) {
               expect(download.state.metadata.octoDesignPreview).toMatchObject({ sessionID: chat.id, kind: "html" })
             }

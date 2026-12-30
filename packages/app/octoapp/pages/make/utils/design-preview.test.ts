@@ -46,9 +46,8 @@ test("仅实时完成时打开当前主会话，重放、重试或已切走的�
 
 test("缺少 HTML 或复制失败时不弹提示、不打开旧文件，后续成功仍可预览", () => {
   const listen = createDesignPreviewListener()
-  for (const code of ["missing_entry", "copy_failed"]) {
-    const metadata = { octoDesignIssue: { code, sessionID: preview.sessionID } }
-    const failure = { ...part, id: "prt_" + code, state: { ...state, metadata } }
+  for (const output of ["设计稿已下载，暂无可预览的页面。", "设计稿已下载，预览副本创建失败。"]) {
+    const failure = { ...part, state: { ...state, output, metadata: {} } }
     expect(listen(failure, preview.sessionID, "/project")).toBeUndefined()
   }
   expect(listen(part, preview.sessionID, "/project")?.filePath).toBe(designPreviewPath(preview, "/project"))
