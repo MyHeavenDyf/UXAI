@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test"
 import {
+  rememberStudioHome,
   studioCollection,
   studioCollectionReturn,
   studioCollectionURL,
+  studioHomeTab,
   studioNewBoard,
   startStudioBoard,
 } from "./studio-navigation"
@@ -101,4 +103,32 @@ test("board exit and list routes never reopen a new board", () => {
   expect(studioNewBoard("?hint=exit&entry=board")).toBe(false)
   expect(studioNewBoard("?list=board")).toBe(false)
   expect(studioNewBoard("?history=1&tab=board")).toBe(false)
+})
+
+test("exiting a board clears the module's session and restores the board tab on a plain Studio route", () => {
+  const sessions = new Map([["/project", "board-1"], ["/other", "chat-2"]])
+  const tab = studioHomeTab("/project", "?hint=exit&entry=board")
+  expect(tab).toBe("board")
+  rememberStudioHome("/project", tab, (dir, id) => sessions.set(dir, id))
+  expect(sessions.get("/project")).toBe("")
+  expect(studioHomeTab("/project", "")).toBe("board")
+  expect(studioHomeTab("/other", "")).toBe("conversation")
+  expect(sessions.get("/other")).toBe("chat-2")
+
+  sessions.set("/project", "chat-3")
+  const fresh = studioHomeTab("/project", "?hint=new")
+  expect(fresh).toBe("conversation")
+  rememberStudioHome("/project", fresh, (dir, id) => sessions.set(dir, id))
+  expect(sessions.get("/project")).toBe("")
+  expect(studioHomeTab("/project", "")).toBe("conversation")
+})
+
+test("manual Studio home tab changes survive module switches without opening the board editor", () => {
+  const sessions = new Map<string, string>()
+  for (const tab of ["board", "conversation"] as const) {
+    rememberStudioHome("/manual", tab, (dir, id) => sessions.set(dir, id))
+    expect(studioHomeTab("/manual", "")).toBe(tab)
+    expect(studioNewBoard("")).toBe(false)
+    expect(sessions.get("/manual")).toBe("")
+  }
 })

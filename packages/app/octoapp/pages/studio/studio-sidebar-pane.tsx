@@ -4,7 +4,7 @@ import { Portal } from "solid-js/web"
 import type { Session } from "@opencode-ai/sdk/v2/client"
 import type { MakeGroup } from "@/hooks/use-make-groups"
 import type { MakeGroupsContextValue } from "@/context/make-groups"
-import { DropdownMenu } from "@opencode-ai/ui/dropdown-menu"
+import { StudioGroupMenu, type StudioGroupMenuTarget } from "./studio-group-menu"
 import { StudioDialogRemoveGroup } from "./studio-dialog-remove-group"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { showToast } from "@opencode-ai/ui/toast"
@@ -49,9 +49,9 @@ export function StudioSidebarPane(props: {
   const [state, setState] = createStore({
     drop: "",
     dragging: "",
+    menu: undefined as StudioGroupMenuTarget | undefined,
     position: "before" as "before" | "after",
     removal: undefined as MakeGroup | undefined,
-    pendingRemoval: undefined as MakeGroup | undefined,
     busy: false,
   })
   const label = () => (props.mode === "board" ? "画布" : "对话")
@@ -74,6 +74,19 @@ export function StudioSidebarPane(props: {
   })
   createEffect(on(props.activeID, () => props.onSelectGroup(""), { defer: true }))
   const fail = (error: unknown) => showToast({ title: boardErrorMessage(error, "分组操作失败，请重试") })
+  function openMenu(group: MakeGroup, event: MouseEvent) {
+    event.preventDefault()
+    event.stopPropagation()
+    const trigger = event.currentTarget as HTMLElement
+    const rect = trigger.getBoundingClientRect()
+    const keyboard = !event.clientX && !event.clientY
+    setState("menu", {
+      id: group.id,
+      x: keyboard ? rect.left : event.clientX,
+      y: keyboard ? rect.bottom : event.clientY,
+      trigger: trigger.matches("button") ? trigger : trigger.querySelector<HTMLElement>(".studio-sidebar-group-toggle")!,
+    })
+  }
   function nameGroup(group?: MakeGroup) {
     if (!props.groups || !dialog) return
     showStudioGroupDialog({
@@ -144,6 +157,7 @@ export function StudioSidebarPane(props: {
               <div class="studio-sidebar-group" data-group-id={group.id}>
                 <div
                   class="studio-sidebar-group-heading"
+                  onContextMenu={(event) => openMenu(group, event)}
                   data-dragging={state.dragging === group.id}
                   data-drop-position={state.dragging && state.drop === group.id ? state.position : undefined}
                   draggable={true}
@@ -258,38 +272,16 @@ export function StudioSidebarPane(props: {
                       <StudioBoardIcon name="chevron" size={11} />
                     </span>
                   </div>
-                  <DropdownMenu
-                    onOpenChange={(open) => {
-                      const group = state.pendingRemoval
-                      if (open || !group) return
-                      requestAnimationFrame(() => setState({ pendingRemoval: undefined, removal: group }))
-                    }}
+                  <button
+                    type="button"
+                    class="studio-sidebar-group-more"
+                    aria-label={`${group.name}更多选项`}
+                    aria-haspopup="menu"
+                    aria-expanded={state.menu?.id === group.id}
+                    onClick={(event) => openMenu(group, event)}
                   >
-                    <DropdownMenu.Trigger class="studio-sidebar-group-more" aria-label={`${group.name}更多选项`}>
-                      <StudioBoardIcon name="more" />
-                    </DropdownMenu.Trigger>
-                    <DropdownMenu.Portal>
-                      <DropdownMenu.Content
-                        class="studio-sidebar-group-menu"
-                        onCloseAutoFocus={(event) => {
-                          if (state.pendingRemoval || state.removal) event.preventDefault()
-                        }}
-                      >
-                        <DropdownMenu.Item onSelect={() => props.onNewInGroup?.(props.mode, group.id)}>
-                          <StudioBoardIcon name="plus" />
-                          新建{label()}
-                        </DropdownMenu.Item>
-                        <DropdownMenu.Item onSelect={() => nameGroup(group)}>
-                          <StudioBoardIcon name="edit" />
-                          重命名
-                        </DropdownMenu.Item>
-                        <DropdownMenu.Item onSelect={() => setState("pendingRemoval", group)}>
-                          <StudioBoardIcon name="trash" />
-                          移除{label()}分组
-                        </DropdownMenu.Item>
-                      </DropdownMenu.Content>
-                    </DropdownMenu.Portal>
-                  </DropdownMenu>
+                    <StudioBoardIcon name="more" />
+                  </button>
                 </div>
                 <Show when={props.groups?.expandedGroups().has(group.id)}>
                   <div class="studio-sidebar-group-rows">
@@ -328,6 +320,22 @@ export function StudioSidebarPane(props: {
             查看全部{label()}
           </button>
         </Show>
+      </Show>
+      <Show when={!props.collapsed && state.menu} keyed>
+        {(target) => (
+          <Show when={groups().find((group) => group.id === target.id)} keyed>
+            {(group) => (
+              <StudioGroupMenu
+                target={target}
+                label={label()}
+                onClose={() => setState("menu", undefined)}
+                onNew={() => props.onNewInGroup?.(props.mode, group.id)}
+                onRename={() => nameGroup(group)}
+                onRemove={() => setState("removal", group)}
+              />
+            )}
+          </Show>
+        )}
       </Show>
       <Show when={state.removal}>
         <Portal>

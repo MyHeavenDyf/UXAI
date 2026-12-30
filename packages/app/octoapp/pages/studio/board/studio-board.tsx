@@ -188,6 +188,7 @@ export default function StudioBoard(props: {
   sessionID?: string
   userIdx?: string
   demo?: boolean
+  audioBadge?: { show: boolean; dismiss: () => void }
   title?: string
   initialCard?: BoardCard
   thumbnails?: ThumbnailMap
@@ -1784,8 +1785,9 @@ export default function StudioBoard(props: {
     )
       .then((page) => {
         if (disposed || id !== assetsRequest) return
+        const visible = page.items.filter((item) => item.capability !== "image.layer-separation")
         setState("assets", (items) =>
-          more ? [...items, ...page.items.filter((item) => !items.some((old) => old.id === item.id))] : page.items,
+          more ? [...items, ...visible.filter((item) => !items.some((old) => old.id === item.id))] : visible,
         )
         setState("assetsCursor", page.nextCursor === cursor ? undefined : page.nextCursor)
       })
@@ -5180,6 +5182,7 @@ export default function StudioBoard(props: {
       <Show when={state.video} keyed>
         {(video) => (
           <StudioBoardVideo
+            audioBadge={props.audioBadge}
             source={video.source}
             settings={recentSettings.read("video", studioPermissionState.seedream)}
             anchor={state.anchor}
@@ -5227,6 +5230,7 @@ export default function StudioBoard(props: {
       >
         {(card) => (
           <StudioBoardComposer
+            audioBadge={props.audioBadge}
             card={card}
             onListStyleTemplates={props.onListStyleTemplates}
             styleTemplateListRevision={props.styleTemplateListRevision}
@@ -5461,7 +5465,7 @@ export default function StudioBoard(props: {
               <Show when={state.assetsLoading || state.assetsLoadingMore}>
                 <p role="status">正在加载素材…</p>
               </Show>
-              <Show when={!state.assetsLoading && !state.assets.length && !state.assetsError}>
+              <Show when={!state.assetsLoading && !state.assetsCursor && !state.assets.length && !state.assetsError}>
                 <p>暂无图片素材，可通过本地上传添加。</p>
               </Show>
               <Show when={state.assetsError}>

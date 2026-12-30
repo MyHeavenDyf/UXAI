@@ -15,6 +15,7 @@ import {
 import { StudioBoardComposer } from "./studio-board-composer"
 
 export function StudioBoardVideo(props: {
+  audioBadge?: Parameters<typeof StudioBoardComposer>[0]["audioBadge"]
   source: BoardReference
   settings: BoardSettings
   anchor: { left: number; top: number; width: number }
@@ -174,6 +175,7 @@ export function StudioBoardVideo(props: {
   }
   return (
     <StudioBoardComposer
+      audioBadge={props.audioBadge}
       card={state.card}
       document={document()}
       references={references()}
