@@ -114,7 +114,8 @@ function findOpenTag(buffer: string, final = false): OpenTagMatch {
   }
 
   const tailLt = buffer.lastIndexOf("<")
-  if (tailLt !== -1 && !rangeContains(ranges, tailLt)) {
+  const tailLtInUnclosedFence = unclosedFenceStart !== null && tailLt >= unclosedFenceStart
+  if (tailLt !== -1 && !rangeContains(ranges, tailLt) && !(final && tailLtInUnclosedFence)) {
     const slice = buffer.slice(tailLt)
     if (OPEN_PREFIX.startsWith(slice) && slice.length < OPEN_PREFIX.length) {
       note(tailLt)

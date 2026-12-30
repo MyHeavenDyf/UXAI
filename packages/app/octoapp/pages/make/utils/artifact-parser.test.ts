@@ -122,6 +122,27 @@ describe("artifact parser final code fences", () => {
     expect(result.artifacts[0]!.fullContent).toContain("secret")
   })
 
+  test("keeps an unclosed JS code block ending with a less-than sign at final", () => {
+    const input = "```js\nif (a <"
+    expect(parse(input, true).text).toBe(input)
+  })
+
+  test("keeps an unclosed HTML code block ending with <art at final", () => {
+    const input = "```html\n<div>\n<art"
+    expect(parse(input, true).text).toBe(input)
+  })
+
+  test("keeps an unclosed code block ending with <artifact at final", () => {
+    const input = "```\n<artifact"
+    expect(parse(input, true).text).toBe(input)
+  })
+
+  test("still hides a trailing incomplete artifact tag in ordinary prose", () => {
+    const result = parse("普通正文<art", true)
+    expect(result.text).toBe("普通正文")
+    expect(result.artifacts).toEqual([])
+  })
+
   test("does not expose a trailing partial artifact prefix as prose", () => {
     const result = parse("正文\n<artifact", true)
     expect(result.text).toBe("正文\n")
