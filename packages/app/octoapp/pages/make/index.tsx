@@ -1327,14 +1327,10 @@ const sessionMessagesLoaded = createMemo(() => {
       const e = evt.details
       const props = e.properties as Record<string, unknown> | undefined
       if (e.type === "message.part.updated") {
-        const result = onDesignPreview(props?.part, params.id, sdk.directory)
-        if (result?.card) {
+        const card = onDesignPreview(props?.part, params.id, sdk.directory)
+        if (card) {
           setFilesRefreshKey((k) => k + 1)
-          void handleOpenResult(result.card)
-          return
-        }
-        if (result?.warning) {
-          showOctoToast({ title: "设计稿已下载", description: result.warning })
+          void handleOpenResult(card)
           return
         }
       }

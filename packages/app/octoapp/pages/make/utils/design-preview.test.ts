@@ -37,26 +37,28 @@ test("仅实时完成时打开当前主会话，重放、重试或已切走的�
   const listen = createDesignPreviewListener()
   const root = preview.sessionID
   expect(listen({ ...part, state: { ...state, status: "running" } }, root, "/project")).toBeUndefined()
-  expect(listen(part, root, "/project")?.card?.filePath).toBe(designPreviewPath(preview, "/project"))
+  expect(listen(part, root, "/project")?.filePath).toBe(designPreviewPath(preview, "/project"))
   expect(listen(wrapped, root, "/project")).toBeUndefined()
   const background = createDesignPreviewListener()
   expect(background(part, "ses_another", "/project")).toBeUndefined()
   expect(background(part, root, "/project")).toBeUndefined()
 })
 
-test("导入失败只提示一次，避免打开下载目录中残留的旧文件", () => {
+test("缺少 HTML 或复制失败时不弹提示、不打开旧文件，后续成功仍可预览", () => {
   const listen = createDesignPreviewListener()
-  const metadata = { octoDesignIssue: { code: "missing_entry", sessionID: preview.sessionID } }
-  const failure = { ...part, id: "prt_failed", state: { ...state, metadata } }
-  expect(listen(failure, preview.sessionID, "/project")).toEqual({ warning: "暂无可预览的页面" })
-  expect(listen(failure, preview.sessionID, "/project")).toBeUndefined()
+  for (const code of ["missing_entry", "copy_failed"]) {
+    const metadata = { octoDesignIssue: { code, sessionID: preview.sessionID } }
+    const failure = { ...part, id: "prt_" + code, state: { ...state, metadata } }
+    expect(listen(failure, preview.sessionID, "/project")).toBeUndefined()
+  }
+  expect(listen(part, preview.sessionID, "/project")?.filePath).toBe(designPreviewPath(preview, "/project"))
 })
 
 test("直接调用与 execute_tool 只为当前会话打开一次 HTML", () => {
   expect(designInputFromPart(wrapped)).toEqual({ task: "input:a2x-3Y_4" })
   const listen = createDesignPreviewListener()
   const file = "/project/.octo/ses_1234567890abcde/outputs/首页 PC-adc644022caf/index.html"
-  expect(listen(wrapped, preview.sessionID, "/project/")?.card).toMatchObject({
+  expect(listen(wrapped, preview.sessionID, "/project/")).toMatchObject({
     id: "design-preview-adc644022caf",
     sessionId: preview.sessionID,
     title: "首页 PC",
@@ -75,7 +77,7 @@ test("代码工作区按主会话前缀定位 HTML，忽略旧截图结果", () 
   const open = (octoDesignPreview: unknown) =>
     listen({ ...part, state: { ...state, metadata: { octoDesignPreview } } }, preview.sessionID, "D:\\repo\\")
   expect(open(image)).toBeUndefined()
-  const path = open(html)?.card?.filePath
+  const path = open(html)?.filePath
   expect(path).toBe("D:/repo/output/1234567890ab/首页 PC-adc644022caf/index.html")
   expect(isDesignPreviewFile(path)).toBe(true)
 })

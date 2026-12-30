@@ -130,19 +130,11 @@ export function redactDesignText(text: string, input?: Record<string, unknown>) 
 export function createDesignPreviewListener() {
   const seen = new Set<string>()
   return (part: unknown, current: string | undefined, directory: string) => {
-    if (!record(part) || !record(part.state) || part.state.status !== "completed") return undefined
-    const metadata = part.state.metadata
-    if (!record(metadata) || metadata.mcpIsError) return undefined
     const preview = designPreviewFromPart(part)
-    const issue = metadata.octoDesignIssue
-    if (!preview && (!record(issue) || !designInputFromPart(part))) return undefined
-    const key = preview?.id ?? part.id
-    if (typeof key !== "string" || seen.has(key)) return undefined
+    if (!preview || seen.has(preview.id)) return undefined
     if (seen.size >= 256) seen.delete(seen.values().next().value!)
-    seen.add(key)
-    if (!directory || !current) return undefined
-    if (preview) return preview.sessionID === current ? { card: designPreviewCard(preview, directory) } : undefined
-    if (!record(issue) || issue.sessionID !== current) return undefined
-    return { warning: issue.code === "missing_entry" ? "暂无可预览的页面" : "无法创建预览副本，请检查工作区写入权限" }
+    seen.add(preview.id)
+    if (!directory || preview.sessionID !== current) return undefined
+    return designPreviewCard(preview, directory)
   }
 }
