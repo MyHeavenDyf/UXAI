@@ -2682,12 +2682,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       throw new Error("Impossible")
     })
 
-    // 错误轮续跑前的恢复注入:携带错误原文与「从中断处继续、不沿用残缺参数」指令
-    // 的 synthetic user 消息(metadata.continue_recovery 供前端隐藏气泡;RECOVERY_ROOT
-    // 标记恢复链根,与 PR #1363 的 continueSession 注入格式保持一致,前端
-    // visible-message 对两种注入统一处理)。手动「继续生成」(continueSession)与
-    // 流断开的自动断点重连(runLoop)共用同一注入。返回 false 表示没有可挂靠的
-    // user 消息,未注入。
+    // 手动继续与自动断点重连共用恢复消息，保留隐藏标记与原始用户轮次的关联。
     const injectContinueRecovery = Effect.fn("SessionPrompt.injectContinueRecovery")(function* (
       sessionID: SessionID,
       failure: NonNullable<MessageV2.Assistant["error"]>,
@@ -2695,6 +2690,13 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       const messages = yield* sessions.messages({ sessionID })
       const lastUser = messages.findLast((message) => message.info.role === "user")
       if (lastUser?.info.role !== "user") return false
+      // SDK 包装的重置写入 causeCode，直接抛出的重置写入 code。仅凭 terminated 无法判断原因。
+      const metadata = failure.name === "APIError" ? failure.data.metadata : undefined
+      const insightReset =
+        lastUser.info.agent === "octo_insight" &&
+        (metadata?.failureCategory === "connection_reset" ||
+          (metadata?.failureCategory === undefined &&
+            (metadata?.causeCode === "ECONNRESET" || metadata?.code === "ECONNRESET")))
       const rootUserMessageID = MessageV2.recoveryRootUserMessageID({
         sessionID,
         userMessageID: lastUser.info.id,
@@ -2717,13 +2719,20 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           [MessageV2.RECOVERY_ROOT_USER_MESSAGE_ID]: rootUserMessageID,
         },
         synthetic: true,
-        text: [
-          "上一轮生成因以下错误中断：",
-          errorMessage(failure),
-          "",
-          "请先简要分析该错误的原因，结合上下文中已保留的部分产出与已完成的工具调用，从中断处继续完成原任务。",
-          "重新调用工具或派发子代理时，必须给出完整且结构正确的参数；中断前的残缺调用参数不可参考，不要沿用其形状。",
-        ].join("\n"),
+        text: insightReset
+          ? [
+              "上一轮生成时流式连接被重置。请从中断处直接继续完成用户的原始任务，无需分析或复述中断原因。",
+              "保留已有产出和已确认的工具结果，只完成剩余工作。不要仅凭中断记录判断工具执行失败或参数有误。",
+              "重新调用工具或派发子代理时，根据原任务和当前状态生成完整、有效的参数。",
+              "如果上一步可能已修改文件或执行命令，先检查实际结果。无法确认时，不要重复执行可能产生副作用的操作。",
+            ].join("\n")
+          : [
+              "上一轮生成因以下错误中断：",
+              errorMessage(failure),
+              "",
+              "请先简要分析该错误的原因，结合上下文中已保留的部分产出与已完成的工具调用，从中断处继续完成原任务。",
+              "重新调用工具或派发子代理时，必须给出完整且结构正确的参数；中断前的残缺调用参数不可参考，不要沿用其形状。",
+            ].join("\n"),
         time: { start: Date.now(), end: Date.now() },
       } satisfies MessageV2.TextPart)
       return true
@@ -3295,15 +3304,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       identity?: SessionRunState.TaskIdentity,
       interaction?: "manual",
     ) {
-      // 「继续生成」(session.continue 路由):错误中断后的续跑不能只回放残缺历史——
-      // 失败原因只写在 assistant.info.error 里,模型在下一次请求中看不到;且中断前
-      // 参数残缺的工具调用会以 {} 占位形状回放(见 message-v2.toModelMessages),模型
-      // 容易模仿坏形状(内网事故:继续生成后子代理调用参数错误)。这里在续跑前注入
-      // 一条 synthetic user 提示,镜像自动压缩续跑的消息形态(compaction.ts 的
-      // compaction_continue),携带错误摘要与「分析错误、重新执行、不要沿用残缺参数」
-      // 的指令;metadata.continue_recovery 供前端隐藏用户气泡(make 页 visible-message)。
-      // 无 error 的续跑(如未完成的 tool-calls 轮)保持原语义,直接 loop。
-      // 注入体与 runLoop 的自动断点重连共用 injectContinueRecovery。
+      // 历史回放会过滤输入阶段的中断占位，且不包含 assistant.info.error。
+      // 仅在最后一条 assistant 有错误时补充恢复指令。
       const messages = yield* sessions.messages({ sessionID: input.sessionID })
       const last = messages.at(-1)
       const error = last?.info.role === "assistant" ? last.info.error : undefined

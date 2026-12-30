@@ -283,6 +283,25 @@ const eofLLM = Layer.succeed(
   }),
 )
 const itEOF = testEffect(makeHttp(mcp, eofLLM))
+// Only interrupt the initial stream. Send the reconnect through the real provider adapter.
+const resetLLM = Layer.effect(
+  LLM.Service,
+  Effect.gen(function* () {
+    const llm = yield* LLM.Service
+    return LLM.Service.of({
+      stream: (input) => {
+        if (input.messages.some((message) => message.role === "assistant")) return llm.stream(input)
+        return Stream.fromIterable<LLM.Event>([
+          { type: "text-start", id: "partial" },
+          { type: "text-delta", id: "partial", text: "before reset" },
+          { type: "text-end", id: "partial" },
+          { type: "error", error: Object.assign(new Error("terminated"), { code: "ECONNRESET" }) },
+        ])
+      },
+    })
+  }),
+).pipe(Layer.provide(LLM.defaultLayer))
+const itReset = testEffect(makeHttp(mcp, resetLLM))
 const itMcp = testEffect(makeHttp(mcpWithTools))
 const itMcpCollide = testEffect(makeHttp(mcpColliding))
 const itMcpUxr = testEffect(makeHttp(mcpUxrDirect))
@@ -6904,6 +6923,121 @@ it.live(
         const calls = toolCall?.tool_calls as Array<{ id?: string }> | undefined
         expect(toolResult?.tool_call_id).toBe(calls?.[0]?.id)
         expect(yield* llm.calls).toBe(5)
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+itReset.live(
+  "Insight reset recovery also resumes directly on automatic reconnect",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({ title: "Automatic reset" })
+        yield* llm.text("continued")
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "octo_insight",
+          model: ref,
+          parts: [{ type: "text", text: "prepare a report" }],
+        })
+        expect(yield* llm.calls).toBe(1)
+        const wire = JSON.stringify((yield* llm.hits)[0].body.messages)
+        expect(wire).toContain("before reset")
+        expect(wire).toContain("流式连接被重置")
+        expect(wire).not.toContain("请先简要分析该错误的原因")
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+it.live(
+  "Insight reset recovery uses structured evidence and preserves the original turn",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const reset = { failureCategory: "connection_reset" }
+        const cases = [
+          { agent: "octo_insight", metadata: reset, direct: true },
+          { agent: "octo_insight", metadata: { causeCode: "ECONNRESET" }, direct: true },
+          { agent: "octo_insight", metadata: { code: "ECONNRESET" }, direct: true },
+          { agent: "octo_insight", metadata: undefined, direct: false },
+          { agent: "octo_insight", metadata: { failureCategory: "timeout", causeCode: "ECONNRESET" }, direct: false },
+          { agent: "octo_ai", metadata: reset, direct: false },
+        ] as const
+        yield* Effect.forEach(
+          cases,
+          Effect.fnUntraced(function* (item) {
+            const chat = yield* sessions.create({ title: "Manual reset" })
+            const turn = yield* seed(chat.id)
+            yield* sessions.updateMessage({ ...turn.user, agent: item.agent })
+            yield* sessions.updateMessage({
+              ...turn.assistant,
+              agent: item.agent,
+              error: new MessageV2.APIError({
+                message: "terminated",
+                isRetryable: true,
+                metadata: item.metadata,
+              }).toObject(),
+            })
+            const mixed = item.agent === "octo_insight" && item.metadata === reset
+            if (mixed) {
+              const calls = [
+                { callID: "invalid", error: "Invalid input for execute_tool: missing name" },
+                ...Array.from({ length: 6 }, (_, i) => ({
+                  callID: `interrupted-${i}`,
+                  error: "Tool execution aborted",
+                  metadata: { interrupted: true, interruptedStage: "input" },
+                })),
+              ]
+              yield* Effect.forEach(calls, (call) =>
+                sessions.updatePart({
+                  id: PartID.ascending(),
+                  sessionID: chat.id,
+                  messageID: turn.assistant.id,
+                  type: "tool",
+                  tool: "execute_tool",
+                  callID: call.callID,
+                  state: {
+                    status: "error",
+                    input: {},
+                    error: call.error,
+                    metadata: "metadata" in call ? call.metadata : undefined,
+                    time: { start: 0, end: 1 },
+                  },
+                }),
+              )
+            }
+            expect(SessionContinue.resumable(yield* sessions.messages({ sessionID: chat.id }))).toBe(true)
+            yield* llm.text("continued")
+            yield* prompt.continue({ sessionID: chat.id }, undefined, "manual")
+            const stored = yield* sessions.messages({ sessionID: chat.id })
+            const recovery = stored
+              .flatMap((m) => m.parts)
+              .filter((p) => p.type === "text" && p.metadata?.continue_recovery)
+            expect(recovery).toMatchObject([
+              {
+                synthetic: true,
+                metadata: { continue_recovery: true, recovery_root_user_message_id: turn.user.id },
+              },
+            ])
+            const wire = JSON.stringify((yield* llm.hits).at(-1)?.body.messages)
+            expect(wire).toContain("hi there")
+            expect(wire).not.toMatch(/interrupted-\d/)
+            if (mixed) expect(wire).toContain("Invalid input for execute_tool: missing name")
+            expect(wire.includes("流式连接被重置")).toBe(item.direct)
+            expect(wire.includes("请先简要分析该错误的原因")).toBe(!item.direct)
+            expect(wire.includes("中断前的残缺调用参数")).toBe(!item.direct)
+            expect(wire.includes("terminated")).toBe(!item.direct)
+          }),
+        )
+        expect(yield* llm.calls).toBe(cases.length)
       }),
       { git: true, config: providerCfg },
     ),
