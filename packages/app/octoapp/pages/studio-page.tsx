@@ -15,6 +15,7 @@ import { StudioBoardGallery } from "./studio/board/studio-board-gallery"
 import { StudioSessionGallery } from "./studio/studio-session-gallery"
 import { StudioCollection } from "./studio/studio-assets"
 import {
+  exitStudioBoard,
   rememberStudioHome,
   studioCollection,
   studioCollectionReturn,
@@ -6820,15 +6821,17 @@ function StudioPageContent() {
               onRetryPermission={retryPermission}
               onBusy={(id, busy) => setStudioSessionGenerating(id, busy, "board")}
               onExit={() => {
-                clearPendingGroup("studio")
                 const fromAssets = boardFromAssets()
+                const target = exitStudioBoard({
+                  base: `/${routeSlug()}/studio`,
+                  directory: homeDirectory(),
+                  search: location.search,
+                  sessionID: params.id,
+                  setStudio: layout.lastSessionPerTab.setStudio,
+                })
                 setBoardEntry({ tab: "board", open: false, initialCard: undefined })
-                if (fromAssets) {
-                  if (collection()) return
-                  navigate(studioCollectionReturn(`/${routeSlug()}/studio`, location.search))
-                  return
-                }
-                if (params.id || studioNewBoard(location.search)) navigate(`/${routeSlug()}/studio?hint=${Date.now()}&entry=board`)
+                if (target) navigate(target)
+                if (fromAssets) return
                 requestAnimationFrame(() => studioPageRef.querySelector<HTMLButtonElement>("#studio-board-tab")?.focus())
               }}
             />

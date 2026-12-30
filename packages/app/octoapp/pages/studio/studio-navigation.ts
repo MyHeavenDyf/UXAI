@@ -26,6 +26,22 @@ export function studioNewBoard(search: string) {
   return new URLSearchParams(search).get("new") === "board"
 }
 
+export function exitStudioBoard(input: {
+  base: string
+  directory: string
+  search: string
+  sessionID?: string
+  setStudio: (directory: string, id: string) => void
+}) {
+  clearPendingGroup("studio")
+  // 返回全部画布时不会经过首页的 hint 复位，退出时统一清除会话记忆。
+  rememberStudioHome(input.directory, "board", input.setStudio)
+  if (!input.sessionID && studioCollection(input.search) === "board") return
+  if (new URLSearchParams(input.search).get("from") === "assets")
+    return studioCollectionReturn(input.base, input.search)
+  if (input.sessionID || studioNewBoard(input.search)) return `${input.base}?hint=${Date.now()}&entry=board`
+}
+
 export function startStudioBoard(input: {
   base: string
   directory: string
