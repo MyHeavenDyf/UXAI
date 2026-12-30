@@ -8,6 +8,9 @@ import { SystemPrompt } from "../../src/session/system"
 import { testEffect } from "../lib/effect"
 
 const skills: Skill.Info[] = [
+  ...["octoAgentDesignResourceLibrary", "resourceLibrary"].map((name) => ({
+    name, description: "Design resources", location: `/tmp/${name}/SKILL.md`, content: "resources",
+  })),
   {
     name: "zeta-skill",
     description: "Zeta skill.",
@@ -56,6 +59,19 @@ const it = testEffect(
 )
 
 describe("session.system", () => {
+  it.effect("excluding design libraries is local to the current request", () =>
+    Effect.gen(function* () {
+      const prompt = yield* SystemPrompt.Service
+      const standalone = yield* prompt.skills(build, true)
+      const ordinary = yield* prompt.skills(build)
+      expect(standalone).toContain("alpha-skill")
+      for (const name of ["octoAgentDesignResourceLibrary", "resourceLibrary"]) {
+        expect(standalone).not.toContain(name)
+        expect(ordinary).toContain(name)
+      }
+    }),
+  )
+
   it.effect("skills output is sorted by name and stable across calls", () =>
     Effect.gen(function* () {
       const prompt = yield* SystemPrompt.Service
