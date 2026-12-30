@@ -8,8 +8,8 @@
  *   - 取**最后一个**非 synthetic/ignored 且非空的 text part（proseText 同口径：
  *     最终回复；synthetic 过滤沿用 utils/prompt.ts textPartValue——sendMessage 会
  *     注入 [Artifact Folder]/[附件] manifest 等合成 text part）
- *   - 经 createArtifactParser 剥 <artifact> 块（含部分标签缓冲安全），跳过 flush
- *     （proseText 同口径：不完整的 <artifact 前缀不该回显）
+ *   - 经 createArtifactParser 剥 <artifact> 块，并在最终输入阶段释放普通正文缓冲
+ *     （不完整的 <artifact 前缀仍不会回显）
  *
  * 结构化类型（不依赖 SDK 类型），供 make/index.tsx SSE idle 推送与单测共用。
  */
@@ -68,6 +68,10 @@ export function extractReplyText(
   for (const ev of parser.feed(raw)) {
     if (ev.type === "text") prose += ev.delta
   }
-  // 与 proseText 同口径跳过 flush：部分 <artifact 前缀留在缓冲区，不作为可见文本输出
+  // 最终输入阶段安全释放普通正文缓冲（完整代码块/中断后的正文），但隐藏残缺的
+  // <artifact 前缀；真实 artifact 内容仍不会进入正文。
+  for (const ev of parser.finish()) {
+    if (ev.type === "text") prose += ev.delta
+  }
   return prose.trim()
 }

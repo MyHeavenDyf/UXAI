@@ -293,6 +293,11 @@ export function InsightTurn(props: {
     for (const ev of parser.feed(cleanText)) {
       if (ev.type === "text") prose += ev.delta
     }
+    if (!assistantGenerating()) {
+      for (const ev of parser.finish()) {
+        if (ev.type === "text") prose += ev.delta
+      }
+    }
     const trimmed = prose.trim()
     if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
       try {
@@ -314,6 +319,11 @@ export function InsightTurn(props: {
     let prose = ""
     for (const ev of parser.feed(cleanText)) {
       if (ev.type === "text") prose += ev.delta
+    }
+    if (!assistantGenerating()) {
+      for (const ev of parser.finish()) {
+        if (ev.type === "text") prose += ev.delta
+      }
     }
     return prose.trim().startsWith("{") || prose.trim().startsWith("[")
   })

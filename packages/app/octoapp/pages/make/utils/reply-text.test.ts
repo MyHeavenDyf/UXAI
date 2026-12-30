@@ -74,6 +74,20 @@ describe("extractReplyText（一轮回复最终文本提取）", () => {
     expect(result).not.toContain("artifact")
   })
 
+  test("末尾无换行的完整代码块不会丢失", () => {
+    const raw = [
+      "图片中的文本如下：",
+      "",
+      "```",
+      "生成出错",
+      'Type validation failed: Value: {"text":"[DONE]","error_code":"InferHub.002002010.429"}',
+      "```",
+    ].join("\n")
+    const messages = [msg("u1", "user"), msg("a1", "assistant")]
+    const store: Record<string, ReplyPartLike[]> = { a1: [{ type: "text", text: raw }] }
+    expect(extractReplyText(messages, partsOf(store))).toBe(raw)
+  })
+
   test("无 user 消息 → 全部消息视为本轮（纯 assistant 列表）", () => {
     const messages = [msg("a1", "assistant")]
     const store: Record<string, ReplyPartLike[]> = { a1: [{ type: "text", text: "回复" }] }

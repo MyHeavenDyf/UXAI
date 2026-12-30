@@ -39,7 +39,7 @@ export function computeSkipRanges(buffer: string): {
     const line = buffer.slice(pos, lineEnd)
     const lineHasNewline = eol !== -1
     if (!inFence) {
-      if (lineHasNewline && FENCE_OPEN_RE.test(line)) {
+      if (FENCE_OPEN_RE.test(line)) {
         closeBlockBefore(pos)
         inFence = true
         fenceStart = pos
@@ -51,9 +51,9 @@ export function computeSkipRanges(buffer: string): {
       } else {
         if (blockStart === -1) blockStart = pos
       }
-    } else if (lineHasNewline && FENCE_CLOSE_RE.test(line)) {
+    } else if (FENCE_CLOSE_RE.test(line)) {
       inFence = false
-      ranges.push([fenceStart, eol + 1])
+      ranges.push([fenceStart, lineHasNewline ? eol + 1 : buffer.length])
       fenceStart = -1
     }
     if (!lineHasNewline) break

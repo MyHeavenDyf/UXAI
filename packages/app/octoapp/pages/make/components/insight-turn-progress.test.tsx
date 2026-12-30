@@ -2173,3 +2173,125 @@ test("expanded main details survive an offscreen scroll in the real virtualizer"
     restoreDom()
   }
 })
+
+
+const ocrReply = [
+  "图片中的文本如下：",
+  "",
+  "```",
+  "生成出错",
+  'Type validation failed: Value: {"text":"[DONE]","error_code":"InferHub.002002010.429"}',
+  "```",
+].join("\n")
+
+function setAssistantText(data: TestData, messageID: string, text: string) {
+  data.part[messageID] = [
+    { id: `prt_text_${messageID}`, messageID, sessionID: parentSessionID, type: "text", text },
+  ]
+}
+
+test("completed reply renders a trailing code block without a final newline", async () => {
+  const data = makeTwoTurnData()
+  setAssistantText(data, latestAssistantID, ocrReply)
+  const mounted = mount("", { data, messageID: latestUserID })
+  try {
+    await Bun.sleep(10)
+    const body = mounted.container.textContent ?? ""
+    expect(body).toContain("图片中的文本如下：")
+    expect(body).toContain("Type validation failed")
+    expect(body).toContain("[DONE]")
+    expect(body).toContain("InferHub.002002010.429")
+    expect(mounted.container.querySelector(".error-card")).toBeNull()
+    expect(mounted.container.querySelector('[role="alert"]')).toBeNull()
+  } finally {
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("historical session keeps a trailing code block without regeneration", async () => {
+  const data = makeTwoTurnData()
+  setAssistantText(data, parentAssistantID, ocrReply)
+  const mounted = mount("", { data, messageID: parentUserID })
+  try {
+    await Bun.sleep(10)
+    const body = mounted.container.textContent ?? ""
+    expect(body).toContain("图片中的文本如下：")
+    expect(body).toContain("Type validation failed")
+    expect(body).toContain("InferHub.002002010.429")
+  } finally {
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("reply copy includes the complete OCR code block", async () => {
+  const data = makeTwoTurnData()
+  setAssistantText(data, latestAssistantID, ocrReply)
+  const mounted = mount("", { data, messageID: latestUserID })
+  const clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard")
+  let copied = ""
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText: async (text: string) => { copied = text } },
+  })
+  try {
+    await Bun.sleep(10)
+    const button = mounted.container.querySelector<HTMLButtonElement>('button[aria-label="复制回复"]')
+    expect(button).not.toBeNull()
+    button!.click()
+    await Bun.sleep(10)
+    expect(copied).toBe(ocrReply)
+  } finally {
+    if (clipboardDescriptor) Object.defineProperty(navigator, "clipboard", clipboardDescriptor)
+    else delete (navigator as unknown as { clipboard?: unknown }).clipboard
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("branched session keeps a trailing code block", async () => {
+  const data = makeTwoTurnData()
+  const branchSessionID = "ses_branch_test"
+  const branchUserID = "msg_branch_user_test"
+  const branchAssistantID = "msg_branch_assistant_test"
+  data.session_status[branchSessionID] = { type: "idle" }
+  data.message[branchSessionID] = [
+    { ...parentUser, id: branchUserID, sessionID: branchSessionID, time: { created: 30 } } as unknown as Message,
+    {
+      ...parentAssistant,
+      id: branchAssistantID,
+      sessionID: branchSessionID,
+      parentID: branchUserID,
+      time: { created: 31, completed: 32 },
+      finish: "stop",
+    } as unknown as Message,
+  ]
+  data.part[branchUserID] = [
+    { id: "prt_branch_user", messageID: branchUserID, sessionID: branchSessionID, type: "text", text: "分支问题" },
+  ]
+  data.part[branchAssistantID] = [
+    { id: "prt_branch_text", messageID: branchAssistantID, sessionID: branchSessionID, type: "text", text: ocrReply },
+  ]
+  const mounted = mount("", { data, messageID: parentUserID })
+  try {
+    mounted.setView({
+      sessionID: branchSessionID,
+      messageID: branchUserID,
+      mainSessionID: branchSessionID,
+      childSessionIDs: [],
+    })
+    await Bun.sleep(10)
+    const body = mounted.container.textContent ?? ""
+    expect(body).toContain("图片中的文本如下：")
+    expect(body).toContain("Type validation failed")
+    expect(body).toContain("InferHub.002002010.429")
+  } finally {
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
