@@ -478,7 +478,9 @@ async function materializeProfile(
       await rm(target, { recursive: true, force: true }).catch(() => {})
     }
     try {
-      await symlink(plugin.path, target)
+      // Windows needs a junction rather than a symlink: creating symlinks as a
+      // regular user fails with EPERM, which would break profile startup.
+      await symlink(plugin.path, target, process.platform === "win32" ? "junction" : "dir")
     } catch (error) {
       throw new Error(`cannot link ${plugin.name} into the DSH profile: ${error instanceof Error ? error.message : String(error)}`)
     }
