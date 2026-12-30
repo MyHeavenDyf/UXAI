@@ -1557,7 +1557,7 @@ const PluginSettings: Component<{ initialTab?: "installed" | "discover" }> = (pr
                                     </Show>
                                   </div>
                                   <Show when={live()?.entryId && configEntry() === live()!.entryId}>
-                                    <PluginConfigPanel entryId={live()!.entryId} directory={projectDir()} runtime={runtime} />
+                                    <PluginConfigPanel entryId={live()!.entryId} formNs={live()!.patchId} directory={projectDir()} runtime={runtime} />
                                   </Show>
                                   </div>
                                 )
@@ -1629,7 +1629,7 @@ const PluginSettings: Component<{ initialTab?: "installed" | "discover" }> = (pr
                       </div>
                     </div>
                     <Show when={plugin.entryId && configEntry() === plugin.entryId}>
-                      <PluginConfigPanel entryId={plugin.entryId} directory={projectDir()} runtime={runtime} />
+                      <PluginConfigPanel entryId={plugin.entryId} formNs={plugin.patchId} directory={projectDir()} runtime={runtime} />
                     </Show>
                   </div>
                 )}

@@ -46,6 +46,18 @@ describe("plugin config schema (DSH schemastery envelope)", () => {
     expect(secret).toMatchObject({ secret: true })
   })
 
+  test("reads the projected form DSH's settings.describe() returns: live fields only, no volatile markers", () => {
+    // Captured from a real DSH 0.3.0-rc.2 runtime (settings.describe with redactSecrets).
+    const projected = {
+      uid: 7566,
+      refs: {
+        "7565": { type: "string", meta: { default: "hello" } },
+        "7566": { type: "object", meta: { default: {} }, dict: { greeting: 7565 } },
+      },
+    }
+    expect(pluginConfigFields(projected)).toEqual([{ kind: "text", path: "greeting", label: "greeting", secret: false }])
+  })
+
   test("tolerates a missing or foreign schema", () => {
     expect(pluginConfigFields(undefined)).toEqual([])
     expect(pluginConfigFields({ uid: 1, refs: {} })).toEqual([])

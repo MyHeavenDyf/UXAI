@@ -1,10 +1,12 @@
 /**
  * Reads the form DSH describes for one plugin row.
  *
- * DSH serializes a plugin's Config as a schemastery envelope (`schema.toJSON()`):
- * `{ uid, refs }` where `refs[uid]` is the root object and every `dict` entry
- * points at another ref by id. Only fields marked `volatile` are live (they
- * apply without restarting the row); those are the ones a form may edit.
+ * DSH serializes a plugin's Config as a schemastery envelope: `{ uid, refs }`
+ * where `refs[uid]` is the root object and every `dict` entry points at another
+ * ref by id. The form DSH's `settings.describe()` returns is already projected
+ * to the live fields (the ones that apply without restarting the row) and drops
+ * their `volatile` markers; a raw `schema.toJSON()` keeps every field with the
+ * markers on the live ones. Either way the result is the live fields.
  */
 export type PluginConfigField =
   | { kind: "text"; path: string; label: string; description?: string; secret: boolean }
@@ -42,10 +44,10 @@ function scalarOptions(ref: SchemaRef, refs: Record<string, SchemaRef | undefine
   return options
 }
 
-function fieldOf(key: string, ref: SchemaRef, refs: Record<string, SchemaRef | undefined>): PluginConfigField | undefined {
+function fieldOf(key: string, ref: SchemaRef, refs: Record<string, SchemaRef | undefined>, projected: boolean): PluginConfigField | undefined {
   const meta = ref.meta ?? {}
   // A live field owns a fixed object path; DSH refuses nested live fields.
-  if (meta.volatile !== true) return undefined
+  if (!projected && meta.volatile !== true) return undefined
   const label = key
   const description = typeof meta.description === "string" ? meta.description : undefined
   const base = { path: key, label, ...(description === undefined ? {} : { description }) }
@@ -74,17 +76,23 @@ function fieldOf(key: string, ref: SchemaRef, refs: Record<string, SchemaRef | u
   }
 }
 
-/** The live fields of one row's Config, in declaration order. Unknown shapes become raw JSON fields. */
+/**
+ * The live fields of one row's Config, in declaration order. Unknown shapes
+ * become raw JSON fields.
+ */
 export function pluginConfigFields(schema: unknown): PluginConfigField[] {
   if (!isRecord(schema)) return []
   const envelope = schema as SchemaEnvelope
   const refs = envelope.refs ?? {}
   const root = refs[String(envelope.uid)]
   if (!root || !isRecord(root.dict)) return []
+  // A projected form carries no markers and lists live fields only; a raw
+  // envelope marks its live fields, and the unmarked ones are not editable here.
+  const projected = !Object.values(root.dict).some((id) => refs[String(id)]?.meta?.volatile === true)
   return Object.entries(root.dict).flatMap(([key, id]) => {
     const ref = refs[String(id)]
     if (!ref) return []
-    const field = fieldOf(key, ref, refs)
+    const field = fieldOf(key, ref, refs, projected)
     return field === undefined ? [] : [field]
   })
 }

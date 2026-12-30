@@ -188,4 +188,22 @@ describe("plugin configuration panel", () => {
       mounted.dispose()
     }
   })
+
+  it("finds the live form by the row's patch id while addressing the raw config by the loader entry", async () => {
+    // A real runtime keys the form by the profile patch id (`<row>`) but the
+    // plugin list reports the loader entry id (`include:<row>`); the panel takes both.
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(() => createComponent(PluginConfigPanel, { entryId: "include:row-1", formNs: "row-1", directory: "/workspace", runtime: fakeRuntime as never }), root)
+    try {
+      for (let attempt = 0; attempt < 100 && !root.querySelector("[data-plugin-config] input[type=text]"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      expect(root.querySelector("[data-plugin-config] input[type=text]")).not.toBeNull()
+      expect(calls.find((call) => call.operation === "config-raw")?.args).toEqual({ entryId: "include:row-1" })
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
 })

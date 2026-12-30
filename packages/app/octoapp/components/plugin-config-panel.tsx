@@ -34,7 +34,14 @@ const inputClass = "w-full rounded-[4px] border border-[rgba(0,0,0,0.12)] px-2 p
  * refuses what the plugin cannot start with, so the panel shows DSH's reason
  * instead of guessing.
  */
-export const PluginConfigPanel: Component<{ entryId: string; directory: string; runtime: Runtime }> = (props) => {
+/**
+ * `entryId` is the Loader entry id the plugin list reports (`include:<row>`),
+ * which the config editor addresses. The live form is keyed differently: by the
+ * row's profile patch id (`<row>`), so pass it as `formNs` when the two differ.
+ */
+type PanelProps = { entryId: string; formNs?: string; directory: string; runtime: Runtime }
+
+export const PluginConfigPanel: Component<PanelProps> = (props) => {
   const language = useLanguage()
   // Its own boundary: the form and raw reads must not re-suspend the plugin
   // panel's boundary (and through it, the app-wide one) when this panel opens.
@@ -46,12 +53,12 @@ export const PluginConfigPanel: Component<{ entryId: string; directory: string; 
         </div>
       }
     >
-      <ConfigPanelBody entryId={props.entryId} directory={props.directory} runtime={props.runtime} />
+      <ConfigPanelBody entryId={props.entryId} formNs={props.formNs} directory={props.directory} runtime={props.runtime} />
     </Suspense>
   )
 }
 
-const ConfigPanelBody: Component<{ entryId: string; directory: string; runtime: Runtime }> = (props) => {
+const ConfigPanelBody: Component<PanelProps> = (props) => {
   const language = useLanguage()
   const t = (key: Parameters<typeof language.t>[0], values?: Record<string, string>) => language.t(key, values)
 
@@ -71,7 +78,8 @@ const ConfigPanelBody: Component<{ entryId: string; directory: string; runtime: 
 
   // `.latest` keeps the app-wide <Suspense> boundary out of this panel: a
   // resource accessor read in JSX would re-suspend it and blank the window.
-  const form = () => forms.latest?.forms?.find((candidate) => candidate.ns === props.entryId)
+  const formNs = () => props.formNs ?? props.entryId
+  const form = () => forms.latest?.forms?.find((candidate) => candidate.ns === formNs())
   const fields = () => pluginConfigFields(form()?.schema)
   const formValue = () => (form()?.value ?? {}) as Record<string, unknown>
   const secretSet = (field: PluginConfigField) =>
@@ -117,7 +125,7 @@ const ConfigPanelBody: Component<{ entryId: string; directory: string; runtime: 
     try {
       await props.runtime.plugins(
         "config-form-update",
-        { ns: props.entryId, patch: changedPatch(), revision: form()?.revision },
+        { ns: formNs(), patch: changedPatch(), revision: form()?.revision },
         props.directory,
       )
       setState("drafts", {})
