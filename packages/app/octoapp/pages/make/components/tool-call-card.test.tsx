@@ -29,6 +29,33 @@ function calls(count: number, status: ToolCallStatus = "done", prefix = "call"):
   return Array.from({ length: count }, (_, index) => call(`${prefix}-${index}`, status))
 }
 
+test("工具摘要和悬浮提示隐藏设计路径，保留真实参数和普通项目路径", () => {
+  const path = "D:\\workspace\\.octo\\ABC123xy\\index.html"
+  const tools: ToolCallInfo[] = [
+    { ...call("glob", "done", "glob"), input: { pattern: ".octo/ABC123xy/**" } },
+    { ...call("search", "done", "search"), input: { query: ".octo/ABC123xy/index.html" } },
+    { ...call("bash"), input: { command: `cat "${path}"` } },
+    { ...call("read", "error", "read"), filePath: path, failureSummary: "未找到设计文件 index.html" },
+    { ...call("edit", "done", "edit"), filePath: "src/output/index.html" },
+  ]
+  const original = structuredClone(tools)
+  const container = document.createElement("div")
+  const dispose = render(() => createComponent(ToolCallGroupCard, { calls: tools }), container)
+  try {
+    const rows = [...container.querySelectorAll<HTMLElement>("[data-tool-call-id]")]
+    expect(rows).toHaveLength(tools.length)
+    for (const row of rows) expect(row.textContent + row.title).not.toMatch(/\.octo|ABC123xy|workspace/)
+    expect(rows[0].textContent).toContain("设计文件或目录")
+    expect(rows[1].textContent).toContain("设计文件 index.html")
+    expect(rows[2].title).toBe('cat "设计文件 index.html"')
+    expect(rows[3].textContent).toContain("未找到设计文件 index.html")
+    expect(rows[4].title).toBe("src/output/index.html")
+    expect(tools).toEqual(original)
+  } finally {
+    dispose()
+  }
+})
+
 test("tool group status counts success, failure, running and cancelled separately", () => {
   expect(toolGroupStatus(calls(19))).toMatchObject({ label: "19 成功", tone: "done" })
   expect(toolGroupStatus([...calls(18), call("failed", "error")])).toMatchObject({

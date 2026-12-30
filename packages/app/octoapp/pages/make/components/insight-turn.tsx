@@ -1370,19 +1370,10 @@ export function InsightTurn(props: {
     ...toolCalls().filter((c) => c.name === "skill"),
   ])
 
-  const otherToolCalls = createMemo(() => {
-    // 只调整界面摘要，文件操作和预览仍使用真实路径。
-    const calls = toolCalls().filter((c) => c.name !== "skill" && !/task/i.test(c.name))
-    return calls.map((call) => {
-      if (!designInputs().length && call.name !== "read") return call
-      const command = call.input?.command
-      return {
-        ...call,
-        filePath: call.filePath && displayText(call.filePath),
-        input: typeof command === "string" ? { ...call.input, command: displayText(command) } : call.input,
-      }
-    })
-  })
+  const otherToolCalls = createMemo(() =>
+    toolCalls().filter((c) => c.name !== "skill" && !/task/i.test(c.name))
+  )
+  const displayToolText = (text: string) => designInputs().length ? displayText(text) : redactDesignText(text)
 
   // 父轮次自身是否有可折叠的过程内容（思考、技能调用、非 task 工具）。
   const hasParentProcess = createMemo(
@@ -2868,6 +2859,7 @@ export function InsightTurn(props: {
           <Show when={skillToolCalls().length > 0}>
             <ToolCallGroupCard
               calls={skillToolCalls()}
+              redactText={displayToolText}
               expandedGroups={toolGroupExpanded}
               onGroupToggle={(key, open) => setToolGroupExpanded(key, open)}
             />
@@ -2877,6 +2869,7 @@ export function InsightTurn(props: {
           <Show when={otherToolCalls().length > 0}>
             <ToolCallGroupCard
               calls={otherToolCalls()}
+              redactText={displayToolText}
               expandedGroups={toolGroupExpanded}
               onGroupToggle={(key, open) => setToolGroupExpanded(key, open)}
             />
@@ -3117,7 +3110,9 @@ export function InsightTurn(props: {
       {/* 文件操作摘要（生成完成后） */}
       <Show when={processOpen() && !showGenerating() && otherToolCalls().length > 0}>
         <div>
-          <FileOpsSummary calls={otherToolCalls()} />
+          <FileOpsSummary calls={otherToolCalls().map((call) =>
+            call.filePath ? { ...call, filePath: displayToolText(call.filePath) } : call
+          )} />
         </div>
       </Show>
 
