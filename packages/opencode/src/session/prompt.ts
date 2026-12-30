@@ -10,7 +10,7 @@ import * as EffectZod from "@/util/effect-zod"
 import { SessionID, MessageID, PartID } from "./schema"
 import { MessageV2 } from "./message-v2"
 import { DesignInput } from "./design-input"
-import { getOctoDesignTask, importOctoDesign, OctoDesignImportError, type OctoDesignPreview } from "./octo-design-import"
+import { OctoDesignImport, OctoDesignImportError, type OctoDesignPreview } from "./octo-design-import"
 import * as Log from "@opencode-ai/core/util/log"
 import { SessionRevert } from "./revert"
 import * as Session from "./session"
@@ -44,6 +44,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import * as Stream from "effect/Stream"
 import { Command } from "../command"
+import { Skill } from "../skill"
 import { SkillUsed } from "../skill/events"
 import { pathToFileURL, fileURLToPath } from "url"
 import { Config } from "@/config/config"
@@ -253,9 +254,11 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Se
 const sessionExtras = new Map<string, Record<string, unknown>>()
 
 const DESIGN_TOOL = "octo-d2c_get_design_data"
+const designAgent = (name: string) => name === "octo_make" || name === "octo_design"
 type DesignTurn = {
-  preview?: Pick<OctoDesignPreview, "sessionID" | "scope"> & { messageID: string; directory: string }
-  transfer?: DesignInput.Request & { attempted: boolean; standalone: boolean; html: boolean }
+  preview?: OctoDesignImport.Context
+  // tasks is bound once at download time (including []), then reused by later polls.
+  transfer?: DesignInput.Request & { tasks?: string[]; standalone: boolean; html: boolean }
   delivered?: { preview: OctoDesignPreview; tasks: string[] }
   resume?: string
   completedChildSessionID?: SessionID
@@ -264,8 +267,7 @@ type DesignContext = DesignTurn | OctoDesignPreview["scope"]
 
 // Derive the source once from the actual user message. Never infer it from an agent's task
 // description, an earlier turn, the workspace path or the existing artifact inventory.
-function designTransfer(request: PromptInput, agent: string, skills: string[]): DesignTurn["transfer"] {
-  if (agent !== "octo_make" && agent !== "octo_design") return undefined
+function designTransfer(request: PromptInput, skills: string[], scoped: boolean): DesignTurn["transfer"] {
   const clean = (value: string) => value.replace(/[\u200b\ufeff]/g, "").replace(/\r\n/g, "\n").replace(/  +/g, " ").trim()
   const messages = request.parts.filter((part) => part.type === "text" && !part.synthetic && !part.ignored)
   const part = messages[0]
@@ -281,26 +283,27 @@ function designTransfer(request: PromptInput, agent: string, skills: string[]): 
   const standalone = !skills.length && request.format?.type !== "json_schema" && !request.parts.some((part) =>
     part.type !== "text" || part.metadata?.command || part.metadata?.designSystem ||
     (part.synthetic && part.text.trim()) || /^\[Resource Library\]\s*$/m.test(part.text))
-  if (source.remaining && (!standalone || !designScope(request.parts))) return undefined
-  return { ...source, attempted: false, standalone, html: /html/i.test(text.replaceAll(source.input, "")) }
+  if (source.remaining && (!standalone || !scoped)) return undefined
+  return { ...source, standalone, html: /html/i.test(text.replaceAll(source.input, "")) }
 }
 
 // Only a persisted HTML tool result for this turn is a delivery receipt. A screenshot,
 // a mention of index.html, an earlier session's preview or a failed task cannot end it.
 function hasDeliveredPreview(turn: DesignTurn, message: MessageV2.WithParts) {
-  if (!turn.preview || !turn.delivered) return false
+  const expected = turn.delivered?.preview
+  if (!expected) return false
   let delivered = false
   for (const part of message.parts) {
     if (part.type !== "tool") continue
     if (part.state.status !== "completed") return false
     const metadata = part.state.metadata
-    if (part.tool === "task" && turn.completedChildSessionID && message.info.sessionID === turn.preview.sessionID &&
-      metadata.sessionId === turn.completedChildSessionID) delivered = true
     const tool = ToolSearch.unwrapMetaTool(part.tool, part.state.input)?.tool ?? part.tool
+    if (tool === "task" && turn.completedChildSessionID && message.info.sessionID === expected.sessionID &&
+      metadata.sessionId === turn.completedChildSessionID) delivered = true
     if (tool !== DESIGN_TOOL || metadata.mcpIsError) continue
     const preview = record(metadata.octoDesignPreview)
-    if (preview.kind === "html" && preview.sessionID === turn.preview.sessionID && preview.scope === turn.preview.scope &&
-      preview.id === turn.delivered.preview.id) delivered = true
+    if (preview.kind === "html" && preview.sessionID === expected.sessionID &&
+      preview.scope === expected.scope && preview.id === expected.id) delivered = true
   }
   return delivered
 }
@@ -314,12 +317,14 @@ function designScope(parts: PromptInput["parts"] = []) {
   return undefined
 }
 
-async function previewResult(request: Parameters<typeof importOctoDesign>[0]) {
+async function previewResult(request: OctoDesignImport.Request) {
   try {
-    const preview = await importOctoDesign(request)
+    const source = OctoDesignImport.source(request)
+    const preview = await OctoDesignImport.importOctoDesign(request)
     if (!preview) return undefined
     return {
       preview,
+      source,
       text: "设计稿已下载并导入，HTML 预览已就绪，无需重复生成或输出文件链接。",
     }
   } catch (error) {
@@ -359,6 +364,7 @@ export const layer = Layer.effect(
     const revert = yield* SessionRevert.Service
     const summary = yield* SessionSummary.Service
     const sys = yield* SystemPrompt.Service
+    const skill = yield* Skill.Service
     const llm = yield* LLM.Service
     const runner = Effect.fn("SessionPrompt.runner")(function* () {
       return yield* EffectBridge.make()
@@ -909,7 +915,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       const run = yield* runner()
       const turn = designTurns.get(input.processor.message.parentID)
       const design = turn?.preview
-      const transfer = input.agent.name === "octo_make" || input.agent.name === "octo_design" ? turn?.transfer : undefined
+      const transfer = designAgent(input.agent.name) ? turn?.transfer : undefined
       const promptOps = yield* ops(turn)
 
       // 渐进式披露(Flag.OPENCODE_TOOL_SEARCH):除 CORE_DIRECT_TOOLS(交互协议工具 +
@@ -1113,7 +1119,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         const modelSchema = ProviderTransform.schema(input.model, schema)
         // Agent-only argument. Ask for a split on the existing tool call, without
         // a second model request or a change to the MCP server's schema.
-        const transformed = designTool && transfer?.remaining && !transfer.attempted
+        const transformed = designTool && transfer?.remaining && !transfer.tasks
           ? {
               ...modelSchema,
               properties: {
@@ -1128,10 +1134,10 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         const wrapped = (requestedArgs: any, opts: ToolExecutionOptions) => {
           // If the model sends only projectRoot the MCP lists local files. Bind the explicit
           // source once before concurrent calls yield, keeping task polls and local files intact.
-          const initial = designTool && transfer && !transfer.attempted && !requestedArgs?.file && !requestedArgs?.task
+          const initial = designTool && transfer && !transfer.tasks && !requestedArgs?.file && !requestedArgs?.task
             && (transfer.direct || requestedArgs?.input === transfer.input)
             ? transfer : undefined
-          if (initial) initial.attempted = true
+          if (initial) initial.tasks = DesignInput.tasks(initial, requestedArgs?.remainingTasks)
           const args = initial
             ? {
                 ...requestedArgs,
@@ -1163,7 +1169,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 if (design && designTool) {
                   for (let n = 0; n < 8 && !reply.isError && !opts.abortSignal?.aborted; n++) {
                     const first = reply.content[0]
-                    const task = first?.type === "text" && getOctoDesignTask(record(args), first.text)
+                    const task = first?.type === "text" && OctoDesignImport.getOctoDesignTask(record(args), first.text)
                     if (!task) break
                     reply = yield* invoke({ task, projectRoot: design.directory })
                   }
@@ -1215,19 +1221,14 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               captureScheduledResources(ctx.sessionID, key, result)
               const artifactDelivery = yield* Effect.sync(() => {
                 if (!ArtifactStore.enabled(input.processor.message.id)) return
-                return mcpFacts(
-                  Object.keys(cfg.mcp ?? {})
-                    .sort((a, b) => b.length - a.length)
-                    .find((name) => key.startsWith(name.replace(/[^a-zA-Z0-9_-]/g, "_") + "_")) ?? "unknown",
-                  key, result,
-                )
+                return mcpFacts(provider ?? "unknown", key, result)
               }).pipe(Effect.catchDefect(() => Effect.logWarning("[octo:artifact] MCP fact capture failed")))
               const text = textParts.join("\n\n")
               const local = design && designTool && !result.isError && !opts.abortSignal?.aborted
                 ? yield* Effect.promise(() => previewResult({ ...design, input: record(args), text }))
                 : undefined
-              if (turn && transfer?.standalone && local?.preview && args.input === transfer.input) {
-                turn.delivered = { preview: local.preview, tasks: DesignInput.tasks(transfer, requestedArgs?.remainingTasks) }
+              if (turn && transfer?.standalone && transfer.tasks && local?.preview && local.source === transfer.input) {
+                turn.delivered = { preview: local.preview, tasks: transfer.tasks }
               }
               const truncated = yield* truncate.output(local?.text ?? text, {}, input.agent)
               const metadata = {
@@ -1384,9 +1385,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       const available = (name: string) =>
         !!tools[name] && input.lastUser.tools?.[name] !== false &&
         !Permission.disabled([name], Permission.merge(input.agent.permission, input.session.permission ?? [])).has(name)
-      const fetchDesign = !!transfer?.direct && transfer.standalone && !transfer.attempted &&
-        (input.agent.name === "octo_design" || !!transfer.remaining) &&
-        input.step === 1 && input.lastUser.format?.type !== "json_schema" && available(DESIGN_TOOL)
+      const canDownload = !!transfer && !transfer.tasks && available(DESIGN_TOOL)
+      const fetchDesign = canDownload && transfer.direct && transfer.standalone && input.step === 1 &&
+        (input.agent.name === "octo_design" || !!transfer.remaining)
       const activeTools = fetchDesign
         ? Object.fromEntries(Object.entries(tools).filter(([name]) => name === "invalid" || name === DESIGN_TOOL))
         : studioImageGeneration
@@ -1429,9 +1430,16 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         traceStage(
           "prepare.skills",
           traceFields,
-          fetchDesign
-            ? Effect.succeed(undefined)
-            : sys.skills(input.agent, transfer?.direct && transfer.standalone).pipe(Effect.catch(() => Effect.succeed(undefined))),
+          Effect.gen(function* () {
+            if (fetchDesign) return
+            const agent = input.agent
+            if (!transfer?.direct || !transfer.standalone) return yield* sys.skills(agent)
+            if (Permission.disabled(["skill"], agent.permission).has("skill")) return
+            // Restrict only this prompt. Resolve aliases from the cached skill inventory.
+            const deny = (yield* skill.all()).filter((s) => DesignInput.isResourceLibrary(s.name))
+              .map((s) => ({ permission: "skill", pattern: s.name, action: "deny" as const }))
+            return yield* sys.skills({ ...agent, permission: Permission.merge(agent.permission, deny) })
+          }),
         ),
         traceStage("prepare.environment", traceFields, sys.environment(input.model)),
         traceStage("prepare.instruction", traceFields, instruction.system().pipe(Effect.orDie)),
@@ -1441,10 +1449,10 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       if (resume) {
         system.push("用户已确认继续处理。只基于本轮列出的已导入 HTML 完成已确认的需求，不再获取设计稿。派发子任务时原样传递产物路径和已确认的需求。")
       }
-      if (transfer?.direct && !transfer.attempted && (input.agent.name === "octo_make" || available(DESIGN_TOOL))) {
+      if (transfer?.direct && !transfer.tasks && (input.agent.name === "octo_make" || canDownload)) {
         system.push("本轮已识别到用户提供的设计码。")
       }
-      if (transfer?.remaining && !transfer.attempted && available(DESIGN_TOOL)) {
+      if (canDownload && transfer.remaining) {
         system.push("若需下载设计稿，先单独调用设计稿获取工具，并用 remainingTasks 逐条摘录后续需求。导入后系统会让用户确认，不要同时执行其他操作。")
       }
       const userMcpSummary = Object.keys((yield* config.get()).mcp ?? {})
@@ -2851,8 +2859,11 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           const part = input.parts[0]
           const resume = design && part?.type === "text" && part.metadata?.octoDesignResume === true
             ? part.text : undefined
-          const transfer = resume ? undefined : designTransfer(input, message.info.agent, activated)
-          const preview = design && { scope: design, directory: session.directory, sessionID: session.id, messageID: message.info.id }
+          const transfer = !resume && designAgent(message.info.agent) ? designTransfer(input, activated, !!design) : undefined
+          const preview = design && {
+            scope: design, directory: session.directory, sessionID: session.id, messageID: message.info.id,
+            pending: new Map<string, string>(),
+          }
           if (transfer || preview) designTurns.set(message.info.id, { preview, transfer, resume })
         }
         const run = loop({ sessionID: input.sessionID }, identity, interaction, recoveryEligible, recoveryPropagate)
@@ -2966,31 +2977,27 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           // Finish both the design agent and its delegating Make turn before another
           // model dispatch. Keep the original tool message intact for history/replay.
           const design = designTurns.get(lastUser.id)
-          if (step > 0 && design && lastAssistantMsg && lastAssistant?.parentID === lastUser.id &&
-            !lastAssistant.error && (lastAssistant.agent === "octo_design" || lastAssistant.agent === "octo_make") &&
-            lastAssistant.finish && ["tool-calls", "stop", "unknown"].includes(lastAssistant.finish)) {
-            if (design.delivered && hasDeliveredPreview(design, lastAssistantMsg)) {
-              const now = Date.now()
-              const id = MessageID.ascending()
-              yield* sessions.updateMessage({
-                id, sessionID, parentID: lastUser.id, role: "assistant",
-                agent: lastAssistant.agent, mode: lastAssistant.mode, path: lastAssistant.path,
-                modelID: lastAssistant.modelID, providerID: lastAssistant.providerID, variant: lastAssistant.variant,
-                cost: 0, tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-                time: { created: now, completed: now }, finish: "stop",
-              })
-              yield* sessions.updatePart({
-                id: PartID.ascending(), messageID: id, sessionID, type: "text",
-                text: "设计稿已导入，HTML 预览已就绪。", time: { start: now, end: now },
-                ...(!session.parentID && design.delivered.tasks.length
-                  ? { metadata: { octo: { designFollowUp: design.delivered } } }
-                  : {}),
-              })
-              if (session.parentID && session.parentID === design.preview?.sessionID) {
-                design.completedChildSessionID = sessionID
-              }
-              break
-            }
+          if (step > 0 && design?.delivered && lastAssistantMsg && lastAssistant?.parentID === lastUser.id &&
+            !lastAssistant.error && designAgent(lastAssistant.agent) && lastAssistant.finish &&
+            ["tool-calls", "stop", "unknown"].includes(lastAssistant.finish) && hasDeliveredPreview(design, lastAssistantMsg)) {
+            const now = Date.now()
+            const id = MessageID.ascending()
+            yield* sessions.updateMessage({
+              id, sessionID, parentID: lastUser.id, role: "assistant",
+              agent: lastAssistant.agent, mode: lastAssistant.mode, path: lastAssistant.path,
+              modelID: lastAssistant.modelID, providerID: lastAssistant.providerID, variant: lastAssistant.variant,
+              cost: 0, tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+              time: { created: now, completed: now }, finish: "stop",
+            })
+            yield* sessions.updatePart({
+              id: PartID.ascending(), messageID: id, sessionID, type: "text",
+              text: "设计稿已导入，HTML 预览已就绪。", time: { start: now, end: now },
+              ...(!session.parentID && design.delivered.tasks.length
+                ? { metadata: { octo: { designFollowUp: design.delivered } } }
+                : {}),
+            })
+            if (session.parentID === design.delivered.preview.sessionID) design.completedChildSessionID = sessionID
+            break
           }
           // Some providers return "stop" even when the assistant message contains tool calls.
           // Keep the loop running so tool results can be sent back to the model.
@@ -3800,7 +3807,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       resolvePromptParts,
     })
   }),
-)
+).pipe(Layer.provide(Skill.defaultLayer))
 
 export const defaultLayer = Layer.suspend(() =>
   layer.pipe(

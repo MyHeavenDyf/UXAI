@@ -26,6 +26,8 @@ test("download, faithful HTML conversion and preview can be requested together",
     "传送口令：AbCd1234，请帮我原样生成 HTML 并预览",
     "设计稿口令 AbCd1234，直接预览",
     "传送口令为 AbCd1234，下载并预览",
+    "传送口令 AbCd1234 请打开预览即可",
+    "传送口令 AbCd1234 仅需预览",
   ]) expect(DesignInput.detect(text)).toEqual({ input: "AbCd1234", remaining: "", direct: true })
   expect(DesignInput.detect("##AbCd1234##，请在右侧预览 HTML 页面")).toEqual({
     input: "##AbCd1234##", remaining: "", direct: true,
@@ -66,7 +68,12 @@ test("natural phrasing can use the split supplied by a matching agent tool call"
   expect(DesignInput.tasks(plan, ["增加搜索框"])).toEqual(["增加搜索框"])
   expect(DesignInput.tasks(plan, ["虚构任务"])).toEqual([plan.remaining])
   expect(DesignInput.tasks(DesignInput.detect("AbCd1234 帮我把设计稿拿过来看看")!, [])).toEqual([])
-  for (const text of ["帮我把设计稿拿过来看看，不要增加搜索框", "帮我把设计稿拿过来看看，然后修改标题，增加搜索框"]) {
+  for (const text of [
+    "帮我把设计稿拿过来看看，不要增加搜索框",
+    "帮我把设计稿拿过来看看，然后修改标题，增加搜索框",
+    "把设计稿标题改成蓝色",
+    "把设计稿标题改成蓝色，再增加搜索框",
+  ]) {
     const request = DesignInput.detect("AbCd1234 " + text)!
     expect(DesignInput.tasks(request, ["增加搜索框"])).toEqual([text])
     expect(DesignInput.tasks(request, [])).toEqual([text])
@@ -119,6 +126,7 @@ test("ordinary text, questions, negation and local-only requests do not trigger 
     "AbCd1234 获取设计稿，先别下载，我只是问问",
     "能否下载设计稿 ##AbCd1234##？",
     "获取设计数据 AbCd1234？",
+    "获取设计数据 AbCd1234，可以吗",
     "请先不要获取设计数据 AbCd1234",
     "##AbCd1234## 仅列出本地文件",
     "##AbCd1234## 写一个脚本",

@@ -1,6 +1,7 @@
 import { lstat, open, realpath } from "node:fs/promises"
 import path from "node:path"
 import { base64Decode } from "@opencode-ai/core/util/encode"
+import { OctoDesignImport } from "@/session/octo-design-import"
 import { SessionTable } from "@/session/session.sql"
 import { Database, sql } from "@/storage/db"
 import {
@@ -32,10 +33,10 @@ const extraMime: Record<string, string> = {
 }
 
 // Older projects used the first 12 characters of the session ID in output/.
-function owner(scope: string, key: string) {
-  const prefix = scope === "project" && /^[\w-]{12}$/.test(key) && !key.startsWith("ses_")
-  if (scope === "project" && !prefix && key?.length >= 16) return undefined
-  if (!prefix && !/^ses_[\w-]+$/.test(key)) return undefined
+function owner(scope: "project" | "session", key: string) {
+  if (scope === "project" && key.length >= 16) return undefined
+  const prefix = scope === "project" && !key.startsWith("ses_")
+  if (!(prefix ? /^[\w-]{12}$/ : /^ses_[\w-]+$/).test(key)) return undefined
   const rows = Database.use((db) =>
     db.select({ id: SessionTable.id, directory: SessionTable.directory })
       .from(SessionTable)
@@ -79,27 +80,26 @@ async function readPreview(url: string) {
   const [scope, key, folder, ...parts] = pathname.slice(base.length).split("/").map(decodeURIComponent)
   if (scope !== "project" && scope !== "session" && scope !== "output") return undefined
   if (!parts.length || [folder, ...parts].some((p) => !p || /^\.|[\\/:*?"<>|\x00-\x1f]|[. ]$/.test(p))) return undefined
-  const id = folder.match(/^.{1,48}-([a-f0-9]{12})$/u)?.[1]
-  if (scope === "output" ? !/^D2C_.{1,48}(?: \(\d+\))?$/u.test(folder) : !id) return undefined
   const name = parts.join("/")
-  const html = name === "index.html"
-  if (!html && !/\.(?:css|m?js|png|jpe?g|gif|svg|webp|avif|ico|bmp|woff2?|ttf|otf|eot|webm|mp4|mp3|ogg|wav)$/i.test(name)) return undefined
+  const html = name === OctoDesignImport.htmlEntry
+  if (!html && !OctoDesignImport.isResource(name)) return undefined
 
-  const session = scope === "output" ? undefined : owner(scope, key)
-  const directory = scope === "output" ? outputDirectory(key) : session?.directory
+  const output = scope === "output"
+  const id = folder.match(/^.{1,48}-([a-f0-9]{12})$/u)?.[1]
+  if (output ? !/^D2C_.{1,48}(?: \(\d+\))?$/u.test(folder) : !id) return undefined
+  const session = output ? undefined : owner(scope, key)
+  const directory = output ? outputDirectory(key) : session?.directory
   if (!directory) return undefined
-  const project = await realpath(directory)
-  const root = scope === "session"
-    ? path.join(project, ".octo", key, "outputs", folder)
-    : scope === "project" ? path.join(project, "output", key, folder) : path.join(project, "output", folder)
-  const marker = await readRegular(path.join(root, ".octo-d2c.json"))
+  const parent = scope === "session" ? [".octo", key, "outputs"] : output ? ["output"] : ["output", key]
+  const root = path.join(await realpath(directory), ...parent, folder)
+  const marker = await readRegular(path.join(root, OctoDesignImport.marker))
   if (!marker) return undefined
   const info = JSON.parse(marker.toString("utf8"))
   if (info.kind !== "html" || typeof info.id !== "string" || !/^[a-f0-9]{12}$/.test(info.id)) return undefined
   if (session) {
     if (info.sessionID !== session.id || info.id !== id) return undefined
   } else if (typeof info.sessionID !== "string" || owner("session", info.sessionID)?.directory !== directory) return undefined
-  const bytes = await readRegular(path.join(root, ...parts))
+  const bytes = await readRegular(path.join(root, name))
   if (!bytes) return undefined
   const mime = extraMime[path.extname(name).toLowerCase()] ?? getMime(name)
   const body = html

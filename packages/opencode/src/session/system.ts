@@ -15,7 +15,6 @@ import type { Provider } from "@/provider/provider"
 import type { Agent } from "@/agent/agent"
 import { Permission } from "@/permission"
 import { Skill } from "@/skill"
-import { DesignInput } from "./design-input"
 
 export function provider(model: Provider.Model) {
   if (model.api.id.includes("gpt-4") || model.api.id.includes("o1") || model.api.id.includes("o3"))
@@ -35,7 +34,7 @@ export function provider(model: Provider.Model) {
 
 export interface Interface {
   readonly environment: (model: Provider.Model) => Effect.Effect<string[]>
-  readonly skills: (agent: Agent.Info, omitResourceLibrary?: boolean) => Effect.Effect<string | undefined>
+  readonly skills: (agent: Agent.Info) => Effect.Effect<string | undefined>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SystemPrompt") {}
@@ -63,11 +62,10 @@ export const layer = Layer.effect(
         ]
       }),
 
-      skills: Effect.fn("SystemPrompt.skills")(function* (agent: Agent.Info, omitResourceLibrary = false) {
-        if (Permission.disabled(["skill"], agent.permission).has("skill")) return undefined
+      skills: Effect.fn("SystemPrompt.skills")(function* (agent: Agent.Info) {
+        if (Permission.disabled(["skill"], agent.permission).has("skill")) return
 
-        const available = yield* skill.available(agent)
-        const list = omitResourceLibrary ? available.filter((s) => !DesignInput.isResourceLibrary(s.name)) : available
+        const list = yield* skill.available(agent)
 
         return [
           "Skills provide specialized instructions and workflows for specific tasks.",

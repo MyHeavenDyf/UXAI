@@ -1,7 +1,6 @@
 import type { ResultTab } from "../components/result-viewer/tab-store"
 import type { OutputCard, OutputCardType } from "../components/insight-turn"
 import { autoSaveArtifact } from "./artifact-auto-save"
-import { isDesignPreviewFile } from "./design-preview"
 import { directoryHeader } from "@/utils/headers"
 import type { WorkspaceKind } from "@/context/server"
 
@@ -60,7 +59,7 @@ export async function persistTabChanges(
   // 代码工作区:output/ 下的产物文件同样已在盘上,autoSaveArtifact 的"已存在即跳过"策略兜底 (isFromDesignFiles 不匹配 .octo 路径)
   const normalizedPath = tab.filePath?.replace(/\\/g, "/")
   const isFromDesignFiles = normalizedPath && normalizedPath.includes(".octo/") && normalizedPath.includes(`/${options.sessionId}/`)
-  if (options.projectDir && !isFromDesignFiles && !isDesignPreviewFile(normalizedPath) && tab.type !== "local-file") {
+  if (options.projectDir && !isFromDesignFiles && tab.type !== "local-file") {
     const card: OutputCard = {
       id: tab.id,
       title: tab.title,

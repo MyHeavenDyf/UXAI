@@ -1,9 +1,9 @@
 // Only these actions are satisfied by an unmodified HTML preview.
 const download = /^(?:获取|下载|拉取|导入)(?:一下|下)?(?:这个|这份)?设计(?:稿(?:数据)?|数据)/
 const convert = /^(?:并且|并|然后|再)?(?:直接)?(?:按(?:照)?(?:原稿|设计稿|原图))?(?:原样)?(?:生成|转为|转成|转换为|转换成|还原为|还原成)(?:一个|一份)?html5?(?:页面|文件)?/i
-const preview = /^(?:并且|并|然后|再|和)?(?:直接)?(?:在?右侧)?(?:打开)?预览(?:一下)?(?:设计稿|原稿|页面|html5?(?:页面|文件)?)?/i
+const preview = /^(?:并且|并|然后|再|和)?(?:直接|仅需|只要)?(?:在?右侧)?(?:打开)?预览(?:一下)?(?:设计稿|原稿|页面|html5?(?:页面|文件)?)?(?:即可)?/i
 const separators = /[\s，,。！!：:、;；]/g
-const uncertain = /[?？]|什么|为何|怎么|如何|能否|可否|是否|不要|别|只要|仅需|无需|\[附件\]/
+const uncertain = /[?？]|什么|为何|怎么|如何|能否|可否|是否|不要|别|只要|仅需|无需|[吗呢][。！!]*$|\[附件\]/
 
 export type Request = { input: string; remaining: string; direct: boolean }
 
@@ -43,9 +43,8 @@ export function detect(text: string): Request | undefined {
 // For free-form requests the model may omit one introductory preview clause,
 // never an earlier edit, a negation or a second instruction.
 function previewClause(value: string) {
-  const clause = value.trim().replace(/(?:然后|并且|再|并)$/, "").replace(/[，,。！!、;；\s]+$/, "")
-  return /设计稿|原稿|设计数据/.test(clause) && !uncertain.test(clause)
-    && !/[，,。！!、;；\n]|不|然后|并且|再|修改|增加|删除/.test(clause)
+  const clause = value.replace(separators, "").replace(/(?:然后|并且|再|并)$/, "")
+  return /^(?:请|麻烦)?(?:帮我|给我)?(?:把|将)?(?:设计稿|原稿|设计数据)(?:拿过来|下载|导入|打开)?(?:看看|预览)(?:一下)?$/.test(clause)
 }
 
 // Use the model's verbatim split only when it accounts for all remaining instructions.

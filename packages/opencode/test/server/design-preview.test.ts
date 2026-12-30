@@ -29,18 +29,20 @@ for (const effect of [false, true]) {
       const files = {
         "index.html": '<html><head><link rel="stylesheet" href="css/app.css"></head><body>ok</body></html>',
         "css/app.css": 'body{background:url("../assets/图.png")}',
+        "js/main.MJS": "export default 1",
         "assets/图.png": "png",
         "assets/font.woff2": "woff2",
+        "assets/metadata.json": "{}",
       }
       for (const [name, content] of Object.entries(files)) await Bun.write(path.join(source, name), content)
       for (const scope of ["session", "project"] as const) {
         const preview = await importOctoDesign({
-          sessionID, scope, directory: tmp.path, messageID: "msg_1",
+          sessionID, scope, directory: tmp.path, messageID: "msg_1", pending: new Map(),
           input: { input: "##AbCd1234##", projectRoot: tmp.path },
           text: [
             "# 设计稿下载完成（分享口令模式）",
             "| 来源 | 分享口令 AbCd1234（原始压缩包: export.zip） |",
-            "| 文件数 | 4 |",
+            `| 文件数 | ${Object.keys(files).length} |`,
             "保存的文件：",
             ...Object.keys(files).map((name) => "- `" + path.join(source, name) + "`"),
           ].join("\n"),
@@ -91,6 +93,10 @@ for (const effect of [false, true]) {
         const font = await client.request(new URL("assets/font.woff2", entry), { headers: { Origin: "null" } })
         expect(font.headers.get("content-type")).toBe("font/woff2")
         expect(font.headers.get("access-control-allow-origin")).toBe("null")
+        const script = await request("js/main.MJS")
+        expect(script.headers.get("content-type")).toBe("application/javascript")
+        expect(await script.text()).toBe(files["js/main.MJS"])
+        expect((await request("assets/metadata.json")).status).toBe(404)
         expect((await request(".octo-d2c.json")).status).toBe(404)
         expect((await request("assets/..%2F..%2Fsecret.png")).status).toBe(404)
         await symlink(tmp.path, path.join(root, "outside"), "junction")

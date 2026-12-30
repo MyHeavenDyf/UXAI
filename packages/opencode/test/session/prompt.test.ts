@@ -160,7 +160,7 @@ const fixtureMcpTool = () =>
     }),
   })
 const designTool = "octo-d2c_get_design_data"
-const fixtureDesignTool = () =>
+const fixtureDesignTool = (pending = 0) =>
   dynamicTool({
     description: "Download a design",
     inputSchema: jsonSchema({
@@ -197,7 +197,8 @@ const fixtureDesignTool = () =>
       if (!("input" in args) && !("task" in args)) {
         return { content: [{ type: "text" as const, text: "# .octo/ 本地设计稿文件\n- package\n- package-lock" }] }
       }
-      if ("input" in args && args.input === "##AbCd1234##") {
+      if (("input" in args && args.input === "##AbCd1234##") ||
+        ("task" in args && args.task === "input:AbCd1234" && pending-- > 0)) {
         return { content: [{ type: "text" as const, text: "# 任务仍在后台处理中\n| taskId | `input:AbCd1234` |" }] }
       }
       const text =
@@ -3489,6 +3490,13 @@ const withToolSearch = <A, E, R>(self: Effect.Effect<A, E, R>) =>
     return yield* self
   })
 
+const designSession = Effect.fnUntraced(function* (title: string, agent = "octo_make") {
+  const prompt = yield* SessionPrompt.Service
+  const sessions = yield* Session.Service
+  const chat = yield* sessions.create({ title, permission: [{ permission: "*", pattern: "*", action: "allow" }] })
+  return { prompt, sessions, chat, request: { sessionID: chat.id, agent, model: ref } }
+})
+
 const designTools = Effect.fnUntraced(function* (sessionID: SessionID) {
   const sessions = yield* Session.Service
   const messages = yield* sessions.messages({ sessionID })
@@ -3504,12 +3512,7 @@ itDesign.live(
       Effect.fnUntraced(function* ({ dir, llm }) {
         yield* withToolSearch(
           Effect.gen(function* () {
-            const prompt = yield* SessionPrompt.Service
-            const sessions = yield* Session.Service
-            const chat = yield* sessions.create({
-              title: "Bare design",
-              permission: [{ permission: "*", pattern: "*", action: "allow" }],
-            })
+            const { prompt, sessions, chat, request } = yield* designSession("Bare design")
             const page = path.join(dir, ".octo", "订单详情")
             const filePath = path.join(page, "index.html")
             yield* Effect.promise(() => Bun.write(filePath, "fixture HTML"))
@@ -3523,9 +3526,7 @@ itDesign.live(
             yield* llm.tool(designTool, { projectRoot: path.join(dir, "stale"), downloadOnly: true })
             const text = "d4Sc9e87 获取设计数据，生成html"
             const reply = yield* prompt.prompt({
-              sessionID: chat.id,
-              agent: "octo_make",
-              model: ref,
+              ...request,
               parts: [
                 {
                   type: "text",
@@ -3571,13 +3572,7 @@ itDesign.live(
   () =>
     provideTmpdirServer(
       Effect.fnUntraced(function* ({ dir, llm }) {
-        const prompt = yield* SessionPrompt.Service
-        const sessions = yield* Session.Service
-        const chat = yield* sessions.create({
-          title: "Confirm remaining work",
-          permission: [{ permission: "*", pattern: "*", action: "allow" }],
-        })
-        const request = { sessionID: chat.id, agent: "octo_make", model: ref }
+        const { prompt, sessions, chat, request } = yield* designSession("Confirm remaining work")
         const metadata = { octoDesignScope: "project" }
         const tasks = ["把顶部导航改成深色", "增加一个搜索框"]
         const text = "d4Sc9e87 获取设计数据，生成 HTML，" + tasks.join("，")
@@ -3636,36 +3631,39 @@ itDesign.live(
   30_000,
 )
 
-itDesign.live(
-  "Octo preview validates delegated tasks and asks only in the parent after a successful import",
-  () =>
-    provideTmpdirServer(
-      Effect.fnUntraced(function* ({ dir, llm }) {
-        const prompt = yield* SessionPrompt.Service
-        const sessions = yield* Session.Service
-        const chat = yield* sessions.create({
-          title: "Delegated import",
-          permission: [{ permission: "*", pattern: "*", action: "allow" }],
-        })
-        yield* Effect.promise(() => Bun.write(path.join(dir, ".octo", "AbCd1234", "index.html"), "page"))
-        yield* llm.tool("task", { description: "get design", prompt: "下载设计并增加搜索框", subagent_type: "octo_design" })
-        yield* llm.tool(designTool, { projectRoot: dir, input: "##AbCd1234##", remainingTasks: ["增加搜索框"] })
-        const reply = yield* prompt.prompt({
-          sessionID: chat.id, agent: "octo_make", model: ref,
-          parts: [{ type: "text", text: "##AbCd1234## 帮我把设计稿拿过来看看，再增加搜索框", metadata: { octoDesignScope: "session" } }],
-        })
-        expect(reply.parts).toMatchObject([{ type: "text", metadata: { octo: { designFollowUp: {
-          tasks: ["增加搜索框"], preview: { scope: "session", sessionID: chat.id },
-        } } } }])
-        const [child] = yield* sessions.children(chat.id)
-        const childReply = yield* prompt.loop({ sessionID: child.id })
-        expect(JSON.stringify(childReply.parts)).not.toContain("designFollowUp")
-        expect(yield* llm.calls).toBe(2)
-      }),
-      { git: true, config: providerCfg },
-    ),
-  30_000,
-)
+for (const polls of [0, 8]) {
+  const tool = fixtureDesignTool(polls)
+  // Each request gets a fresh MCP tool definition. Only the server's poll count persists.
+  const delegated = testEffect(makeHttp(mcpStub(() => ({ [designTool]: { ...tool } }))))
+  delegated.live(
+    `Octo preview validates delegated tasks and asks only in the parent after ${polls} pending polls`,
+    () =>
+      provideTmpdirServer(
+        Effect.fnUntraced(function* ({ dir, llm }) {
+          const { prompt, sessions, chat, request } = yield* designSession("Delegated import")
+          yield* Effect.promise(() => Bun.write(path.join(dir, ".octo", "AbCd1234", "index.html"), "page"))
+          yield* llm.tool("task", { description: "get design", prompt: "下载设计并增加搜索框", subagent_type: "octo_design" })
+          yield* llm.tool(designTool, { projectRoot: dir, input: "##AbCd1234##", remainingTasks: ["增加搜索框"] })
+          if (polls) yield* llm.tool(designTool, { projectRoot: dir, task: "input:AbCd1234" })
+          yield* llm.text("unexpected extra request")
+          const reply = yield* prompt.prompt({
+            ...request,
+            parts: [{ type: "text", text: "##AbCd1234## 帮我把设计稿拿过来看看，再增加搜索框", metadata: { octoDesignScope: "session" } }],
+          })
+          expect(reply.parts).toMatchObject([{ type: "text", metadata: { octo: { designFollowUp: {
+            tasks: ["增加搜索框"], preview: { scope: "session", sessionID: chat.id },
+          } } } }])
+          const [child] = yield* sessions.children(chat.id)
+          const childReply = yield* prompt.loop({ sessionID: child.id })
+          expect(JSON.stringify(childReply.parts)).not.toContain("designFollowUp")
+          expect((yield* designTools(child.id)).filter((p) => p.tool === designTool)).toHaveLength(polls ? 2 : 1)
+          expect(yield* llm.calls).toBe(polls ? 3 : 2)
+        }),
+        { git: true, config: providerCfg },
+      ),
+    30_000,
+  )
+}
 
 itDesign.live(
   "Octo preview continues for attachments and incomplete imports, but waits on edits",
@@ -3674,12 +3672,7 @@ itDesign.live(
       Effect.fnUntraced(function* ({ dir, llm }) {
         yield* withToolSearch(
           Effect.gen(function* () {
-            const prompt = yield* SessionPrompt.Service
-            const sessions = yield* Session.Service
-            const chat = yield* sessions.create({
-              title: "Preview boundaries",
-              permission: [{ permission: "*", pattern: "*", action: "allow" }],
-            })
+            const { prompt, chat, request } = yield* designSession("Preview boundaries", "octo_design")
             const metadata = { octoDesignScope: "project" }
             const text = "d4Sc9e87 获取设计数据，生成html"
             const filePath = path.join(dir, ".octo", "订单详情", "index.html")
@@ -3687,9 +3680,7 @@ itDesign.live(
             yield* llm.tool(designTool, { projectRoot: dir, input: "d4Sc9e87" })
             yield* llm.text("preview unavailable")
             const failed = yield* prompt.prompt({
-              sessionID: chat.id,
-              agent: "octo_design",
-              model: ref,
+              ...request,
               parts: [{ type: "text", text: text + "，增加搜索框", metadata }],
             })
             expect(failed.parts).toContainEqual(expect.objectContaining({ type: "text", text: "preview unavailable" }))
@@ -3697,7 +3688,7 @@ itDesign.live(
             const task = "按原稿把按钮改成蓝色"
             yield* llm.tool(designTool, { projectRoot: dir, input: "d4Sc9e87" })
             const waiting = yield* prompt.prompt({
-              sessionID: chat.id, agent: "octo_design", model: ref,
+              ...request,
               parts: [{ type: "text", text: text + "，" + task, metadata }],
             })
             expect(waiting.parts).toMatchObject([{ metadata: { octo: { designFollowUp: { tasks: [task] } } } }])
@@ -3705,7 +3696,7 @@ itDesign.live(
             yield* llm.tool("read", { filePath })
             yield* llm.text("continued")
             const reply = yield* prompt.prompt({
-              sessionID: chat.id, agent: "octo_design", model: ref,
+              ...request,
               parts: [
                 { type: "text", text, metadata },
                 { type: "text", synthetic: true, text: "[附件]\n- 需求.txt: ./需求.txt" },
@@ -3736,30 +3727,42 @@ itDesign.live(
   () =>
     provideTmpdirServer(
       Effect.fnUntraced(function* ({ llm, dir }) {
-        const prompt = yield* SessionPrompt.Service
-        const sessions = yield* Session.Service
-        const chat = yield* sessions.create({
-          title: "Octo request boundary",
-          permission: [{ permission: "*", pattern: "*", action: "allow" }],
-        })
+        const { prompt, chat, request } = yield* designSession("Octo request boundary")
         const metadata = { octoDesignScope: "session" }
+        // The test preload isolates XDG_CONFIG_HOME. Exercise the real Skill allowlist
+        // and request-scoped permissions, including alternate library names.
+        const libraries = ["octoAgentDesignResourceLibrary", "resourceLibrary", "resource-library"]
+        const names = ["alpha-skill", ...libraries]
+        const config = Bun.file(path.join(process.env.XDG_CONFIG_HOME!, "octo", "skill_config.json"))
+        const original = yield* Effect.promise(async () => (await config.exists()) ? config.text() : undefined)
+        yield* Effect.addFinalizer(() => Effect.promise(async () => {
+          if (original === undefined) await config.delete()
+          else await Bun.write(config, original)
+        }))
+        yield* Effect.promise(() => Bun.write(config, JSON.stringify({ agent: { octo_make: names } })))
+        yield* Effect.promise(() => Promise.all(names.map((name) =>
+          Bun.write(path.join(dir, ".opencode", "skill", name, "SKILL.md"),
+            `---\nname: ${name}\ndescription: fixture-${name}\n---\nTest skill`),
+        )))
         yield* Effect.promise(() => Bun.write(path.join(dir, ".octo", "AbCd1234", "index.html"), "fixture"))
         yield* llm.tool("skill", { name: "octoAgentDesignResourceLibrary" })
         yield* llm.tool(designTool, { projectRoot: dir })
         yield* prompt.prompt({
-          sessionID: chat.id,
-          agent: "octo_make",
-          model: ref,
+          ...request,
           parts: [{ type: "text", text: "##AbCd1234##", metadata }],
         })
         yield* llm.tool(designTool, { projectRoot: dir })
         yield* llm.text("listed")
         yield* prompt.prompt({
-          sessionID: chat.id,
-          agent: "octo_make",
-          model: ref,
+          ...request,
           parts: [{ type: "text", text: "仅列出本地设计文件", metadata }],
         })
+        const [standalone, , ordinary] = yield* llm.inputs
+        expect(JSON.stringify(standalone.messages)).toContain("fixture-alpha-skill")
+        for (const name of libraries) {
+          expect(JSON.stringify(standalone.messages)).not.toContain("fixture-" + name)
+          expect(JSON.stringify(ordinary.messages)).toContain("fixture-" + name)
+        }
         const done = yield* designTools(chat.id)
         const skill = done.find((part) => part.tool === "skill")
         expect(skill?.state.title).toBe("未加载设计资源库")
@@ -3819,20 +3822,13 @@ itDesign.live(
   () =>
     provideTmpdirServer(
       Effect.fnUntraced(function* ({ dir, llm }) {
-        const prompt = yield* SessionPrompt.Service
-        const sessions = yield* Session.Service
-        const chat = yield* sessions.create({
-          title: "Octo design",
-          permission: [{ permission: "*", pattern: "*", action: "allow" }],
-        })
+        const { prompt, chat, request } = yield* designSession("Octo design")
         yield* Effect.promise(() => Bun.write(path.join(dir, ".octo", "AbCd1234", "index.html"), "project"))
         for (const metadata of [{ octoDesignScope: "project" }, undefined]) {
           yield* llm.tool(designTool, { input: "AbCd1234", projectRoot: dir })
           if (!metadata) yield* llm.text("done")
           yield* prompt.prompt({
-            sessionID: chat.id,
-            agent: "octo_make",
-            model: ref,
+            ...request,
             parts: [{ type: "text", text: "AbCd1234 获取设计数据", metadata }],
           })
         }
@@ -3856,19 +3852,12 @@ itDesign.live(
   () =>
     provideTmpdirServer(
       Effect.fnUntraced(function* ({ dir, llm }) {
-        const prompt = yield* SessionPrompt.Service
-        const sessions = yield* Session.Service
-        const chat = yield* sessions.create({
-          title: "Octo design",
-          permission: [{ permission: "*", pattern: "*", action: "allow" }],
-        })
+        const { prompt, sessions, chat, request } = yield* designSession("Octo design")
         yield* Effect.promise(() => Bun.write(path.join(dir, ".octo", "AbCd1234", "index.html"), "<p>page</p>"))
         yield* llm.tool("task", { description: "import design", prompt: "##AbCd1234##", subagent_type: "octo_design" })
         yield* llm.tool(designTool, { input: "##AbCd1234##", projectRoot: dir })
         yield* prompt.prompt({
-          sessionID: chat.id,
-          agent: "octo_make",
-          model: ref,
+          ...request,
           parts: [{ type: "text", text: "##AbCd1234##", metadata: { octoDesignScope: "session" } }],
         })
         const [child] = yield* sessions.children(chat.id)

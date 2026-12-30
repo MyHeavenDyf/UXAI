@@ -13,6 +13,7 @@ function request(directory: string, paths: string[]) {
     directory,
     sessionID,
     messageID: "msg_user",
+    pending: new Map<string, string>(),
     scope: "session" as const,
     input: { input: `##${code}##`, projectRoot: directory },
     text: [
@@ -285,6 +286,7 @@ test("only a matching handoff in this workspace, session and turn can resolve ta
   expect(await importOctoDesign({ ...req, input: { ...req.input, saveName: "Export" }, text: handoff })).toBeUndefined()
   expect(await importOctoDesign({ ...poll, text: "# 后台任务状态" })).toBeUndefined()
   expect(await importOctoDesign({ ...poll, sessionID: "ses_different" })).toBeUndefined()
+  expect(await importOctoDesign({ ...poll, pending: new Map() })).toBeUndefined()
   expect(await importOctoDesign({ ...poll, messageID: "msg_next" })).toBeUndefined()
   expect(await importOctoDesign({ ...poll, scope: "project" })).toBeUndefined()
   expect(await importOctoDesign({ ...poll, input: { task: "input:other" } })).toBeUndefined()

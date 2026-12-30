@@ -71,14 +71,14 @@ function parseDesignPreview(preview: unknown): DesignPreview | undefined {
   return { id, sessionID, name, path, scope, kind }
 }
 
-export function designPreviewPath(preview: DesignPreview, directory: string) {
+function designPreviewLocation(preview: DesignPreview, directory: string) {
   const root = directory.replace(/\\/g, "/").replace(/\/+$/, "")
-  const base = preview.scope === "session" ? `${root}/.octo/${preview.sessionID}/outputs` : root
-  return `${base}/${preview.path}`
+  const folder = preview.scope === "session" ? `${root}/.octo/${preview.sessionID}/outputs` : root
+  return { folder, filePath: `${folder}/${preview.path}` }
 }
 
 function designPreviewCard(preview: DesignPreview, directory: string): OutputCard {
-  const filePath = designPreviewPath(preview, directory)
+  const { filePath } = designPreviewLocation(preview, directory)
   return {
     id: `design-preview-${preview.id}`,
     title: preview.name,
@@ -93,7 +93,8 @@ function designPreviewCard(preview: DesignPreview, directory: string): OutputCar
 export function isDesignSourceLink(link: string) {
   const path = link.trim()
   if (/[<>\r\n]/.test(path)) return false
-  return /(?:^|[/\\])\.octo[/\\](?!ses_[\w-]+[/\\]outputs[/\\])[\w-]{8}(?:[/\\]|$)/i.test(path)
+  const folder = path.match(/(?:^|[/\\])\.octo[/\\](?!ses_[\w-]+[/\\]outputs[/\\])([^/\\]+)/i)?.[1]
+  return !!folder && designCode.test(folder)
 }
 
 // 目录和压缩包可能直接以口令命名。只保留常见设计文件的文件名，隐藏工作区前缀。
@@ -125,7 +126,7 @@ export function redactDesignPaths(text: string) {
 
 // 口令也会以裸值出现在 taskId、压缩包名和返回的文件清单中。只改显示副本，保留原始入参供调用和轮询。
 const designCode = /^(?:[\w-]{8}|[\w-]{16}|_[a-z\d]{16})$/i
-const labeledCode = /((?:分享口令|传送口令|设计稿口令|fileKey|sc=|input:)\s*[:：]?\s*)([\w-]{8}|[\w-]{16}|_[a-z\d]{16})(?![\w-])/gi
+const labeledCode = /((?:分享口令|传送口令|设计稿口令|设计稿\s*ID|fileKey|sc=|input:)\s*(?:是|为)?\s*[:：]?\s*)([\w-]{8}|[\w-]{16}|_[a-z\d]{16})(?![\w-])/gi
 
 export function redactDesignText(text: string, input?: Record<string, unknown>) {
   const raw = typeof input?.input === "string" ? input.input.trim() : ""
@@ -181,12 +182,11 @@ export function designResumePart(
   directory: string,
 ): TextPartInput {
   const { preview, tasks } = pending
-  const root = directory.replace(/\\/g, "/").replace(/\/+$/, "")
-  const target = designPreviewPath(preview, directory)
+  const { folder, filePath } = designPreviewLocation(preview, directory)
   const text = [
-    preview.scope === "project" ? `[Workspace]: ${directory}` : `[Artifact Folder]: ${root}/.octo/${preview.sessionID}/outputs`,
+    preview.scope === "project" ? `[Workspace]: ${directory}` : `[Artifact Folder]: ${folder}`,
     "[Existing artifacts in this session]",
-    `- ${target}`,
+    `- ${filePath}`,
     "---",
     "设计稿已导入，无需重新下载。请读取上面列出的 HTML，基于该副本完成以下已确认的需求。修改原页面时请直接使用 edit 并保留相对资源路径。",
     ...tasks.map((task) => `- ${task}`),

@@ -194,7 +194,7 @@ import { autoSaveArtifact, inferArtifactFilePath, sanitizeFilename, extractFileC
 import { parseAllArtifactsFromText, dedupeArtifactCards } from "./utils/artifact-cards"
 import { getFileIcon as getFileKindIcon } from "./icons/file-type-icons"
 import { persistTabChanges, tabToOutputCard } from "./utils/tab-persistence"
-import { createDesignPreviewListener, designResumePart, pendingDesignFollowUp } from "./utils/design-preview"
+import { createDesignPreviewListener, designResumePart, isDesignPreviewFile, pendingDesignFollowUp } from "./utils/design-preview"
 import { DesignFollowUp } from "./components/design-follow-up"
 import { saveSessionTabs, loadSessionTabs } from "./utils/tab-state-store"
 import { keepMountedRowIndices } from "./utils/keep-mounted-rows"
@@ -5603,6 +5603,20 @@ const sessionMessagesLoaded = createMemo(() => {
     setResultViewMode("plan")
   }
 
+  function saveResultTab(tab: ResultTab) {
+    return persistTabChanges(tab, {
+      sessionId: params.id!,
+      // 预览副本仍按 filePath 写回，跳过按标题另存一份。
+      projectDir: isDesignPreviewFile(tab.filePath) ? undefined : projectDir(),
+      sdkUrl: sdk.url,
+      sdkDirectory: sdk.directory || "",
+      snapshotStore,
+      refreshSnapshots,
+      skipSnapshot: tab.type !== "design-plan",
+      workspaceKind: workspaceKind(),
+    })
+  }
+
   /** 处理 ResultViewer 内容编辑保存 */
   async function handleContentChange(tabId: string, content: string) {
     // design-plan 在 plan 模式下渲染时,tab 可能未通过 openTab 注册到 tabStore,
@@ -5621,16 +5635,7 @@ const sessionMessagesLoaded = createMemo(() => {
       const isDesignPlan = tab.type === "design-plan"
       historyController.beginWrite(tab.id)
       try {
-        await persistTabChanges(tab, {
-          sessionId: params.id!,
-          projectDir: projectDir(),
-          sdkUrl: sdk.url,
-          sdkDirectory: sdk.directory || "",
-          snapshotStore: snapshotStore,
-          refreshSnapshots: refreshSnapshots,
-          skipSnapshot: !isDesignPlan,
-          workspaceKind: workspaceKind(),
-        })
+        await saveResultTab(tab)
         if (!isDesignPlan) {
           await historyController.onUserEdit(tab)
         }
@@ -7933,16 +7938,7 @@ const sessionMessagesLoaded = createMemo(() => {
       const shouldPersist = !["image", "video", "audio", "pdf", "text"].includes(tab.type)
       // 跳过从文件加载的内容（已存在于文件中，无需重复持久化）
       if (shouldPersist && !isUrl && tab.content && !contentLoadedFromFile) {
-        await persistTabChanges(tab, {
-          sessionId: params.id!,
-          projectDir: projectDir(),
-          sdkUrl: sdk.url,
-          sdkDirectory: sdk.directory || "",
-          snapshotStore: snapshotStore,
-          refreshSnapshots: refreshSnapshots,
-          skipSnapshot: !isDesignPlan,
-          workspaceKind: workspaceKind(),
-        })
+        await saveResultTab(tab)
       }
       if (!isDesignPlan) {
         await historyController.onTabOpen(tab, existingBefore)

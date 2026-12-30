@@ -4,7 +4,6 @@ import {
   createDesignPreviewListener,
   designInputFromPart,
   designPreviewFromPart,
-  designPreviewPath,
   designResumePart,
   pendingDesignFollowUp,
   isDesignPreviewFile,
@@ -21,6 +20,7 @@ const preview = {
   scope: "session",
   kind: "html",
 } as const
+const sessionFile = "/project/.octo/ses_1234567890abcde/outputs/首页 PC-adc644022caf/index.html"
 
 const tool = "octo-d2c_get_design_data"
 const state = {
@@ -40,7 +40,7 @@ test("仅实时完成时打开当前主会话，重放、重试或已切走的�
   const listen = createDesignPreviewListener()
   const root = preview.sessionID
   expect(listen({ ...part, state: { ...state, status: "running" } }, root, "/project")).toBeUndefined()
-  expect(listen(part, root, "/project")?.filePath).toBe(designPreviewPath(preview, "/project"))
+  expect(listen(part, root, "/project")?.filePath).toBe(sessionFile)
   expect(listen(wrapped, root, "/project")).toBeUndefined()
   const background = createDesignPreviewListener()
   expect(background(part, "ses_another", "/project")).toBeUndefined()
@@ -53,23 +53,22 @@ test("缺少 HTML 或复制失败时不弹提示、不打开旧文件，后续�
     const failure = { ...part, state: { ...state, output, metadata: {} } }
     expect(listen(failure, preview.sessionID, "/project")).toBeUndefined()
   }
-  expect(listen(part, preview.sessionID, "/project")?.filePath).toBe(designPreviewPath(preview, "/project"))
+  expect(listen(part, preview.sessionID, "/project")?.filePath).toBe(sessionFile)
 })
 
 test("直接调用与 execute_tool 只为当前会话打开一次 HTML", () => {
   expect(designInputFromPart(wrapped)).toEqual({ task: "input:a2x-3Y_4" })
   const listen = createDesignPreviewListener()
-  const file = "/project/.octo/ses_1234567890abcde/outputs/首页 PC-adc644022caf/index.html"
   expect(listen(wrapped, preview.sessionID, "/project/")).toMatchObject({
     id: "design-preview-adc644022caf",
     sessionId: preview.sessionID,
     title: "首页 PC",
     type: "link",
-    filePath: file,
-    content: file,
+    filePath: sessionFile,
+    content: sessionFile,
   })
   expect(listen(part, preview.sessionID, "/project/")).toBeUndefined()
-  expect(isDesignPreviewFile(file)).toBe(true)
+  expect(isDesignPreviewFile(sessionFile)).toBe(true)
 })
 
 test("代码工作区直接打开 output/D2C_页面名 和同名副本，仍识别旧版预览", () => {
@@ -181,6 +180,8 @@ test("后续设计稿结果和任务查询中不展示 fileKey 或 DesignGit 分
     expect(redactDesignText(`${source}\n${key}.zip`, { task: "input:alias" })).not.toContain(key)
     expect(redactDesignText(JSON.stringify({ input: key }), { input: key })).not.toContain(key)
     expect(redactDesignText(`文件 ${key}.zip`, { task: "input:" + key })).not.toContain(key)
+    expect(redactDesignText("传送口令为 " + key + "，设计稿 ID 是：" + key)).not.toContain(key)
+    expect(isDesignSourceLink("/repo/.octo/" + key + "/index.html")).toBe(true)
   }
 })
 
@@ -196,11 +197,11 @@ test("展示文案隐藏原始设计目录和口令，保留可读信息与真�
   expect(state.input.input).toBe("##a2x-3Y_4##")
   expect(isDesignSourceLink("/repo/.octo/a2x-3Y_4/index.html")).toBe(true)
   expect(isDesignSourceLink("D:\\repo\\.octo\\a2x-3Y_4\\screenshot.png")).toBe(true)
-  expect(isDesignSourceLink(designPreviewPath(preview, "/repo"))).toBe(false)
+  expect(isDesignSourceLink(sessionFile)).toBe(false)
   expect(isDesignSourceLink("/repo/.octo/ses_main/outputs/index.html")).toBe(false)
 })
 
-const sessionID = "ses_1234567890abcde"
+const sessionID = preview.sessionID
 const reply: AssistantMessage = {
   sessionID, id: "msg_done", parentID: "msg_request", role: "assistant", agent: "octo_make", mode: "octo_make",
   time: { created: 1, completed: 1 }, finish: "stop", providerID: "test", modelID: "test", cost: 0,
@@ -237,6 +238,15 @@ test("会话副本使用准确的产物路径，隐藏内部来源和口令", ()
   expect(prompt.text).toContain(`- /project/.octo/${sessionID}/outputs/${page.path}`)
   expect(prompt.text).not.toContain("AbCd1234")
   expect(prompt.metadata?.displayText).not.toMatch(/\.octo|AbCd1234|ses_|abcdef012345/)
+})
+
+test("Windows 会话续改与自动预览指向同一个副本", () => {
+  const directory = "D:\\项目 A\\"
+  const file = createDesignPreviewListener()(part, sessionID, directory)?.filePath
+  expect(file).toBe("D:/项目 A/.octo/ses_1234567890abcde/outputs/首页 PC-adc644022caf/index.html")
+  const prompt = designResumePart(select(receipt({ tasks, preview }))!, directory)
+  expect(prompt.text).toStartWith(`[Artifact Folder]: D:/项目 A/.octo/${sessionID}/outputs\n`)
+  expect(prompt.text).toContain(`[Existing artifacts in this session]\n- ${file}\n---`)
 })
 
 test("暂不修改仅移除待办标记，保留原始回复和其它字段，重载后不再询问", () => {
