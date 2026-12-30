@@ -1,9 +1,12 @@
 import { expect, test } from "bun:test"
+import type { AssistantMessage, TextPart } from "@opencode-ai/sdk/v2/client"
 import {
   createDesignPreviewListener,
   designInputFromPart,
   designPreviewFromPart,
   designPreviewPath,
+  designResumePart,
+  pendingDesignFollowUp,
   isDesignPreviewFile,
   isDesignSourceLink,
   redactDesignPaths,
@@ -195,4 +198,64 @@ test("展示文案隐藏原始设计目录和口令，保留可读信息与真�
   expect(isDesignSourceLink("D:\\repo\\.octo\\a2x-3Y_4\\screenshot.png")).toBe(true)
   expect(isDesignSourceLink(designPreviewPath(preview, "/repo"))).toBe(false)
   expect(isDesignSourceLink("/repo/.octo/ses_main/outputs/index.html")).toBe(false)
+})
+
+const sessionID = "ses_1234567890abcde"
+const reply: AssistantMessage = {
+  sessionID, id: "msg_done", parentID: "msg_request", role: "assistant", agent: "octo_make", mode: "octo_make",
+  time: { created: 1, completed: 1 }, finish: "stop", providerID: "test", modelID: "test", cost: 0,
+  path: { cwd: "/project", root: "/project" },
+  tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+}
+const projectPreview = {
+  sessionID, id: "abcdef012345", scope: "project", name: "首页", kind: "html", path: "output/D2C_首页 (2)/index.html",
+}
+const tasks = ["把导航改成深色", "增加搜索框"]
+function receipt(followUp: unknown = { tasks, preview: projectPreview }): TextPart {
+  return {
+    id: "prt_done", messageID: reply.id, sessionID, type: "text", text: "设计稿已导入，HTML 预览已就绪。",
+    metadata: { preserved: true, octo: { other: 1, designFollowUp: followUp } },
+  }
+}
+const select = (part: TextPart) => pendingDesignFollowUp(sessionID, reply.parentID, reply, [part])
+
+test("继续修改只绑定本轮导入的副本和剩余需求，用户消息不含工作区路径", () => {
+  const pending = select(receipt())!
+  expect(pending.tasks).toEqual(tasks)
+  const prompt = designResumePart(pending, "D:\\项目")
+  expect(prompt.text).toStartWith("[Workspace]: D:\\项目")
+  expect(prompt.text).toContain("[Existing artifacts in this session]\n- D:/项目/output/D2C_首页 (2)/index.html")
+  for (const task of tasks) expect(prompt.text).toContain(task)
+  expect(prompt.metadata).toEqual({ displayText: "继续修改\n把导航改成深色\n增加搜索框", octoDesignScope: "project", octoDesignResume: true })
+})
+
+test("会话副本使用准确的产物路径，隐藏内部来源和口令", () => {
+  const page = { ...projectPreview, scope: "session", path: "首页-abcdef012345/index.html" }
+  const pending = select(receipt({ tasks: ["修正 .octo/AbCd1234/header.css", "避免显示 ##AbCd1234##"], preview: page }))!
+  const prompt = designResumePart(pending, "/project/")
+  expect(prompt.text).toStartWith(`[Artifact Folder]: /project/.octo/${sessionID}/outputs\n`)
+  expect(prompt.text).toContain(`- /project/.octo/${sessionID}/outputs/${page.path}`)
+  expect(prompt.text).not.toContain("AbCd1234")
+  expect(prompt.metadata?.displayText).not.toMatch(/\.octo|AbCd1234|ses_|abcdef012345/)
+})
+
+test("暂不修改仅移除待办标记，保留原始回复和其它字段，重载后不再询问", () => {
+  const original = receipt()
+  const { dismissed } = select(original)!
+  expect(dismissed).toEqual({ ...original, metadata: { preserved: true, octo: { other: 1 } } })
+  expect(select(dismissed)).toBeUndefined()
+  expect(select(original)?.tasks).toEqual(tasks)
+})
+
+test("不接受过期、跨会话、未完成、路径不符和缺少有效任务的消息", () => {
+  expect(pendingDesignFollowUp(sessionID, "msg_next", reply, [receipt()])).toBeUndefined()
+  expect(pendingDesignFollowUp("ses_other", reply.parentID, reply, [receipt()])).toBeUndefined()
+  expect(pendingDesignFollowUp(sessionID, reply.parentID, { ...reply, finish: "tool-calls" }, [receipt()])).toBeUndefined()
+  for (const part of [
+    { ...receipt(), sessionID: "ses_child" }, { ...receipt(), messageID: "msg_previous" },
+    { ...receipt(), synthetic: true }, { ...receipt(), metadata: {} },
+    receipt({ tasks, preview: { ...projectPreview, sessionID: "ses_child" } }),
+    receipt({ tasks, preview: { ...projectPreview, path: "../index.html" } }),
+    receipt({ tasks: [], preview: projectPreview }), receipt({ tasks: [" "], preview: projectPreview }), receipt({ tasks: [1], preview: projectPreview }),
+  ]) expect(select(part)).toBeUndefined()
 })

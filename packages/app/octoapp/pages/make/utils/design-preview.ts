@@ -1,3 +1,4 @@
+import type { Message, Part, TextPart, TextPartInput } from "@opencode-ai/sdk/v2/client"
 import { unwrapMetaTool } from "@opencode-ai/ui/message-part-meta"
 import type { OutputCard } from "../components/insight-turn"
 
@@ -48,7 +49,10 @@ export function designPreviewFromPart(part: unknown): DesignPreview | undefined 
   if (!record(part) || !designInputFromPart(part)) return undefined
   const state = part.state
   if (!record(state) || state.status !== "completed" || !record(state.metadata) || state.metadata.mcpIsError) return undefined
-  const preview = state.metadata.octoDesignPreview
+  return parseDesignPreview(state.metadata.octoDesignPreview)
+}
+
+function parseDesignPreview(preview: unknown): DesignPreview | undefined {
   if (!record(preview)) return undefined
   const { id, sessionID, name, path, scope, kind } = preview
   if (typeof id !== "string" || !/^[0-9a-f]{12}$/.test(id)) return undefined
@@ -147,5 +151,49 @@ export function createDesignPreviewListener() {
     seen.add(preview.id)
     if (!directory || preview.sessionID !== current) return undefined
     return designPreviewCard(preview, directory)
+  }
+}
+
+// 只认主会话最后一轮的完成消息，子任务的工具输出和模型生成的文本都不能发起确认。
+export function pendingDesignFollowUp(sessionID: string, userID: string, reply: Message, parts: readonly Part[]) {
+  if (reply.role !== "assistant" || reply.sessionID !== sessionID || reply.parentID !== userID) return
+  if (reply.error || reply.finish !== "stop") return
+  const part = parts.find((p) => p.type === "text" && !p.synthetic && !p.ignored)
+  if (part?.type !== "text" || part.messageID !== reply.id || part.sessionID !== sessionID) return
+  const octo = part.metadata?.octo
+  if (!record(octo) || !record(octo.designFollowUp)) return
+  const preview = parseDesignPreview(octo.designFollowUp.preview)
+  if (preview?.sessionID !== sessionID) return
+  const tasks = octo.designFollowUp.tasks
+  if (!Array.isArray(tasks) || !tasks.length || !tasks.every((task) => typeof task === "string" && task.trim())) return
+  const { designFollowUp: _, ...remaining } = octo
+  const dismissed: TextPart = { ...part, metadata: { ...part.metadata, octo: remaining } }
+  return {
+    preview,
+    tasks: tasks.map((task) => redactDesignText(task.trim())),
+    dismissed,
+  }
+}
+
+// 续轮只带上用户确认的需求和已经导入的副本，避免带入原始下载指令、输入框草稿或附件。
+export function designResumePart(
+  pending: NonNullable<ReturnType<typeof pendingDesignFollowUp>>,
+  directory: string,
+): TextPartInput {
+  const { preview, tasks } = pending
+  const root = directory.replace(/\\/g, "/").replace(/\/+$/, "")
+  const target = designPreviewPath(preview, directory)
+  const text = [
+    preview.scope === "project" ? `[Workspace]: ${directory}` : `[Artifact Folder]: ${root}/.octo/${preview.sessionID}/outputs`,
+    "[Existing artifacts in this session]",
+    `- ${target}`,
+    "---",
+    "设计稿已导入，无需重新下载。请读取上面列出的 HTML，基于该副本完成以下已确认的需求。修改原页面时请直接使用 edit 并保留相对资源路径。",
+    ...tasks.map((task) => `- ${task}`),
+  ].join("\n")
+  return {
+    type: "text",
+    text,
+    metadata: { displayText: ["继续修改", ...tasks].join("\n"), octoDesignScope: preview.scope, octoDesignResume: true },
   }
 }
