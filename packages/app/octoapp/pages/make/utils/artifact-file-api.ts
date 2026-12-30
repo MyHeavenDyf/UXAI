@@ -3,6 +3,7 @@ import { directoryHeader } from "@/utils/headers"
 import { fetchWithRetry } from "./retryable-fetch"
 import { extractSubtypeFromFilename } from "./subtype-extractor"
 import { isCodeFile } from "./code-highlight"
+import { isDesignPreviewFile } from "./design-preview"
 
 export type ArtifactFileKind =
   | "folder"
@@ -410,6 +411,16 @@ export function artifactFileToOutputCard(file: ArtifactFile): OutputCard {
   }
 }
 
+/** 入口相对项目根目录；资源请求继承 URL 目录，不依赖页面的查询参数。 */
+function getDesignPreviewUrl(sdkUrl: string, entry: string) {
+  const segments = entry.split("/")
+  const session = segments[0] === ".octo"
+  if (segments.length !== (session ? 5 : 4)) return undefined
+  if (!isDesignPreviewFile(entry)) return undefined
+  const folder = encodeURIComponent(segments.at(-2)!)
+  return `${sdkUrl.replace(/\/+$/, "")}/artifact/d2c/${session ? "session" : "project"}/${segments[1]}/${folder}/index.html`
+}
+
 export function getArtifactServeUrl(
   sdkUrl: string,
   directory: string,
@@ -417,6 +428,11 @@ export function getArtifactServeUrl(
   relativePath: string,
   scope?: ArtifactScope,
 ): string {
+  // 文件面板的 generated 路径省略 outputs/，HTML 标签页保留该前缀。
+  const path = relativePath.replace(/\\/g, "/")
+  const entry = scope === "project" ? path : `.octo/${sessionId}/outputs/${path.replace(/^outputs\//, "")}`
+  const preview = getDesignPreviewUrl(sdkUrl, entry)
+  if (preview) return preview
   const params = new URLSearchParams({ directory, path: relativePath })
   if (sessionId) params.set("sessionId", sessionId)
   if (scope) params.set("scope", scope)
