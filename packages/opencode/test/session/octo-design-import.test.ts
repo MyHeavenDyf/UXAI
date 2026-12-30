@@ -71,7 +71,7 @@ test("fileKey conversion imports only the emitted page and excludes the key, SDK
   await Bun.write(path.join(tmp.path, ".octo", "other", "index.html"), "unrelated")
   const req = converted(tmp.path)
   const result = await importOctoDesign({ ...req, scope: "project" })
-  expect(result?.path).toMatch(/^output\/0123456789ab\/支付 完成-[a-f0-9]{12}\/index\.html$/)
+  expect(result).toMatchObject({ name: "支付 完成", path: "output/D2C_支付 完成/index.html" })
   expect(JSON.stringify(result)).not.toContain(code)
   expect(JSON.stringify(result)).not.toContain(".octo")
   const copy = path.join(tmp.path, result!.path)
@@ -183,15 +183,66 @@ test("repeat or concurrent calls preserve the first snapshot, a new user turn cr
   await Bun.write(source, "v1")
   const req = { ...request(tmp.path, ["index.html"]), scope: "project" as const }
   const [first, second] = await Promise.all([importOctoDesign(req), importOctoDesign(req)])
-  expect(first?.path).toMatch(/^output\/0123456789ab\/设计预览-[a-f0-9]{12}\/index\.html$/)
+  expect(first?.path).toBe("output/D2C_设计预览/index.html")
   expect(first).toEqual(second)
   await Bun.write(source, "v2")
   expect(await importOctoDesign(req)).toEqual(first)
   const next = await importOctoDesign({ ...req, messageID: "msg_next" })
   expect(next?.id).not.toBe(first?.id)
+  expect(next?.path).toBe("output/D2C_设计预览 (2)/index.html")
   expect(await Bun.file(path.join(tmp.path, first!.path)).text()).toBe("v1")
   expect(await Bun.file(path.join(tmp.path, next!.path)).text()).toBe("v2")
-  expect(await fs.readdir(path.join(tmp.path, "output", "0123456789ab"))).toHaveLength(2)
+  expect(await fs.readdir(path.join(tmp.path, "output"))).toHaveLength(2)
+  await fs.rm(path.dirname(path.join(tmp.path, first!.path)), { recursive: true })
+  expect(await importOctoDesign({ ...req, messageID: "msg_next" })).toEqual(next)
+})
+
+test("project previews preserve user files and reserve distinct page folders across sessions", async () => {
+  await using tmp = await tmpdir()
+  const output = path.join(tmp.path, "output")
+  const source = path.join(tmp.path, ".octo", code, "首页")
+  await Bun.write(path.join(source, "index.html"), "page")
+  await Bun.write(path.join(source, "assets/logo.svg"), "logo")
+  await Bun.write(path.join(output, "D2C_首页"), "user file")
+  await fs.mkdir(path.join(output, "D2C_首页 (2)"))
+  const req = { ...request(tmp.path, ["首页/index.html", "首页/assets/logo.svg"]), scope: "project" as const }
+  const results = await Promise.all([importOctoDesign(req), importOctoDesign({ ...req, sessionID: "ses_other" })])
+  expect(results.map((r) => r!.path).sort()).toEqual(["output/D2C_首页 (3)/index.html", "output/D2C_首页 (4)/index.html"])
+  for (const result of results) {
+    expect(result!.name).toBe("首页")
+    const dir = path.dirname(path.join(tmp.path, result!.path))
+    expect(await Bun.file(path.join(dir, "assets/logo.svg")).text()).toBe("logo")
+    expect(await Bun.file(path.join(dir, ".octo-d2c.json")).json()).toEqual({
+      sessionID: result!.sessionID, id: result!.id, kind: "html",
+    })
+  }
+  const edited = path.join(tmp.path, results[0]!.path)
+  await Bun.write(edited, "user edit")
+  expect(await importOctoDesign(req)).toEqual(results[0])
+  expect(await Bun.file(edited).text()).toBe("user edit")
+  expect(await Bun.file(path.join(output, "D2C_首页")).text()).toBe("user file")
+  expect(await fs.readdir(path.join(output, "D2C_首页 (2)"))).toEqual([])
+})
+
+test("project page names remain browsable in the file panel", async () => {
+  await using tmp = await tmpdir()
+  const page = "首页~展示..新版/index.html"
+  await Bun.write(path.join(tmp.path, ".octo", code, page), "page")
+  const result = await importOctoDesign({ ...request(tmp.path, [page]), scope: "project" })
+  expect(result?.path).toBe("output/D2C_首页_展示_新版/index.html")
+})
+
+test("project retries also recognize a marked legacy copy and avoid duplicating the D2C prefix", async () => {
+  await using tmp = await tmpdir()
+  await Bun.write(path.join(tmp.path, ".octo", code, "D2C_首页/index.html"), "page")
+  const req = { ...request(tmp.path, ["D2C_首页/index.html"]), scope: "project" as const }
+  const first = await importOctoDesign(req)
+  expect(first).toMatchObject({ name: "首页", path: "output/D2C_首页/index.html" })
+  const legacy = `output/0123456789ab/D2C_首页-${first!.id}`
+  await fs.mkdir(path.join(tmp.path, "output", "0123456789ab"))
+  await fs.rename(path.dirname(path.join(tmp.path, first!.path)), path.join(tmp.path, legacy))
+  expect(await importOctoDesign(req)).toMatchObject({ name: "D2C_首页", path: legacy + "/index.html" })
+  expect(await fs.readdir(path.join(tmp.path, "output"))).toEqual(["0123456789ab"])
 })
 
 test("a screenshot cannot substitute for missing, stale or empty HTML", async () => {

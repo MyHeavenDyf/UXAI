@@ -3544,7 +3544,7 @@ itDesign.live(
             const download = done.find((p) => p.tool === designTool)
             const preview = download?.state.metadata.octoDesignPreview
             expect(preview).toMatchObject({ sessionID: chat.id, scope: "project", kind: "html" })
-            expect(preview.path).toStartWith(`output/${chat.id.slice(4, 16)}/`)
+            expect(preview.path).toBe("output/D2C_订单详情/index.html")
             expect(yield* Effect.promise(() => Bun.file(path.join(dir, preview.path)).text())).toBe("fixture HTML")
             expect(
               yield* Effect.promise(() =>
@@ -3733,7 +3733,7 @@ itDesign.live(
         expect(tools).toHaveLength(2)
         const preview = tools[0].state.metadata.octoDesignPreview
         expect(preview).toMatchObject({ sessionID: chat.id, scope: "project", kind: "html" })
-        expect(preview.path).toStartWith(`output/${chat.id.slice(4, 16)}/`)
+        expect(preview.path).toBe("output/D2C_设计预览/index.html")
         expect(yield* Effect.promise(() => Bun.file(path.join(dir, preview.path)).text())).toBe("project")
         expect(tools[1].state.metadata.octoDesignPreview).toBeUndefined()
         expect(tools[1].state.output).toContain("分享口令模式")

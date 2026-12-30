@@ -69,15 +69,28 @@ test("直接调用与 execute_tool 只为当前会话打开一次 HTML", () => {
   expect(isDesignPreviewFile(file)).toBe(true)
 })
 
-test("代码工作区按主会话前缀定位 HTML，忽略旧截图结果", () => {
+test("代码工作区直接打开 output/D2C_页面名 和同名副本，仍识别旧版预览", () => {
+  const project = { ...preview, scope: "project", name: "首页" }
+  for (const folder of ["D2C_首页", "D2C_首页 (2)", "D2C_首页 (10)", "1234567890ab/首页-adc644022caf"]) {
+    const path = `output/${folder}/index.html`
+    const metadata = { octoDesignPreview: { ...project, path } }
+    const listen = createDesignPreviewListener()
+    const card = listen({ ...part, state: { ...state, metadata } }, preview.sessionID, "/repo")
+    expect(card?.filePath).toBe("/repo/" + path)
+    expect(isDesignPreviewFile(card?.filePath)).toBe(true)
+    expect(isDesignPreviewFile(path.replaceAll("/", "\\"))).toBe(true)
+  }
+})
+
+test("代码工作区忽略旧截图结果", () => {
   const listen = createDesignPreviewListener()
-  const html = { ...preview, scope: "project", path: "output/1234567890ab/" + preview.path }
+  const html = { ...preview, scope: "project", path: "output/D2C_首页 PC/index.html" }
   const image = { ...html, kind: "image", path: html.path.replace("index.html", "screenshot.png") }
   const open = (octoDesignPreview: unknown) =>
     listen({ ...part, state: { ...state, metadata: { octoDesignPreview } } }, preview.sessionID, "D:\\repo\\")
   expect(open(image)).toBeUndefined()
   const path = open(html)?.filePath
-  expect(path).toBe("D:/repo/output/1234567890ab/首页 PC-adc644022caf/index.html")
+  expect(path).toBe("D:/repo/output/D2C_首页 PC/index.html")
   expect(isDesignPreviewFile(path)).toBe(true)
 })
 
@@ -99,6 +112,10 @@ test("拒绝目录穿越、来源文件、跨会话前缀和不匹配的文件�
   const invalid = [
     { id: "AABB11223344", path: "首页 PC-AABB11223344/index.html" },
     { scope: "project", path: "output/000000000000/" + preview.path },
+    { scope: "project", path: "output/D2C_别的页面/index.html" },
+    { scope: "project", path: "output/D2C_首页 PC (1)/index.html" },
+    { scope: "project", path: "output/D2C_首页 PC/../index.html" },
+    { path: "output/D2C_首页 PC/index.html" },
     { scope: "other" },
     { kind: "image" },
     { kind: "pdf" },
@@ -122,6 +139,9 @@ test("拒绝目录穿越、来源文件、跨会话前缀和不匹配的文件�
     ".octo/a2x-3Y_4/" + preview.path,
     "/repo/output/1234567890ab/index.html",
     "/repo/output/1234567890ab/首页 PC/index.html",
+    "/repo/output/首页/index.html",
+    "/repo/output/D2C_/index.html",
+    "/repo/output/D2C_首页/dir/index.html",
     "/repo/output/1234567890ab/" + preview.path + ".bak",
   ]) expect(isDesignPreviewFile(path)).toBe(false)
 })

@@ -231,34 +231,49 @@ async function preview(req: Request, code: string) {
     .basename(page)
     .replace(new RegExp(code, "ig"), "")
     .replace(/[\\/:*?"<>|#%\p{Cc}]/gu, "_")
-  const name =
+  const original =
     Array.from(title)
       .slice(0, 48)
       .join("")
       .replace(/^[.\s]+|[.\s]+$/g, "") || "设计预览"
   const sid = req.sessionID
-  const prefix = sid.startsWith("ses_") && sid.length >= 16 ? sid.slice(4, 16) : sid
-  const base = req.scope === "project" ? ["output", prefix] : []
-  const output = await directory(root, base.length ? base : [".octo", sid, "outputs"], true)
-  const folder = `${name}-${id}`
-  const target = path.join(output, folder)
-  const result: OctoDesignPreview = {
+  const project = req.scope === "project"
+  const output = await directory(root, project ? ["output"] : [".octo", sid, "outputs"], true)
+  // 项目文件面板的 sanitizePath 会拒绝包含 ~ 或连续点的路径。
+  const name = project ? original.replace(/^(?:D2C_[.\s]*)+/i, "").replace(/~|\.{2,}/g, "_") || "设计预览" : original
+  const base = project ? `D2C_${name}` : `${name}-${id}`
+  const result = (folder: string, pageName = name): OctoDesignPreview => ({
     id,
-    name,
+    name: pageName,
     sessionID: sid,
     scope: req.scope,
-    path: [...base, folder, htmlEntry].join("/"),
+    path: project ? `output/${folder}/${htmlEntry}` : `${folder}/${htmlEntry}`,
     kind: "html",
-  }
-  const tag = JSON.stringify({ sessionID: sid, id, kind: result.kind })
-  const exists = async () => {
-    if (!(await stat(target))) return false
+  })
+  const tag = JSON.stringify({ sessionID: sid, id, kind: "html" })
+  const matches = async (folder: string) => {
+    const target = path.join(output, folder)
+    if (!(await stat(target))?.isDirectory()) return false
     const file = path.join(target, marker)
-    if (!(await stat(file))?.isFile() || (await fs.readFile(file, "utf8")) !== tag) throw invalid()
+    const info = await stat(file)
+    if (!info?.isFile() || info.size !== tag.length || (await fs.readFile(file, "utf8")) !== tag) return false
     if (!(await stat(path.join(target, htmlEntry)))?.isFile()) throw invalid()
     return true
   }
-  if (await exists()) return result
+  const occupied = new Set<string>()
+  if (project) {
+    const prefix = sid.length >= 16 ? sid.slice(4, 16) : sid
+    const legacy = `${prefix}/${original}-${id}`
+    if ((await stat(path.join(output, prefix)))?.isDirectory() && (await matches(legacy))) return result(legacy, original)
+    // 前一个版本可能已经被删掉，找齐同轮副本后再选空位。
+    for (const entry of await fs.readdir(output, { withFileTypes: true })) {
+      if (!entry.name.startsWith(base)) continue
+      const suffix = entry.name.slice(base.length)
+      if (suffix && !/^ \((?:[2-9]|[1-9]\d+)\)$/.test(suffix)) continue
+      occupied.add(entry.name)
+      if (entry.isDirectory() && (await matches(entry.name))) return result(entry.name)
+    }
+  } else if (await matches(base)) return result(base)
   // 同一轮的重试、重复轮询甚至并发返回都只发布一个副本。先在同一文件系统内完成复制再原子改名。
   const stage = await fs.mkdtemp(path.join(output, ".octo-import-"))
   try {
@@ -268,10 +283,22 @@ async function preview(req: Request, code: string) {
       stage,
     )
     await fs.writeFile(path.join(stage, marker), tag, { flag: "wx" })
-    await fs.rename(stage, target).catch(async (error) => {
-      if (!(await exists())) throw error
-    })
-    return result
+    for (let n = 1; ; n++) {
+      const folder = n === 1 ? base : `${base} (${n})`
+      if (occupied.has(folder)) continue
+      const target = path.join(output, folder)
+      // 不替换用户已有的文件或空目录。并发发布撞名时，只有同一轮才复用。
+      if (!(await stat(target))) {
+        try {
+          await fs.rename(stage, target)
+          return result(folder)
+        } catch (error) {
+          if (!(await stat(target))) throw error
+        }
+      }
+      if (await matches(folder)) return result(folder)
+      if (!project) throw invalid()
+    }
   } finally {
     await fs.rm(stage, { force: true, recursive: true })
   }

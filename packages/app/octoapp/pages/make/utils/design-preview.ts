@@ -21,9 +21,14 @@ function validName(name: unknown): name is string {
     && !/^\.|\.$|[\\/:*?"<>|#%\p{Cc}]/u.test(name)
 }
 
-// 文件管理入口也能打开导入的 HTML；标签页恢复后仅凭文件路径即可识别。
+const copyNumber = / \((?:[2-9]|[1-9]\d+)\)$/
+
+// 代码工作区的副本直接在 output 下。历史版本还有会话前缀和散列后缀。
 export function isDesignPreviewFile(path?: string): boolean {
-  const match = path?.replace(/\\/g, "/").match(
+  const normalized = path?.replace(/\\/g, "/")
+  const folder = normalized?.match(/^(?:(?:[a-zA-Z]:)?\/(?:.*\/)?)?output\/D2C_([^/]+)\/index\.html$/)?.[1]
+  if (folder) return validName(folder.replace(copyNumber, "")) || validName(folder)
+  const match = normalized?.match(
     /(?:^|\/)(?:\.octo\/ses_[\w-]+\/outputs|output\/(?:[\w-]{12}|ses_[\w-]{1,11}))\/([^/]+)-[a-f0-9]{12}\/index\.html$/,
   )
   return validName(match?.[1])
@@ -50,9 +55,15 @@ export function designPreviewFromPart(part: unknown): DesignPreview | undefined 
   if (typeof sessionID !== "string" || !/^ses_[\w-]+$/.test(sessionID)) return undefined
   if (!validName(name)) return undefined
   if ((scope !== "session" && scope !== "project") || kind !== "html") return undefined
-  const prefix = sessionID.length >= 16 ? sessionID.slice(4, 16) : sessionID
-  const folder = scope === "project" ? `output/${prefix}/` : ""
-  if (path !== `${folder}${name}-${id}/index.html`) return undefined
+  if (typeof path !== "string") return undefined
+  const page = scope === "project" && path.match(/^output\/D2C_([^/]+)\/index\.html$/)?.[1]
+  if (page) {
+    if (page !== name && page.replace(copyNumber, "") !== name) return undefined
+  } else {
+    const prefix = sessionID.length >= 16 ? sessionID.slice(4, 16) : sessionID
+    const folder = scope === "project" ? `output/${prefix}/` : ""
+    if (path !== `${folder}${name}-${id}/index.html`) return undefined
+  }
   return { id, sessionID, name, path, scope, kind }
 }
 

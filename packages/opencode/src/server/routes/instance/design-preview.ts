@@ -1,5 +1,6 @@
 import { lstat, open, realpath } from "node:fs/promises"
 import path from "node:path"
+import { base64Decode } from "@opencode-ai/core/util/encode"
 import { SessionTable } from "@/session/session.sql"
 import { Database, sql } from "@/storage/db"
 import {
@@ -30,8 +31,7 @@ const extraMime: Record<string, string> = {
   ".eot": "application/vnd.ms-fontobject",
 }
 
-// The path comes from the stored session, never a directory supplied by the
-// request. Project file lists use the same 12-character prefix as output/.
+// Older projects used the first 12 characters of the session ID in output/.
 function owner(scope: string, key: string) {
   const prefix = scope === "project" && /^[\w-]{12}$/.test(key) && !key.startsWith("ses_")
   if (scope === "project" && !prefix && key?.length >= 16) return undefined
@@ -44,6 +44,19 @@ function owner(scope: string, key: string) {
       .all(),
   )
   return rows.length === 1 ? rows[0] : undefined
+}
+
+// The folder no longer identifies its session. Resolve only known workspaces,
+// then verify the import marker against its owning session before serving files.
+function outputDirectory(key: string) {
+  const dir = base64Decode(key)
+  if (!path.isAbsolute(dir)) return undefined
+  return Database.use((db) =>
+    db.select({ directory: SessionTable.directory })
+      .from(SessionTable)
+      .where(sql`${SessionTable.directory} = ${path.resolve(dir)}`)
+      .get(),
+  )?.directory
 }
 
 async function readRegular(file: string) {
@@ -64,23 +77,28 @@ async function readPreview(url: string) {
   const pathname = new URL(url, "http://localhost").pathname
   if (!pathname.startsWith(base)) return undefined
   const [scope, key, folder, ...parts] = pathname.slice(base.length).split("/").map(decodeURIComponent)
-  if (scope !== "project" && scope !== "session") return undefined
-  const id = folder?.match(/^.{1,48}-([a-f0-9]{12})$/u)?.[1]
-  if (!id || !parts.length || [folder, ...parts].some((p) => !p || /^\.|[\\/:*?"<>|\x00-\x1f]|[. ]$/.test(p))) return undefined
+  if (scope !== "project" && scope !== "session" && scope !== "output") return undefined
+  if (!parts.length || [folder, ...parts].some((p) => !p || /^\.|[\\/:*?"<>|\x00-\x1f]|[. ]$/.test(p))) return undefined
+  const id = folder.match(/^.{1,48}-([a-f0-9]{12})$/u)?.[1]
+  if (scope === "output" ? !/^D2C_.{1,48}(?: \(\d+\))?$/u.test(folder) : !id) return undefined
   const name = parts.join("/")
   const html = name === "index.html"
   if (!html && !/\.(?:css|m?js|png|jpe?g|gif|svg|webp|avif|ico|bmp|woff2?|ttf|otf|eot|webm|mp4|mp3|ogg|wav)$/i.test(name)) return undefined
 
-  const session = owner(scope, key)
-  if (!session) return undefined
-  const project = await realpath(session.directory)
-  const root = scope === "project"
-    ? path.join(project, "output", key, folder)
-    : path.join(project, ".octo", key, "outputs", folder)
+  const session = scope === "output" ? undefined : owner(scope, key)
+  const directory = scope === "output" ? outputDirectory(key) : session?.directory
+  if (!directory) return undefined
+  const project = await realpath(directory)
+  const root = scope === "session"
+    ? path.join(project, ".octo", key, "outputs", folder)
+    : scope === "project" ? path.join(project, "output", key, folder) : path.join(project, "output", folder)
   const marker = await readRegular(path.join(root, ".octo-d2c.json"))
   if (!marker) return undefined
   const info = JSON.parse(marker.toString("utf8"))
-  if (info.sessionID !== session.id || info.id !== id || info.kind !== "html") return undefined
+  if (info.kind !== "html" || typeof info.id !== "string" || !/^[a-f0-9]{12}$/.test(info.id)) return undefined
+  if (session) {
+    if (info.sessionID !== session.id || info.id !== id) return undefined
+  } else if (typeof info.sessionID !== "string" || owner("session", info.sessionID)?.directory !== directory) return undefined
   const bytes = await readRegular(path.join(root, ...parts))
   if (!bytes) return undefined
   const mime = extraMime[path.extname(name).toLowerCase()] ?? getMime(name)

@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { base64Encode } from "@opencode-ai/core/util/encode"
 import { getArtifactServeUrl } from "./artifact-file-api"
 
 test("预览标签页和文件面板生成相同的资源根，不暴露本地目录", () => {
@@ -13,6 +14,20 @@ test("预览标签页和文件面板生成相同的资源根，不暴露本地�
   const project = getArtifactServeUrl(sdk, "/project", "", "output/0123456789ab/" + path, "project")
   expect(new URL("../assets/logo.svg", new URL("css/main.css", project)).href)
     .toBe(`${sdk}/artifact/d2c/project/0123456789ab/${encodeURIComponent(folder)}/assets/logo.svg`)
+})
+
+test("D2C 页面使用工作区定位相对资源，文件面板无会话 ID 也能打开", () => {
+  const sdk = "http://localhost:4096"
+  const directory = "D:\\项目 A"
+  const folder = "D2C_首页 (2)"
+  const path = `output/${folder}/index.html`
+  const tab = getArtifactServeUrl(sdk, directory, "ses_example", path, "project")
+  expect(getArtifactServeUrl(sdk, directory, "", path.replaceAll("/", "\\"), "project")).toBe(tab)
+  expect(new URL("assets/a.png", tab).href)
+    .toBe(`${sdk}/artifact/d2c/output/${base64Encode(directory)}/${encodeURIComponent(folder)}/assets/a.png`)
+  for (const other of ["output/首页/index.html", "src/" + path, "output/" + path]) {
+    expect(getArtifactServeUrl(sdk, directory, "", other, "project")).toContain("/artifact/serve?")
+  }
 })
 
 test("普通 HTML 保留 artifact/serve 入口", () => {

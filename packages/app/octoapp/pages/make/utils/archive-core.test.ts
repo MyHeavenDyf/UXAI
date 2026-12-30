@@ -96,6 +96,8 @@ describe("archiveCodeHtmlFile（管线门禁）", () => {
       throw new Error("本地预览副本不应进入归档管线")
     }
     for (const filePath of [
+      "/w/output/D2C_首页/index.html",
+      "/w/output/D2C_首页 (2)/index.html",
       "/w/output/1234567890ab/首页 PC-adc644022caf/index.html",
       "/w/.octo/ses_1234567890abcde/outputs/首页 PC-adc644022caf/index.html",
     ]) {
