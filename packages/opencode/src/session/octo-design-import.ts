@@ -6,7 +6,15 @@ import path from "node:path"
 export const DESIGN_TOOL = "octo-d2c_get_design_data"
 export const isDesignAgent = (name: string) => name === "octo_make" || name === "octo_design"
 
-// 仅以下动作可由未修改的原样 HTML 预览直接满足。
+export const SUMMARY_SYSTEM_PROMPT = [
+  "本轮设计稿已通过 octo-mcp 下载并导入为 HTML 预览，当前任务到此结束，禁止再执行任何工具或修改操作。",
+  "请用简短中文回复用户：",
+  "1. 说明设计稿已导入，右侧可以查看原始页面。",
+  "2. 对照用户本轮原始需求，如果除了获取、还原或预览设计稿之外，还有其他尚未执行的修改或任务，请用无序列表逐条列出这些尚未执行的需求，并提示用户确认预览后回复「继续」即可进行修改。",
+  "3. 如果用户没有其他需求，只需告知设计稿已导入、预览已就绪即可，不要编造未提及的需求，也不要输出任何 .octo 内部路径或设计口令。",
+].join("\n")
+
+// 仅以下动作可由未修改的原样 HTML 预览直接满足（用于纯预览 0 额外请求直停与跳过未选资源库）。
 const download = /^(?:获取|下载|拉取|导入)(?:一下|下)?(?:这个|这份)?设计(?:稿(?:数据)?|数据)/
 const convert = /^(?:并且|并|然后|再)?(?:直接)?(?:按(?:照)?(?:原稿|设计稿|原图))?(?:原样)?(?:生成|转为|转成|转换为|转换成|还原为|还原成)(?:一个|一份)?html5?(?:页面|文件)?/i
 const preview = /^(?:并且|并|然后|再|和)?(?:直接|仅需|只要)?(?:在?右侧)?(?:打开)?预览(?:一下)?(?:设计稿|原稿|页面|html5?(?:页面|文件)?)?(?:即可)?/i
@@ -25,6 +33,11 @@ export type OctoDesignPreview = {
   kind: "html"
 }
 
+export type DesignHandoff = {
+  file: string
+  childSessionID?: string
+}
+
 export type Context = {
   directory: string
   sessionID: string
@@ -38,6 +51,8 @@ export type DesignTurn = {
   transfer?: DesignTransfer
   delivered?: OctoDesignPreview
   completedChildSessionID?: string
+  summarizing?: boolean
+  handoff?: DesignHandoff | null
 }
 
 export type Request = Context & {
@@ -61,6 +76,14 @@ type ToolPartLike = {
     input?: Record<string, unknown>
     metadata?: Record<string, unknown>
   }
+}
+
+type MessageLike = {
+  info: {
+    id: string
+    role: string
+  }
+  parts: readonly PromptPartLike[]
 }
 
 export class OctoDesignImportError extends Error {
@@ -154,6 +177,11 @@ export function detectTransfer(
   return { ...detected, standalone, html: /html/i.test(text.replaceAll(detected.input, "")), bound: false }
 }
 
+// 仅当明确为纯下载/原样预览且无附加指令/技能/附件时跳过总结直停；其余情况走一次无工具总结。
+export function canStopDirectly(turn: DesignTurn | undefined) {
+  return !!turn?.transfer?.pure && turn.transfer.standalone && turn.transfer.bound
+}
+
 // 首次调用未传 input（仅传 projectRoot）时绑定本轮用户口令；不改动后续轮询或本地文件读取。
 export function prepareToolArgs(
   transfer: DesignTransfer | undefined,
@@ -192,7 +220,78 @@ export function previewFilePath(preview: OctoDesignPreview, directory: string) {
     : path.join(directory, ".octo", preview.sessionID, "outputs", preview.path)
 }
 
-// 仅把本轮落盘成功的 HTML 工具结果视作完成凭证，截图、旧预览或失败任务不能提前结束会话。
+export function designPendingMetadata(
+  preview: OctoDesignPreview,
+  childSessionID?: string,
+  existing?: Record<string, unknown>,
+) {
+  return {
+    ...existing,
+    octo: {
+      ...record(existing?.octo),
+      designPending: {
+        preview,
+        ...(childSessionID ? { childSessionID } : {}),
+      },
+    },
+  }
+}
+
+// 从紧邻上一轮的主会话助手消息中读取未完待续的设计稿副本上下文，供用户回复「继续」时定位副本。
+export function extractDesignPending(
+  messages: readonly MessageLike[],
+  currentUserID: string,
+  sessionID: string,
+  directory: string,
+): DesignHandoff | null {
+  const currentIndex = messages.findLastIndex((msg) => msg.info.id === currentUserID)
+  if (currentIndex <= 0) return null
+  const previous = messages.slice(0, currentIndex).findLast((msg) => msg.info.role === "assistant")
+  if (!previous) return null
+  for (const part of previous.parts) {
+    if (part.type !== "text") continue
+    const pending = record(record(part.metadata?.octo).designPending)
+    const item = record(pending.preview)
+    const scope = item.scope
+    const rel = item.path
+    if (
+      item.kind !== "html" ||
+      item.sessionID !== sessionID ||
+      (scope !== "project" && scope !== "session") ||
+      typeof rel !== "string" ||
+      rel.includes("..")
+    ) {
+      continue
+    }
+    const pattern = scope === "project" ? /^output\/D2C_[^/]+\/index\.html$/ : /^D2C_[^/]+\/index\.html$/
+    if (!pattern.test(rel)) continue
+    const childSessionID = typeof pending.childSessionID === "string" && /^ses_[\w-]+$/.test(pending.childSessionID)
+      ? pending.childSessionID
+      : undefined
+    return {
+      file: previewFilePath(
+        {
+          id: typeof item.id === "string" ? item.id : "",
+          sessionID,
+          name: typeof item.name === "string" ? item.name : "",
+          path: rel,
+          scope,
+          kind: "html",
+        },
+        directory,
+      ),
+      childSessionID,
+    }
+  }
+  return null
+}
+
+export function handoffSystemPrompt(handoff: DesignHandoff) {
+  const taskHint = handoff.childSessionID ? `（对应子会话 task_id：${handoff.childSessionID}）` : ""
+  return `上一轮已通过 octo-mcp 导入设计稿 HTML 预览副本：${handoff.file}${taskHint}。仅当用户本轮要求继续处理上一轮未完成的设计稿需求或修改该页面时，请直接读取并基于该副本使用 edit 完成修改并保留相对资源路径，不要重新调用 octo-d2c_get_design_data 重新下载；派发子代理时请原样传递该副本路径。若用户本轮提出与该设计稿无关的其他需求，请忽略此副本正常处理。`
+}
+
+// 仅把本轮落盘成功的 HTML 工具结果视作完成凭证；同批其它工具若报错不阻断早停，仅等待进行中的工具收尾。
 export function hasDeliveredPreview(
   turn: DesignTurn,
   parts: readonly ToolPartLike[],
@@ -204,9 +303,11 @@ export function hasDeliveredPreview(
   let delivered = false
   for (const part of parts) {
     if (part.type !== "tool") continue
-    if (part.state?.status !== "completed") return false
-    const metadata = record(part.state.metadata)
-    const tool = typeof part.tool === "string" ? unwrapTool(part.tool, part.state.input) : ""
+    const status = part.state?.status
+    if (status === "pending" || status === "running") return false
+    if (status !== "completed") continue
+    const metadata = record(part.state?.metadata)
+    const tool = typeof part.tool === "string" ? unwrapTool(part.tool, part.state?.input) : ""
     if (
       tool === "task" &&
       turn.completedChildSessionID &&
@@ -477,19 +578,13 @@ export async function importOctoDesign(req: Request): Promise<OctoDesignPreview 
   })
 }
 
-export async function previewResult(request: Request, stopInput?: string) {
+export async function previewResult(request: Request) {
   try {
-    const resolved = source(request)
     const preview = await importOctoDesign(request)
     if (!preview) return undefined
-    const stopped = !!stopInput && resolved === stopInput
-    const file = previewFilePath(preview, request.directory)
     return {
       preview,
-      stopped,
-      text: stopped
-        ? "设计稿已下载并导入，HTML 预览已就绪，无需重复生成或输出文件链接。"
-        : `设计稿已下载并导入，HTML 预览副本已保存到 ${file}。请直接读取并基于该副本完成后续修改（修改原页面时优先使用 edit 并保留相对资源路径），无需重新下载设计稿。`,
+      text: "设计稿已下载并导入，HTML 预览已就绪，无需重复生成或输出文件链接。",
     }
   } catch {
     // 仅有截图/缺少 HTML 或复制失败时不覆盖原始 MCP 返回，交由模型按原流程继续处理。

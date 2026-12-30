@@ -1717,7 +1717,7 @@ export const layer: Layer.Layer<
             ),
             Effect.retry(
               SessionRetry.policy({
-                disabled: autoRouting,
+                disabled: autoRouting || streamInput.retries === 0,
                 manualInteractive: manualInteractiveForRequest(streamInput),
                 provider: ctx.model.providerID,
                 parse,

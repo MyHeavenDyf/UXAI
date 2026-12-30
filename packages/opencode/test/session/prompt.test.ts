@@ -3567,42 +3567,110 @@ itDesign.live(
 )
 
 itDesign.live(
-  "Octo preview imports HTML and continues compound edit requests on the copy without touching raw source",
+  "Octo preview stops after HTML import for multi-requirement prompts, summarizes without tools, and hands off copy on next turn",
   () =>
     provideTmpdirServer(
       Effect.fnUntraced(function* ({ dir, llm }) {
-        const { prompt, sessions, chat, request } = yield* designSession("Compound edits")
+        const { prompt, sessions, chat, request } = yield* designSession("Compound summary and handoff")
         const metadata = { octoDesignScope: "project" }
-        const text = "d4Sc9e87 获取设计数据，生成 HTML，把顶部导航改成深色，增加一个搜索框"
+        const text = "帮我把 d4Sc9e87 还原一下，然后把顶部导航改成深色，再加一个搜索框"
         const file = path.join(dir, "output", "D2C_订单详情", "index.html")
         const source = path.join(dir, ".octo", "订单详情", "index.html")
         yield* Effect.promise(() => Bun.write(source, "original"))
-        yield* llm.tool("task", { description: "import and edit", prompt: text, subagent_type: "octo_design" })
-        yield* llm.tool(designTool, { projectRoot: dir, downloadOnly: true })
+        // 即使派发给 octo_code 且用户表述非固定句式，只要 octo-mcp 落盘 HTML 就立即停下并总结剩余需求。
+        yield* llm.tool("task", { description: "import design", prompt: text, subagent_type: "octo_code" })
+        yield* llm.tool(designTool, { input: "d4Sc9e87", projectRoot: dir })
+        yield* llm.text("设计稿已导入，右侧可以查看原始页面。\n\n以下需求尚未执行：\n- 将顶部导航改为深色\n- 增加搜索框\n\n确认预览后，回复「继续」即可进行修改。")
+        const reply = yield* prompt.prompt({ ...request, parts: [{ type: "text", text, metadata }] })
+        const [child] = yield* sessions.children(chat.id)
+        const childTools = yield* designTools(child.id)
+        expect(childTools.map((part) => part.tool)).toEqual([designTool])
+        expect(yield* Effect.promise(() => Bun.file(file).text())).toBe("original")
+        expect(reply.parts).toContainEqual(
+          expect.objectContaining({
+            type: "text",
+            text: expect.stringContaining("将顶部导航改为深色"),
+            metadata: expect.objectContaining({
+              octo: expect.objectContaining({
+                designPending: expect.objectContaining({
+                  childSessionID: child.id,
+                  preview: expect.objectContaining({
+                    sessionID: chat.id,
+                    scope: "project",
+                    path: "output/D2C_订单详情/index.html",
+                  }),
+                }),
+              }),
+            }),
+          }),
+        )
+        const turn1Inputs = yield* llm.inputs
+        expect(turn1Inputs).toHaveLength(3)
+        expect(turn1Inputs[2].tools).toBeUndefined()
+        expect(JSON.stringify(turn1Inputs[2].messages)).toContain("禁止再执行任何工具或修改操作")
+
+        // 下一轮用户仅回复「继续」，父子代理均应收到上一轮副本路径上下文，直接 edit 副本且不改动原稿。
+        yield* llm.tool("task", { description: "apply edits", prompt: "把顶部导航改成深色并加搜索框", subagent_type: "octo_design" })
         yield* llm.tool("read", { filePath: file })
         yield* llm.tool("edit", { filePath: file, oldString: "original", newString: '<nav class="dark"><input /></nav>' })
         yield* llm.text("edits done")
-        yield* llm.text("finished")
-        const reply = yield* prompt.prompt({ ...request, parts: [{ type: "text", text, metadata }] })
-        expect(reply.parts).toContainEqual(expect.objectContaining({ type: "text", text: "finished" }))
-        const [child] = yield* sessions.children(chat.id)
-        const tools = yield* designTools(child.id)
-        expect(tools.map((part) => part.tool)).toEqual([designTool, "read", "edit"])
-        expect(tools[0].state.metadata.octoDesignPreview).toMatchObject({
-          sessionID: chat.id,
-          scope: "project",
-          path: "output/D2C_订单详情/index.html",
-        })
-        expect(tools[0].state.output).toContain(file)
-        expect(tools[0].state.output).not.toContain("无需重复生成")
+        yield* llm.text("已完成修改")
+        const followUp = yield* prompt.prompt({ ...request, parts: [{ type: "text", text: "继续", metadata }] })
+        expect(followUp.parts).toContainEqual(expect.objectContaining({ type: "text", text: "已完成修改" }))
+        const turn2Inputs = (yield* llm.inputs).slice(3)
+        expect(JSON.stringify(turn2Inputs[0].messages)).toContain(file)
+        expect(JSON.stringify(turn2Inputs[1].messages)).toContain(file)
         expect(yield* Effect.promise(() => Bun.file(file).text())).toContain('<nav class="dark">')
         expect(yield* Effect.promise(() => Bun.file(source).text())).toBe("original")
-        expect(yield* llm.calls).toBe(6)
+
+        // 再下一轮常规对话不再携带 designPending 提示。
+        yield* llm.text("你好！")
+        const ordinary = yield* prompt.prompt({ ...request, parts: [{ type: "text", text: "你好", metadata }] })
+        expect(ordinary.parts).toContainEqual(expect.objectContaining({ type: "text", text: "你好！" }))
+        const turn3Input = (yield* llm.inputs).at(-1)!
+        expect(JSON.stringify(turn3Input.messages)).not.toContain("上一轮已通过 octo-mcp 导入")
       }),
       {
         git: true,
         config: (url: string) => ({ ...providerCfg(url), agent: { octo_design: { permission: { edit: "allow" } } } }),
       },
+    ),
+  30_000,
+)
+
+itDesign.live(
+  "Octo summary failure falls back to fixed preview notice without retrying",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ dir, llm }) {
+        const { prompt, chat, request } = yield* designSession("Summary fallback")
+        const metadata = { octoDesignScope: "project" }
+        const source = path.join(dir, ".octo", "订单详情", "index.html")
+        yield* Effect.promise(() => Bun.write(source, "original"))
+        yield* llm.tool(designTool, { input: "d4Sc9e87", projectRoot: dir })
+        yield* llm.push(httpError(500, "summary unavailable"))
+        const reply = yield* prompt.prompt({
+          ...request,
+          parts: [{ type: "text", text: "d4Sc9e87 获取设计数据，生成 HTML，把导航改成深色", metadata }],
+        })
+        expect(reply.info).toMatchObject({ role: "assistant", finish: "stop" })
+        if (reply.info.role === "assistant") expect(reply.info.error).toBeUndefined()
+        expect(reply.parts).toContainEqual(
+          expect.objectContaining({
+            type: "text",
+            text: "设计稿已导入，HTML 预览已就绪。",
+            metadata: expect.objectContaining({
+              octo: expect.objectContaining({
+                designPending: expect.objectContaining({
+                  preview: expect.objectContaining({ path: "output/D2C_订单详情/index.html" }),
+                }),
+              }),
+            }),
+          }),
+        )
+        expect(yield* llm.calls).toBe(2)
+      }),
+      { git: true, config: providerCfg },
     ),
   30_000,
 )
@@ -3644,7 +3712,7 @@ for (const polls of [0, 8]) {
 }
 
 itDesign.live(
-  "Octo preview preserves MCP output on incomplete imports and gives copy path for attachments",
+  "Octo preview preserves MCP output on incomplete imports and stops fact-driven even with attachments",
   () =>
     provideTmpdirServer(
       Effect.fnUntraced(function* ({ dir, llm }) {
@@ -3654,7 +3722,6 @@ itDesign.live(
             const metadata = { octoDesignScope: "project" }
             const text = "d4Sc9e87 获取设计数据，生成html"
             const source = path.join(dir, ".octo", "订单详情", "index.html")
-            const copy = path.join(dir, "output", "D2C_订单详情", "index.html")
             // The manifest mentions index.html but no file exists. Preserve raw MCP output so the agent can handle it.
             yield* llm.tool(designTool, { projectRoot: dir, input: "d4Sc9e87" })
             yield* llm.text("preview unavailable")
@@ -3664,9 +3731,9 @@ itDesign.live(
             })
             expect(failed.parts).toContainEqual(expect.objectContaining({ type: "text", text: "preview unavailable" }))
             yield* Effect.promise(() => Bun.write(source, "fixture HTML"))
+            // 即使带附件，只要 octo-mcp 实际落盘了 HTML 预览就先停止工具调用并做一次无工具总结。
             yield* llm.tool(designTool, { projectRoot: dir, input: "d4Sc9e87" })
-            yield* llm.tool("read", { filePath: copy })
-            yield* llm.text("continued")
+            yield* llm.text("设计稿已导入，右侧可以查看原始页面。\n\n尚未处理附件中的需求，回复「继续」后继续。")
             const reply = yield* prompt.prompt({
               ...request,
               parts: [
@@ -3674,7 +3741,7 @@ itDesign.live(
                 { type: "text", synthetic: true, text: "[附件]\n- 需求.txt: ./需求.txt" },
               ],
             })
-            expect(reply.parts).toContainEqual(expect.objectContaining({ type: "text", text: "continued" }))
+            expect(reply.parts).toContainEqual(expect.objectContaining({ type: "text", text: expect.stringContaining("尚未处理附件中的需求") }))
             const done = yield* designTools(chat.id)
             const downloads = done.filter((part) => part.tool === designTool)
             expect(downloads).toHaveLength(2)
@@ -3685,10 +3752,7 @@ itDesign.live(
               path: "output/D2C_订单详情/index.html",
               kind: "html",
             })
-            expect(downloads[1].state.output).toContain(copy)
-            const reads = done.filter((part) => part.tool === "read")
-            expect(reads).toHaveLength(1)
-            expect(reads[0].state.output).toContain("fixture HTML")
+            expect(done.filter((part) => part.tool === "read")).toHaveLength(0)
           }),
         )
       }),

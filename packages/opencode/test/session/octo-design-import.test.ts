@@ -2,7 +2,16 @@ import { expect, test } from "bun:test"
 import { rejects } from "node:assert/strict"
 import * as fs from "node:fs/promises"
 import path from "node:path"
-import { detectDesignInput, getOctoDesignTask, importOctoDesign, replyText } from "@/session/octo-design-import"
+import {
+  DESIGN_TOOL,
+  designPendingMetadata,
+  detectDesignInput,
+  extractDesignPending,
+  getOctoDesignTask,
+  hasDeliveredPreview,
+  importOctoDesign,
+  replyText,
+} from "@/session/octo-design-import"
 import { tmpdir } from "../fixture/fixture"
 
 const code = "cVrh9XAg"
@@ -410,4 +419,54 @@ test("preserves unmarked user directories on collision and excludes metadata and
   const next = await importOctoDesign(req)
   expect(next?.path).toBe(result!.path.replace("/index.html", " (2)/index.html"))
   expect(await Bun.file(dest).text()).toBe("modified")
+})
+
+test("extractDesignPending reads only the immediately preceding turn and hasDeliveredPreview ignores sibling errors", () => {
+  const preview = {
+    id: "0123456789ab",
+    sessionID,
+    name: "首页",
+    path: "output/D2C_首页/index.html",
+    scope: "project" as const,
+    kind: "html" as const,
+  }
+  const meta = designPendingMetadata(preview, "ses_child_1")
+  const msgs = [
+    { info: { id: "u1", role: "user" }, parts: [{ type: "text", text: "下载" }] },
+    { info: { id: "a1", role: "assistant" }, parts: [{ type: "text", text: "已就绪", metadata: meta }] },
+    { info: { id: "u2", role: "user" }, parts: [{ type: "text", text: "继续" }] },
+  ]
+  expect(extractDesignPending(msgs, "u2", sessionID, "/repo")).toEqual({
+    file: path.join("/repo", "output/D2C_首页/index.html"),
+    childSessionID: "ses_child_1",
+  })
+  expect(extractDesignPending(msgs, "u2", "ses_other", "/repo")).toBeNull()
+  const afterNormal = [
+    ...msgs,
+    { info: { id: "a2", role: "assistant" }, parts: [{ type: "text", text: "改完了" }] },
+    { info: { id: "u3", role: "user" }, parts: [{ type: "text", text: "下一个问题" }] },
+  ]
+  expect(extractDesignPending(afterNormal, "u3", sessionID, "/repo")).toBeNull()
+  expect(
+    hasDeliveredPreview(
+      { delivered: preview },
+      [
+        { type: "tool", tool: DESIGN_TOOL, state: { status: "completed", metadata: { octoDesignPreview: preview } } },
+        { type: "tool", tool: "read", state: { status: "error", metadata: {} } },
+      ],
+      sessionID,
+      (tool) => tool,
+    ),
+  ).toBe(true)
+  expect(
+    hasDeliveredPreview(
+      { delivered: preview },
+      [
+        { type: "tool", tool: DESIGN_TOOL, state: { status: "completed", metadata: { octoDesignPreview: preview } } },
+        { type: "tool", tool: "read", state: { status: "running", metadata: {} } },
+      ],
+      sessionID,
+      (tool) => tool,
+    ),
+  ).toBe(false)
 })

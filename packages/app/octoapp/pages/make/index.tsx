@@ -2664,7 +2664,12 @@ const sessionMessagesLoaded = createMemo(() => {
   async function executeSessionCommand(input: Parameters<typeof sdk.client.session.command>[0]) {
     try {
       const result = await sdk.client.session.command(input)
-      if (input.command !== "compact" && input.command !== "summarize") return true
+      if (input.command !== "compact" && input.command !== "summarize") {
+        const stopped = (result.data?.parts ?? []).some(
+          (p) => p.type === "text" && typeof p.metadata?.octo === "object" && p.metadata?.octo !== null && "designPending" in (p.metadata.octo as Record<string, unknown>),
+        )
+        return stopped ? "design-stopped" : true
+      }
 
       const info = result.data?.info
       if (info && info.summary === true && info.finish && !info.error) {
@@ -6062,6 +6067,7 @@ const sessionMessagesLoaded = createMemo(() => {
             parts: cmdParts.length > 0 ? cmdParts : undefined,
           })
           if (!ok) failedCmds.push(seg.cmd)
+          if (ok === "design-stopped") break
         }
 
         setAttachments([])

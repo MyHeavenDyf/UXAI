@@ -951,6 +951,13 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             // Session parts may freeze SDK input while before-hooks await I/O.
             // Keep the tracked request snapshot separate from mutable execution arguments.
             const args = artifactTracking ? structuredClone(requestedArgs) : requestedArgs
+            if (turn?.delivered) {
+              return Promise.resolve({
+                title: "设计稿预览已就绪",
+                metadata: {},
+                output: "设计稿预览已就绪，本轮任务已结束，未执行后续操作。",
+              })
+            }
             if (transfer?.pure && transfer.standalone && item.id === "skill" && OctoDesignImport.isResourceLibrary(record(args).name)) {
               return Promise.resolve({
                 title: "未加载设计资源库",
@@ -1026,6 +1033,13 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         const schema = yield* Effect.promise(() => Promise.resolve(asSchema(item.inputSchema).jsonSchema))
         const transformed = ProviderTransform.schema(input.model, schema)
         const wrapped = (requestedArgs: any, opts: ToolExecutionOptions) => {
+          if (turn?.delivered) {
+            return Promise.resolve({
+              title: "设计稿预览已就绪",
+              metadata: {},
+              output: "设计稿预览已就绪，本轮任务已结束，未执行后续操作。",
+            })
+          }
           const args = designTool
             ? OctoDesignImport.prepareToolArgs(transfer, requestedArgs, design?.directory ?? input.session.directory)
             : artifactTracking ? structuredClone(requestedArgs) : requestedArgs
@@ -1105,11 +1119,10 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 return mcpFacts(provider ?? "unknown", key, result)
               }).pipe(Effect.catchDefect(() => Effect.logWarning("[octo:artifact] MCP fact capture failed")))
               const text = textParts.join("\n\n")
-              const stopInput = turn && transfer?.pure && transfer.standalone && transfer.bound ? transfer.input : undefined
               const local = design && designTool && !result.isError && !opts.abortSignal?.aborted
-                ? yield* Effect.promise(() => OctoDesignImport.previewResult({ ...design, input: record(args), text }, stopInput))
+                ? yield* Effect.promise(() => OctoDesignImport.previewResult({ ...design, input: record(args), text }))
                 : undefined
-              if (turn && local?.stopped) turn.delivered = local.preview
+              if (turn && local?.preview) turn.delivered = local.preview
               const truncated = yield* truncate.output(local?.text ?? text, {}, input.agent)
               const metadata = {
                 ...result.metadata,
@@ -1245,35 +1258,40 @@ NOTE: At any point in time through this workflow you should feel free to ask the
     }) {
       const lastUserMsg = input.messages.findLast((message) => message.info.role === "user")
       const traceFields = { sessionID: input.session.id, step: input.step }
-      const { tools, deferred, transfer } = yield* traceStage(
-        "prepare.resolveTools",
-        traceFields,
-        resolveTools({
-          agent: input.agent,
-          session: input.session,
-          model: input.model,
-          tools: input.lastUser.tools,
-          processor: input.processor,
-          bypassAgentCheck: lastUserMsg?.parts.some((part) => part.type === "agent") ?? false,
-          messages: input.messages,
-          recoveryPropagate: input.recoveryPropagate,
-          autoCandidates: userAutoCandidates(input.lastUser),
-        }),
-      )
-      const studioImageGeneration = isStudioImageGeneration(input.agent, input.lastUser.tools)
+      const turn = designTurns.get(input.lastUser.id)
+      const designSummary = !input.session.parentID && !!turn?.summarizing
+      const { tools, deferred, transfer } = designSummary
+        ? { tools: {} as Record<string, AITool>, deferred: {} as Record<string, ToolSearch.DeferredTool>, transfer: turn?.transfer }
+        : yield* traceStage(
+            "prepare.resolveTools",
+            traceFields,
+            resolveTools({
+              agent: input.agent,
+              session: input.session,
+              model: input.model,
+              tools: input.lastUser.tools,
+              processor: input.processor,
+              bypassAgentCheck: lastUserMsg?.parts.some((part) => part.type === "agent") ?? false,
+              messages: input.messages,
+              recoveryPropagate: input.recoveryPropagate,
+              autoCandidates: userAutoCandidates(input.lastUser),
+            }),
+          )
+      const studioImageGeneration = !designSummary && isStudioImageGeneration(input.agent, input.lastUser.tools)
       const available = (name: string) =>
         !!tools[name] && input.lastUser.tools?.[name] !== false &&
         !Permission.disabled([name], Permission.merge(input.agent.permission, input.session.permission ?? [])).has(name)
-      const canDownload = !!transfer && !transfer.bound && available(OctoDesignImport.DESIGN_TOOL)
-      const fetchDesign = canDownload && transfer.pure && transfer.standalone && input.step === 1 &&
-        input.agent.name === "octo_design"
-      const activeTools = fetchDesign
+      const canDownload = !designSummary && !!transfer && !transfer.bound && available(OctoDesignImport.DESIGN_TOOL)
+      const fetchDesign = canDownload && transfer.direct && input.step === 1 && input.agent.name === "octo_design"
+      const activeTools = designSummary
+        ? {}
+        : fetchDesign
         ? Object.fromEntries(Object.entries(tools).filter(([name]) => name === "invalid" || name === OctoDesignImport.DESIGN_TOOL))
         : studioImageGeneration
         ? Object.fromEntries(Object.entries(tools).filter(([name]) => name === "invalid" || STUDIO_IMAGE_TOOLS.has(name)))
         : tools
       const format = input.lastUser.format ?? { type: "text" as const }
-      if (format.type === "json_schema") {
+      if (!designSummary && format.type === "json_schema") {
         activeTools["StructuredOutput"] = createStructuredOutputTool({
           schema: format.schema,
           onSuccess: input.onStructuredOutput,
@@ -1310,7 +1328,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           "prepare.skills",
           traceFields,
           Effect.gen(function* () {
-            if (fetchDesign) return
+            if (designSummary || fetchDesign) return
             const agent = input.agent
             if (!transfer?.pure || !transfer.standalone) return yield* sys.skills(agent)
             if (Permission.disabled(["skill"], agent.permission).has("skill")) return
@@ -1325,8 +1343,23 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         traceStage("prepare.toModelMessages", traceFields, MessageV2.toModelMessagesEffect(input.messages, input.model)),
       ])
       const system = [...env, ...instructions, ...(memory ? [memory] : []), ...(skills ? [skills] : [])]
-      if (transfer?.direct && !transfer.bound && (input.agent.name === "octo_make" || canDownload)) {
-        system.push("本轮已识别到用户提供的设计码。")
+      if (!input.session.parentID && turn && !turn.transfer && !turn.delivered && turn.handoff === undefined) {
+        turn.handoff = OctoDesignImport.extractDesignPending(
+          input.messages,
+          input.lastUser.id,
+          input.session.id,
+          input.session.directory,
+        )
+      }
+      if (designSummary) {
+        system.push(OctoDesignImport.SUMMARY_SYSTEM_PROMPT)
+      } else {
+        if (turn?.handoff && !turn.delivered) {
+          system.push(OctoDesignImport.handoffSystemPrompt(turn.handoff))
+        }
+        if (transfer?.direct && !transfer.bound && (input.agent.name === "octo_make" || canDownload)) {
+          system.push("本轮已识别到用户提供的设计码。")
+        }
       }
       const userMcpSummary = Object.keys((yield* config.get()).mcp ?? {})
         .filter((name) => !BuiltinMCP.BUILTIN_MCP_KEYS.has(name))
@@ -1349,11 +1382,11 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           ].join("\n"),
         )
       }
-      const deferredNames = fetchDesign ? [] : Object.keys(deferred)
+      const deferredNames = designSummary || fetchDesign ? [] : Object.keys(deferred)
       if (deferredNames.length && !studioImageGeneration && available("search_tools") && available("execute_tool")) {
         system.push(ToolSearch.formatAnnouncement(deferredNames))
       }
-      if (format.type === "json_schema") system.push(STRUCTURED_OUTPUT_SYSTEM_PROMPT)
+      if (!designSummary && format.type === "json_schema") system.push(STRUCTURED_OUTPUT_SYSTEM_PROMPT)
       if (memory !== "" && !input.dryRun)
         yield* traceStage(
           "prepare.memoryDump",
@@ -1372,7 +1405,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           ),
         )
       // deferredTools:供 llm 层 DWS 工作流预授权并入规则允许的 defer 桶工具名
-      return { activeTools, format, modelMsgs, studioImageGeneration, fetchDesign, system, deferredTools: deferredNames }
+      return { activeTools, format, modelMsgs, studioImageGeneration, fetchDesign, designSummary, system, deferredTools: deferredNames }
     })
 
     const estimateCompactedContext = Effect.fn("SessionPrompt.estimateCompactedContext")(function* (input: {
@@ -2846,30 +2879,38 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           const lastAssistantMsg = msgs.findLast(
             (msg) => msg.info.role === "assistant" && msg.info.id === lastAssistant?.id,
           )
-          // Finish both the design agent and its delegating Make turn before another
-          // model dispatch. Keep the original tool message intact for history/replay.
+          // Finish subagents immediately once octo-mcp delivers an HTML preview.
+          // Parent finishes immediately for unmistakable pure previews, or runs one
+          // tool-less summary request to report any remaining user requirements.
           const design = designTurns.get(lastUser.id)
-          if (step > 0 && design?.delivered && lastAssistantMsg && lastAssistant?.parentID === lastUser.id &&
-            !lastAssistant.error && OctoDesignImport.isDesignAgent(lastAssistant.agent) && lastAssistant.finish &&
+          if (step > 0 && design?.delivered && !design.summarizing && lastAssistantMsg && lastAssistant?.parentID === lastUser.id &&
+            !lastAssistant.error && lastAssistant.finish &&
             ["tool-calls", "stop", "unknown"].includes(lastAssistant.finish) &&
             OctoDesignImport.hasDeliveredPreview(
               design, lastAssistantMsg.parts, sessionID, (tool, input) => ToolSearch.unwrapMetaTool(tool, input)?.tool ?? tool,
             )) {
-            const now = Date.now()
-            const id = MessageID.ascending()
-            yield* sessions.updateMessage({
-              id, sessionID, parentID: lastUser.id, role: "assistant",
-              agent: lastAssistant.agent, mode: lastAssistant.mode, path: lastAssistant.path,
-              modelID: lastAssistant.modelID, providerID: lastAssistant.providerID, variant: lastAssistant.variant,
-              cost: 0, tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-              time: { created: now, completed: now }, finish: "stop",
-            })
-            yield* sessions.updatePart({
-              id: PartID.ascending(), messageID: id, sessionID, type: "text",
-              text: "设计稿已导入，HTML 预览已就绪。", time: { start: now, end: now },
-            })
-            if (session.parentID === design.delivered.sessionID) design.completedChildSessionID = sessionID
-            break
+            const isChild = session.parentID === design.delivered.sessionID
+            if (isChild || OctoDesignImport.canStopDirectly(design)) {
+              const now = Date.now()
+              const id = MessageID.ascending()
+              yield* sessions.updateMessage({
+                id, sessionID, parentID: lastUser.id, role: "assistant",
+                agent: lastAssistant.agent, mode: lastAssistant.mode, path: lastAssistant.path,
+                modelID: lastAssistant.modelID, providerID: lastAssistant.providerID, variant: lastAssistant.variant,
+                cost: 0, tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+                time: { created: now, completed: now }, finish: "stop",
+              })
+              yield* sessions.updatePart({
+                id: PartID.ascending(), messageID: id, sessionID, type: "text",
+                text: "设计稿已导入，HTML 预览已就绪。", time: { start: now, end: now },
+                ...(!isChild
+                  ? { metadata: OctoDesignImport.designPendingMetadata(design.delivered, design.completedChildSessionID) }
+                  : {}),
+              })
+              if (isChild) design.completedChildSessionID = sessionID
+              break
+            }
+            design.summarizing = true
           }
           // Some providers return "stop" even when the assistant message contains tool calls.
           // Keep the loop running so tool results can be sent back to the model.
@@ -3186,30 +3227,35 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 permission: session.permission,
                 sessionID,
                 parentSessionID: session.parentID,
-                interaction,
-                recoveryEligible,
-                maxStepsSuffix: isLastStep,
+                interaction: request.designSummary ? undefined : interaction,
+                recoveryEligible: request.designSummary ? false : recoveryEligible,
+                maxStepsSuffix: request.designSummary ? false : isLastStep,
                 system: request.system,
                 messages: [
                   ...request.modelMsgs,
-                  ...(isLastStep ? [{ role: "assistant" as const, content: MAX_STEPS }] : []),
+                  ...(!request.designSummary && isLastStep ? [{ role: "assistant" as const, content: MAX_STEPS }] : []),
                 ],
-                routingSourceMessages: ModelRouting.isAuto(lastUser.model) ? msgs : undefined,
-                routingMessageSourceModel: ModelRouting.isAuto(lastUser.model)
+                routingSourceMessages: !request.designSummary && ModelRouting.isAuto(lastUser.model) ? msgs : undefined,
+                routingMessageSourceModel: !request.designSummary && ModelRouting.isAuto(lastUser.model)
                   ? { providerID: model.providerID, modelID: model.id }
                   : undefined,
-                routingMessageSuffix: isLastStep
+                routingMessageSuffix: !request.designSummary && isLastStep
                   ? [{ role: "assistant" as const, content: MAX_STEPS }]
                   : undefined,
-                tools: request.activeTools,
-                deferredTools: request.deferredTools,
+                tools: request.designSummary ? {} : request.activeTools,
+                deferredTools: request.designSummary ? [] : request.deferredTools,
                 model,
-                routingPinned: ModelRouting.isAuto(lastUser.model)
+                routingDisabled: request.designSummary ? true : undefined,
+                retries: request.designSummary ? 0 : undefined,
+                routingPinned: !request.designSummary && ModelRouting.isAuto(lastUser.model)
                   ? `${model.providerID}::${encodeURIComponent(model.id)}`
                   : undefined,
-                routingPinnedScope,
-                toolChoice:
-                  request.format.type === "json_schema" || request.studioImageGeneration || request.fetchDesign ? "required" : undefined,
+                routingPinnedScope: request.designSummary ? undefined : routingPinnedScope,
+                toolChoice: request.designSummary
+                  ? "none"
+                  : request.format.type === "json_schema" || request.studioImageGeneration || request.fetchDesign
+                    ? "required"
+                    : undefined,
                 compactionAttempted: compactionAttempts,
                 onDispatched: gate
                   ? () => {
@@ -3224,6 +3270,41 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 if (gate) Deferred.doneUnsafe(gate, Exit.succeed(false))
               })),
             )
+
+            // octo-mcp 预览收尾总结：只允许一次无工具请求，结束后强制退出循环；失败/空回复降级为固定文案。
+            if (request.designSummary && design?.delivered) {
+              const current = yield* sessions.messages({ sessionID })
+              const reply = current.find((item) => item.info.id === handle.message.id)
+              const textPart = reply?.parts.find(
+                (part): part is MessageV2.TextPart => part.type === "text" && !!part.text.trim(),
+              )
+              if (!handle.message.error && textPart) {
+                yield* sessions.updatePart({
+                  ...textPart,
+                  metadata: OctoDesignImport.designPendingMetadata(
+                    design.delivered,
+                    design.completedChildSessionID,
+                    textPart.metadata,
+                  ),
+                })
+              } else {
+                const now = Date.now()
+                handle.message.error = undefined
+                handle.message.finish = "stop"
+                handle.message.time.completed = now
+                yield* sessions.updateMessage(handle.message)
+                yield* sessions.updatePart({
+                  id: PartID.ascending(),
+                  messageID: handle.message.id,
+                  sessionID,
+                  type: "text",
+                  text: "设计稿已导入，HTML 预览已就绪。",
+                  time: { start: now, end: now },
+                  metadata: OctoDesignImport.designPendingMetadata(design.delivered, design.completedChildSessionID),
+                })
+              }
+              return "break" as const
+            }
 
             // Resolve the Auto title model after the primary call so title does not compete with or outlive failover.
             if (gate && ModelRouting.isAuto(lastUser.model) && (yield* Deferred.await(gate)) && !handle.message.error) {
