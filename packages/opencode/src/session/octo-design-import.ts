@@ -188,7 +188,10 @@ function requestText(turn: DesignTurn | undefined, parts: readonly PromptPartLik
 
 // A possible key only delays the title decision. The actual tool input determines what to hide.
 export function mayContainCode(turn: DesignTurn, parts: readonly PromptPartLike[]) {
-  return !!turn.transfer || requestText(turn, parts).split(/[^\w-]+/).some((word) => !!inputCode(word))
+  if (turn.transfer) return true
+  const text = requestText(turn, parts)
+  return !!detectDesignInput(text) || /##[\w-]{8}##/.test(text) ||
+    text.split(/[^\w-]+/).some((word) => !!inputCode(word) && (word.startsWith("_") || /\d/.test(word)))
 }
 
 export function localTitle(turn: DesignTurn | undefined, parts: readonly PromptPartLike[]) {
@@ -208,8 +211,10 @@ export function summaryRequest(turn: DesignTurn, parts: readonly PromptPartLike[
     return Array.from(part.text.matchAll(/^- (.+?): /gm), (m) => path.win32.basename(m[1]))
   })
   const attachments = files.length ? "\n附件：" + [...new Set(files)].join("、") : ""
-  const completed = turn.preview?.completed
-  const facts = completed?.size ? "\n\n本轮已执行的工具操作\n- " + [...completed].join("\n- ") : ""
+  // A tool title can be an unquoted path containing spaces. Keep just the tool name for internal files.
+  const completed = Array.from(turn.preview?.completed ?? [], (entry) =>
+    /\.octo(?:[/\\]|$)/i.test(entry) ? entry.split(" ", 1)[0] : entry)
+  const facts = completed.length ? "\n\n本轮已执行的工具操作\n- " + completed.join("\n- ") : ""
   return redact(turn, text.trim() + attachments + facts)
 }
 

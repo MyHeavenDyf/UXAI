@@ -10,9 +10,11 @@ import {
   getOctoDesignTask,
   hasDeliveredPreview,
   importOctoDesign,
+  mayContainCode,
   prepareToolArgs,
   previewResult,
   replyText,
+  summaryRequest,
 } from "@/session/octo-design-import"
 import { tmpdir } from "../fixture/fixture"
 
@@ -121,6 +123,21 @@ test("detectDesignInput separates compound edits from pure previews and ignores 
   ]) {
     expect(detectDesignInput(text)?.pure).not.toBe(true)
   }
+})
+
+test("ordinary words do not delay titles and completed tool labels cannot leak private paths with spaces", () => {
+  const completed = new Set([
+    `read /Users/lin/Design Project/.octo/${code}/Page Draft/index.html`,
+    String.raw`edit D:\Design Project\.octo\ab12cd34\Page Draft\index.html`,
+    "write notes.txt",
+  ])
+  const turn = { preview: { ...request("/Users/lin/Design Project", []), completed } }
+  expect(mayContainCode(turn, [{ type: "text", text: "generate a document" }])).toBe(false)
+  expect(mayContainCode(turn, [{ type: "text", text: `Open ${code}` }])).toBe(true)
+  expect(mayContainCode(turn, [{ type: "text", text: "##abcdefgh##" }])).toBe(true)
+  const summary = summaryRequest(turn, [{ type: "text", text: "导入后修改导航" }])
+  expect(summary).toContain("read\n- edit\n- write notes.txt")
+  expect(summary).not.toMatch(/Users|Design|Draft|index.html|\.octo/)
 })
 
 test("only standalone previews may supply an omitted design key", () => {
