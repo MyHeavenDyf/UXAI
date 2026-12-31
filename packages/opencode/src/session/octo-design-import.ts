@@ -407,23 +407,6 @@ async function directory(root: string, segments: string[], create = false) {
   return dir
 }
 
-async function copyAssets(src: string, dest: string, copy: (file: string, target: string) => Promise<void>) {
-  await fs.mkdir(dest)
-  for (const entry of await fs.readdir(src)) {
-    if (excluded(entry)) continue
-    if (/[\\:]/.test(entry)) throw invalid()
-    const file = path.join(src, entry)
-    const target = path.join(dest, entry)
-    const info = await stat(file)
-    if (!info) throw invalid()
-    if (info.isDirectory()) {
-      await copyAssets(file, target, copy)
-      continue
-    }
-    if (isResource(entry)) await copy(file, target)
-  }
-}
-
 // formatResult 列出的是本页的相对文件名。源文件是实际页面目录，通常与 fileKey 不同。
 function convertedFiles(text: string, root: string) {
   const name = /^\|[ \t]*源文件[ \t]*\|[ \t]*`([^`\n]+)`[ \t]*\|/m.exec(text)?.[1]
@@ -446,7 +429,8 @@ function convertedFiles(text: string, root: string) {
   }
   if (!files.has(path.join(folder, htmlEntry))) throw missing()
   // 只有成功且明确截断的资源清单需要补全。失败时不能混入上次转换留下的图片。
-  return { files: [...files], incomplete, scanAssets: !incomplete && /^- \.\.\. 共 \d+ 个$/m.test(assets) }
+  const assetCount = incomplete ? 0 : Number(/^- \.\.\. 共 (\d+) 个$/m.exec(assets)?.[1] ?? 0)
+  return { files: [...files], incomplete, assetCount }
 }
 
 // 不以标题或正文中任意出现的 index.html 作为下载证据。先绑定返回来源，再按该格式读取本次文件清单。
@@ -464,18 +448,18 @@ function resultFiles(req: Request, code: string) {
   if (share || title === "# 设计稿下载完成（DesignGit 分享链接）") {
     const key = share ? /^分享口令\s+([\w-]{8})(?=[（(\s]|$)/.exec(origin)?.[1] : designGit
     if (key !== code) return undefined
-    return { files: manifest(text, path.join(root, code)).map((file) => path.join(code, file)), scanAssets: false }
+    return { files: manifest(text, path.join(root, code)).map((file) => path.join(code, file)), assetCount: 0 }
   }
   if ((/^fileKey[：:]?\s+([\w-]+)$/.exec(origin)?.[1] ?? designGit) !== code) return undefined
   if (title === "# 设计稿处理完成") return convertedFiles(text, root)
   if (title !== "# 设计稿下载完成" && title !== "# 下载完成") return undefined
-  if (/^保存的文件：/m.test(text)) return { files: manifest(text, root), scanAssets: false }
+  if (/^保存的文件：/m.test(text)) return { files: manifest(text, root), assetCount: 0 }
   const saved = /^\|[ \t]*保存路径[ \t]*\|[ \t]*`([^`\n]+)`[ \t]*\|/m.exec(text)?.[1]
-  if (saved && path.basename(saved) === htmlEntry) return { files: [relativeFile(root, saved)], scanAssets: true }
+  if (saved && path.basename(saved) === htmlEntry) return { files: [relativeFile(root, saved)], assetCount: Infinity }
   return undefined
 }
 
-async function copyPage(page: string, files: string[], stage: string, scanAssets: boolean) {
+async function copyPage(page: string, files: string[], stage: string, assetCount: number) {
   const bytes = await fs.readFile(path.join(page, htmlEntry))
   const shared = new Set<string>()
   function requireShared(value: string) {
@@ -491,8 +475,9 @@ async function copyPage(page: string, files: string[], stage: string, scanAssets
   }
   const cssReferences = /\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\burl\(\s*(["']?)([^"')]+?)\1\s*\)|@import\s*(["'])([^"']+)\3/gi
   let html: string | Buffer = bytes
-  if (bytes.includes("../assets/")) {
+  if (bytes.includes(assetCount ? "assets/" : "../assets/")) {
     const { Parser } = await import("htmlparser2")
+    const local = new Set(files.filter((file) => file.startsWith("assets" + path.sep)))
     const source = new TextDecoder("utf-8", { fatal: true }).decode(bytes)
     const chunks: string[] = []
     let offset = 0
@@ -504,6 +489,19 @@ async function copyPage(page: string, files: string[], stage: string, scanAssets
       return chunk
     }
     function rewrite(url: string) {
+      // 只补全这份 HTML 实际引用的资源，不遍历可能复用的历史目录。
+      if (assetCount && /^(?:\.\/)?assets\//.test(url)) {
+        const file = url.replace(/^\.\//, "").split(/[?#]/, 1)[0]
+        if (/%2f|%5c/i.test(file)) throw invalid()
+        const parts = decodeURIComponent(file).split("/")
+        if (parts.some((part) => !part || excluded(part) || /[\\:\0]/.test(part))) throw invalid()
+        const relative = parts.join(path.sep)
+        if (isResource(relative) && !local.has(relative)) {
+          local.add(relative)
+          if (local.size > assetCount) throw invalid()
+          files.push(relative)
+        }
+      }
       if (!url.startsWith("../assets/")) return
       requireShared(url)
       const start = source.indexOf("../assets/", Math.max(offset, parser.startIndex))
@@ -526,7 +524,7 @@ async function copyPage(page: string, files: string[], stage: string, scanAssets
         if (name === "style") style = false
       },
       ontext(value) {
-        if (style && value.includes("../assets/")) inline(value)
+        if (style && value.includes("assets/")) inline(value)
       },
       oncomment(value) {
         if (!value.includes("../assets/") || !source.startsWith("<!--", parser.startIndex)) return
@@ -534,8 +532,9 @@ async function copyPage(page: string, files: string[], stage: string, scanAssets
         offset = parser.endIndex + 1
       },
       onattribute(name, value) {
-        if (!value.includes("../assets/")) return
-        if (name === "style") return inline(value)
+        if (!value.includes("assets/")) return
+        // flex-tailwind 导出也会将 background-image:url(...) 放在 class 的任意值中。
+        if (name === "style" || name === "class") return inline(value)
         if (name === "srcset" || name === "imagesrcset") {
           for (const candidate of value.split(",")) rewrite(candidate.trim().split(/\s+/, 1)[0])
         } else if (["src", "href", "xlink:href", "poster"].includes(name)) rewrite(value.trim())
@@ -565,14 +564,12 @@ async function copyPage(page: string, files: string[], stage: string, scanAssets
     if (result.includes(prefix)) throw invalid()
     await fs.writeFile(target, result, { flag: "wx" })
   }
-  const assets = path.join(page, "assets")
-  if ((await stat(assets))?.isDirectory() && scanAssets) await copyAssets(assets, path.join(stage, "assets"), copy)
+  await stat(path.join(page, "assets"))
   // 先处理页面内的所有样式表，再复制它们和 HTML 需要的共享资源，避免依赖清单顺序。
   for (const common of [false, true]) {
     for (const file of common ? shared : files) {
       const parts = file.split(path.sep).slice(common ? 1 : 0)
       if (parts.some(excluded)) continue
-      if (!common && scanAssets && parts[0] === "assets") continue
       if (!isResource(file)) continue
       const dirs = parts.slice(0, -1)
       await directory(common ? path.dirname(page) : page, dirs)
@@ -591,7 +588,7 @@ export const workspaceRegistration = (root: string) => path.join(Global.Path.dat
 async function publishPreview(req: Request, code: string) {
   const source = resultFiles(req, code)
   if (!source) return undefined
-  const { files, scanAssets } = source
+  const { files, assetCount } = source
   const entries = files.filter((file) => path.basename(file) === htmlEntry && !file.split(path.sep).some(excludedPage))
   if (entries.length !== 1) throw missing()
   const root = await fs.realpath(req.directory)
@@ -643,7 +640,7 @@ async function publishPreview(req: Request, code: string) {
   try {
     const relative = path.dirname(entries[0])
     const pageFiles = files.map((file) => path.relative(relative, file))
-    await copyPage(page, pageFiles, stage, scanAssets)
+    await copyPage(page, pageFiles, stage, assetCount)
     await fs.writeFile(path.join(stage, marker), tag, { flag: "wx" })
     for (let n = 1; ; n++) {
       const folder = n === 1 ? base : `${base} (${n})`

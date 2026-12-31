@@ -158,6 +158,10 @@ for (const backend of ["Hono", "Effect"] as const) {
         yield* write(path.join(root, "../D2C_other/index.html"), "unmarked")
         expect((yield* request("../D2C_other/index.html")).status).toBe(404)
         expect(yield* (yield* request("../D2C_other/index.html?check=1")).json).toEqual({ kind: "plain" })
+        if (process.platform !== "win32") {
+          yield* write(path.join(root, "../Report: Draft/index.html"), "ordinary")
+          expect(yield* (yield* request("../Report%3A%20Draft/index.html?check=1")).json).toEqual({ kind: "plain" })
+        }
         yield* write(path.join(root, "../D2C_other/.octo-d2c.json"), "invalid")
         expect((yield* request("../D2C_other/index.html?check=1")).status).toBe(404)
         if (scope === "project") {

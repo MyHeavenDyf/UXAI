@@ -108,7 +108,9 @@ async function readPreview(url: string, range?: string, authorization?: string) 
   if (!pathname.startsWith(base)) return undefined
   const [scope, key, folder, ...parts] = pathname.slice(base.length).split("/").map(decodeURIComponent)
   if (scope !== "session" && scope !== "output") return undefined
-  if (!parts.length || [folder, ...parts].some((p) => !p || /^\.|[\\/:*?"<>|\x00-\x1f]|[. ]$/.test(p))) return undefined
+  if (!folder || /^\.|[\\/\0]/.test(folder)) return undefined
+  if (process.platform === "win32" && /[:*?"<>|\x00-\x1f]|[. ]$/.test(folder)) return undefined
+  if (!parts.length || parts.some((p) => !p || /^\.|[\\/:*?"<>|\x00-\x1f]|[. ]$/.test(p))) return undefined
   const name = parts.join("/")
   const html = name === OctoDesignImport.htmlEntry
   const check = searchParams.get("check") === "1" && html
