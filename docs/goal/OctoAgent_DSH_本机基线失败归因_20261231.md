@@ -52,8 +52,9 @@
    - 首轮失败是整套 `beforeAll` 崩：用例假定 DSH 是 **pnpm 安装**（从 `<dsh>/lib/bin.js` 往上找 `.pnpm` store），我最初用 npm 安装 → `ENOENT …/node_modules/.pnpm`。**改用 pnpm 重装**（`.tmp/dsh04p`，Node 24 驱动 pnpm）后套件可运行，`boundary-manifest` 仍 2 pass。
    - 剩余 4 项（安装本地 bundle 及其后续）失败在 `application: "failed"`：DSH 的插件管理器调用的 pnpm 跑在 **Node v20.20.2** 上（"This version of pnpm requires at least Node.js v22.13"），而它**不随我的 PATH 变化**（真实 Node 24 排在 PATH 最前、无 bunx 垫片时仍是 v20）。桌面端会把自己的 pnpm 路径作为参数传给 DSH 宿主，这个测试的 `AgentRuntime.start` 没有传。
    - 进一步定位：DSH 的插件路径是 `runPlugin(profile, args, packageManager)`——**包管理器由调用方（安装）提供**；桌面宿主会把自己内置的 pnpm 路径作为参数传给 DSH，而本测试用 `AgentRuntime.start({ dshBin, nodeBin, … })` 直接起 CLI，没有"安装自带包管理器"，于是落到本机 Node 20 的全局 pnpm。子进程 env 里的 `PATH` 确实继承自宿主（`process.ts` `baseEnv`），但仍解析到 v20，说明 DSH 侧解析不只看 PATH。
-   - 结论：本机无法让控制面安装成功，属**环境/启动方式依赖**（与 V1.1 的"pnpm 寻址"已知依赖同源），不是产品缺陷；未修改测试。
-   - 可选后续：给 `AgentRuntime.start` 增加"安装自带 pnpm"的透传（与桌面端一致），或让该测试在 pnpm 可用的 Node 上运行——需先确认 DSH 期望的传入方式，不宜猜测。
+   - **最终根因**：该测试把 DSH 子进程的 `PATH` 写死为 `"/usr/local/bin:/usr/bin:/bin"`（为避开 `bunx --bun` 的 Bun node 垫片），所以插件管理器只能用系统 pnpm + 系统 Node；本机系统 Node 是 v20.20.2，而全局 pnpm 要求 ≥22.13。另一台机器的系统 Node 是 24，所以那边能过。
+   - **修复（默认不变）**：该行改为 `process.env.OCTO_TEST_DSH_PATH ?? "/usr/local/bin:/usr/bin:/bin"`；本机用 `OCTO_TEST_DSH_PATH=<repo>/.tmp/bin:/usr/local/bin:/usr/bin:/bin`（`.tmp/bin/pnpm` 是用 Node 24 驱动 pnpm 的垫片）后 **9 pass / 0 fail**。
+   - 结论：属**环境依赖**（与 V1.1 的"pnpm 寻址"已知依赖同源），不是产品缺陷；产品侧同样的依赖仍然存在（见记录 §24 的 C17 说明）。
 
 **B. 全量运行才失败、单独运行通过 —— 顺序/时序敏感（最终实测 4 项）**
 

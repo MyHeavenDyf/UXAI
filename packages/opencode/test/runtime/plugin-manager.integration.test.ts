@@ -174,7 +174,10 @@ describeRuntime("plugin control plane against a real DSH runtime", () => {
       provider: "octo-fake",
       model: "fake-1",
       env: {
-        PATH: "/usr/local/bin:/usr/bin:/bin",
+        // The system dirs keep `bunx --bun`'s Bun node shim away from DSH. A host
+        // whose system pnpm needs a newer Node than the system one can point the
+        // child at a working pnpm without changing this default.
+        PATH: process.env.OCTO_TEST_DSH_PATH ?? "/usr/local/bin:/usr/bin:/bin",
         OCTO_FAKE_SCRIPT: JSON.stringify({ mode: "text", text: "plugin contract OK", chunkSize: 4, delayMs: 20 }),
       },
     })
