@@ -23,7 +23,7 @@ const separators = /[\s，,。！!：:、;；]/g
 const uncertain = /[?？]|什么|为何|怎么|如何|能否|可否|是否|不要|别|只要|仅需|无需|[吗呢][。！!]*$|\[附件\]/
 
 export type DesignRequest = { input: string; pure: boolean; direct: boolean }
-export type DesignTransfer = DesignRequest & { standalone: boolean; html: boolean; bound: boolean }
+export type DesignTransfer = DesignRequest & { standalone: boolean; bound: boolean }
 
 export type OctoDesignPreview = {
   id: string
@@ -53,6 +53,7 @@ export type DesignTurn = {
   preview?: Context
   transfer?: DesignTransfer
   delivered?: OctoDesignPreview
+  sourceCode?: string
   completedChildSessionID?: string
   handoff?: DesignHandoff | null
 }
@@ -141,6 +142,8 @@ export function designScope(parts: readonly PromptPartLike[] = [], commandText?:
   return undefined
 }
 
+const folderPrefix = /^\[(?:Workspace|Artifact Folder)\]:[^\n]*\n(?:[\s\S]*?\n)?---[ \t]*\r?\n/
+
 // 仅从真实用户输入推导本轮设计码，不从代理任务描述、历史轮次或工作区目录推断。
 export function detectTransfer(
   parts: readonly PromptPartLike[],
@@ -151,9 +154,7 @@ export function detectTransfer(
   const messages = parts.filter((part) => part.type === "text" && !part.synthetic && !part.ignored)
   const part = messages[0]
   if (messages.length !== 1 || part?.type !== "text" || typeof part.text !== "string") return undefined
-  const text = clean(part.text)
-    .replace(/^\[(?:Workspace|Artifact Folder)\]:[^\n]*\n(?:[\s\S]*?\n)?---[ \t]*\n/, "")
-    .trim()
+  const text = clean(part.text).replace(folderPrefix, "").trim()
   const visible = part.metadata?.displayText
   if (typeof visible === "string" && visible.trim() && clean(visible) !== text) return undefined
   const detected = detectDesignInput(text)
@@ -169,12 +170,38 @@ export function detectTransfer(
         (item.synthetic && typeof item.text === "string" && item.text.trim()) ||
         (typeof item.text === "string" && /^\[Resource Library\]\s*$/m.test(item.text)),
     )
-  return { ...detected, standalone, html: /html/i.test(text.replaceAll(detected.input, "")), bound: false }
+  return { ...detected, standalone, bound: false }
 }
 
 // 仅当明确为纯下载/原样预览且无附加指令/技能/附件时跳过总结直停；其余情况走一次无工具总结。
 export function canStopDirectly(turn: DesignTurn | undefined) {
   return !!turn?.transfer?.pure && turn.transfer.standalone && turn.transfer.bound
+}
+
+// Keep the actual MCP source in memory only. Commands and delegated downloads may have no detected transfer.
+function redact(turn: DesignTurn, text: string) {
+  const masked = text.replace(/##[\w-]{8}##/g, "设计稿")
+    .replace(/(?:[^\s，。；、"'`]*[/\\])?\.octo\b(?:[/\\][^\s，。；、"'`]*)?/gi, "设计稿")
+  return turn.sourceCode ? masked.replace(new RegExp(turn.sourceCode, "gi"), "设计稿") : masked
+}
+
+export function summaryRequest(turn: DesignTurn, parts: readonly PromptPartLike[]) {
+  const text = turn.preview?.commandText ?? parts
+    .filter((p) => p.type === "text" && !p.synthetic && !p.ignored)
+    .map((p) => typeof p.metadata?.displayText === "string" && p.metadata.displayText.trim()
+      ? p.metadata.displayText : p.text?.replace(folderPrefix, ""))
+    .join("\n")
+  return redact(turn, text.trim())
+}
+
+export function deliveryText(turn: DesignTurn, request: string, summary: string | undefined, child: boolean) {
+  // Never publish a partial or unsafe completion. Keep the original request available on “继续”.
+  const ready = "设计稿已导入，HTML 预览已就绪。"
+  const text = summary && redact(turn, summary) === summary ? summary
+    : request ? ready + "\n\n以下原始需求中，除导入和预览外的操作尚未执行。回复「继续」可接着处理。\n\n> " + request.replaceAll("\n", "\n> ")
+    : ready
+  const skills = !child && turn.preview?.remainingSkills
+  return skills && skills.length ? text + "\n\n尚未执行的 Skill：" + skills.map((name) => "/" + redact(turn, name)).join("、") : text
 }
 
 // 首次调用未传 input（仅传 projectRoot）时绑定本轮用户口令；不改动后续轮询或本地文件读取。
@@ -194,12 +221,7 @@ export function prepareToolArgs(
       : undefined
   if (!initial) return structuredClone(input)
   initial.bound = true
-  return {
-    ...structuredClone(input),
-    input: initial.input,
-    projectRoot: directory,
-    ...(initial.direct && initial.html && input.downloadOnly === true ? { downloadOnly: false } : {}),
-  }
+  return { ...structuredClone(input), input: initial.input, projectRoot: directory }
 }
 
 export function replyText(content: ReadonlyArray<{ type: string; text?: string }>) {
@@ -562,6 +584,7 @@ export async function previewResult(request: Request) {
     if (!preview) return undefined
     return {
       preview,
+      code: inputCode(source(request) ?? ""),
       text: "设计稿已下载并导入，HTML 预览已就绪，无需重复生成或输出文件链接。",
     }
   } catch {

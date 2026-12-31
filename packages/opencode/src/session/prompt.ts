@@ -1131,6 +1131,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 : undefined
               if (turn && ready && local?.preview && !turn.delivered) {
                 turn.delivered = local.preview
+                turn.sourceCode = local.code
                 if (ctx.sessionID !== local.preview.sessionID) turn.completedChildSessionID = ctx.sessionID
                 yield* ready.open
               }
@@ -2831,22 +2832,18 @@ NOTE: At any point in time through this workflow you should feel free to ask the
 
     // Keep the one-off summary out of the agent loop. Only publish a complete reply.
     const summarizeDesign = Effect.fn("SessionPrompt.summarizeDesign")(function* (
-      user: MessageV2.User, last: MessageV2.Assistant, messages: MessageV2.WithParts[], commandText?: string,
+      user: MessageV2.User, last: MessageV2.Assistant, request: string,
     ) {
       const model = yield* provider.getModel(last.providerID, last.modelID)
       const agent = yield* agents.get(user.agent)
       if (!agent) return
-      const current = messages.slice(messages.findLastIndex((message) => message.info.id === user.id))
-      const transcript = yield* MessageV2.toModelMessagesEffect(current, model, { stripMedia: true })
-      // A subtask command is normally replayed as "The following tool was executed by the user".
-      if (commandText?.trim()) transcript[0] = { role: "user", content: commandText }
       let text = ""
       let usage: ReturnType<typeof Session.getUsage> | undefined
       let complete = false
       yield* llm.stream({
-        user, agent, model, sessionID: user.sessionID,
-        system: [OctoDesignImport.SUMMARY_SYSTEM_PROMPT],
-        messages: transcript,
+        user: { ...user, system: undefined }, agent: { ...agent, prompt: OctoDesignImport.SUMMARY_SYSTEM_PROMPT },
+        model, sessionID: user.sessionID, system: [],
+        messages: [{ role: "user", content: request }],
         tools: {}, deferredTools: [], toolChoice: "none", routingDisabled: true, retries: 0,
       }).pipe(Stream.runForEach((event) => {
         if (event.type === "error") return Effect.fail(event.error)
@@ -2911,11 +2908,10 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             OctoDesignImport.hasDeliveredPreview(design, lastAssistantMsg.parts)) {
             const child = sessionID !== design.delivered.sessionID
             const start = Date.now()
-            const summary = child || OctoDesignImport.canStopDirectly(design)
-              ? undefined
-              : yield* summarizeDesign(lastUser, lastAssistant, msgs, design.preview?.commandText)
-            const pending = child ? undefined : design.preview?.remainingSkills
-            const text = summary?.text || "设计稿已导入，HTML 预览已就绪。"
+            const request = child || OctoDesignImport.canStopDirectly(design)
+              ? ""
+              : OctoDesignImport.summaryRequest(design, msgs.find((m) => m.info.id === lastUser.id)?.parts ?? [])
+            const summary = request && !lastAssistant.error ? yield* summarizeDesign(lastUser, lastAssistant, request) : undefined
             const now = Date.now()
             const id = MessageID.ascending()
             yield* sessions.updateMessage({
@@ -2927,7 +2923,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             })
             yield* sessions.updatePart({
               id: PartID.ascending(), messageID: id, sessionID, type: "text",
-              text: pending?.length ? text + "\n\n尚未执行的 Skill：" + pending.map((name) => "/" + name).join("、") : text,
+              text: OctoDesignImport.deliveryText(design, request, summary?.text, child),
               time: { start, end: now },
               metadata: child ? undefined : OctoDesignImport.designPendingMetadata(design.delivered, design.completedChildSessionID),
             })
@@ -3152,6 +3148,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               assistantMessage: msg,
               sessionID,
               model,
+              isDelivered: design?.preview ? () => !!design.delivered : undefined,
             }),
           )
 
@@ -3298,6 +3295,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               yield* startTitleTask({ session, lastUser, msgs, model: actual })
             }
 
+            // A completed import takes precedence over stream recovery and other loop exits.
+            if (design?.delivered) return "continue" as const
             if (structured !== undefined) {
               handle.message.structured = structured
               handle.message.finish = handle.message.finish ?? "stop"

@@ -5,10 +5,12 @@ import path from "node:path"
 import {
   designPendingMetadata,
   detectDesignInput,
+  detectTransfer,
   extractDesignPending,
   getOctoDesignTask,
   hasDeliveredPreview,
   importOctoDesign,
+  prepareToolArgs,
   replyText,
 } from "@/session/octo-design-import"
 import { tmpdir } from "../fixture/fixture"
@@ -117,6 +119,14 @@ test("detectDesignInput separates compound edits from pure previews and ignores 
     "```\n传送口令 AbCd1234\n```",
   ]) {
     expect(detectDesignInput(text)?.direct).not.toBe(true)
+  }
+})
+
+test("binding a design key preserves the MCP download mode even when the request mentions HTML", () => {
+  const input = `##${code}##`
+  for (const args of [{ downloadOnly: true }, { downloadOnly: false }, {}]) {
+    const transfer = detectTransfer([{ type: "text", text: `${input} 下载设计稿，不生成 HTML` }], [])
+    expect(prepareToolArgs(transfer, args, "/workspace")).toEqual({ ...args, input, projectRoot: "/workspace" })
   }
 })
 
