@@ -42,12 +42,12 @@
 | plugin control plane vs 真实 DSH（1） | **未归因**（幂等 pending / verdict unconfirmed） | 可能影响提交收据对账 | C03 | 待排查 |
 | M13 原生团队 H05（1） | **不稳定**（改动前后各失败一次） | 失败子任务与父停止后保留成功文件 | C11 | 需复跑确认 |
 
-## 3. 剩余失败（8 项）与下一步
+## 3. 剩余失败（修复后 8 项 → M9-05 已修，剩 6 项）与下一步
 
 **A. 稳定失败（单独运行也失败）—— 需排查**
 
-1. **M9-05（2 项，`m9-stop-and-route.test.ts`）**：`Dispatch.accepted(...)` 断言与 `InvalidResponseDataError`；属中断恢复/幂等路径，与 `ctx.inject` 无关。
-2. **plugin control plane（1 项，`plugin-manager.integration.test.ts`）**：真实 DSH 下收据对账出现 `idempotency/pending` → `verdict: unconfirmed`。
+1. ~~**M9-05（2 项，`m9-stop-and-route.test.ts`）**~~ **已修（用例过期）**：`continueRecoveredPlan` 对 **native 会话直接返回**（A09：原生会话有自己的 Goal 驱动，旧 TaskPlan 补偿不得为它入队续跑），而这两个用例用 `createRuntimeSession` 建的是 native 会话，期望"恢复/开新世代"与产品决策冲突。用例改为在恢复前把映射绑定为 **legacy 引擎**（`RuntimeSessionMap.upsert({ …, engine: "legacy" })`）后 **11 pass / 0 fail**——产品行为正确，是用例没跟上 A09。
+2. **plugin control plane（1 项，`plugin-manager.integration.test.ts`）**：真实 DSH 下收据对账出现 `idempotency/pending` → `verdict: unconfirmed`。待排查。
 
 **B. 全量运行才失败、单独运行通过 —— 顺序/时序敏感**
 
