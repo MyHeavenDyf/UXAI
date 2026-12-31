@@ -7,7 +7,7 @@ import { existsSync } from "node:fs"
 import { once } from "node:events"
 import path from "node:path"
 import { createHash } from "node:crypto"
-import { assertInstalledApp, closeApp, connectPackaged, decide, launchPackaged, live, newSessionFromSidebar, openSessionFromSidebar, sendPrompt, settleApp, snapshot, type Client } from "./packaged"
+import { assertInstalledApp, closeApp, completeOnboarding, connectPackaged, decide, launchPackaged, live, newSessionFromSidebar, openSessionFromSidebar, sendPrompt, settleApp, snapshot, type Client } from "./packaged"
 
 const installed = process.env.OCTO_M3_APP
 const installer = process.env.OCTO_M3_INSTALLER ?? ""
@@ -172,6 +172,8 @@ test("M3 installer acceptance", async ({}, info) => {
 
     await run("Make 页面与从界面创建会话", async () => {
       await expect.poll(() => client!.page.url(), { timeout: 30000 }).toMatch(/#\/make/)
+      // First-run project/welcome flow must be completed through the UI.
+      await completeOnboarding(client!, app!, f.workspace)
       // The session must be created by the composer, not prepared through /session.
       await settleApp(client!)
       f.release()

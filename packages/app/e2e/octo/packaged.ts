@@ -113,6 +113,34 @@ export async function settleApp(client: Client) {
   await page.locator('.ProseMirror[contenteditable="true"]:visible').first().waitFor({ timeout: 45000 })
 }
 
+/** Complete the first-run project/welcome flow through the UI. Only the native folder picker is stubbed. */
+export async function completeOnboarding(client: Client, app: ElectronApplication, directory: string) {
+  const page = client.page
+  // The task book allows manual handling for native dialogs; the picker is stubbed to the
+  // throw-away workspace so the rest of the flow still goes through the product UI.
+  await app.evaluate(({ dialog }, dir) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [dir] })
+  }, directory)
+  const confirm = page.getByRole("button", { name: /^(确定|Confirm)$/i }).first()
+  if (await confirm.isVisible().catch(() => false)) {
+    const switcher = page.locator('button[aria-required="true"]').first()
+    if (await switcher.isVisible().catch(() => false)) {
+      const current = await switcher.innerText().catch(() => "")
+      if (!current.includes(path.basename(directory))) {
+        await switcher.click({ timeout: 10000 })
+        const choose = page.locator(".octo-ws-menu .octo-ws-choose").first()
+        await expect(choose).toBeVisible({ timeout: 10000 })
+        await choose.click({ timeout: 10000 })
+        await expect(switcher).toContainText(path.basename(directory), { timeout: 15000 })
+      }
+    }
+    await confirm.click({ timeout: 10000 })
+  }
+  const start = page.getByRole("button", { name: /^立即体验$/ }).first()
+  if (await start.isVisible().catch(() => false)) await start.click({ timeout: 10000 })
+  await page.locator('.ProseMirror[contenteditable="true"]:visible').first().waitFor({ timeout: 45000 })
+}
+
 /** Send a prompt from the composer, so the application creates and owns the session. */
 export async function sendPrompt(client: Client, text: string) {
   const page = client.page

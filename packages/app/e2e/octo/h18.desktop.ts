@@ -6,7 +6,7 @@ import path from "node:path"
 import { once } from "node:events"
 import { createHash } from "node:crypto"
 import { record } from "./report"
-import { assertInstalledApp, closeApp, connectPackaged, decide, launchPackaged, live, openSessionFromSidebar, sendPrompt, settleApp, snapshot, type Client } from "./packaged"
+import { assertInstalledApp, closeApp, completeOnboarding, connectPackaged, decide, launchPackaged, live, openSessionFromSidebar, sendPrompt, settleApp, snapshot, type Client } from "./packaged"
 
 const target = process.env.OCTO_H18_TARGET ?? "desktop"
 const running = process.env.OCTO_H18_RUNNING === "1"
@@ -92,6 +92,7 @@ test(`H18 ${target} ${faultWindow}`, async ({}, info) => {
   try {
     const first = await connect(app)
     active = first
+    await completeOnboarding(first, app, f.workspace)
     await settleApp(first)
     f.release()
     // The session and the first prompt must be created through the UI, not /session.
