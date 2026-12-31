@@ -225,12 +225,12 @@ export function designToolRedactor(calls: readonly { name: string; input?: Recor
   return (text: string) => designs.reduce((value, call) => redactDesignText(value, call.input), text)
 }
 
-// Only live tool completion may select a tab.
+// 实时工具事件和本次请求的最终回复共用去重记录，不扫描历史消息。
 export function createDesignPreviewListener() {
   const seen = new Set<string>()
-  return (part: unknown, current: string | undefined, directory: string) => {
-    const preview = designPreviewFromPart(part)
-    if (!preview || seen.has(preview.id)) return undefined
+  return (part: unknown, current: string | undefined, directory: string, submitted?: string) => {
+    const preview = submitted && Array.isArray(part) ? pendingPreview(part) : designPreviewFromPart(part)
+    if (!preview || (submitted && submitted !== preview.sessionID) || seen.has(preview.id)) return undefined
     if (seen.size >= 256) seen.delete(seen.values().next().value!)
     seen.add(preview.id)
     if (!directory || preview.sessionID !== current) return undefined

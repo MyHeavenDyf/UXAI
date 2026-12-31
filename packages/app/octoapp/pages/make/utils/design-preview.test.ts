@@ -127,6 +127,22 @@ test("仅实时完成时打开当前主会话，重放、重试或已切走的�
   expect(background(part, root, "/project")).toBeUndefined()
 })
 
+test("本次请求能补开漏掉的 SSE 预览，两种完成顺序均只打开一次且不跨会话", () => {
+  const sid = preview.sessionID
+  const response = [{ type: "text", metadata: { octo: { designPending: { preview } } } }]
+  const missed = createDesignPreviewListener()
+  expect(missed(response, sid, "/project")).toBeUndefined()
+  expect(missed(response, sid, "/project", "ses_other")).toBeUndefined()
+  expect(missed(response, sid, "/project", sid)?.filePath).toBe(sessionFile)
+  expect(missed(part, sid, "/project")).toBeUndefined()
+  const normal = createDesignPreviewListener()
+  expect(normal(part, sid, "/project")?.filePath).toBe(sessionFile)
+  expect(normal(response, sid, "/project", sid)).toBeUndefined()
+  const away = createDesignPreviewListener()
+  expect(away(response, "ses_other", "/project", sid)).toBeUndefined()
+  expect(away(part, sid, "/project")).toBeUndefined()
+})
+
 test("缺少 HTML 或复制失败时不打开旧文件，后续成功仍可预览", () => {
   const listen = createDesignPreviewListener()
   for (const output of ["设计稿已下载，暂无可预览的页面。", "设计稿已下载，预览副本创建失败。"]) {

@@ -1325,19 +1325,25 @@ const sessionMessagesLoaded = createMemo(() => {
   const globalToolCallMap = new Map<string, { tool: string; path?: string }>()
   const pendingCodeArtifactTabs = new Map<string, Set<string>>()
   const onDesignPreview = createDesignPreviewListener()
+  function openDesignPreview(part: unknown, submitted?: string) {
+    const card = onDesignPreview(part, params.id, sdk.directory, submitted)
+    if (!card) return false
+    setFilesRefreshKey((k) => k + 1)
+    void handleOpenResult(card)
+    return true
+  }
+  // 工具完成事件可能在 SSE 重连时丢失。只用刚发出的请求补开，切换会话后仍停止后续 Skill。
+  function finishDesign(sessionID: string, parts?: readonly unknown[]) {
+    if (!hasPendingDesign(parts)) return false
+    openDesignPreview(parts, sessionID)
+    return true
+  }
   const doneToolPaths = new Map<string, Set<string>>()
   createEffect(() => {
     const unsub = sdk.event.listen((evt) => {
       const e = evt.details
       const props = e.properties as Record<string, unknown> | undefined
-      if (e.type === "message.part.updated") {
-        const card = onDesignPreview(props?.part, params.id, sdk.directory)
-        if (card) {
-          setFilesRefreshKey((k) => k + 1)
-          void handleOpenResult(card)
-          return
-        }
-      }
+      if (e.type === "message.part.updated" && openDesignPreview(props?.part)) return
       const eventSessionID = props?.sessionID as string | undefined
       if (!eventSessionID) return
 
@@ -2662,7 +2668,7 @@ const sessionMessagesLoaded = createMemo(() => {
     try {
       const result = await sdk.client.session.command(input)
       if (input.command !== "compact" && input.command !== "summarize") {
-        return hasPendingDesign(result.data?.parts) ? "design-stopped" : true
+        return finishDesign(input.sessionID, result.data?.parts) ? "design-stopped" : true
       }
 
       const info = result.data?.info
@@ -4588,20 +4594,21 @@ const sessionMessagesLoaded = createMemo(() => {
             ...commandRequest,
             parts: [designCommandPart(artifactFolderPrefix, designScope(), names, index)],
           })
-          if (hasPendingDesign(result.data?.parts)) break
+          if (finishDesign(mainSid, result.data?.parts)) break
         }
       } else {
         // 无 Skill 时走普通 prompt；避免确认消息被 command 分支误拆。
         // displayText 已写入 part metadata，渲染端从同步回来的 part 读取——
         // 产物目录前缀拼进 text 与方案内容走同一条隐藏通道，气泡仍只显示 [confirm-plan xxx]。
         const promptText = artifactFolderPrefix ? artifactFolderPrefix + "\n" + message : message
-        await sdk.client.session.prompt({
+        const result = await sdk.client.session.prompt({
           sessionID: mainSid,
           agent: "octo_make",
           ...getModelRequest(modelKey),
           extra: MANUAL_INTERACTION,
           parts: [{ type: "text", text: promptText, metadata: { displayText: cmd, octoDesignScope: designScope() } }],
         })
+        finishDesign(mainSid, result.data?.parts)
       }
     } catch (err) {
       console.error("[MakePage] confirm plan to main session failed", err)
@@ -6158,7 +6165,7 @@ const sessionMessagesLoaded = createMemo(() => {
         ...getModelRequest(modelKey),
         extra: MANUAL_INTERACTION,
         parts,
-      }).catch(err => {
+      }).then(result => finishDesign(sessionId, result.data?.parts)).catch(err => {
         console.error("[MakePage] prompt failed", err)
         showOctoToast({ title: "发送失败", description: err instanceof Error ? err.message : String(err), variant: "error" })
       }).finally(() => {
