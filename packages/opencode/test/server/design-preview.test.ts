@@ -147,6 +147,17 @@ for (const backend of ["Hono", "Effect"] as const) {
         }
         const marker = path.join(root, ".octo-d2c.json")
         const tag = yield* Effect.promise(() => Bun.file(marker).text())
+        if (backend === "Effect") {
+          // Renaming the HTML entry must not opt a marked copy into ordinary same-origin rendering.
+          const plain = (name: string) => {
+            const query = new URLSearchParams({ directory: dir, path: path.relative(dir, path.join(root, name)), scope: "project" })
+            return HttpClient.get("/artifact/serve?" + query)
+          }
+          expect((yield* plain("css/app.css")).status).toBe(200)
+          expect((yield* plain("index.html")).status).toBe(404)
+          yield* write(path.join(root, "Renamed.html"), "<html>renamed</html>")
+          expect((yield* plain("Renamed.html")).status).toBe(404)
+        }
         const renamed = path.join(root, "../Renamed")
         yield* Effect.promise(() => rename(root, renamed))
         expect(yield* (yield* request("../Renamed/index.html?check=1")).json).toEqual({ kind: "design" })

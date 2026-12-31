@@ -4,6 +4,8 @@ import { HttpServerResponse } from "effect/unstable/http"
 import { InstanceHttpApi } from "../api"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
 import { File } from "@/file"
+import { OctoDesignImport } from "@/session/octo-design-import"
+import { lstat } from "node:fs/promises"
 import { Config } from "@/config/config"
 import * as InstanceState from "@/effect/instance-state"
 import path from "path"
@@ -625,10 +627,16 @@ export const artifactHandlers = HttpApiBuilder.group(InstanceHttpApi, "artifact"
         yield* Effect.fail(new HttpApiError.NotFound({}))
       }
 
+      const mimeType = getMime(relativePath)
+      if (mimeType === "text/html") {
+        // A renamed entry still belongs to its sandboxed import. Only an absent marker allows ordinary HTML.
+        const marker = path.join(path.dirname(resolvedPath), OctoDesignImport.marker)
+        const marked = yield* Effect.promise(() => lstat(marker).then(() => true, (error) => error.code !== "ENOENT"))
+        if (marked) return yield* Effect.fail(new HttpApiError.NotFound({}))
+      }
       const content = yield* fs.readFile(filePath).pipe(
         Effect.mapError(() => new HttpApiError.NotFound({}))
       )
-      const mimeType = getMime(relativePath)
 
       if (mimeType === "text/html") {
         const htmlStr = decodeHtmlBytes(content)
