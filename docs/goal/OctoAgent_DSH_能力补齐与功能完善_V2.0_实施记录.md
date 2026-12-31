@@ -691,7 +691,11 @@ if (rows.length > input.limit || from === 0 || windowSize >= MAX_PAGE_WINDOW_EVE
 - 安装：`.tmp/dsh04`（npm，669 包）+ Node 24.23.0（`.tmp/node24`；DSH 0.4 要求 `^24.22.3 || >=26.13.1`，本机默认 Node 20 不满足）。
 - `boundary-manifest` 守卫：**2 pass**——安装与仓库签名清单（949 文件 / sha `47466b77…`）一致，**边界四件套在本机全绿**。
 - M16 集成用例（此前整组 skip）：**4 pass**——计划批准 + 已决问题不可再应答、反馈→修订→再提交、驳回；团队任务事件端到端。
-- 全量 `test/runtime` 基线（DSH 0.4 + Node 24，本机）：**887 pass / 34 skip / 27 fail**（948 用例 / 146 文件 / 814 秒）。
+- 全量 `test/runtime` 基线（DSH 0.4 + Node 24，本机）：修复前 **887 pass / 34 skip / 27 fail**（948 用例 / 814 秒）→ 修复后（干净、无并发）**906 pass / 34 skip / 8 fail**（948 用例 / 752 秒）。
+- **本轮另外修了两处基线失败**（详见 [`本机基线失败归因`](./OctoAgent_DSH_本机基线失败归因_20261231.md)）：
+  - `octo-runtime` 插件在假 ctx 上调用 `ctx.inject` 崩溃 → 19 条断言此前根本没执行（控制面 token/请求体上限、能力 `exposed` 维度、队列动作、10 万事件附件、`session/search`、B17 凭据隔离）；加能力判断后恢复。
+  - httpapi 与 Hono 对"旧会话拒绝原生写入"的判断顺序不一致（409 / 404）→ 按 Hono 对齐 4 处；`routes` + `m13-goal-lifecycle` 13 pass。
+- 剩余 8 项：4 项稳定失败（M9-05 ×2、plugin control plane）待排查；4 项只在全量运行出现、单独运行通过（B17、Goal 生命周期 ×3、H05），属顺序/时序敏感。
 - **归因（是否由本轮改动引入）**：对全部 10 个含失败的文件，在我的服务端改动**之前**（`bc58036e6` 源码）与 HEAD 各跑一次——7 文件子集两边都是 38 pass / 21 fail，失败集合逐行相同；另 3 文件（`service.integration` / `plugin-manager.integration` / `m13-native-teams.integration`）改动前 48 pass / 5 fail、改动后 49 pass / 4 fail，差异只有 H05 在改动前失败而改动后通过。**没有任何"仅 HEAD 失败"的用例** → 本轮改动未引入新失败；H05 在全量基线里也失败过，属不稳定用例。
 - 失败集中在：控制面（`m10-a7`、`m9-control-plane`、`repro-authz`）、能力面（`m10-c6`）、`routes`、`m9-recovery` / `m9-stop-and-route`、`service` / `plugin-manager` 集成、`m13` 原生团队。**本轮只判定"是否由我引入"，未逐项归因这 27 项**。
 

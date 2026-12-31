@@ -1052,21 +1052,26 @@ export function apply(ctx, config = {}) {
   // prompt context. This is model-visible without becoming part of the command
   // input, so control commands keep their exact raw text and `/goal` objectives
   // do not acquire directory instructions.
-  ctx.inject(['systemPrompt'], (scope) => {
-    scope.systemPrompt.context({
-      name: 'octo:session-context',
-      order: scope.systemPrompt.getContextOrder('WORKING_DIRECTORY') + 5,
-      interpolate: false,
-      required: true,
-      text: (context) => {
-        const sessionId = context?.agent?.session?.id ?? context?.session?.id
-        if (typeof sessionId !== 'string') return ''
-        const stable = sessionContexts.get(sessionId) ?? ''
-        const turn = sessionTurnContexts.get(sessionId) ?? ''
-        return [stable, turn].filter((text) => text.length > 0).join('\n\n')
-      },
+  // A host without cordis' dynamic `inject` (an older host, or a test double
+  // that only implements the declared services) must not crash the plugin: the
+  // session context is then simply not injected.
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['systemPrompt'], (scope) => {
+      scope.systemPrompt.context({
+        name: 'octo:session-context',
+        order: scope.systemPrompt.getContextOrder('WORKING_DIRECTORY') + 5,
+        interpolate: false,
+        required: true,
+        text: (context) => {
+          const sessionId = context?.agent?.session?.id ?? context?.session?.id
+          if (typeof sessionId !== 'string') return ''
+          const stable = sessionContexts.get(sessionId) ?? ''
+          const turn = sessionTurnContexts.get(sessionId) ?? ''
+          return [stable, turn].filter((text) => text.length > 0).join('\n\n')
+        },
+      })
     })
-  })
+  }
 
   // M14 T1: tools.restrict() hides schema entries, but it can be missing or
   // fail, and the host lookup itself can be temporarily unknown. Enforce the

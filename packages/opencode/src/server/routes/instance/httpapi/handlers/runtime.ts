@@ -352,10 +352,12 @@ export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", 
           if (!runtimeEnabled()) return yield* Effect.fail(disabled())
           const sessionID = ctx.params.sessionID
           const directory = (yield* InstanceState.context).directory
-          if (!runtimeSessionOwnedBy(sessionID, directory)) return yield* Effect.fail(notMapped(sessionID))
+          // Parity with the Hono route: a legacy session is refused before the
+          // ownership check, so both stacks answer the same status for it.
           if (engineForSession(sessionID) === "legacy") {
             return yield* Effect.fail(refused("EngineLocked", "engine/legacy", "legacy sessions keep their original TaskPlan write path"))
           }
+          if (!runtimeSessionOwnedBy(sessionID, directory)) return yield* Effect.fail(notMapped(sessionID))
           const outcome = yield* bridgedWrite(() =>
             createRuntimeTeamTask(sessionID, {
               subject: ctx.payload.subject,
@@ -374,10 +376,12 @@ export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", 
           if (!runtimeEnabled()) return yield* Effect.fail(disabled())
           const sessionID = ctx.params.sessionID
           const directory = (yield* InstanceState.context).directory
-          if (!runtimeSessionOwnedBy(sessionID, directory)) return yield* Effect.fail(notMapped(sessionID))
+          // Parity with the Hono route: a legacy session is refused before the
+          // ownership check, so both stacks answer the same status for it.
           if (engineForSession(sessionID) === "legacy") {
             return yield* Effect.fail(refused("EngineLocked", "engine/legacy", "legacy sessions keep their original TaskPlan write path"))
           }
+          if (!runtimeSessionOwnedBy(sessionID, directory)) return yield* Effect.fail(notMapped(sessionID))
           const outcome = yield* bridgedWrite(() =>
             updateRuntimeTeamTask(sessionID, {
               taskId: ctx.payload.taskId,
@@ -400,10 +404,12 @@ export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", 
           if (!runtimeEnabled()) return yield* Effect.fail(disabled())
           const sessionID = ctx.params.sessionID
           const directory = (yield* InstanceState.context).directory
-          if (!runtimeSessionOwnedBy(sessionID, directory)) return yield* Effect.fail(notMapped(sessionID))
+          // Parity with the Hono route: a legacy session is refused before the
+          // ownership check, so both stacks answer the same status for it.
           if (engineForSession(sessionID) === "legacy") {
             return yield* Effect.fail(refused("EngineLocked", "engine/legacy", "legacy sessions keep their original TaskPlan write path"))
           }
+          if (!runtimeSessionOwnedBy(sessionID, directory)) return yield* Effect.fail(notMapped(sessionID))
           const outcome = yield* bridgedWrite(() => setRuntimeTeamTasksEnabled(sessionID, ctx.payload.enabled, directory))
           const failure = writeFailure(outcome, sessionID, "agent-team service")
           if (failure) return yield* Effect.fail(failure)
@@ -453,10 +459,12 @@ export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", 
           if (!runtimeEnabled()) return yield* Effect.fail(disabled())
           const sessionID = ctx.params.sessionID
           const directory = (yield* InstanceState.context).directory
-          if (!runtimeSessionOwnedBy(sessionID, directory)) return yield* Effect.fail(notMapped(sessionID))
+          // Parity with the Hono route: a legacy session is refused before the
+          // ownership check, so both stacks answer the same status for it.
           if (engineForSession(sessionID) === "legacy") {
             return yield* Effect.fail(refused("EngineLocked", "engine/legacy", "legacy sessions keep their original TaskPlan write path"))
           }
+          if (!runtimeSessionOwnedBy(sessionID, directory)) return yield* Effect.fail(notMapped(sessionID))
           const outcome = yield* bridgedWrite(() => runtimeGoalAction(sessionID, ctx.payload, directory))
           const failure = writeFailure(outcome, sessionID, "goal service")
           if (failure) return yield* Effect.fail(failure)
