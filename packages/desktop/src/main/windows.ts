@@ -29,7 +29,7 @@ import { CHANNEL } from "./constants"
 import { dockIcons } from "./dock-icons"
 import { insightDebugLog } from "./logging"
 import { rendererMediaResponse } from "./renderer-media"
-import { localDesignPreview, type PreviewSidecar } from "./local-design-preview"
+import { isDesignHost, localDesignPreview, type PreviewSidecar } from "./local-design-preview"
 
 const root = dirname(fileURLToPath(import.meta.url))
 const rendererRoot = join(root, "../renderer")
@@ -426,7 +426,7 @@ export function registerLocalProtocol(sidecar: () => PreviewSidecar | null) {
       absolutePath = filePath.replace(/^\/+/, "/")
     }
 
-    if (!existsSync(absolutePath)) {
+    if (!isDesignHost(url.hostname) && !existsSync(absolutePath)) {
       return new Response("File not found", { status: 404 })
     }
 
@@ -457,6 +457,7 @@ export function registerLocalProtocol(sidecar: () => PreviewSidecar | null) {
 
     try {
       const design = await localDesignPreview(absolutePath, url.searchParams.get("check") === "1", sidecar(), request)
+      if (!design && isDesignHost(url.hostname)) return new Response(null, { status: 404 })
       if (design && (!design.ok || !design.headers.get("Content-Type")?.startsWith("text/html"))) return design
 
       // HTML 需读内容做 bridge 注入;其余文件走 net.fetch 流式(pathToFileURL → ReadableStream body),

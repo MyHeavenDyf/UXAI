@@ -448,9 +448,12 @@ export async function probeDesignPreview(url: string, server?: ServerConnection.
       const result: { kind?: unknown; ticket?: unknown } = await response.json()
       if (result.kind === "plain") return { kind: "plain" } as const
       if (result.kind === "design") {
-        if (!password) return { kind: "design", url } as const
-        if (typeof result.ticket === "string" && /^[a-f0-9-]{36}$/.test(result.ticket))
-          return { kind: "design", url: `${base}t/${result.ticket}/index.html` } as const
+        const local = url.startsWith("local://")
+        if (!local && !password) return { kind: "design", url } as const
+        if (typeof result.ticket === "string" && /^[a-f0-9-]{36}$/.test(result.ticket)) {
+          const root = local ? `local://${result.ticket}.d2c/` : `${base}t/${result.ticket}/`
+          return { kind: "design", url: root + "index.html" } as const
+        }
       }
     }
   } catch {

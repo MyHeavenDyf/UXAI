@@ -56,7 +56,7 @@ export function PreviewPane(props: Props): JSX.Element {
   const isAudio = () => props.file.mime.startsWith("audio/")
   const isHtml = () => props.file.mime === "text/html" || props.file.kind === "html"
   const designSource = createDesignPreviewSource(
-    () => isElectronDesktop() ? undefined : designPreviewCandidate(props.file.path, props.sdkUrl, props.sdkDirectory),
+    () => designPreviewCandidate(props.file.path, props.sdkUrl, props.sdkDirectory),
     () => props.file.mtime,
   )
   const isMarkdown = () => props.file.mime === "text/markdown" || props.file.kind === "markdown"
@@ -151,40 +151,22 @@ export function PreviewPane(props: Props): JSX.Element {
             </Match>
 
             <Match when={isHtml()}>
-              <Show
-                when={isElectronDesktop()}
-                fallback={
-                  <iframe
-                    src={designSource() ?? getArtifactServeUrl(props.sdkUrl, props.sdkDirectory, props.file.sessionId, props.file.relativePath, props.scope)}
-                    sandbox="allow-scripts"
-                    style={{
-                      position: "absolute",
-                      top: "0",
-                      left: "0",
-                      width: "1920px",
-                      height: "1080px",
-                      border: "0",
-                      transform: `scale(${htmlScale()})`,
-                      "transform-origin": "top left",
-                    }}
-                  />
-                }
-              >
-                <iframe
-                  src={`${pathToLocalUrl(props.file.path)}?v=${props.file.mtime}`}
-                  sandbox="allow-scripts"
-                  style={{
-                    position: "absolute",
-                    top: "0",
-                    left: "0",
-                    width: "1920px",
-                    height: "1080px",
-                    border: "0",
-                    transform: `scale(${htmlScale()})`,
-                    "transform-origin": "top left",
-                  }}
-                />
-              </Show>
+              <iframe
+                src={designSource() ?? (isElectronDesktop()
+                  ? `${pathToLocalUrl(props.file.path)}?v=${props.file.mtime}`
+                  : getArtifactServeUrl(props.sdkUrl, props.sdkDirectory, props.file.sessionId, props.file.relativePath, props.scope))}
+                sandbox="allow-scripts"
+                style={{
+                  position: "absolute",
+                  top: "0",
+                  left: "0",
+                  width: "1920px",
+                  height: "1080px",
+                  border: "0",
+                  transform: `scale(${htmlScale()})`,
+                  "transform-origin": "top left",
+                }}
+              />
             </Match>
 
             <Match when={isMarkdown()}>

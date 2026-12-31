@@ -78,6 +78,23 @@ test("Web 探测只向当前服务发送认证头，页面及相对资源只携�
   }
 })
 
+test("桌面导入页面和相对资源只使用校验后的独立地址，不能退回本机路径", async () => {
+  const url = "local:///project/output/D2C_home/index.html"
+  const ticket = crypto.randomUUID()
+  const fetcher = spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json({ kind: "design", ticket }))
+    .mockResolvedValueOnce(Response.json({ kind: "design" }))
+  try {
+    const result = await probeDesignPreview(url, { url: "http://localhost", password: "private" })
+    expect(fetcher.mock.calls[0]?.[1]?.headers).toBeUndefined()
+    expect(result).toEqual({ kind: "design", url: `local://${ticket}.d2c/index.html` })
+    if (result.kind === "design") expect(new URL("../other.png", result.url).href).toBe(`local://${ticket}.d2c/other.png`)
+    expect(await probeDesignPreview(url)).toEqual({ kind: "blocked" })
+  } finally {
+    fetcher.mockRestore()
+  }
+})
+
 test("截图不作为设计稿预览入口", () => {
   const path = "outputs/D2C_home/screenshot.png"
   const url = getArtifactServeUrl("http://localhost:4096", "/project", "ses_example", path)
