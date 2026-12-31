@@ -11,7 +11,7 @@ export const SUMMARY_SYSTEM_PROMPT = [
   "本轮设计稿已通过 octo-mcp 下载并导入为 HTML 预览，当前任务到此结束，禁止再执行任何工具或修改操作。",
   "请用简短中文回复用户：",
   "1. 说明设计稿已导入，右侧可以查看原始页面。",
-  "2. 对照用户本轮原始需求，如果除了获取、还原或预览设计稿之外，还有其他尚未执行的修改或任务，请用无序列表逐条列出这些尚未执行的需求，并提示用户确认预览后回复「继续」即可进行修改。",
+  "2. 对照本轮原始需求和工具执行记录，逐条列出尚未执行的修改或任务，提示用户确认预览后回复「继续」。已完成的操作不再列为待办，执行结果不明确时注明需要核对。",
   "3. 如果用户没有其他需求，只需告知设计稿已导入、预览已就绪即可，不要编造未提及的需求，也不要输出任何 .octo 内部路径或设计口令。",
 ].join("\n")
 
@@ -50,7 +50,7 @@ export type Context = {
 }
 
 export type DesignTurn = {
-  preview?: Context
+  preview?: Context & { completed: Set<string> }
   transfer?: DesignTransfer
   delivered?: OctoDesignPreview
   sourceCode?: string
@@ -191,14 +191,16 @@ export function summaryRequest(turn: DesignTurn, parts: readonly PromptPartLike[
     .map((p) => typeof p.metadata?.displayText === "string" && p.metadata.displayText.trim()
       ? p.metadata.displayText : p.text?.replace(folderPrefix, ""))
     .join("\n")
-  return redact(turn, text.trim())
+  const completed = turn.preview?.completed
+  const facts = completed?.size ? "\n\n本轮已执行的工具操作\n- " + [...completed].join("\n- ") : ""
+  return redact(turn, text.trim() + facts)
 }
 
 export function deliveryText(turn: DesignTurn, request: string, summary: string | undefined, child: boolean) {
   // Never publish a partial or unsafe completion. Keep the original request available on “继续”.
   const ready = "设计稿已导入，HTML 预览已就绪。"
   const text = summary && redact(turn, summary) === summary ? summary
-    : request ? ready + "\n\n以下原始需求中，除导入和预览外的操作尚未执行。回复「继续」可接着处理。\n\n> " + request.replaceAll("\n", "\n> ")
+    : request ? ready + "\n\n未能生成待办清单。回复「继续」后，我会核对以下记录，只处理未完成的需求。\n\n> " + request.replaceAll("\n", "\n> ")
     : ready
   const skills = !child && turn.preview?.remainingSkills
   return skills && skills.length ? text + "\n\n尚未执行的 Skill：" + skills.map((name) => "/" + redact(turn, name)).join("、") : text

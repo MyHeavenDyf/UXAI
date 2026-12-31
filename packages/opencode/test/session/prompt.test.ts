@@ -3709,6 +3709,9 @@ concurrentDesign.live(
         expect(done.find((p) => p.tool === "edit")?.state.output).toContain("未执行后续操作")
         expect(done.find((p) => p.tool === "testfixture_probe")?.state.output).toContain("already running finished")
         expect((yield* llm.inputs)[1].tools).toBeUndefined()
+        const facts = JSON.stringify((yield* llm.inputs)[1].messages)
+        expect(facts).toContain("testfixture_probe")
+        expect(facts).not.toContain("nav.html")
 
         yield* llm.tool("edit", edit)
         yield* llm.text("已修改")
@@ -3728,19 +3731,24 @@ itDesign.live(
   () =>
     provideTmpdirServer(
       Effect.fnUntraced(function* ({ dir, llm }) {
-        const { prompt, chat, request } = yield* designSession("Summary fallback")
+        const { prompt, chat, request } = yield* designSession("Summary fallback", "octo_design")
         const metadata = { octoDesignScope: "project" }
         const source = path.join(dir, ".octo", "订单详情", "index.html")
         yield* Effect.promise(() => Bun.write(source, "original"))
+        yield* llm.tool("write", { filePath: path.join(dir, "notes.txt"), content: "private note body" })
         yield* llm.tool(designTool, { input: "d4Sc9e87", projectRoot: dir })
         yield* llm.push(httpError(500, "summary unavailable"))
         const reply = yield* prompt.prompt({
           ...request,
-          parts: [{ type: "text", text: "d4Sc9e87 获取设计数据，生成 HTML，把导航改成深色", metadata }],
+          parts: [{ type: "text", text: "先写 notes.txt，再获取设计数据 d4Sc9e87，把导航改成深色", metadata }],
         })
         expect(reply.info).toMatchObject({ role: "assistant", finish: "stop" })
         if (reply.info.role === "assistant") expect(reply.info.error).toBeUndefined()
-        expect(JSON.stringify(reply.parts)).not.toContain("d4Sc9e87")
+        expect(yield* Effect.promise(() => Bun.file(path.join(dir, "notes.txt")).text())).toBe("private note body")
+        for (const text of [JSON.stringify((yield* llm.inputs).at(-1)?.messages), JSON.stringify(reply.parts)]) {
+          expect(text).toContain("write notes.txt")
+          expect(text).not.toMatch(/d4Sc9e87|private note body|\.octo\//)
+        }
         expect(reply.parts).toContainEqual(
           expect.objectContaining({
             type: "text",
@@ -3754,7 +3762,7 @@ itDesign.live(
             }),
           }),
         )
-        expect(yield* llm.calls).toBe(2)
+        expect(yield* llm.calls).toBe(3)
       }),
       { git: true, config: providerCfg },
     ),

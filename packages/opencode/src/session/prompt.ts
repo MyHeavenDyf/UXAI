@@ -1015,6 +1015,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 )
                 if (options.abortSignal?.aborted) {
                   yield* input.processor.completeToolCall(options.toolCallId, output)
+                } else if (design && item.id !== "task" && !record(output.metadata).exit) {
+                  // Delegated tools share this turn. Keep titles only, never arguments or file contents.
+                  design.completed.add([item.id, output.title].filter(Boolean).join(" "))
                 }
                 return output
               }), options.abortSignal),
@@ -1159,6 +1162,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               }
               if (opts.abortSignal?.aborted) {
                 yield* input.processor.completeToolCall(opts.toolCallId, output)
+              } else if (design && !designTool && !result.isError) {
+                design.completed.add(key)
               }
               return output
             }), opts.abortSignal),
@@ -2766,6 +2771,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           const preview = design && {
             ...design, directory: session.directory, sessionID: session.id, messageID: message.info.id,
             pending: new Map<string, string>(),
+            completed: new Set<string>(),
           }
           if (transfer || preview) designTurns.set(message.info.id, { preview, transfer })
         }
