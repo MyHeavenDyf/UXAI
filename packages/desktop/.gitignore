@@ -35,3 +35,4 @@ runtime/runtime-manifest.json
 runtime/licenses
 runtime/THIRD_PARTY_NOTICES.md
 runtime/THIRD_PARTY_PACKAGES.md
+resources/build-info.json

@@ -105,6 +105,10 @@ const getBase = (): Configuration => ({
   // jk-j60099994-replace-with-dyf-bridge-builder-files-end
   extraResources: [
     {
+      from: "resources/build-info.json",
+      to: "build-info.json",
+    },
+    {
       from: "native/",
       to: "native/",
       filter: ["index.js", "index.d.ts", "build/Release/mac_window.node", "swift-build/**"],
