@@ -1,13 +1,13 @@
 import { expect, test } from "@playwright/test"
 import { fixture } from "../../../opencode/test/runtime/octo-fixture"
-import { readFile, readdir, realpath, writeFile } from "node:fs/promises"
+import { mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises"
 import { execFileSync } from "node:child_process"
 import { createServer } from "node:net"
 import { existsSync } from "node:fs"
 import { once } from "node:events"
 import path from "node:path"
 import { createHash } from "node:crypto"
-import { closeApp, connectPackaged, decide, launchPackaged, live, openSession, sendPrompt, snapshot, type Client } from "./packaged"
+import { assertInstalledApp, closeApp, connectPackaged, decide, launchPackaged, live, newSessionFromSidebar, openSessionFromSidebar, sendPrompt, settleApp, snapshot, type Client } from "./packaged"
 
 const installed = process.env.OCTO_M3_APP
 const installer = process.env.OCTO_M3_INSTALLER ?? ""
@@ -24,7 +24,7 @@ type Message = {
 test("M3 installer acceptance", async ({}, info) => {
   test.setTimeout(900_000)
   expect(installed, "OCTO_M3_APP must point at the installed app executable").toBeTruthy()
-  const exe = await realpath(installed!)
+  const exe = assertInstalledApp(await realpath(installed!))
   const resources = path.resolve(exe, "../../Resources")
   const repo = path.resolve("../..")
   const archive = await readFile(path.join(resources, "app.asar"))
@@ -41,12 +41,15 @@ test("M3 installer acceptance", async ({}, info) => {
   // The packaged app resolves its data directory from the OS account, not from $HOME, so the
   // only way to keep it away from the real profile is the app's own test-profile hook.
   const profile = path.join(f.root, "profile")
+  const migrationSource = path.join(f.root, "migration-source")
+  await mkdir(migrationSource, { recursive: true })
+  const skipMigration = process.env.OCTO_M3_SKIP_MIGRATION === "1"
   const env = {
     ...f.env,
     PATH: "/usr/bin:/bin",
     TMPDIR: f.root,
     OCTO_TEST_USER_DATA: profile,
-    OCTO_TEST_SKIP_MIGRATION: "1",
+    ...(skipMigration ? { OCTO_TEST_SKIP_MIGRATION: "1" } : { OCTO_TEST_MIGRATION_SOURCE: migrationSource }),
     OPENCODE_RUNTIME_PLUGIN_ROOT: path.join(resources, "runtime-plugins"),
     OPENCODE_CONFIG: path.join(f.env.XDG_CONFIG_HOME, "opencode", "opencode.json"),
   }
@@ -67,6 +70,13 @@ test("M3 installer acceptance", async ({}, info) => {
   const evidence: Record<string, unknown> = {
     installer: { path: installer, size: installerSize, sha256: installerSha256 },
     head: process.env.OCTO_HEAD ?? "",
+    gate: "G1",
+    mode: "B",
+    priority: "P0",
+    apiFallback: false,
+    devPackage: false,
+    attempt: Number(process.env.OCTO_ATTEMPT ?? 1),
+    planVersion: process.env.OCTO_PLAN_VERSION,
     steps,
   }
   let failure: Error | null = null
@@ -112,11 +122,18 @@ test("M3 installer acceptance", async ({}, info) => {
     await run("首次启动与三类进程", async () => {
       app = await start()
       // Isolated user data: exactly the throw-away profile, never the real one.
+      const root = await realpath(f.root)
       const userData = await realpath(await app.evaluate(({ app }) => app.getPath("userData")))
       expect(userData).toBe(await realpath(profile))
-      expect(userData.startsWith(await realpath(f.root) + path.sep)).toBe(true)
+      expect(userData.startsWith(root + path.sep)).toBe(true)
+      const sessionData = await realpath(await app.evaluate(({ app }) => app.getPath("sessionData")))
+      const logs = await realpath(await app.evaluate(({ app }) => app.getPath("logs")))
+      expect(sessionData.startsWith(root + path.sep), "sessionData must be isolated").toBe(true)
+      expect(logs.startsWith(root + path.sep), "logs must be isolated").toBe(true)
       expect(await app.evaluate(({ app }) => app.isPackaged && app.getVersion())).toBeTruthy()
       evidence.userData = userData
+      evidence.sessionData = sessionData
+      evidence.logs = logs
       evidence.appVersion = await app.evaluate(({ app }) => app.getVersion())
       client = await connectPackaged(app, { profile, resources, directory: f.workspace })
       const main = app.process().pid!
@@ -147,20 +164,13 @@ test("M3 installer acceptance", async ({}, info) => {
 
     await run("Make 页面与从界面创建会话", async () => {
       await expect.poll(() => client!.page.url(), { timeout: 30000 }).toMatch(/#\/make/)
-      // A session is prepared through the API so the project dialog has a folder to preselect;
-      // the first message itself is sent from the composer, and the application may start its
-      // own session for it, so the session under test is the one the window ends up on.
-      const prepared = ((await (await client!.request("/session", { agent: "octo_design" })).json()) as { id: string }).id
-      evidence.preparedSession = prepared
-      await openSession(client!, prepared)
+      // The session must be created by the composer, not prepared through /session.
+      await settleApp(client!)
       f.release()
       await send("H03-APPEND append once " + f.id)
       await expect(dialog()).toBeVisible({ timeout: 45000 })
       const current = () => client!.page.url().split("/make/")[1]?.split(/[?#]/)[0] ?? ""
-      await expect
-        .poll(() => current() !== prepared && current().startsWith("ses_"), { timeout: 8000 })
-        .toBe(true)
-        .catch(() => {})
+      await expect.poll(() => current().startsWith("ses_"), { timeout: 15000 }).toBe(true)
       sessionId = current()
       expect(sessionId).toMatch(/^ses_/)
       evidence.session = sessionId
@@ -227,9 +237,9 @@ test("M3 installer acceptance", async ({}, info) => {
     })
 
     await run("会话历史重新打开", async () => {
-      // Leave to a new chat and come back to the session inside the application.
-      await client!.page.goto(client!.page.url().split("#")[0]! + "#/make", { waitUntil: "domcontentloaded" })
-      await openSession(client!, sessionId, "H03-APPEND append once " + f.id)
+      // Leave to a new chat and come back through the project/session sidebar.
+      await newSessionFromSidebar(client!)
+      await openSessionFromSidebar(client!, sessionId, "H03-APPEND append once " + f.id)
       const rows = await messages()
       const texts = userTexts(rows)
       evidence.userTexts = texts.map((text) => text.slice(0, 300))
@@ -249,7 +259,7 @@ test("M3 installer acceptance", async ({}, info) => {
       await closeApp(app!)
       app = await start()
       client = await connectPackaged(app, { profile, resources, directory: f.workspace })
-      await openSession(client, sessionId)
+      await openSessionFromSidebar(client, sessionId)
       const rows = await messages()
       expect(rows.map((row) => row.info.id)).toEqual(beforeRestart)
       expect(await writes()).toBe("write\n")
@@ -290,7 +300,7 @@ test("M3 installer acceptance", async ({}, info) => {
           { timeout: 60000 },
         )
         .toBe(true)
-      await openSession(client!, sessionId)
+      await openSessionFromSidebar(client!, sessionId)
       // A fresh call id, so the scripted model issues a second controlled write.
       await send("H03-AGAIN " + f.id)
       await expect(dialog()).toBeVisible({ timeout: 45000 })

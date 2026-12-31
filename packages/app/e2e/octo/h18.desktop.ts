@@ -6,7 +6,7 @@ import path from "node:path"
 import { once } from "node:events"
 import { createHash } from "node:crypto"
 import { record } from "./report"
-import { closeApp, connectPackaged, decide, launchPackaged, live, openSession, settleApp, snapshot, type Client } from "./packaged"
+import { assertInstalledApp, closeApp, connectPackaged, decide, launchPackaged, live, openSessionFromSidebar, sendPrompt, settleApp, snapshot, type Client } from "./packaged"
 
 const target = process.env.OCTO_H18_TARGET ?? "desktop"
 const running = process.env.OCTO_H18_RUNNING === "1"
@@ -24,8 +24,10 @@ type Message = {
 
 test(`H18 ${target} ${faultWindow}`, async ({}, info) => {
   test.setTimeout(900_000)
-  // Launch only the test-profile capable local development package.
-  const exe = await realpath("../desktop/dist/m2-local/mac/Octo Agent Dev.app/Contents/MacOS/Octo Agent Dev")
+  // Formal H18 must run the installed copy; the development bundle is not admissible evidence.
+  const installed = process.env.OCTO_INSTALLED_APP
+  if (!installed) throw new Error("OCTO_INSTALLED_APP is required for formal H18 (install the package first)")
+  const exe = assertInstalledApp(await realpath(installed))
   const archive = await readFile(path.resolve(exe, "../../Resources/app.asar"))
   expect(archive.includes("OCTO_TEST_USER_DATA") && archive.includes("OCTO_TEST_SKIP_MIGRATION")).toBe(true)
   const resources = path.resolve(exe, "../../Resources")
@@ -47,60 +49,61 @@ test(`H18 ${target} ${faultWindow}`, async ({}, info) => {
         PATH: f.env.PATH ?? "/usr/bin:/bin",
         TMPDIR: f.root,
         OCTO_TEST_USER_DATA: profile,
-        OCTO_TEST_SKIP_MIGRATION: "1",
+        ...(process.env.OCTO_H18_MIGRATION === "1" ? {} : { OCTO_TEST_SKIP_MIGRATION: "1" }),
         OPENCODE_RUNTIME_PLUGIN_ROOT: path.resolve(exe, "../../Resources/runtime-plugins"),
         OPENCODE_CONFIG: path.join(f.env.XDG_CONFIG_HOME, "opencode", "opencode.json"),
       },
     })
-  const connect = (app: Awaited<ReturnType<typeof start>>) =>
-    connectPackaged(app, { profile, resources, directory: f.workspace })
+  const connect = async (app: Awaited<ReturnType<typeof start>>) => {
+    const client = await connectPackaged(app, { profile, resources, directory: f.workspace })
+    const root = await realpath(f.root)
+    const sessionData = await realpath(await app.evaluate(({ app }) => app.getPath("sessionData")))
+    const logs = await realpath(await app.evaluate(({ app }) => app.getPath("logs")))
+    expect(sessionData.startsWith(root + path.sep), "sessionData must be isolated").toBe(true)
+    expect(logs.startsWith(root + path.sep), "logs must be isolated").toBe(true)
+    return client
+  }
   const file = (name: string) => path.join(f.workspace, name)
   const writes = () => readFile(file("writes"), "utf8")
   const expectedWrites = (count: number) => "write\n".repeat(count)
-  const prompt = (stage: string) => ({
-    agent: "octo_design",
-    model: { providerID: "octo-test", modelID: "test-model" },
-    parts: [{ type: "text", text: stage + " " + f.id }],
-  })
   const app = await start()
   const startedAt = Date.now()
-  const evidence: Record<string, unknown> = { target, window: faultWindow, executor, head: process.env.OCTO_HEAD ?? "" }
+  const evidence: Record<string, unknown> = {
+    target,
+    window: faultWindow,
+    executor,
+    head: process.env.OCTO_HEAD ?? "",
+    gate: "G2",
+    mode: "B",
+    priority: "P0",
+    attempt: Number(process.env.OCTO_ATTEMPT ?? 1),
+    planVersion: process.env.OCTO_PLAN_VERSION,
+  }
   let failure: Error | null = null
   let reopened: Awaited<ReturnType<typeof start>> | undefined
   let active: Client | undefined
   try {
     const first = await connect(app)
     active = first
+    await settleApp(first)
     f.release()
-    const session = (await (await first.request("/session", { agent: "octo_design" })).json()) as { id: string }
-    await first.request("/session/" + session.id + "/prompt_async", prompt("H07-APPEND"))
-    const url = "/session/" + session.id + "/prompt_async"
+    // The session and the first prompt must be created through the UI, not /session.
+    await sendPrompt(first, "H07-APPEND " + f.id)
+    const currentSession = (client: Client) => client.page.url().split("/make/")[1]?.split(/[?#]/)[0] ?? ""
+    await expect.poll(() => currentSession(first).startsWith("ses_"), { timeout: 15000 }).toBe(true)
+    const sessionId = currentSession(first)
     const messages = async (client = first) =>
-      (await (await client.request("/session/" + session.id + "/message")).json()) as Message[]
+      (await (await client.request("/session/" + sessionId + "/message")).json()) as Message[]
     const pending = async (client = first) =>
       (await (await client.request("/permission")).json()) as { id: string; sessionID: string }[]
     const userTexts = (rows: Message[]) =>
       rows.filter((row) => row.info.role === "user").map((row) => row.parts.map((part) => part.text ?? "").join(""))
-    // After an application restart the window does not reliably render live updates for prompts
-    // sent through the API. For the desktop fault the recovery verdict rests on the API and
-    // process evidence, and the UI state is recorded as an observation with a screenshot.
-    const ui = target !== "desktop"
-    const visible = (text: string) =>
-      client.page.getByText(text, { exact: false }).first().isVisible().catch(() => false)
     const answer = async (text: string) => {
-      if (ui) await expect(client.page.getByText(text, { exact: false })).toHaveCount(1, { timeout: 30000 })
-      else ((evidence.ui ??= {}) as Record<string, boolean>)[text.split("-")[0]!] = await visible(text)
+      await expect(client.page.getByText(text, { exact: false })).toHaveCount(1, { timeout: 30000 })
     }
-    const reply = async (name: RegExp, kind: "reject" | "once") => {
-      if (ui || (await client.page.getByRole("button", { name }).first().isVisible().catch(() => false))) {
-        await decide(client, name)
-        evidence.confirmVia = "ui"
-        return
-      }
-      const [request] = await pending(client)
-      expect((await client.request("/permission/" + request!.id + "/reply", { reply: kind })).ok).toBe(true)
-      evidence.confirmVia = "api"
-      evidence.confirmReason = "应用重启后界面未显示权限弹窗，改用同一权限接口答复"
+    const reply = async (name: RegExp) => {
+      await decide(client, name)
+      evidence.confirmVia = "ui"
     }
     const waiting = async () => {
       if (f.events.length > 1) throw Error("unexpected tool output " + String(f.events.at(-1)?.result).slice(0, 250))
@@ -183,14 +186,11 @@ test(`H18 ${target} ${faultWindow}`, async ({}, info) => {
       .toBe(true)
     evidence.recoveryMs = Date.now() - killedAt
     // The session page really shows this session, also after an application restart.
-    if (ui) await openSession(client, session.id, "H07-APPEND " + f.id)
-    else {
-      await openSession(client, session.id)
-      evidence.uiReopen = (await visible("H07-APPEND " + f.id)) ? "rendered" : "not-rendered"
-    }
+    await openSessionFromSidebar(client, sessionId, "H07-APPEND " + f.id)
+    evidence.uiReopen = "rendered"
 
     // Same call id resubmitted: the interrupted operation must not be replayed blindly.
-    await client.request(url, prompt("H07-SAME"))
+    await sendPrompt(client, "H07-SAME " + f.id)
     await expect.poll(() => f.events.at(-1)?.result, { timeout: 45000 }).toContain("Interrupted operation already submitted")
     expect(f.events.map((e) => e.action)).toEqual(["sh append.sh", "sh append.sh", "done"])
     expect(await writes()).toBe(expectedWrites(running ? 0 : 1))
@@ -202,7 +202,7 @@ test(`H18 ${target} ${faultWindow}`, async ({}, info) => {
     await answer("same-" + f.id)
 
     // A read-only operation is allowed to run after the recovery.
-    await client.request(url, prompt("H07-CHECK"))
+    await sendPrompt(client, "H07-CHECK " + f.id)
     await expect.poll(() => f.events.filter((e) => e.action === "cat result.md").length, { timeout: 45000 }).toBe(1)
     await expect.poll(() => f.events.at(-1)?.action, { timeout: 45000 }).toBe("done")
     // The read-back reflects the real file: one line when the first append landed, none when it did not.
@@ -212,9 +212,9 @@ test(`H18 ${target} ${faultWindow}`, async ({}, info) => {
     expect(await writes()).toBe(expectedWrites(running ? 0 : 1))
 
     // A non-idempotent retry under a new call id must wait for the user instead of executing.
-    await client.request(url, prompt("H07-RETRY"))
+    await sendPrompt(client, "H07-RETRY " + f.id)
     await expect.poll(() => pending(client), { timeout: 45000 }).toHaveLength(1)
-    expect((await pending(client))[0]!.sessionID).toBe(session.id)
+    expect((await pending(client))[0]!.sessionID).toBe(sessionId)
     await new Promise((resolve) => setTimeout(resolve, 1500))
     expect(await writes()).toBe(expectedWrites(running ? 0 : 1))
     // The model has issued the retry as a third append request, but nothing ran while it waits.
@@ -224,28 +224,21 @@ test(`H18 ${target} ${faultWindow}`, async ({}, info) => {
       "h07_retry_" + f.id,
     ])
     const dialog = client.page.locator('[data-component="permission-dialog"]')
-    if (ui) {
-      await expect(dialog).toBeVisible({ timeout: 20000 })
-      await expect(dialog.locator("button").filter({ hasText: /Allow always|Always allow|始终允许/ })).toHaveCount(0)
-      await expect(client.page.getByText(/上次操作中断|interrupted operation/i)).toBeVisible()
-    } else {
-      evidence.dialogVisible = await dialog.isVisible().catch(() => false)
-      evidence.bannerVisible = await client.page
-        .getByText(/上次操作中断|interrupted operation/i)
-        .first()
-        .isVisible()
-        .catch(() => false)
-    }
-    await reply(/^(拒绝|Deny)$/i, "reject")
+    await expect(dialog).toBeVisible({ timeout: 20000 })
+    await expect(dialog.locator("button").filter({ hasText: /Allow always|Always allow|始终允许/ })).toHaveCount(0)
+    await expect(client.page.getByText(/上次操作中断|interrupted operation/i)).toBeVisible()
+    evidence.dialogVisible = true
+    evidence.bannerVisible = true
+    await reply(/^(拒绝|Deny)$/i)
     await expect
       .poll(() => f.events.some((e) => String(e.result).includes("Previous outcome unknown")), { timeout: 45000 })
       .toBe(true)
     expect(await writes()).toBe(expectedWrites(running ? 0 : 1))
 
     // After the user confirms once, the operation runs exactly once more.
-    await client.request(url, prompt("H07-AGAIN"))
+    await sendPrompt(client, "H07-AGAIN " + f.id)
     await expect.poll(() => pending(client), { timeout: 45000 }).toHaveLength(1)
-    await reply(/^(允许一次|Allow once)$/i, "once")
+    await reply(/^(允许一次|Allow once)$/i)
     await expect.poll(() => writes(), { timeout: 45000 }).toBe(expectedWrites(running ? 1 : 2))
     await expect.poll(() => f.events.at(-1)?.action, { timeout: 45000 }).toBe("done")
     expect(f.events.at(-2)?.callID).toBe("h07_again_" + f.id)
@@ -257,16 +250,6 @@ test(`H18 ${target} ${faultWindow}`, async ({}, info) => {
     )
     expect(new Set(final.map((row) => row.info.id)).size).toBe(final.length)
     await answer("again-" + f.id)
-    if (!ui) {
-      // Reload once and record what the window renders from history; this is an observation.
-      await client.page.reload({ waitUntil: "domcontentloaded" }).catch(() => {})
-      await settleApp(client)
-      await openSession(client, session.id)
-      const texts = ["H07-APPEND", "H07-SAME", "H07-CHECK", "H07-RETRY", "H07-AGAIN", "same", "check", "retry", "again"]
-      evidence.uiHistory = Object.fromEntries(
-        await Promise.all(texts.map(async (text) => [text, await visible(text + (text.startsWith("H07") ? " " : "-") + f.id)])),
-      )
-    }
 
     const currentMain = (reopened ?? app).process().pid!
     const liveTree = live()
@@ -324,6 +307,8 @@ test(`H18 ${target} ${faultWindow}`, async ({}, info) => {
       startedAt,
       evidence: ["h18.json", "trace*.zip"],
       head: process.env.OCTO_HEAD ?? "",
+      devPackage: false,
+      apiFallback: false,
     }).catch((error) => {
       console.error("variant record failed", error)
       if (!failure) throw error

@@ -51,7 +51,18 @@ app.setPath(
   "userData",
   TEST_USER_DATA ?? (onboardingTestRoot ? join(onboardingTestRoot, "desktop") : join(app.getPath("appData"), appId)),
 )
+if (TEST_USER_DATA) {
+  mkdirSync(TEST_USER_DATA, { recursive: true })
+  mkdirSync(join(TEST_USER_DATA, "session"), { recursive: true })
+  app.setPath("sessionData", join(TEST_USER_DATA, "session"))
+}
 if (onboardingTestRoot) app.setPath("sessionData", join(onboardingTestRoot, "session"))
+const testLogsRoot = TEST_USER_DATA ?? onboardingTestRoot
+if (testLogsRoot) {
+  const logs = join(testLogsRoot, "logs")
+  mkdirSync(logs, { recursive: true })
+  app.setPath("logs", logs)
+}
 const logger = initLogging()
 const autoUpdater = process.platform === "win32" ? new WindowsUpdater() : pkg.autoUpdater
 
@@ -263,7 +274,7 @@ function setupApp() {
       mode: "system"
     });
     setupDownloadInterceptor()
-    if (!TEST_ONBOARDING && !SKIP_MIGRATION) {
+    if (!TEST_ONBOARDING && !SKIP_MIGRATION && !(TEST_USER_DATA && !process.env.OCTO_TEST_MIGRATION_SOURCE)) {
       migrateAppId()
       migrate()
     }

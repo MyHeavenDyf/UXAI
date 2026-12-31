@@ -8,38 +8,132 @@ import { executors, selectors } from "./variants"
 import { recordBlocked } from "./report"
 import { buildSummary, renderMarkdown, type RunInfo, type RunRecord, type Suite } from "./summary"
 
-const flags = process.argv.slice(2).filter((arg) => arg.startsWith("--"))
+const args = process.argv.slice(2)
+const flags = args.filter((arg) => arg.startsWith("--"))
+const value = (name: string) => {
+  const prefix = name + "="
+  const item = flags.find((flag) => flag.startsWith(prefix))
+  return item ? item.slice(prefix.length) : undefined
+}
 const only = flags.filter((flag) => flag.startsWith("--only=")).map((flag) => flag.slice("--only=".length))
-const options = ["--require-clean", "--m3"]
-const unknown = flags.filter((flag) => !options.includes(flag) && !flag.startsWith("--only=") && !selectors[flag])
+const cases = (value("--cases") ?? "")
+  .split(",")
+  .map((item) => item.trim())
+  .filter(Boolean)
+const options = ["--require-clean", "--m3", "--dry-run"]
+const valueOptions = ["--only", "--cases", "--installer", "--installed-app", "--plan", "--plan-version", "--attempt"]
+const known = (flag: string) =>
+  options.includes(flag) || valueOptions.some((name) => flag === name || flag.startsWith(name + "=")) || Boolean(selectors[flag])
+const unknown = flags.filter((flag) => !known(flag))
 const unknownOnly = only.filter((id) => !executors.some((executor) => executor.id === id))
-if (unknown.length || unknownOnly.length) {
+const unknownCases = cases.filter(
+  (item) => !selectors[item] && !selectors["--" + item] && !executors.some((executor) => executor.id === item),
+)
+if (unknown.length || unknownOnly.length || unknownCases.length) {
   console.error(
-    `未知参数：${[...unknown, ...unknownOnly].join(", ")}\n用法：bun ./e2e/octo/run.ts [${Object.keys(selectors).join(" ")}] [--only=<执行器 ID>] ${options.join(" ")}`,
+    `未知参数：${[...unknown, ...unknownOnly, ...unknownCases].join(", ")}\n用法：bun ./e2e/octo/run.ts [${Object.keys(selectors).join(" ")}] [--cases=<selector,id>] [--only=<执行器 ID>] [--plan=<plan.json>] [--installer=<dmg>] [--installed-app=<exe>] [--dry-run] ${options.join(" ")}`,
   )
   process.exit(2)
 }
 const requireClean = flags.includes("--require-clean")
+const dryRun = flags.includes("--dry-run")
+const planPath = value("--plan")
+type PlanFile = { planVersion?: string; scope?: string[]; selectors?: string[]; installer?: string; installedApp?: string }
+const plan: PlanFile = planPath ? (JSON.parse(readFileSync(path.resolve(planPath), "utf8")) as PlanFile) : {}
+if (planPath && (only.length || cases.length || flags.some((flag) => selectors[flag]))) {
+  console.error("--plan 不能与选择器、--cases 或 --only 同时使用；计划文件必须给出完整执行范围")
+  process.exit(2)
+}
+const resolveCase = (item: string) => selectors[item] ?? selectors["--" + item] ?? (executors.some((executor) => executor.id === item) ? [item] : [])
+const planScope = plan.scope ?? plan.selectors?.flatMap(resolveCase) ?? []
 const selected = flags.flatMap((flag) => selectors[flag] ?? [])
-const scope = only.length ? only : selected.length ? selected : ["browser:H01"]
+const caseScope = cases.flatMap(resolveCase)
+const scope = planPath ? planScope : only.length ? only : [...new Set([...selected, ...caseScope])]
+const planVersion = value("--plan-version") ?? plan.planVersion
+const installerPath = value("--installer") ?? plan.installer
+const installedApp = value("--installed-app") ?? plan.installedApp ?? process.env.OCTO_INSTALLED_APP
+const attempt = Number(value("--attempt") ?? 1)
+if (!Number.isInteger(attempt) || attempt < 1) {
+  console.error("--attempt 必须是正整数")
+  process.exit(2)
+}
+if (!scope.length && !flags.includes("--m3")) {
+  console.error("没有指定执行范围。请显式传入选择器、--cases、--only、--plan 或 --m3；不再默认执行 browser:H01")
+  process.exit(2)
+}
+const unknownScope = scope.filter((id) => !executors.some((executor) => executor.id === id))
+if (unknownScope.length) {
+  console.error("执行范围包含未知执行器：" + unknownScope.join(", "))
+  process.exit(2)
+}
 const id = randomUUID()
-if (Bun.version !== baseline.bun) throw new Error("Bun must be " + baseline.bun)
+if (Bun.version !== baseline.bun) throw new Error("Bun must be " + baseline.bun + " (use bunx --bun bun@1.3.13)")
 const platform = process.platform + "-" + process.arch
 if (platform !== baseline.platform) throw new Error("This baseline is for " + baseline.platform)
 
-const dir = "e2e/test-results/octo-" + id
-mkdirSync(dir, { recursive: true })
 const chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 const chromeBin = process.env.OCTO_CHROME_BIN || (existsSync(chrome) ? chrome : undefined)
 const node = process.env.OCTO_NODE_BIN || path.resolve("../desktop/runtime/node/bin/node")
 const dsh = process.env.OCTO_DSH_BIN || path.resolve("../desktop/runtime/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js")
 const sdk = process.env.OPENCODE_PLUGIN_SDK_DIR || path.resolve("../desktop/resources/plugin-sdk")
-const packaged = path.resolve("../desktop/dist/m2-local/mac/Octo Agent Dev.app/Contents/MacOS/Octo Agent Dev")
 const version = (file: string) => (JSON.parse(readFileSync(file, "utf8")) as { version: string }).version
-const nodeVersion = execFileSync(node, ["-p", "process.versions.node"], { encoding: "utf8" }).trim()
-const dshVersion = version(path.resolve(dsh, "../../package.json"))
-if (nodeVersion !== baseline.node) throw new Error(`Node must be ${baseline.node}, staged runtime is ${nodeVersion}`)
-if (dshVersion !== baseline.dsh) throw new Error(`DSH must be ${baseline.dsh}, staged runtime is ${dshVersion}`)
+const nodeVersion = existsSync(node) ? execFileSync(node, ["-p", "process.versions.node"], { encoding: "utf8" }).trim() : "missing"
+const dshVersion = existsSync(dsh) ? version(path.resolve(dsh, "../../package.json")) : "missing"
+const browserScope = scope.some((executorId) => executors.find((executor) => executor.id === executorId)?.kind === "browser")
+if (browserScope && nodeVersion !== baseline.node) throw new Error(`Node must be ${baseline.node}, staged runtime is ${nodeVersion}`)
+if (browserScope && dshVersion !== baseline.dsh) throw new Error(`DSH must be ${baseline.dsh}, staged runtime is ${dshVersion}`)
+const desktopRoot = path.resolve("../desktop")
+const isDevPackagePath = (file: string) => {
+  const resolved = path.resolve(file)
+  return resolved.startsWith(desktopRoot + path.sep) || resolved.includes("m2-local")
+}
+const devPackage = Boolean(installedApp && isDevPackagePath(installedApp))
+const installerFile = installerPath ? path.resolve(installerPath) : undefined
+const installerExists = Boolean(installerFile && existsSync(installerFile))
+const installerSha256 = installerExists
+  ? execFileSync("shasum", ["-a", "256", installerFile!], { encoding: "utf8" }).split(/\s+/)[0]
+  : undefined
+const packageInfo = {
+  installer: installerFile,
+  sha256: installerSha256,
+  installedApp,
+  buildCommit: process.env.OCTO_BUILD_COMMIT,
+  devPackage,
+}
+const precondition = (kind: "browser" | "packaged") => {
+  if (kind === "packaged") {
+    if (!installedApp) return "缺少 --installed-app（正式 H18 必须使用安装副本）"
+    if (devPackage) return "开发包路径被拒绝：" + installedApp
+    if (!existsSync(installedApp)) return "已安装应用不存在：" + installedApp
+    return null
+  }
+  const required = [node, dsh, path.join(sdk, "plugin", "package.json"), chromeBin ?? chrome]
+  const missing = required.filter((file) => !existsSync(file))
+  return missing.length ? `缺少运行前置：${missing.join(", ")}` : null
+}
+
+console.log("run plan", JSON.stringify({ scope, planVersion, attempt, dryRun, installedApp, installerFile, devPackage, bun: Bun.version, node: nodeVersion, dsh: dshVersion }))
+if (dryRun) {
+  for (const executorId of scope) {
+    const executor = executors.find((item) => item.id === executorId)!
+    console.log(`- ${executor.id} (${executor.kind}, ${executor.units.length} variants) ${executor.command}`)
+  }
+  if (flags.includes("--m3")) console.log(`- M3 installer acceptance (${installerFile ?? "default dmg"})`)
+  const blockers = scope
+    .map((executorId) => {
+      const executor = executors.find((item) => item.id === executorId)!
+      return { id: executor.id, reason: precondition(executor.kind) }
+    })
+    .filter((item) => item.reason)
+  if (blockers.length) {
+    for (const blocker of blockers) console.error(`- blocked ${blocker.id}: ${blocker.reason}`)
+    process.exit(1)
+  }
+  process.exit(0)
+}
+
+const dir = "e2e/test-results/octo-" + id
+mkdirSync(dir, { recursive: true })
 
 const startedAt = new Date().toISOString()
 const head = (await Bun.$`git rev-parse HEAD`.text()).trim()
@@ -50,12 +144,6 @@ const dirtyFiles = (await Bun.$`git status --porcelain=v1`.text())
   .filter(Boolean)
 const baselineAncestor = Bun.spawnSync(["git", "merge-base", "--is-ancestor", baseline.candidate, head]).exitCode === 0
 console.log("evidence", dir, scope.join(", "), head, dirtyFiles.length ? `dirty(${dirtyFiles.length})` : "clean")
-
-const precondition = (kind: "browser" | "packaged") => {
-  const required = kind === "packaged" ? [packaged] : [node, dsh, path.join(sdk, "plugin", "package.json"), chromeBin ?? chrome]
-  const missing = required.filter((file) => !existsSync(file))
-  return missing.length ? `缺少运行前置：${missing.join(", ")}` : null
-}
 
 const runs: RunRecord[] = []
 // Every executor runs even when an earlier one failed: a complete picture of what passed,
@@ -85,6 +173,9 @@ for (const executorId of scope) {
         OCTO_HEAD: head,
         OCTO_BUN_BIN: process.env.OCTO_BUN_BIN || process.execPath,
         OCTO_CHROME_BIN: chromeBin,
+        OCTO_ATTEMPT: String(attempt),
+        ...(planVersion ? { OCTO_PLAN_VERSION: planVersion } : {}),
+        ...(installedApp ? { OCTO_INSTALLED_APP: installedApp } : {}),
         ...executor.env,
       },
       stdout: "inherit",
@@ -99,14 +190,28 @@ for (const executorId of scope) {
 const suites: Suite[] = []
 if (flags.includes("--m3")) {
   const command = "bun ./e2e/octo/run.ts --m3"
-  const dmg = path.resolve("../desktop/dist/octo-desktop-mac-x64.dmg")
+  const dmg = installerFile ?? path.resolve("../desktop/dist/octo-desktop-mac-x64.dmg")
   if (!existsSync(dmg)) {
-    suites.push({ name: "M3 本机安装包验收", command, exitCode: null, junit: "", counts: { total: 0, passed: 0, failed: 0, skipped: 0 }, reason: `缺少安装包：${dmg}` })
+    suites.push({
+      name: "M3 本机安装包验收",
+      command,
+      exitCode: null,
+      junit: "",
+      counts: { total: 0, passed: 0, failed: 0, skipped: 0 },
+      reason: `缺少安装包：${dmg}`,
+      gate: "G1",
+      mode: "B",
+      priority: "P0",
+      apiFallback: false,
+      devPackage: false,
+    })
   } else {
     const temp = mkdtempSync(path.join(tmpdir(), "octo-m3-"))
     try {
       const size = statSync(dmg).size
       const sha256 = execFileSync("shasum", ["-a", "256", dmg], { encoding: "utf8" }).split(/\s+/)[0]!
+      packageInfo.installer = dmg
+      packageInfo.sha256 = sha256
       const mount = path.join(temp, "mnt")
       mkdirSync(mount, { recursive: true })
       execFileSync("hdiutil", ["attach", "-nobrowse", "-readonly", "-mountpoint", mount, dmg], { encoding: "utf8" })
@@ -132,6 +237,8 @@ if (flags.includes("--m3")) {
             OCTO_M3_INSTALLER: dmg,
             OCTO_M3_INSTALLER_SHA256: sha256,
             OCTO_M3_INSTALLER_SIZE: String(size),
+            OCTO_ATTEMPT: String(attempt),
+            ...(planVersion ? { OCTO_PLAN_VERSION: planVersion } : {}),
           },
           stdout: "inherit",
           stderr: "inherit",
@@ -153,6 +260,11 @@ if (flags.includes("--m3")) {
           skipped: steps.filter((step) => step.status === "not_run").length,
         },
         evidence: evidence ? [evidence] : [],
+        gate: "G1",
+        mode: "B",
+        priority: "P0",
+        apiFallback: false,
+        devPackage: false,
       })
     } finally {
       rmSync(temp, { recursive: true, force: true })
@@ -168,12 +280,14 @@ const run: RunInfo = {
   headEnd: (await Bun.$`git rev-parse HEAD`.text()).trim(),
   dirty: dirtyFiles.length > 0,
   dirtyFiles,
-  formal: dirtyFiles.length === 0 && baselineAncestor,
+  formal: dirtyFiles.length === 0 && baselineAncestor && !devPackage,
   requireClean,
   baselineAncestor,
   startedAt,
   endedAt: new Date().toISOString(),
   scope,
+  planVersion,
+  package: packageInfo,
   environment: {
     platform,
     os: typeof process.getSystemVersion === "function" ? process.getSystemVersion() : process.platform,

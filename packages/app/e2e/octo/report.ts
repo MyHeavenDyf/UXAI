@@ -13,6 +13,10 @@ export type RecordInput = {
   /** File names inside the test's own output directory; a pattern must match a real file at summary time. */
   evidence: string[]
   head: string
+  attempt?: number
+  planVersion?: string
+  apiFallback?: boolean
+  devPackage?: boolean
 }
 
 /** Playwright error messages carry ANSI colours; summaries must stay plain text. */
@@ -46,6 +50,10 @@ export async function record(info: TestInfo, input: RecordInput) {
     durationMs: endedAt - input.startedAt,
     exitCode: null,
     head: input.head,
+    attempt: input.attempt ?? Number(process.env.OCTO_ATTEMPT ?? 1),
+    planVersion: input.planVersion ?? process.env.OCTO_PLAN_VERSION,
+    apiFallback: input.apiFallback,
+    devPackage: input.devPackage,
   }))
   // The Playwright worker runs on Node, so no Bun globals here.
   await writeFile(
@@ -71,6 +79,7 @@ export async function recordBlocked(dir: string, executor: string, reason: strin
     durationMs: 0,
     exitCode: null,
     head,
+    attempt: 1,
   }))
   await writeFile(
     path.join(dir, "blocked-" + executor.replace(/[^a-z0-9]+/gi, "-") + ".variants.json"),

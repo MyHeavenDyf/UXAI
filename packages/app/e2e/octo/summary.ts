@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs"
 import path from "node:path"
 import { baseline } from "./baseline"
-import { executors, keyOf, rowKeyOf, rows, selectors, units, type Result, type Status, type Variant } from "./variants"
+import { executors, keyOf, resultKeyOf, rowKeyOf, rows, selectors, units, type Result, type Status, type Variant } from "./variants"
 
 export type JunitCase = {
   name: string
@@ -35,6 +35,14 @@ export type RunInfo = {
   scope: string[]
   environment: Record<string, string>
   runs: RunRecord[]
+  planVersion?: string
+  package?: {
+    installer?: string
+    sha256?: string
+    installedApp?: string
+    buildCommit?: string
+    devPackage?: boolean
+  }
 }
 
 export type Suite = {
@@ -45,6 +53,11 @@ export type Suite = {
   counts: { total: number; passed: number; failed: number; skipped: number }
   reason?: string | null
   evidence?: string[]
+  gate?: "G1" | "G2"
+  mode?: "A" | "B" | "C"
+  priority?: "P0" | "P1"
+  apiFallback?: boolean
+  devPackage?: boolean
 }
 
 export type Violation = { code: string; key: string | null; message: string }
@@ -57,6 +70,7 @@ export type UnitReport = Variant & {
   status: Status
   reason: string | null
   result: Result | null
+  attempts: number
 }
 
 export type RowReport = Variant & {
@@ -81,7 +95,13 @@ export type Summary = {
     scopedCoverage: { withResult: number; planned: number; ratio: number | null }
     manifestCoverage: { withResult: number; rows: number; ratio: number | null }
     passRate: { passed: number; executed: number; ratio: number | null }
+    firstPassRate: { passed: number; executed: number; ratio: number | null }
+    finalPassRate: { passed: number; executed: number; ratio: number | null }
     blockedRate: { blocked: number; applicable: number; ratio: number | null }
+    attempts: number
+    byGate: Record<string, Record<Status, number>>
+    byMode: Record<string, Record<Status, number>>
+    byPriority: Record<string, Record<Status, number>>
   }
   integrity: { ok: boolean; violations: Violation[] }
   results: (Result & { key: string })[]
@@ -148,23 +168,35 @@ export function reconcile(input: ReconcileInput): Summary {
   const planned = new Set(units.filter((unit) => input.run.scope.includes(unit.executor)).map(keyOf))
 
   const grouped = new Map<string, Result[]>()
-  for (const result of input.results) {
+  const byVariant = new Map<string, Result[]>()
+  const validResults: Result[] = []
+  for (const raw of input.results) {
+    const result = { ...raw, attempt: raw.attempt ?? 1 }
     const key = keyOf(result)
     if (!byKey.has(key)) {
-      add("UNDECLARED_RESULT", key, "结果不在 Manifest 与执行器声明中")
+      add("UNDECLARED_RESULT", resultKeyOf(result), "结果不在 Manifest 与执行器声明中")
       continue
     }
     if (!planned.has(key)) {
-      add("OUT_OF_SCOPE_RESULT", key, "结果来自本次执行范围之外的执行器")
+      add("OUT_OF_SCOPE_RESULT", resultKeyOf(result), "结果来自本次执行范围之外的执行器")
       continue
     }
-    grouped.set(key, [...(grouped.get(key) ?? []), result])
+    if (!Number.isInteger(result.attempt) || result.attempt < 1)
+      add("INVALID_ATTEMPT", resultKeyOf(result), `attempt 必须是正整数，实际为 ${String(result.attempt)}`)
+    if (input.run.planVersion && result.planVersion && input.run.planVersion !== result.planVersion)
+      add("PLAN_VERSION_MISMATCH", resultKeyOf(result), `结果 planVersion=${result.planVersion}，本次执行=${input.run.planVersion}`)
+    if (result.apiFallback) add("API_FALLBACK", resultKeyOf(result), "正式 A 类证据使用了接口代答/接口建会话")
+    if (result.devPackage) add("DEV_PACKAGE", resultKeyOf(result), "正式证据来自开发包目录，不是安装副本")
+    validResults.push(result)
+    const resultKey = resultKeyOf(result)
+    grouped.set(resultKey, [...(grouped.get(resultKey) ?? []), result])
+    byVariant.set(key, [...(byVariant.get(key) ?? []), result])
   }
   for (const [key, list] of grouped)
-    if (list.length > 1) add("DUPLICATE_RESULT", key, `同一变体出现 ${list.length} 条执行记录`)
+    if (list.length > 1) add("DUPLICATE_ATTEMPT", key, `同一变体同一 attempt 出现 ${list.length} 条执行记录`)
 
   const validate = (result: Result) => {
-    const key = keyOf(result)
+    const key = resultKeyOf(result)
     if (result.status !== "passed" && !result.reason) add("UNEXPLAINED_SKIP", key, `状态 ${result.status} 没有填写原因`)
     if (result.head !== input.run.head)
       add("STALE_SHA", key, `结果绑定 ${result.head}，本次执行绑定 ${input.run.head}`)
@@ -187,15 +219,18 @@ export function reconcile(input: ReconcileInput): Summary {
 
   const unitReports: UnitReport[] = units.map((unit) => {
     const key = keyOf(unit)
-    const list = grouped.get(key) ?? []
+    const list = [...(byVariant.get(key) ?? [])].sort((a, b) => (a.attempt ?? 1) - (b.attempt ?? 1))
     if (!planned.has(key))
-      return { ...unit, key, status: "not_run", reason: `未在本次执行范围内（scope: ${scope}）`, result: null }
+      return { ...unit, key, status: "not_run", reason: `未在本次执行范围内（scope: ${scope}）`, result: null, attempts: 0 }
     if (!list.length) {
       add("MISSING_RESULT", key, "计划执行的变体没有结果记录")
-      return { ...unit, key, status: "not_run", reason: "计划执行但没有结果记录", result: null }
+      return { ...unit, key, status: "not_run", reason: "计划执行但没有结果记录", result: null, attempts: 0 }
     }
-    validate(list[0]!)
-    return { ...unit, key, status: list[0]!.status, reason: list[0]!.reason, result: list[0]! }
+    if (!list.some((result) => (result.attempt ?? 1) === 1))
+      add("MISSING_FIRST_ATTEMPT", key, "重试记录存在，但缺少 attempt=1 的首次结果")
+    for (const result of list) validate(result)
+    const latest = list.at(-1)!
+    return { ...unit, key, status: latest.status, reason: latest.reason, result: latest, attempts: list.length }
   })
 
   for (const run of input.run.runs) {
@@ -214,6 +249,11 @@ export function reconcile(input: ReconcileInput): Summary {
     add("DIRTY_WORKTREE", null, `要求干净工作区，但有 ${input.run.dirtyFiles.length} 个未提交文件`)
   if (!input.run.baselineAncestor)
     add("BASELINE_NOT_ANCESTOR", null, `基线候选 ${baseline.candidate} 不是当前 HEAD 的祖先，冻结基线不再适用`)
+  if (input.run.package?.devPackage) add("DEV_PACKAGE", null, "本次执行绑定的是开发包目录，不是安装副本")
+  for (const suite of input.suites ?? []) {
+    if (suite.apiFallback) add("API_FALLBACK", suite.name, "关联套件使用了接口代答/接口建会话")
+    if (suite.devPackage) add("DEV_PACKAGE", suite.name, "关联套件使用了开发包目录")
+  }
 
   const brief = (unit: UnitReport) => ({
     key: unit.key,
@@ -242,6 +282,21 @@ export function reconcile(input: ReconcileInput): Summary {
   const withResult = unitReports.filter((unit) => unit.result).length
   const scoped = plannedUnits.filter((unit) => unit.result).length
   const executed = unitReports.filter((unit) => unit.result && unit.status !== "blocked").length
+  const firstResults = [...byVariant.values()]
+    .map((list) => list.find((result) => (result.attempt ?? 1) === 1))
+    .filter((result): result is Result => Boolean(result))
+  const firstExecuted = firstResults.filter((result) => result.status === "passed" || result.status === "failed").length
+  const firstPassed = firstResults.filter((result) => result.status === "passed").length
+  const bucket = () => Object.fromEntries(statuses.map((status) => [status, 0])) as Record<Status, number>
+  const groupedUnits = (field: "gate" | "mode" | "priority") => {
+    const out: Record<string, Record<Status, number>> = {}
+    for (const unit of unitReports) {
+      const label = unit[field] ?? "unknown"
+      out[label] ??= bucket()
+      out[label][unit.status]++
+    }
+    return out
+  }
 
   return {
     schema: "octo-summary/1",
@@ -258,10 +313,16 @@ export function reconcile(input: ReconcileInput): Summary {
       scopedCoverage: { withResult: scoped, planned: plannedUnits.length, ratio: ratio(scoped, plannedUnits.length) },
       manifestCoverage: { withResult, rows: rows.length, ratio: ratio(withResult, rows.length) },
       passRate: { passed: counts.passed, executed, ratio: ratio(counts.passed, executed) },
+      firstPassRate: { passed: firstPassed, executed: firstExecuted, ratio: ratio(firstPassed, firstExecuted) },
+      finalPassRate: { passed: counts.passed, executed, ratio: ratio(counts.passed, executed) },
       blockedRate: { blocked: counts.blocked, applicable: unitReports.length, ratio: ratio(counts.blocked, unitReports.length) },
+      attempts: validResults.length,
+      byGate: groupedUnits("gate"),
+      byMode: groupedUnits("mode"),
+      byPriority: groupedUnits("priority"),
     },
     integrity: { ok: violations.length === 0, violations },
-    results: unitReports.filter((unit) => unit.result).map((unit) => ({ ...unit.result!, key: unit.key })),
+    results: validResults.map((result) => ({ ...result, key: resultKeyOf(result) })),
     rows: rowReports,
     suites: input.suites ?? [],
   }
@@ -300,6 +361,9 @@ export function buildSummary(dir: string): Summary {
 export function renderMarkdown(summary: Summary): string {
   const { run, counts, metrics, integrity } = summary
   const pct = (value: number | null) => (value === null ? "—" : (value * 100).toFixed(1) + "%")
+  const bucketText = (bucket: Record<string, number>) => Object.entries(bucket).map(([name, value]) => name + "=" + value).join(" ")
+  const groupText = (groups: Record<string, Record<string, number>>) =>
+    Object.entries(groups).map(([name, bucket]) => name + " " + bucketText(bucket)).join("；") || "无"
   const lines = [
     `# 测试摘要 ${run.id}`,
     "",
@@ -319,10 +383,16 @@ export function renderMarkdown(summary: Summary): string {
     `| 本次范围覆盖率（有结果 / 计划） | ${metrics.scopedCoverage.withResult} / ${metrics.scopedCoverage.planned} | ${pct(metrics.scopedCoverage.ratio)} |`,
     `| 场景覆盖率（有结果 / 适用） | ${metrics.coverage.withResult} / ${metrics.coverage.applicable} | ${pct(metrics.coverage.ratio)} |`,
     `| Manifest 覆盖率（有结果 / 全部行） | ${metrics.manifestCoverage.withResult} / ${metrics.manifestCoverage.rows} | ${pct(metrics.manifestCoverage.ratio)} |`,
-    `| 通过率（通过 / 已执行） | ${metrics.passRate.passed} / ${metrics.passRate.executed} | ${pct(metrics.passRate.ratio)} |`,
+    `| 最终通过率（通过 / 已执行） | ${metrics.finalPassRate.passed} / ${metrics.finalPassRate.executed} | ${pct(metrics.finalPassRate.ratio)} |`,
+    `| 首次通过率（attempt=1 通过 / 已执行） | ${metrics.firstPassRate.passed} / ${metrics.firstPassRate.executed} | ${pct(metrics.firstPassRate.ratio)} |`,
     `| 阻塞率（阻塞 / 适用） | ${metrics.blockedRate.blocked} / ${metrics.blockedRate.applicable} | ${pct(metrics.blockedRate.ratio)} |`,
+    `| 尝试次数（全部结果行） | — | ${metrics.attempts} |`,
     "",
     `计数：passed ${counts.passed} · failed ${counts.failed} · skipped ${counts.skipped} · blocked ${counts.blocked} · not_run ${counts.not_run} · not_applicable ${counts.not_applicable}`,
+    "",
+    `分组（G1/G2）：${groupText(metrics.byGate)}`,
+    `证据类别（A/B/C）：${groupText(metrics.byMode)}`,
+    `优先级（P0/P1）：${groupText(metrics.byPriority)}`,
     "",
     "## 完整性核对",
     "",
@@ -360,7 +430,7 @@ export function renderMarkdown(summary: Summary): string {
     lines.push("## 关联测试套件（不折算为变体结果）", "")
     for (const suite of summary.suites)
       lines.push(
-        `- ${suite.name}：exit ${suite.exitCode ?? "未执行"}${suite.reason ? "（" + suite.reason + "）" : ""}，passed ${suite.counts.passed} / failed ${suite.counts.failed} / not_run ${suite.counts.skipped}（共 ${suite.counts.total} 步），JUnit ${suite.junit || "—"}${suite.evidence?.length ? "，证据 " + suite.evidence.join("、") : ""}`,
+        `- ${suite.name}${suite.gate ? " [" + suite.gate + "/" + (suite.mode ?? "?") + "/" + (suite.priority ?? "?") + "]" : ""}：exit ${suite.exitCode ?? "未执行"}${suite.reason ? "（" + suite.reason + "）" : ""}，passed ${suite.counts.passed} / failed ${suite.counts.failed} / not_run ${suite.counts.skipped}（共 ${suite.counts.total} 步），JUnit ${suite.junit || "—"}${suite.evidence?.length ? "，证据 " + suite.evidence.join("、") : ""}`,
       )
     lines.push("")
   }
@@ -427,7 +497,17 @@ export function selfCheck() {
     detail: clean.integrity.violations.map((violation) => violation.code).join(",") || "无违规",
   })
   expectCode("缺失结果", "MISSING_RESULT", { run: run(), results: base.slice(1), ...io })
-  expectCode("重复结果", "DUPLICATE_RESULT", { run: run(), results: [...base, base[0]!], ...io })
+  expectCode("重复 attempt", "DUPLICATE_ATTEMPT", { run: run(), results: [...base, base[0]!], ...io })
+  expectCode("接口代答", "API_FALLBACK", {
+    run: run(),
+    results: base.map((item, index) => (index === 0 ? { ...item, apiFallback: true } : item)),
+    ...io,
+  })
+  expectCode("开发包证据", "DEV_PACKAGE", {
+    run: run(),
+    results: base.map((item, index) => (index === 0 ? { ...item, devPackage: true } : item)),
+    ...io,
+  })
   expectCode("未声明结果", "UNDECLARED_RESULT", {
     run: run(),
     results: [...base, result({ ...own[0]!, scenarioId: "H99", variant: "ghost" })],
@@ -470,6 +550,27 @@ export function selfCheck() {
     run: run({ runs: [{ executor: executor.id, command: executor.command, exitCode: 1, startedAt: stamp, endedAt: stamp, reason: null }] }),
     results: base,
     ...io,
+  })
+  const retried = reconcile({
+    run: run(),
+    results: [
+      ...base.map((item, index) =>
+        index === 0 ? { ...item, status: "failed" as const, reason: "首次失败", attempt: 1 } : item,
+      ),
+      { ...base[0]!, status: "passed" as const, reason: null, attempt: 2 },
+    ],
+    ...io,
+  })
+  controls.push({
+    name: "重试保留首次失败且不判重复",
+    expected: "无重复违规，首次通过率低于最终通过率",
+    ok:
+      retried.integrity.ok &&
+      retried.metrics.attempts === own.length + 1 &&
+      retried.metrics.firstPassRate.ratio !== null &&
+      retried.metrics.finalPassRate.ratio !== null &&
+      retried.metrics.firstPassRate.ratio < retried.metrics.finalPassRate.ratio,
+    detail: `attempts=${retried.metrics.attempts} first=${retried.metrics.firstPassRate.ratio} final=${retried.metrics.finalPassRate.ratio} violations=${retried.integrity.violations.map((item) => item.code).join(",") || "无"}`,
   })
   const failed = reconcile({
     run: run({ runs: [{ executor: executor.id, command: executor.command, exitCode: 1, startedAt: stamp, endedAt: stamp, reason: null }] }),

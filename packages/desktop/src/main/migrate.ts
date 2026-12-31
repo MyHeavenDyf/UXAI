@@ -9,10 +9,14 @@ import { effectiveXdgCacheHome, octoConfigDir, standardXdgConfigHome } from "./s
 import { getStore } from "./store"
 
 const TAURI_MIGRATED_KEY = "tauriMigrated"
+// Test-only migration source. When the test profile is isolated, migrations must never
+// fall back to the real account's old app data.
+const TEST_MIGRATION_SOURCE = process.env.OCTO_TEST_MIGRATION_SOURCE
 
 // Resolve the directory where Tauri stored its .dat files for the given app identifier.
 // Mirrors Tauri's AppLocalData / AppData resolution per OS.
 function tauriDir(id: string) {
+  if (TEST_MIGRATION_SOURCE) return join(TEST_MIGRATION_SOURCE, "tauri", id)
   switch (process.platform) {
     case "darwin":
       return join(homedir(), "Library", "Application Support", id)
@@ -41,6 +45,7 @@ const OLD_APP_IDS: Record<string, string> = {
 }
 
 function oldAppDataDir() {
+  if (TEST_MIGRATION_SOURCE) return join(TEST_MIGRATION_SOURCE, "appdata")
   const id = app.isPackaged ? OLD_APP_IDS[CHANNEL] : "ai.opencode.desktop.dev"
   switch (process.platform) {
     case "darwin":

@@ -18,6 +18,14 @@ export function launchPackaged(input: { exe: string; cwd: string; profile?: stri
   })
 }
 
+/** Formal packaged evidence must come from the installed copy, never the development bundle. */
+export function assertInstalledApp(exe: string) {
+  const resolved = path.resolve(exe)
+  expect(resolved, "H18/M3 正式证据必须使用安装副本，不能使用开发包").not.toContain(`${path.sep}m2-local${path.sep}`)
+  expect(resolved).not.toContain(`${path.sep}desktop${path.sep}dist${path.sep}`)
+  return resolved
+}
+
 /** A fresh profile opens a loading overlay first and closes it once the main window is ready. */
 export async function mainWindow(app: ElectronApplication) {
   const deadline = Date.now() + 60000
@@ -145,6 +153,38 @@ export async function openSession(client: Client, sessionId: string, ready?: str
   if (!ready) return
   await expect(page.getByText(ready, { exact: false }).first()).toBeVisible({ timeout: 30000 })
   await expect(page).toHaveURL(new RegExp("#/make/" + sessionId + "$"), { timeout: 15000 })
+}
+
+/** Open a session through the project/session sidebar, not by direct route. */
+export async function openSessionFromSidebar(client: Client, sessionId: string, ready?: string) {
+  const page = client.page
+  await settleApp(client)
+  const row = page.locator(`[data-session-id="${sessionId}"]`).first()
+  if (!(await row.isVisible().catch(() => false))) {
+    const toggle = page.getByRole("button", { name: /sidebar|侧边栏/i }).first()
+    if (await toggle.isVisible().catch(() => false)) await toggle.click({ timeout: 5000 }).catch(() => {})
+  }
+  await expect(row).toBeVisible({ timeout: 30000 })
+  const link = row.locator("a").first()
+  await expect(link).toBeVisible({ timeout: 30000 })
+  await link.click({ timeout: 10000 })
+  await expect(page).toHaveURL(new RegExp("#/make/" + sessionId + "$"), { timeout: 15000 })
+  if (!ready) return
+  await expect(page.getByText(ready, { exact: false }).first()).toBeVisible({ timeout: 30000 })
+}
+
+/** Start a new session through the project sidebar, not by direct route. */
+export async function newSessionFromSidebar(client: Client) {
+  const page = client.page
+  await settleApp(client)
+  const button = page.locator('[data-action="workspace-new-session"]').first()
+  if (!(await button.isVisible().catch(() => false))) {
+    const toggle = page.getByRole("button", { name: /sidebar|侧边栏/i }).first()
+    if (await toggle.isVisible().catch(() => false)) await toggle.click({ timeout: 5000 }).catch(() => {})
+  }
+  await expect(button).toBeVisible({ timeout: 30000 })
+  await button.click({ force: true, timeout: 10000 })
+  await page.locator('.ProseMirror[contenteditable="true"]:visible').first().waitFor({ timeout: 45000 })
 }
 
 export async function decide(client: Client, name: RegExp) {

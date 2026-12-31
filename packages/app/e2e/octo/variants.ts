@@ -2,6 +2,9 @@ import { baseline, manifest } from "./baseline"
 
 export type Status = "passed" | "failed" | "skipped" | "blocked" | "not_run" | "not_applicable"
 export type ExecutedStatus = "passed" | "failed" | "skipped" | "blocked"
+export type Gate = "G1" | "G2"
+export type Mode = "A" | "B" | "C"
+export type Priority = "P0" | "P1"
 
 /** Stable identity of one executable variant. `worker` is part of the key only when an executor splits it. */
 export type Variant = {
@@ -10,6 +13,9 @@ export type Variant = {
   layer: string
   platform: string
   worker?: string
+  gate?: Gate
+  mode?: Mode
+  priority?: Priority
 }
 
 export type Unit = Variant & {
@@ -17,6 +23,8 @@ export type Unit = Variant & {
   /** Declared assertions of this variant. The authoritative verdict still comes from the run itself. */
   checks: string[]
   note: string | null
+  capability?: string
+  tMapping?: string[]
 }
 
 export type Result = Unit & {
@@ -30,10 +38,18 @@ export type Result = Unit & {
   durationMs: number
   exitCode: number | null
   head: string
+  /** Retry number for this variant; 1 is the first attempt. */
+  attempt?: number
+  planVersion?: string
+  /** Formal A-class evidence must never be produced by an API permission/session shortcut. */
+  apiFallback?: boolean
+  /** Formal evidence must come from the installed copy, never the development bundle. */
+  devPackage?: boolean
 }
 
 export const keyOf = (v: Variant) => [v.scenarioId, v.variant, v.layer, v.platform, v.worker ?? "-"].join("/")
 export const rowKeyOf = (v: Variant) => keyOf({ ...v, worker: undefined })
+export const resultKeyOf = (v: Variant & { attempt?: number }) => keyOf(v) + "#" + (v.attempt ?? 1)
 
 export type Executor = {
   id: string
@@ -43,6 +59,10 @@ export type Executor = {
   env: Record<string, string>
   command: string
   note?: string
+  gate?: Gate
+  mode?: Mode
+  priority?: Priority
+  capability?: string
   units: Omit<Unit, "platform" | "executor" | "note">[]
 }
 
@@ -58,6 +78,9 @@ function browser(scenarioId: string, script: string, declared: Declared, layer =
     env: {},
     command: "bun run " + script,
     note,
+    gate: "G2",
+    mode: "B",
+    priority: "P0",
     units: Object.entries(declared).flatMap(([worker, variants]) =>
       Object.entries(variants).map(([variant, checks]) => ({ scenarioId, variant, layer, worker, checks })),
     ),
@@ -87,6 +110,10 @@ function browserRecovery(window: "running" | "before-ack"): Executor {
     env: window === "running" ? { OCTO_H18_RUNNING: "1" } : {},
     command: (window === "running" ? "OCTO_H18_RUNNING=1 " : "") + "bun run test:octo:h18",
     note: browserDrivenH2,
+    gate: "G2",
+    mode: "B",
+    priority: "P0",
+    capability: "H18",
     units: [
       {
         scenarioId: "H18",
@@ -115,7 +142,13 @@ function packaged(target: "dsh" | "service" | "desktop", window: "running" | "be
     file: "h18.desktop.ts",
     env: { OCTO_H18_TARGET: target, ...(window === "running" ? { OCTO_H18_RUNNING: "1" } : {}) },
     command:
-      `OCTO_H18_TARGET=${target} ` + (window === "running" ? "OCTO_H18_RUNNING=1 " : "") + "bun run test:octo:h18:desktop",
+      `OCTO_INSTALLED_APP=<installed> OCTO_H18_TARGET=${target} ` +
+      (window === "running" ? "OCTO_H18_RUNNING=1 " : "") +
+      `bunx --bun bun@1.3.13 ./e2e/octo/run.ts --only=packaged:H18:${target}:${window}`,
+    gate: "G2",
+    mode: "B",
+    priority: "P0",
+    capability: "H18",
     units: [
       {
         scenarioId: "H18",
@@ -279,7 +312,16 @@ export const selectors: Record<string, string[]> = {
 }
 
 export const units = executors.flatMap((executor) =>
-  executor.units.map((unit) => ({ ...unit, platform: baseline.platform, executor: executor.id, note: executor.note ?? null })),
+  executor.units.map((unit) => ({
+    ...unit,
+    platform: baseline.platform,
+    executor: executor.id,
+    note: executor.note ?? null,
+    gate: unit.gate ?? executor.gate ?? "G2",
+    mode: unit.mode ?? executor.mode ?? "B",
+    priority: unit.priority ?? executor.priority ?? "P0",
+    capability: unit.capability ?? executor.capability,
+  })),
 )
 
 export const rows: Variant[] = manifest.map((row) => ({
