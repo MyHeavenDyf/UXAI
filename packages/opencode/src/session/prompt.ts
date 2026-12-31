@@ -851,7 +851,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         metadata: {},
         output: "设计稿预览已就绪，本轮任务已结束，未执行后续操作。",
       }
-      // Only an approval withdrawn by this turn can be reported as skipped.
+      // Only a pending approval or question withdrawn by this turn can be reported as skipped.
       const runTool = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
         run.promise(ready ? effect.pipe(Effect.catchDefect((error) =>
           error === skipped ? Effect.succeed(skipped) : Effect.die(error),
@@ -1014,7 +1014,10 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   (yield* Effect.try({ try: () => ArtifactStore.enabled(ctx.messageID), catch: (error) => error }).pipe(
                     Effect.catch(() => Effect.succeed(false)),
                   ))
-                const execution = item.execute(args, ctx)
+                // 内置 question 等待用户回答，不经过权限审批。交付后撤回同轮提问，不中断写入或命令。
+                const execution = ready && item.origin === "builtin" && item.id === "question"
+                  ? Effect.raceFirst(item.execute(args, ctx), ready.await.pipe(Effect.andThen(Effect.die(skipped))))
+                  : item.execute(args, ctx)
                 const result = yield* file && tracked
                   ? withFiles([path.resolve(input.session.directory, file)], execution)
                   : execution

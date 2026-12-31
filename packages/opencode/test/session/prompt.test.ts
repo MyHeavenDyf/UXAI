@@ -3768,13 +3768,14 @@ const concurrentDesign = testEffect(makeHttp(mcpStub(() => ({
 }))))
 
 concurrentDesign.live(
-  "Octo delivery withdraws pending approval, lets running tools finish and keeps the next edit usable",
+  "Octo delivery withdraws pending questions and approval, lets running tools finish and keeps the next edit usable",
   () =>
     provideTmpdirServer(
       ({ dir, llm }) => Effect.gen(function* () {
         const prompt = yield* SessionPrompt.Service
         const sessions = yield* Session.Service
         const permission = yield* Permission.Service
+        const questions = yield* Question.Service
         const chat = yield* sessions.create({
           title: "Concurrent design and edit",
           permission: [
@@ -3798,6 +3799,7 @@ concurrentDesign.live(
           { name: designTool, arguments: JSON.stringify({ input: "d4Sc9e87", projectRoot: dir }) },
           { name: "edit", arguments: JSON.stringify(edit) },
           { name: "testfixture_probe", arguments: JSON.stringify({ mode: "slow" }) },
+          { name: "question", arguments: JSON.stringify({ questions: [{ header: "导航", question: "使用哪个主题？", options: [] }] }) },
         ].map((call, index) => ({ index, type: "function", id: "call_" + index, function: call }))
         yield* llm.push(raw({ chunks: [{ choices: [{ delta: { role: "assistant", tool_calls }, finish_reason: "tool_calls" }] }] }))
         yield* llm.text("预览就绪，导航待修改，来源 d4Sc9e87 和 " + path.join(dir, ".octo", "订单详情", "index.html"))
@@ -3806,11 +3808,16 @@ concurrentDesign.live(
         expect(asks.map((ask) => ask.permission).sort()).toEqual(["edit", designTool])
         const approve = (name: string) => permission.reply({ requestID: asks.find((ask) => ask.permission === name)!.id, reply: "once" })
         yield* Effect.promise(() => probeStarted.promise).pipe(Effect.timeout("5 seconds"))
+        const open = yield* questions.list().pipe(
+          Effect.delay("10 millis"), Effect.repeat({ until: (list) => list.length > 0, times: 200 }),
+        )
+        expect(open).toHaveLength(1)
         expect(yield* approve(designTool)).toBe(true)
         const waiting = yield* pending(0)
         probeFinish.resolve()
         const late = yield* approve("edit")
-        const response = yield* Fiber.join(first)
+        const response = yield* Fiber.join(first).pipe(Effect.timeout("5 seconds"))
+        expect(yield* questions.list()).toEqual([])
         const summary = response.parts.find((p) => p.type === "text")?.text
         expect(summary).toContain("导航")
         expect(summary).not.toMatch(/d4Sc9e87|\.octo|订单详情/)
