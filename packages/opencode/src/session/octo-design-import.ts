@@ -198,8 +198,9 @@ export function mayContainCode(turn: DesignTurn, parts: readonly PromptPartLike[
   if (turn.transfer) return true
   const text = requestText(turn, parts)
   const message = text.replace(codeLabel, " ")
+  const design = message !== text || /设计|原稿/.test(text)
   return /##[\w-]{8}##/.test(text) ||
-    message.split(/[^\w-]+/).some((word) => !!inputCode(word) && (message !== text || word.startsWith("_") || /\d/.test(word)))
+    message.split(/[^\w-]+/).some((word) => !!inputCode(word) && (design || word.startsWith("_") || /\d/.test(word)))
 }
 
 export function localTitle(turn: DesignTurn | undefined, parts: readonly PromptPartLike[]) {
@@ -334,7 +335,12 @@ export function inputCode(input: string) {
   return /^##([\w-]{8})##$/.exec(input)?.[1] ?? /^(?:[\w-]{8}|[\w-]{16}|_[a-zA-Z0-9]{16})$/.exec(input)?.[0]
 }
 
-export function getOctoDesignTask(input: Record<string, unknown>, text: string): string | undefined {
+function matchesWorkspace(directory: string, root: unknown) {
+  return root === undefined || (typeof root === "string" && path.isAbsolute(root) && !path.relative(directory, root.trim()))
+}
+
+export function getOctoDesignTask(input: Record<string, unknown>, text: string, directory?: string): string | undefined {
+  if (directory && !matchesWorkspace(directory, input.projectRoot)) return undefined
   if (input.file || input.task || typeof input.input !== "string") return undefined
   const code = inputCode(input.input.trim())
   return code && matchTask(input, code, text)
@@ -631,13 +637,7 @@ async function publishPreview(req: Request, code: string) {
 
 export async function importOctoDesign(req: Request): Promise<OctoDesignPreview | undefined> {
   if (!path.isAbsolute(req.directory) || !/^ses_[\w-]+$/.test(req.sessionID) || !req.messageID) return undefined
-  if (
-    req.input.projectRoot !== undefined &&
-    (typeof req.input.projectRoot !== "string" ||
-      !path.isAbsolute(req.input.projectRoot) ||
-      path.relative(req.directory, req.input.projectRoot.trim()))
-  )
-    return undefined
+  if (!matchesWorkspace(req.directory, req.input.projectRoot)) return undefined
   const input = source(req)
   if (!input) return undefined
   const code = inputCode(input)

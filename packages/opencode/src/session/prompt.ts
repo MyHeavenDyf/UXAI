@@ -1092,7 +1092,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 // Bound retries to cover the normal five-minute MCP budget even if a server returns immediately.
                 if (design && designTool) {
                   for (let n = 0; n < 8 && !reply.isError && !opts.abortSignal?.aborted; n++) {
-                    const task = OctoDesignImport.getOctoDesignTask(record(args), OctoDesignImport.replyText(reply.content))
+                    const task = OctoDesignImport.getOctoDesignTask(record(args), OctoDesignImport.replyText(reply.content), design.directory)
                     if (!task) break
                     reply = yield* invoke({ task, projectRoot: design.directory })
                   }

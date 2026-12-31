@@ -137,6 +137,7 @@ test("ordinary words do not delay titles and completed tool labels cannot leak p
   expect(mayContainCode(turn, [{ type: "text", text: `Open ${code}` }])).toBe(true)
   expect(mayContainCode(turn, [{ type: "text", text: "##abcdefgh##" }])).toBe(true)
   expect(mayContainCode(turn, [{ type: "text", text: "分享口令 ABCDEFGH，页面名 Homepage" }])).toBe(true)
+  expect(mayContainCode(turn, [{ type: "text", text: "下载设计稿 AbCdEfGh 并编辑" }])).toBe(true)
   const summary = summaryRequest(turn, [{ type: "text", text: "导入后修改导航" }])
   expect(summary).toContain("read\n- edit\n- write notes.txt")
   expect(summary).not.toMatch(/Users|Design|Draft|index.html|\.octo/)
@@ -388,6 +389,9 @@ test("automatic polling requires a matching input and task, and replyText skips 
   const handoff = `# 任务仍在后台处理中\n\n| taskId | \`${id}\` |\n| 任务 | 处理设计稿: ${input.input} |\n`
   const running = handoff.replace("任务仍在后台处理中", "后台任务状态").replaceAll("\n", "\r\n")
   expect(getOctoDesignTask(input, handoff)).toBe(id)
+  const directory = path.resolve("project")
+  expect(getOctoDesignTask({ ...input, projectRoot: directory }, handoff, directory)).toBe(id)
+  expect(getOctoDesignTask({ ...input, projectRoot: path.resolve("other") }, handoff, directory)).toBeUndefined()
   expect(getOctoDesignTask(input, running)).toBe(id)
   expect(getOctoDesignTask(input, replyText([{ type: "image" }, { type: "text", text: running }]))).toBe(id)
   expect(getOctoDesignTask({ ...input, saveName: "Export" }, running.replace(id, "input:Export"))).toBe("input:Export")
