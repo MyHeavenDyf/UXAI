@@ -69,6 +69,11 @@ test("本轮确认设计来源后才隐藏消息、子任务与文件路径，�
     expect(labeled("读取 abcdefgh.zip")).toBe("读取 ***.zip")
   }
   const make = [{ type: "text", metadata: { octoDesignScope: "project" } }]
+  const example = "示例文案：设计稿 ID：EXAMPLE1"
+  const answer = [{ type: "text", text: example }]
+  expect(designTurnRedactor(example, answer, make)!(example)).toBe("示例文案：设计稿 ID：***")
+  expect(designTurnRedactor(example, answer)).toBeUndefined()
+  expect(designTurnRedactor(example, [...answer, pending])!(example)).toBe("示例文案：设计稿 ID：***")
   expect(designTurnRedactor("保留模板 ##SECTION1##", [])).toBeUndefined()
   expect(designTurnRedactor("##AbCd1234##", [])).toBeUndefined()
   for (const parts of [[], make]) {

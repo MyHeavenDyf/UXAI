@@ -190,12 +190,12 @@ function hideCodes(codes: string[], text: string) {
     value.replaceAll(designUrl.test(code) ? code : new RegExp("##" + code + "##|" + code, "gi"), "***"), text)
 }
 
-export function designTurnRedactor(userText: string, parts: readonly unknown[], userParts: readonly unknown[] = []) {
+export function designTurnRedactor(userText: string, parts: readonly unknown[], activeUserParts: readonly unknown[] = []) {
   const inputs = parts.map(designInputFromPart).filter((input) => input !== undefined)
   const pending = pendingPreview(parts)
-  // 工具调用前只处理 Make 中独立的传送码或明确标注的口令。普通文档里也有 ##模板##。
+  // 只在等待工具调用时临时隐藏明确口令。结束后由实际调用或交付记录决定，保留普通文档示例。
   if (!inputs.length && !pending) {
-    if (!userParts.some((p) => record(p) && record(p.metadata) && p.metadata.octoDesignScope)) return
+    if (!activeUserParts.some((p) => record(p) && record(p.metadata) && p.metadata.octoDesignScope)) return
     if (!/^\s*##[\w-]{8}##\s*$|传送口令|分享口令|设计稿口令|设计稿\s*ID/i.test(userText)) return
     const codes = messageCodes(userText, false)
     return codes.length ? (text: string) => hideCodes(codes, text) : undefined
