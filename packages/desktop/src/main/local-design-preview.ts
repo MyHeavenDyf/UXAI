@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { lstat } from "node:fs/promises"
+import { hasDesignMarker, inDesignImport } from "@opencode-ai/core/util/design-import"
 import { join, resolve, sep } from "node:path"
 
 export type PreviewSidecar = { port: number; password: string }
@@ -24,15 +24,14 @@ export async function localDesignPreview(file: string, check: boolean, sidecar: 
     return serve(url, sidecar, request)
   }
   const match = /^(.*)\/(output|\.octo\/(ses_[\w-]+)\/outputs)\/(?!\.)([^/]+)\/(.+)$/i.exec(resolve(file).split(sep).join("/"))
-  if (!match) return
-  const [, prefix, scope, session, folder, name] = match
-  const directory = resolve(prefix + "/")
-  const marker = await lstat(join(directory, scope, folder, ".octo-d2c.json")).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== "ENOENT") throw error
-  })
+  const [, prefix, scope, session, folder, name] = match ?? []
+  const directory = match && resolve(prefix + "/")
   const probe = check && name === "index.html"
   const headers = { "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" }
-  if (!marker) return probe ? Response.json({ kind: "plain" }, { headers }) : undefined
+  if (!directory || !(await hasDesignMarker(join(directory, scope, folder)))) {
+    if (/\.(?:html?|svg)$/i.test(file) && (await inDesignImport(file))) return new Response(null, { status: 404 })
+    return probe ? Response.json({ kind: "plain" }, { headers }) : undefined
+  }
   if (!sidecar) return new Response(null, { status: 503 })
 
   const workspace = Buffer.from(directory).toString("base64url")

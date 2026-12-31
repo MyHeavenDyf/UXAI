@@ -3,6 +3,7 @@ import { constants } from "node:fs"
 import * as fs from "node:fs/promises"
 import path from "node:path"
 import { Global } from "@opencode-ai/core/global"
+import { designMarker } from "@opencode-ai/core/util/design-import"
 
 export const DESIGN_TOOL = "octo-d2c_get_design_data"
 export const isDesignAgent = (name: string) => name === "octo_make" || name === "octo_design"
@@ -90,7 +91,7 @@ export class OctoDesignImportError extends Error {
 
 const invalid = () => new OctoDesignImportError("copy_failed")
 const missing = () => new OctoDesignImportError("missing_entry")
-export const marker = ".octo-d2c.json"
+export const marker = designMarker
 export const htmlEntry = "index.html"
 export const isResource = (file: string) =>
   /\.(?:css|m?js|png|jpe?g|svg|webp|gif|avif|ico|bmp|ttf|woff2?|otf|eot|mp[34]|webm|ogg|wav)$/i.test(file)
@@ -204,6 +205,7 @@ function requestText(turn: DesignTurn | undefined, parts: readonly PromptPartLik
 export function mayContainCode(turn: DesignTurn, parts: readonly PromptPartLike[]) {
   if (turn.transfer) return true
   const text = requestText(turn, parts)
+  if (inputCode(text.trim())) return true
   const message = text.replace(codeLabel, " ")
   const design = message !== text || /设计|原稿|\b(?:design|filekey|octo)\b/i.test(text)
   return /##[\w-]{8}##|https?:\/\/[^\s|]+[?&#]uniqueId=/i.test(text) ||

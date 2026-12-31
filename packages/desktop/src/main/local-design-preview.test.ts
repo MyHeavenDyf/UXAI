@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mkdtemp, rm, symlink } from "node:fs/promises"
+import { mkdir, mkdtemp, rename, rm, symlink } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { localDesignPreview } from "./local-design-preview"
@@ -63,7 +63,16 @@ test("local D2C requests use the verified workspace, sidecar MIME and sandbox wi
     expect((await localDesignPreview(join(session, "js", "redirect.js"), false, cfg))?.ok).toBe(false)
     expect((await localDesignPreview(join(session, "index.html"), false, cfg))?.status).toBe(404)
     expect((await localDesignPreview(html, false, null))?.ok).toBe(false)
+    const moved = join(root, "output", "archive", folder)
+    await mkdir(join(root, "output", "archive"))
+    await rename(project, moved)
+    const entry = join(moved, "index.html")
+    expect((await localDesignPreview(entry, false, cfg))?.status).toBe(404)
+    await Bun.write(join(moved, "assets/menu.svg"), "<svg/>")
+    expect((await localDesignPreview(join(moved, "assets/menu.svg"), false, cfg))?.status).toBe(404)
     if (process.platform !== "win32") {
+      await symlink(entry, join(root, "shortcut.html"))
+      expect((await localDesignPreview(join(root, "shortcut.html"), false, cfg))?.status).toBe(404)
       const broken = join(root, "output", "D2C_broken")
       await Bun.write(join(broken, "index.html"), "untrusted")
       await symlink("missing", join(broken, ".octo-d2c.json"))

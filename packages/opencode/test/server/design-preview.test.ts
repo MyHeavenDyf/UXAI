@@ -168,6 +168,8 @@ for (const backend of ["Hono", "Effect"] as const) {
           }
           expect((yield* plain("css/app.css")).status).toBe(200)
           expect((yield* plain("index.html")).status).toBe(404)
+          const reopened = new URLSearchParams({ directory: root, path: "index.html", scope: "project" })
+          expect((yield* HttpClient.get("/artifact/serve?" + reopened)).status).toBe(404)
           expect((yield* plain("assets/icons/menu.svg")).status).toBe(404)
           const svg = yield* request("assets/icons/menu.svg")
           expect(svg.status).toBe(200)

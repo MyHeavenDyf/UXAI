@@ -4,8 +4,7 @@ import { HttpServerResponse } from "effect/unstable/http"
 import { InstanceHttpApi } from "../api"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
 import { File } from "@/file"
-import { OctoDesignImport } from "@/session/octo-design-import"
-import { lstat, realpath } from "node:fs/promises"
+import { inDesignImport } from "@opencode-ai/core/util/design-import"
 import { Config } from "@/config/config"
 import * as InstanceState from "@/effect/instance-state"
 import path from "path"
@@ -25,20 +24,6 @@ import {
 } from "../../artifact-shared"
 
 const COMMENTS_DIR = "comments"
-
-// Both HTML and SVG can be opened as documents. Only the isolated preview
-// endpoint may serve them from a marked directory, including nested assets.
-async function inDesignImport(root: string, file: string) {
-  for (let dir = path.dirname(file); dir !== root && dir !== path.dirname(dir); dir = path.dirname(dir)) {
-    try {
-      await lstat(path.join(dir, OctoDesignImport.marker))
-      return true
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return true
-    }
-  }
-  return false
-}
 
 function crc32(data: Uint8Array): number {
   const table = new Uint32Array(256)
@@ -643,11 +628,7 @@ export const artifactHandlers = HttpApiBuilder.group(InstanceHttpApi, "artifact"
 
       const mimeType = getMime(relativePath)
       if (mimeType === "text/html" || mimeType === "image/svg+xml") {
-        const marked = yield* Effect.promise(async () => {
-          const target = await realpath(resolvedPath).catch(() => undefined)
-          return !target || await inDesignImport(resolvedRootDir, target) ||
-            (target !== resolvedPath && await inDesignImport(resolvedRootDir, resolvedPath))
-        })
+        const marked = yield* Effect.promise(() => inDesignImport(resolvedPath))
         if (marked) return yield* Effect.fail(new HttpApiError.NotFound({}))
       }
       const content = yield* fs.readFile(filePath).pipe(

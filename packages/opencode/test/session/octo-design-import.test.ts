@@ -135,6 +135,7 @@ test("ordinary words do not delay titles and completed tool labels cannot leak p
   ])
   const turn = { preview: { ...request("/Users/lin/Design Project", []), completed } }
   expect(mayContainCode(turn, [{ type: "text", text: "generate a document" }])).toBe(false)
+  expect(mayContainCode(turn, [{ type: "text", text: "abcdefgh" }])).toBe(true)
   expect(mayContainCode(turn, [{ type: "text", text: `Open ${code}` }])).toBe(true)
   expect(mayContainCode(turn, [{ type: "text", text: "##abcdefgh##" }])).toBe(true)
   expect(mayContainCode(turn, [{ type: "text", text: "分享口令 ABCDEFGH，页面名 Homepage" }])).toBe(true)
