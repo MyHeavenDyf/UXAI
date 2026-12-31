@@ -16,7 +16,7 @@
 | 已知环境限制(不测) | Studio 图像生成(dev 渠道指向 `localhost:3000` 本地 mock 未运行)、语音输入(无麦克风)、真实账号登录登出、打包版更新流 |
 | 0.4 专属注意 | workflow 家族已被 0.4 移除(§1.6);压缩策略走新语义(`headroomTokens`/`quoteRatio`,存量迁移已验);团队模式启用改 profile 级(README),团队用例需确认开关行为 |
 
-状态标记:✅ = 已覆盖(第十一/十二批);⬜ = 待测。
+状态标记:✅ = 通过;⚠ = 已测未过(缺陷入台账);◐ = 部分覆盖/阻塞;⬜ = 待测。R1 见第十四批。
 
 ## 1. Agent 七能力域(对齐能力分界表)
 
@@ -24,14 +24,14 @@
 
 - ✅ prompt→模型→回复完整回合(回合落盘、turn/end completed、usage)
 - ✅ 中止(abort):提交键变停止→`POST /abort` 200→回合终止
-- ⬜ 多轮连续对话(5+ 轮上下文保持与引用)
-- ⬜ **工具调用闭环**:bash/read/write/edit 各一例——触发→permission dock 授权→批准执行→结果渲染→journal 中 tool/call+tool/result
-- ⬜ 重新生成(regenerate)
-- ⬜ 继续(continue)
-- ⬜ 回合中模型切换(queued model switch hint 显示与生效)
-- ⬜ 上下文压缩:`/compact` 手动;长会话自动压缩触发(0.4 新策略:headroom/quote 语义)
-- ⬜ 会话搜索(0.4 新增 `dsh-session-search`:搜索触发→索引→结果渲染)
-- ⬜ 辅助模型链(0.4 新增 `dsh-auxiliary-model`:标题/时间线报告/翻译/auto-review 是否经辅助模型路由,标题生成实机验证)
+- ✅ 多轮连续对话(R1:5 轮含跨轮记忆召回)
+- ✅ **工具调用闭环**(R1:bash/read/write+edit 四例全过;工作区内免弹 dock 属 0.4 语义,越界升级经 R1 修复后必弹)
+- ⚠ 重新生成(R1:测 FAIL——fork 写句柄缺陷,已记录待专项)
+- ⚠ 继续(R1:同 fork 缺陷)
+- ◐ 回合中模型切换(R1:阻塞于单模型环境;机制面已验:菜单可开、queued-route 端点 200、hint 组件在)
+- ✅ 上下文压缩(R1:/compact 全链:command/run→compaction→UI 回执;⬜ 长会话自动压缩待长会话场景补)
+- ⚠ 会话搜索(R1:测 FAIL——桌面流无入口、dsh-session-search 零接线,缺陷已记录)
+- ◐ 辅助模型链(R1 观察:服务端 11/11 会话标题生成生效;侧栏实时同步为缺陷④)
 
 ### 1.2 Goal 目标
 
