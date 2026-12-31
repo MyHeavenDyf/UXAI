@@ -199,7 +199,7 @@ if (phase === "run") {
 
   const events = (await collectRuntimeEvents(second.control, sessionID)) as Array<{
     type?: string
-    data?: { message?: { content?: unknown; isError?: boolean }; callId?: string }
+    data?: { message?: { content?: unknown; isError?: boolean }; callId?: string; error?: { code?: string } }
   }>
   const serialized = events.map((event) => JSON.stringify(event.data ?? {}))
   const closers = serialized.filter((entry) => entry.includes("outcome is unknown") || entry.includes("was interrupted"))
@@ -224,6 +224,8 @@ if (phase === "run") {
     toolCalls,
     toolResults,
     syntheticClosers: closers.length,
+    replayBlocked: events.some((event) => event.type === "tool/result" && event.data?.error?.code === "OCTO_REPLAY_BLOCKED"),
+    callIDs: events.filter((event) => event.type === "tool/call").map((event) => event.data?.callId),
     closerSample: closers[0]?.slice(0, 400),
     verdict,
   })

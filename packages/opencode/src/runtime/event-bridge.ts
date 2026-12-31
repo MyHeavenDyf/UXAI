@@ -515,6 +515,7 @@ function readExitCode(
   }
   const lastUser = new Map<string, string>()
   /** Last committed assistant event of each session, for live tool-part updates. */
+  const prefixes = new Map<string, { event: unknown; id: string }>()
   const activeAssistantEvent = new Map<string, unknown>()
   /** Whether the last committed assistant message already carried an error. */
   const lastAssistantHadError = new Map<string, boolean>()
@@ -568,6 +569,7 @@ function readExitCode(
     callBindings,
     lastUser,
     activeAssistantEvent,
+    prefixes,
     lastAssistantHadError,
     turnToolEvents,
     compactionEvents,
@@ -646,6 +648,7 @@ function readExitCode(
       liftStale(event.sessionId, event.seq)
       turnToolEvents.delete(event.sessionId)
       compactionEvents.delete(event.sessionId)
+      prefixes.delete(event.sessionId)
       activeAssistantEvent.delete(event.sessionId)
       lastAssistantHadError.delete(event.sessionId)
       pendingApprovals.delete(event.sessionId)
@@ -967,6 +970,7 @@ function readExitCode(
     }
 
     if (event.type === "turn.ended") {
+      prefixes.delete(event.sessionId)
       const reason = asRecord((event as { reason?: unknown }).reason)
       const kind = typeof reason.kind === "string" ? reason.kind : ""
       lastTurnEnd.set(event.sessionId, {
@@ -1066,7 +1070,7 @@ function readExitCode(
       }
     }
     const raw = event.event as { data?: { stream?: unknown[] }; time?: number }
-    const stream = Array.isArray(raw?.data?.stream) ? raw.data.stream : []
+    const stream = innerType !== "assistant/attempt" && Array.isArray(raw?.data?.stream) ? raw.data.stream : []
     // A live commit carries only the assistant message; seed the projection with
     // the user message time so the turn duration is not "0 秒" and the real user
     // parent id. Tool events from the previous step were already applied to that
@@ -1077,11 +1081,23 @@ function readExitCode(
     const replayCompaction =
       innerType === "assistant/message" ? (compactionEvents.get(event.sessionId) ?? []) : []
     const committedTime = Number(asRecord(event.event).time)
-    const rows = toWithParts([...replayCompaction, ...toolEvents, event.event], mapping.octoSessionID, {
-      ...projectionOptions(mapping),
-      boundary: lastBoundary.get(event.sessionId) ?? lastUserTime.get(event.sessionId),
-      parentID: lastUser.get(event.sessionId),
-    })
+    const prefix = innerType === "assistant/message" ? prefixes.get(event.sessionId) : undefined
+    const rows = toWithParts(
+      [...replayCompaction, ...toolEvents, ...(prefix ? [prefix.event] : []), event.event],
+      mapping.octoSessionID,
+      {
+        ...projectionOptions(mapping),
+        boundary: lastBoundary.get(event.sessionId) ?? lastUserTime.get(event.sessionId),
+        parentID: lastUser.get(event.sessionId),
+      },
+    )
+    if (innerType === "assistant/attempt" && rows[0])
+      prefixes.set(event.sessionId, { event: event.event, id: rows[0].info.id })
+    if (prefix) {
+      prefixes.delete(event.sessionId)
+      if (!rows.some((row) => row.info.id === prefix.id))
+        removeProvisional(mapping.directory, mapping.octoSessionID, prefix.id)
+    }
     if (Number.isFinite(committedTime)) lastBoundary.set(event.sessionId, committedTime)
     rememberRows(event.sessionId, rows)
     if (replayCompaction.length > 0) {

@@ -173,3 +173,50 @@ describe("M10-A-6: always-allow is offered under the preset's rules", () => {
     expect(await listPending()).toHaveLength(0)
   }, 60_000)
 })
+
+describe("H07 recovery requires a fresh one-shot decision", () => {
+  const request = (signal = new AbortController().signal) =>
+    Approvals.request(
+      { sessionId: "dsh-approval", toolName: "bash", callId: "retry-2" },
+      { previous: "original-1", signal },
+    )
+
+  test("an unattended allow rule does not authorize an uncertain replay", async () => {
+    Approvals.registerPolicy("dsh-approval", [{ permission: "bash", pattern: "*", action: "allow" }])
+    try {
+      expect(await request()).toBe("rejected")
+      expect(await listPending()).toHaveLength(0)
+    } finally {
+      Approvals.clearPolicy("dsh-approval")
+    }
+  })
+
+  test("previous grants cannot suppress the prompt or authorize the next replay", async () => {
+    const first = Approvals.request({ sessionId: "dsh-approval", toolName: "bash" })
+    await answer((await waitForPending(1))[0].id, "always")
+    expect(await first).toBe("allowed-once")
+    const retry = request()
+    const [prompt] = await waitForPending(1)
+    expect(prompt).toMatchObject({
+      sessionID: "ses_approval",
+      permission: "retry_interrupted_tool",
+      metadata: { previousCallId: "original-1", callId: "retry-2" },
+      always: [],
+    })
+    await answer(prompt.id, "once")
+    expect(await retry).toBe("allowed-once")
+    const next = request()
+    await answer((await waitForPending(1))[0].id, "reject")
+    expect(await next).toBe("rejected")
+  }, 30000)
+
+  test("disconnect withdraws the request before a late approval", async () => {
+    const controller = new AbortController()
+    const retry = request(controller.signal)
+    const [prompt] = await waitForPending(1)
+    controller.abort()
+    expect(await retry).not.toBe("allowed-once")
+    expect(await listPending()).toHaveLength(0)
+    expect(await Approvals.reply(prompt.id, "once")).toBe(false)
+  }, 30000)
+})

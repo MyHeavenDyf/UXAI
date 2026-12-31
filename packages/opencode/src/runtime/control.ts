@@ -459,8 +459,9 @@ export class ControlPlane {
   }
 
   /** Enable/disable Agent Teams for a root session (M11-B-3, C-4 S2). */
-  setTeamTasksEnabled(sessionId: string, enabled: boolean) {
-    return this.request<{ live: true; enabled: boolean }>("POST", "/session/team-tasks/enabled", {
+  setTeamTasksEnabled(sessionId: string, enabled: boolean, firstTurn = false) {
+    return this.request<{ live: boolean; enabled: boolean; pending?: boolean }>("POST", "/session/team-tasks/enabled", {
+      ...(firstTurn && { firstTurn }),
       sessionId,
       enabled,
     })

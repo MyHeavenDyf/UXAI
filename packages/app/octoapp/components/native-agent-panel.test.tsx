@@ -57,6 +57,9 @@ const planCommands: Array<Record<string, unknown>> = []
 if (process.env.OCTO_M13_UI_TEST) {
   mock.module("@/utils/runtime-composition", () => ({
     downloadArtifact: () => {},
+    reasoningTokensFromTrace: () => undefined,
+    averageTtft: () => undefined,
+    formatDuration: (value: number) => `${value}ms`,
     useRuntimeComposition: () => ({
       goal: async () => ({ live: goalLive, goal }),
       goalAction: async (_id: string, input: { action: string; ref?: unknown }) => {

@@ -100,11 +100,17 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
           )
         }
       },
-      send: (perm, directory, response) =>
-        globalSDK.client.permission.respond(
+      send: (perm, directory, response) => {
+        const options = { throwOnError: false, signal: AbortSignal.timeout(15000) } as const
+        // DSH approvals live in AppRuntime. Only the request-scoped endpoint
+        // dispatches to its pending table before falling back to local asks.
+        if (perm.metadata?.runtime === "dsh")
+          return globalSDK.client.permission.reply({ requestID: perm.id, directory, reply: response }, options)
+        return globalSDK.client.permission.respond(
           { sessionID: perm.sessionID, permissionID: perm.id, directory, response },
-          { throwOnError: false, signal: AbortSignal.timeout(15000) },
-        ),
+          options,
+        )
+      },
     })
     let disposed = false
     onCleanup(() => {

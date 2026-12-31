@@ -238,3 +238,13 @@ test.each([
   expect(sent).toEqual([...responses])
   expect(pending.size).toBe(responses.length === 0 ? 1 : 0)
 })
+
+test("H07 interrupted operations stay visible even with automatic permissions", async () => {
+  const state = setup(async () => ok)
+  const retry = { ...ask, permission: "retry_interrupted_tool" }
+  await state.run(retry, dir)
+  expect(state.calls).toEqual([])
+  expect(state.hidden(retry, dir)).toBe(false)
+  await state.run(retry, dir, "once")
+  expect(state.calls).toEqual(["once"])
+})

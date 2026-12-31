@@ -115,6 +115,7 @@ export const AskInput = Schema.Struct({
   ...Request.fields,
   id: Schema.optional(PermissionID),
   ruleset: Ruleset,
+  manualOnly: Schema.optional(Schema.Boolean),
 })
   .annotate({ identifier: "PermissionAskInput" })
   .pipe(withStatics((s) => ({ zod: zod(s) })))
@@ -138,6 +139,7 @@ export interface Interface {
 }
 
 interface PendingEntry {
+  manualOnly?: boolean
   info: Request
   deferred: Deferred.Deferred<void, RejectedError | CorrectedError>
   /** Set on the explicit reply paths so the ask's interrupt cleanup can tell
@@ -204,7 +206,7 @@ export const layer = Layer.effect(
 
     const ask = Effect.fn("Permission.ask")(function* (input: AskInput) {
       const { approved, pending } = yield* InstanceState.get(state)
-      const { ruleset, ...request } = input
+      const { ruleset, manualOnly, ...request } = input
       let needsAsk = false
 
       for (const pattern of request.patterns) {
@@ -215,7 +217,7 @@ export const layer = Layer.effect(
             ruleset: ruleset.filter((rule) => Wildcard.match(request.permission, rule.permission)),
           })
         }
-        if (rule.action === "allow") continue
+        if (!manualOnly && rule.action === "allow") continue
         needsAsk = true
       }
 
@@ -229,7 +231,7 @@ export const layer = Layer.effect(
       log.info("asking", { id, permission: info.permission, patterns: info.patterns })
 
       const deferred = yield* Deferred.make<void, RejectedError | CorrectedError>()
-      const entry: PendingEntry = { info, deferred, settled: false }
+      const entry: PendingEntry = { info, deferred, settled: false, manualOnly }
       pending.set(id, entry)
       trackPendingAsk(id, {
         directory: yield* InstanceState.directory,
@@ -293,7 +295,7 @@ export const layer = Layer.effect(
       }
 
       yield* Deferred.succeed(existing.deferred, undefined)
-      if (input.reply === "once") return true
+      if (input.reply === "once" || existing.manualOnly) return true
 
       for (const pattern of existing.info.always) {
         approved.push({
@@ -321,6 +323,7 @@ export const layer = Layer.effect(
 
       for (const [id, item] of pending.entries()) {
         if (item.info.sessionID !== existing.info.sessionID) continue
+        if (item.manualOnly) continue
         const ok = item.info.patterns.every(
           (pattern) => evaluate(item.info.permission, pattern, approved).action === "allow",
         )

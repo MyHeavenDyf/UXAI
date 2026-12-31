@@ -26,6 +26,9 @@ let boundEngine: "native" | "legacy" = "native"
 if (process.env.OCTO_M13_UI_TEST) {
   mock.module("@/utils/runtime-composition", () => ({
     downloadArtifact: () => {},
+    reasoningTokensFromTrace: () => undefined,
+    averageTtft: () => undefined,
+    formatDuration: (value: number) => `${value}ms`,
     useRuntimeComposition: () => ({
       engine: async () => {
         engineCalls++

@@ -42,6 +42,20 @@ function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {}
 }
 
+// A failed attempt has no committed message. Only expose provider transport
+// prefixes, never tool input, reasoning, or content rejected by the provider.
+export function transportPrefix(data: Record<string, unknown>) {
+  if (!Array.isArray(data.stream)) return ""
+  const records = data.stream.map(asRecord)
+  const finish = asRecord(records.find((r) => asRecord(r.chunk).type === "finish")?.chunk)
+  if (asRecord(asRecord(finish.reason).failure).code !== "TRANSPORT") return ""
+  return records
+    .flatMap((r) =>
+      r.type === "text-chunks" && Array.isArray(r.texts) ? r.texts.filter((t) => typeof t === "string") : [],
+    )
+    .join("")
+}
+
 /** Frame `revision` / `index` when they are real numbers; `undefined` otherwise (D-AT05-1). */
 function asFrameNumber(value: unknown) {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined
@@ -71,6 +85,18 @@ export function fromSessionEvent(sessionId: string, event: unknown): RuntimeEven
       return { type: "step.started", sessionId, seq, turn: Number(data.turn ?? 0), step: Number(data.step ?? 0) }
     case "step/end":
       return { type: "step.ended", sessionId, seq, turn: Number(data.turn ?? 0), step: Number(data.step ?? 0) }
+    case "assistant/attempt": {
+      const text = transportPrefix(data)
+      if (!text) return { type: "raw", sessionId, seq, eventType: record.type, data }
+      return {
+        type: "message.committed",
+        sessionId,
+        seq,
+        role: "assistant",
+        message: { content: [{ type: "text", text }] },
+        event: record,
+      }
+    }
     case "user/message":
     case "assistant/message":
     case "developer/message":
@@ -134,7 +160,13 @@ export function fromAssistantStreamFrame(sessionId: string, frame: unknown): Run
   const record = asRecord(frame)
   const attemptId = String(record.attemptId ?? "")
   if (record.type === "start") {
-    return { type: "attempt.start", sessionId, attemptId, turn: Number(record.turn ?? 0), step: Number(record.step ?? 0) }
+    return {
+      type: "attempt.start",
+      sessionId,
+      attemptId,
+      turn: Number(record.turn ?? 0),
+      step: Number(record.step ?? 0),
+    }
   }
   if (record.type === "end") return { type: "attempt.end", sessionId, attemptId }
   if (record.type === "chunk") {

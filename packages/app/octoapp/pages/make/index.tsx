@@ -401,7 +401,7 @@ function MakeContent() {
   const sdk = useSDK()
   const providers = useProviders()
   const permission = usePermission()
-  const composition = useRuntimeComposition()
+  const composition = useRuntimeComposition(sdk)
   const approvalDraft = createPermissionApprovalDraft()
   const removeSession = useSessionDelete()
 
@@ -2975,14 +2975,16 @@ const sessionMessagesLoaded = createMemo(() => {
   })
 
   // 当前主轮次是否有待用户处理的权限请求/等待授权。阻塞计时与提示都要排除这段等待。
+  // Track insertions into the initially empty permission store on first send.
+  const pendingPermissions = createMemo(() => ({ ...sync.data.permission }))
   const permissionRequest = createMemo<PermissionRequest | undefined>(() => {
-    return sessionPermissionRequest(sync.data.session, sync.data.permission, params.id, (item) => {
+    return sessionPermissionRequest(sync.data.session, pendingPermissions(), params.id, (item) => {
       return !permission.autoResponds(item, sdk.directory)
     })
   })
 
   const permissionWaiting = createMemo<PermissionRequest | undefined>(() => {
-    return sessionPermissionRequest(sync.data.session, sync.data.permission, params.id, (item) => {
+    return sessionPermissionRequest(sync.data.session, pendingPermissions(), params.id, (item) => {
       return permission.waiting(item, sdk.directory)
     })
   })

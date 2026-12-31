@@ -1,3 +1,4 @@
+import { transportPrefix } from "./events"
 import { Effect } from "effect"
 import { Flag } from "@opencode-ai/core/flag/flag"
 import { Agent } from "@/agent/agent"
@@ -437,6 +438,7 @@ export function toWithParts(
     for (const tool of pending.splice(0)) attach(row, tool)
   }
 
+  let partial: MessageV2.WithParts | undefined
   /** Assistant row that ended the current turn (used to avoid duplicate abort rows). */
   let turnAssistant: MessageV2.WithParts | undefined
   type CompactionState = {
@@ -457,6 +459,7 @@ export function toWithParts(
     const time = typeof event.time === "number" ? event.time : Date.now()
 
     if (event.type === "turn/start") {
+      partial = undefined
       turnAssistant = undefined
       continue
     }
@@ -611,6 +614,7 @@ export function toWithParts(
     }
 
     if (event.type === "user/message") {
+      partial = undefined
       const source = asRecord(data.source)
       if (source.kind === "compact-checkpoint") {
         const id = typeof source.compactionId === "string" ? source.compactionId : `compaction_${event.seq ?? out.length}`
@@ -705,6 +709,18 @@ export function toWithParts(
       continue
     }
 
+    // DSH stores interrupted provider output as a durable attempt, not a
+    // message. Project only visible text, never reasoning or uncommitted calls.
+    if (event.type === "assistant/attempt" && Array.isArray(data.stream)) {
+      const text = transportPrefix(data)
+      if (!text) continue
+      const id = messageIDOf(undefined, `partial_${event.seq ?? out.length}`)
+      const row = assistantRow(id, time, {})
+      row.parts = contentParts([{ type: "text", text }], sessionID, id, time)
+      partial = row
+      continue
+    }
+
     if (event.type === "assistant/message") {
       if (pendingContinue !== undefined) {
         const compaction = compactions.get(pendingContinue)
@@ -739,6 +755,15 @@ export function toWithParts(
       const id = messageIDOf(message.id, `assistant_${event.seq ?? out.length}`)
       const row = assistantRow(id, time, asRecord(message.source))
       row.parts = contentParts(message.content, sessionID, id, time)
+      // Retries may restart from the beginning or continue the visible text.
+      // Never join attempts across turns or through a tool step.
+      const first = row.parts.find((part) => part.type === "text")
+      const prefix = partial?.parts[0]
+      if (partial && prefix?.type === "text" && first && out.at(-2) === partial) {
+        if (!first.text.startsWith(prefix.text)) first.text = prefix.text + "\n\n" + first.text
+        out.splice(-2, 1)
+      }
+      partial = undefined
       const usage = tokenUsage(data.usage)
       if (usage !== undefined) (row.info as unknown as { tokens: unknown }).tokens = usage
       if (data.interrupted === true) {
@@ -814,6 +839,7 @@ export function toWithParts(
     }
 
     if (event.type === "turn/end") {
+      partial = undefined
       const reason = asRecord(data.reason)
       const kind = typeof reason.kind === "string" ? reason.kind : ""
       // The product's continue contract reads `finish` to tell a normally

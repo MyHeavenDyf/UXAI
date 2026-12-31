@@ -657,6 +657,7 @@ export const dict = {
   "error.chain.configInvalid": "配置文件 {{path}} 无效",
   "error.chain.configInvalidWithMessage": "配置文件 {{path}} 无效：{{message}}",
 
+  "permission.interrupted": "上次操作中断，可能已经生效。请先核对结果，只有确认需要再次执行时才允许本次操作。",
   "notification.permission.title": "需要权限",
   "notification.permission.description": "{{sessionTitle}}（{{projectName}}）需要权限",
   "notification.question.title": "问题",

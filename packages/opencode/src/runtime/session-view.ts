@@ -2280,7 +2280,8 @@ export async function setRuntimeTeamTasksEnabled(sessionID: string, enabled: boo
   if (!mapping) return undefined
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
   await runtime.ensureLiveSession(mapping.dshSessionID)
-  return runtime.control.setTeamTasksEnabled(mapping.dshSessionID, enabled)
+  const firstTurn = mapping.engine === "native" && !mapping.materialized && !mapping.migrated && !mapping.parentDSHSessionID
+  return runtime.control.setTeamTasksEnabled(mapping.dshSessionID, enabled, firstTurn)
 }
 
 /** Native goal mutation (M11-B-3, C-4 S2). */

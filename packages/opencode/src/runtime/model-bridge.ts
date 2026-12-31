@@ -18,7 +18,7 @@ import { WithInstance } from "@/project/with-instance"
 import { ModelID, ProviderID } from "@/provider/schema"
 import { Identifier } from "@/id/id"
 import { ModelStatus } from "@/model-status/manager"
-import { StreamChunkMapper } from "./model-stream"
+import { modelFailure, StreamChunkMapper } from "./model-stream"
 import { runtimeAgentForDSH, runtimeDirectoryForDSH } from "./session-view"
 import { buildRuntimeContext } from "./context"
 import { ModelUsageReport } from "@/model-usage/report"
@@ -577,7 +577,7 @@ export async function startModelBridge(options: ModelBridgeOptions): Promise<Mod
         // Respect backpressure: a long reasoning stream must not pile up in the
         // socket buffer (ninth review P1-18).
         const write = (chunk: unknown) => writeChunk(res, JSON.stringify(chunk) + "\n")
-        const mapper = new StreamChunkMapper()
+        const mapper = new StreamChunkMapper(body.tools)
         let stepStartedAt = Date.now()
         let streamFailed = false
         try {
@@ -611,8 +611,7 @@ export async function startModelBridge(options: ModelBridgeOptions): Promise<Mod
         } catch (error) {
           streamFailed = true
           ModelStatus.track.attemptFailed(requestID, error, instanceCtx)
-          const message = error instanceof Error ? error.message : String(error)
-          await write({ type: "finish", reason: { kind: "error", failure: { message, code: "MODEL_ERROR" } } })
+          await write({ type: "finish", reason: { kind: "error", failure: modelFailure(error) } })
         } finally {
           // A normal stream end, an error and an aborted stream all reach here.
           ModelStatus.track.end(

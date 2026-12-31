@@ -606,7 +606,7 @@ export function downloadArtifact(filename: string, blob: Blob) {
  * does not carry, so they are fetched directly with the server's own
  * credentials.
  */
-export function useRuntimeComposition() {
+export function useRuntimeComposition(sdk?: { readonly directory: string }) {
   const server = useServer()
 
   const request = async <T,>(
@@ -619,6 +619,10 @@ export function useRuntimeComposition() {
     if (current.http.password) {
       headers.authorization = `Basic ${authTokenFromCredentials({ username: current.http.username, password: current.http.password })}`
     }
+    // Session endpoints check ownership against the routed workspace. Match
+    // the SDK's encoded header, including on the very first Teams request.
+    if (path.startsWith("/experimental/runtime/session/") && sdk?.directory)
+      headers["x-opencode-directory"] = encodeURIComponent(sdk.directory)
     if (init?.body !== undefined) headers["content-type"] = "application/json"
     const timeoutMs = init?.timeoutMs
     const controller = timeoutMs === undefined ? undefined : new AbortController()
@@ -666,6 +670,8 @@ export function useRuntimeComposition() {
     if (current.http.password) {
       headers.authorization = `Basic ${authTokenFromCredentials({ username: current.http.username, password: current.http.password })}`
     }
+    // Reconnect to the original session's directory after navigation.
+    if (sdk?.directory) headers["x-opencode-directory"] = encodeURIComponent(sdk.directory)
     const aborted = () => signal?.aborted === true
     const retry = (failures: number) =>
       new Promise((resolve) => setTimeout(resolve, Math.min(1_000 * 2 ** Math.min(failures, 4), 15_000)))
@@ -938,7 +944,7 @@ export function useRuntimeComposition() {
       )
     },
     teamTaskEnabled(sessionID: string, enabled: boolean) {
-      return request<{ live: boolean; enabled: boolean }>(
+      return request<{ live: boolean; enabled: boolean; pending?: boolean }>(
         `/experimental/runtime/session/${encodeURIComponent(sessionID)}/team-tasks/enabled`,
         { method: "POST", body: { enabled } },
       )

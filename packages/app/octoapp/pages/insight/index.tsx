@@ -332,7 +332,7 @@ function InsightContent() {
   const globalSDK = useGlobalSDK()
   const globalSync = useGlobalSync()
   const server = useServer()
-  const composition = useRuntimeComposition()
+  const composition = useRuntimeComposition(sdk)
   const layout = useLayout()
   const groupsCtx = useMakeGroupsContext()
 

@@ -86,6 +86,7 @@ export function createPermissionRequests(input: {
   }
 
   async function run(perm: PermissionRequest, directory: string, response?: Reply) {
+    if (perm.permission === "retry_interrupted_tool" && !response) return
     const key = keyOf(perm, directory)
     const previous = responded.get(key)
     if (previous && Date.now() - previous.time < ttl) {

@@ -123,6 +123,7 @@ async function start(services: Record<string, unknown> = composition().services)
   const disposers: Array<() => void> = []
   const ctx = {
     on() {},
+    inject() {}, // This control-plane composition has no optional systemPrompt service.
     effect(fn: () => () => void) {
       disposers.push(fn())
     },

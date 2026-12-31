@@ -1,0 +1,10 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "composite": false,
+    "rootDir": "../../..",
+    "emitDeclarationOnly": false,
+    "tsBuildInfoFile": "../../node_modules/.ts-dist/octo.tsbuildinfo"
+  },
+  "include": ["./*.ts"]
+}

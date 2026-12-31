@@ -133,6 +133,9 @@ export function PermissionDialog(props: PermissionDialogProps) {
         </div>
       </Show>
 
+      <Show when={props.request.permission === "retry_interrupted_tool"}>
+        <p role="alert">{language.t("permission.interrupted")}</p>
+      </Show>
       <Show when={props.detail}>
         <div
           data-component="permission-detail"
@@ -229,7 +232,7 @@ export function PermissionDialog(props: PermissionDialogProps) {
         >
           {language.t("ui.permission.deny")}
         </button>
-        <Show when={!props.hideAlways}>
+        <Show when={!props.hideAlways && props.request.permission !== "retry_interrupted_tool"}>
           <button
             type="button"
             style={secondaryButtonStyle}

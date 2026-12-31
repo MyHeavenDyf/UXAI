@@ -96,6 +96,7 @@ export function computeDeny(names, ruleDeny, mcpScope) {
 
 async function readJson(url, token, body) {
   const response = await fetch(url, {
+    signal: AbortSignal.timeout(5000),
     method: body === undefined ? 'GET' : 'POST',
     headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -116,13 +117,23 @@ export function apply(ctx, config) {
   let dispose
   let applied = ''
   let stopped = false
-  // Installs are serialized: a mask answer that resolves late must not
-  // overwrite a newer one, and two overlapping refreshes must not stack
-  // restrictions.
-  let queue = Promise.resolve()
-  const enqueue = (task) => {
-    queue = queue.then(task).catch((error) => log('agent', agent, 'install failed:', String(error?.message ?? error)))
-    return queue
+  // Coalesce bursts from global registration across all presets. A change
+  // during either request schedules one fresh read after the current mask.
+  let refreshing = false
+  let pending = false
+  const schedule = async () => {
+    if (stopped) return
+    pending = true
+    if (refreshing) return
+    refreshing = true
+    try {
+      while (pending && !stopped) {
+        pending = false
+        await refresh()
+      }
+    } finally {
+      refreshing = false
+    }
   }
 
   const globalNames = () => {
@@ -150,6 +161,7 @@ export function apply(ctx, config) {
     } catch (error) {
       log('agent', agent, 'permission mask refresh failed:', String(error?.message ?? error))
     }
+    if (stopped) return
     const mask = computeDeny(names, ruleDeny ?? [], mcpScope)
     const signature = JSON.stringify(mask.deny)
     if (signature === applied) return
@@ -182,25 +194,26 @@ export function apply(ctx, config) {
     } catch (error) {
       log('agent', agent, 'mcp scope refresh failed:', String(error?.message ?? error))
     }
-    await enqueue(install)
+    await initial
+    await install()
   }
 
-  void enqueue(install)
-  void refresh().catch((error) => log('agent', agent, 'initial refresh failed:', String(error?.message ?? error)))
+  // Fetch the initial permission mask immediately, even if MCP is slow.
+  const initial = install().catch((error) => log('agent', agent, 'install failed:', String(error?.message ?? error)))
+  const requestRefresh = () => {
+    void schedule().catch((error) => log('agent', agent, 'refresh failed:', String(error?.message ?? error)))
+  }
+  requestRefresh()
   // A tool registered after the mask was computed (the tool bridge re-syncs its
   // list, an MCP server finishes connecting) must be judged too.
   const off = ctx.on(
     'tools/change',
-    () => {
-      void refresh().catch((error) => log('agent', agent, 'refresh failed:', String(error?.message ?? error)))
-    },
+    requestRefresh,
     // The registry notifies every scope about a global contribution, and this
     // listener must not be filtered out by its own preset scope.
     { global: true },
   )
-  const timer = setInterval(() => {
-    void refresh().catch((error) => log('agent', agent, 'refresh failed:', String(error?.message ?? error)))
-  }, POLL_INTERVAL_MS)
+  const timer = setInterval(requestRefresh, POLL_INTERVAL_MS)
 
   ctx.effect(() => () => {
     stopped = true
