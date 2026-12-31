@@ -2931,7 +2931,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         return Effect.void
       }))
       return { text: complete ? text.trim() : "", usage }
-    }, Effect.catchCause((cause) => Cause.hasInterrupts(cause) ? Effect.interrupt : Effect.void))
+    }, Effect.timeout("10 seconds"), Effect.catchCause((cause) => Cause.hasInterrupts(cause) ? Effect.interrupt : Effect.void))
 
     const runLoop: (
       sessionID: SessionID,

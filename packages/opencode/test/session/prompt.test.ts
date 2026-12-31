@@ -3940,8 +3940,8 @@ concurrentDesign.live(
   30_000,
 )
 
-itDesign.live(
-  "Octo summary failure preserves the sanitized request without retrying",
+for (const failure of ["error", "timeout"]) itDesign.live(
+  `Octo summary ${failure} preserves the sanitized request without retrying`,
   () =>
     provideTmpdirServer(
       Effect.fnUntraced(function* ({ dir, llm }) {
@@ -3951,7 +3951,7 @@ itDesign.live(
         yield* Effect.promise(() => Bun.write(source, "original"))
         yield* llm.tool("write", { filePath: path.join(dir, "notes.txt"), content: "private note body" })
         yield* llm.tool(designTool, { input: "d4Sc9e87", projectRoot: dir })
-        yield* llm.push(httpError(500, "summary unavailable"))
+        yield* (failure === "timeout" ? llm.hang : llm.push(httpError(500, "summary unavailable")))
         const reply = yield* prompt.prompt({
           ...request,
           parts: [{ type: "text", text: `先写 notes.txt，再获取设计数据 d4Sc9e87，把导航改成深色，参照 .octo/${chat.id}/uploads/旧版对照.md 和 .octo/${chat.id}/uploads/规则.yaml`, metadata }],
