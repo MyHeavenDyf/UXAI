@@ -482,12 +482,18 @@ async function copyPage(page: string, files: string[], stage: string) {
     const chunks: string[] = []
     let offset = 0
     let style = false
+    // 只跳过解析器识别的 HTML 注释，脚本、复杂样式等未迁移的引用仍需回退到 MCP 原结果。
+    function checkedSlice(end: number) {
+      const chunk = source.slice(offset, end)
+      if (chunk.includes("../assets/")) throw invalid()
+      return chunk
+    }
     function rewrite(url: string) {
       if (!url.startsWith("../assets/")) return
       requireShared(url)
       const start = source.indexOf("../assets/", Math.max(offset, parser.startIndex))
       if (start < 0 || start > parser.endIndex) throw invalid()
-      chunks.push(source.slice(offset, start), "shared")
+      chunks.push(checkedSlice(start), "shared")
       offset = start + 2
     }
     function inline(css: string) {
@@ -507,18 +513,21 @@ async function copyPage(page: string, files: string[], stage: string) {
       ontext(value) {
         if (style && value.includes("../assets/")) inline(value)
       },
+      oncomment(value) {
+        if (!value.includes("../assets/") || !source.startsWith("<!--", parser.startIndex)) return
+        chunks.push(checkedSlice(parser.startIndex), source.slice(parser.startIndex, parser.endIndex + 1))
+        offset = parser.endIndex + 1
+      },
       onattribute(name, value) {
         if (!value.includes("../assets/")) return
         if (name === "style") return inline(value)
         if (name === "srcset" || name === "imagesrcset") {
           for (const candidate of value.split(",")) rewrite(candidate.trim().split(/\s+/, 1)[0])
-        } else if (["src", "href", "poster"].includes(name)) rewrite(value.trim())
+        } else if (["src", "href", "xlink:href", "poster"].includes(name)) rewrite(value.trim())
       },
     })
     parser.end(source)
-    html = chunks.join("") + source.slice(offset)
-    // 脚本、复杂样式等上下文无法安全迁移时，保留 MCP 原结果。
-    if (html.includes("../assets/")) throw invalid()
+    html = chunks.join("") + checkedSlice(source.length)
   }
   await fs.writeFile(path.join(stage, htmlEntry), html, { flag: "wx" })
   async function copy(file: string, target: string) {

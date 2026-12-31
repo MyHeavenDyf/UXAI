@@ -543,6 +543,29 @@ test("copies only listed shared assets without overwriting page-local names or c
   expect(await Bun.file(path.join(dir, "shared/assets/图.svg")).text()).toBe("shared")
 })
 
+test("rebases SVG xlink:href only for listed shared images", async () => {
+  await using tmp = await tmpdir()
+  const source = path.join(tmp.path, ".octo", code)
+  const html = '<!-- ../assets/old.svg --><svg><image xlink:href="../assets/图.svg?size=2#icon"/></svg>'
+  await Bun.write(path.join(source, "页面/index.html"), html)
+  await Bun.write(path.join(source, "assets/图.svg"), "<svg/>")
+  await rejects(importOctoDesign(request(tmp.path, ["页面/index.html"])), { code: "copy_failed" })
+  const result = await importOctoDesign(request(tmp.path, ["页面/index.html", "assets/图.svg"]))
+  const copy = path.join(tmp.path, ".octo", sessionID, "outputs", result!.path)
+  expect(await Bun.file(copy).text()).toBe(html.replace("../assets/图.svg", "shared/assets/图.svg"))
+  expect(await Bun.file(path.join(path.dirname(copy), "shared/assets/图.svg")).text()).toBe("<svg/>")
+})
+
+test("keeps shared paths in HTML comments verbatim without requiring or copying them", async () => {
+  await using tmp = await tmpdir()
+  const html = '<!-- <img src="../assets/old.svg"> -->\n<main>登录</main>'
+  await Bun.write(path.join(tmp.path, ".octo", code, "页面/index.html"), html)
+  const result = await importOctoDesign(request(tmp.path, ["页面/index.html"]))
+  const copy = path.join(tmp.path, ".octo", sessionID, "outputs", result!.path)
+  expect(await Bun.file(copy).text()).toBe(html)
+  expect((await fs.readdir(path.dirname(copy))).sort()).toEqual([".octo-d2c.json", "index.html"])
+})
+
 test("keeps a stylesheet's shared image under the preview ticket even when the manifest lists it first", async () => {
   await using tmp = await tmpdir()
   const source = path.join(tmp.path, ".octo", code)
@@ -612,6 +635,8 @@ test("rejects missing, unlisted, unsupported and linked shared assets before pub
     '<style>body { background:url(../assets/missing.svg) }</style>',
     '<div style="background:url(../assets/%2e%2e/a.svg)"></div>',
     '<script>fetch("../assets/a.svg")</script>',
+    '<script>fetch("../assets/a.svg")</script><!-- ../assets/a.svg -->',
+    '<script>const text = "<!-- ../assets/a.svg -->"</script>',
     '<base href="other/"><img src="../assets/a.svg">',
     '<img src="../assets/%2e%2e/a.svg">',
     '<source srcset="../assets/a.svg 1x, ../assets/unknown.svg 2x">',
