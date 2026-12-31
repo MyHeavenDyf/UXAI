@@ -3826,7 +3826,13 @@ concurrentDesign.live(
         expect(late).toBe(false)
         const done = yield* designTools(chat.id)
         expect(done.find((p) => p.tool === designTool)?.state.metadata.octoDesignPreview).toBeDefined()
-        expect(done.find((p) => p.tool === "edit")?.state.output).toContain("未执行后续操作")
+        const parts = (yield* sessions.messages({ sessionID: chat.id })).flatMap((msg) => msg.parts)
+        for (const name of ["edit", "question"]) {
+          expect(done.some((p) => p.tool === name)).toBe(false)
+          expect(parts.find((p) => p.type === "tool" && p.tool === name)).toMatchObject({
+            state: { status: "error", error: "Cancelled" },
+          })
+        }
         expect(done.find((p) => p.tool === "testfixture_probe")?.state.output).toContain("already running finished")
         expect((yield* llm.inputs)[1].tools).toBeUndefined()
         const facts = JSON.stringify((yield* llm.inputs)[1].messages)

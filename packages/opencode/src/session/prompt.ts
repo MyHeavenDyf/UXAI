@@ -846,16 +846,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       const turn = designTurns.get(input.processor.message.parentID)
       const design = turn?.preview
       const ready = design && (turn.ready ??= Latch.makeUnsafe())
-      const skipped = {
-        title: "设计稿预览已就绪",
-        metadata: {},
-        output: "设计稿预览已就绪，本轮任务已结束，未执行后续操作。",
-      }
-      // Only a pending approval or question withdrawn by this turn can be reported as skipped.
-      const runTool = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-        run.promise(ready ? effect.pipe(Effect.catchDefect((error) =>
-          error === skipped ? Effect.succeed(skipped) : Effect.die(error),
-        )) : effect)
+      // Use the existing cancellation state. A successful edit result would open and archive an unchanged file.
+      const skipped = () => new Error("Cancelled")
       const transfer = OctoDesignImport.isDesignAgent(input.agent.name) ? turn?.transfer : undefined
       const promptOps = yield* ops(turn)
 
@@ -910,10 +902,10 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             }).pipe(Effect.orDie),
           )
           if (!ready) return approval
-          if (turn.delivered) return Effect.die(skipped)
+          if (turn.delivered) return Effect.die(skipped())
           // Withdraw only a pending approval. A tool already past this gate must finish normally.
           return Effect.raceFirst(approval, ready.await).pipe(
-            Effect.andThen(() => turn.delivered ? Effect.die(skipped) : Effect.void),
+            Effect.andThen(() => turn.delivered ? Effect.die(skipped()) : Effect.void),
           )
         },
       })
@@ -989,7 +981,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             // Session parts may freeze SDK input while before-hooks await I/O.
             // Keep the tracked request snapshot separate from mutable execution arguments.
             const args = artifactTracking ? structuredClone(requestedArgs) : requestedArgs
-            if (turn?.delivered) return Promise.resolve(skipped)
+            if (turn?.delivered) return Promise.reject(skipped())
             if (transfer?.direct && item.id === "skill" && OctoDesignImport.isResourceLibrary(record(args).name)) {
               return Promise.resolve({
                 title: "未加载设计资源库",
@@ -998,7 +990,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               })
             }
             input.processor.observeTool(options.toolCallId, { executionStartedAt: Date.now() })
-            return runTool(
+            return run.promise(
               ToolCalls.observe({ messageID: input.processor.message.id, sessionID: input.session.id,
                 callID: options.toolCallId, tool: item.id, args: requestedArgs }, Effect.gen(function* () {
                 const ctx = context(args, options)
@@ -1016,7 +1008,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   ))
                 // 内置 question 等待用户回答，不经过权限审批。交付后撤回同轮提问，不中断写入或命令。
                 const execution = ready && item.origin === "builtin" && item.id === "question"
-                  ? Effect.raceFirst(item.execute(args, ctx), ready.await.pipe(Effect.andThen(Effect.die(skipped))))
+                  ? Effect.raceFirst(item.execute(args, ctx), ready.await.pipe(Effect.andThen(Effect.die(skipped()))))
                   : item.execute(args, ctx)
                 const result = yield* file && tracked
                   ? withFiles([path.resolve(input.session.directory, file)], execution)
@@ -1071,7 +1063,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         const schema = yield* Effect.promise(() => Promise.resolve(asSchema(item.inputSchema).jsonSchema))
         const transformed = ProviderTransform.schema(input.model, schema)
         const wrapped = (requestedArgs: any, opts: ToolExecutionOptions) => {
-          if (turn?.delivered) return Promise.resolve(skipped)
+          if (turn?.delivered) return Promise.reject(skipped())
           const args = designTool
             ? OctoDesignImport.prepareToolArgs(transfer, requestedArgs, design?.directory ?? input.session.directory)
             : artifactTracking ? structuredClone(requestedArgs) : requestedArgs
@@ -1080,7 +1072,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             if (code) (turn.sourceCodes ??= new Set()).add(code)
           }
           input.processor.observeTool(opts.toolCallId, { executionStartedAt: Date.now() })
-          return runTool(
+          return run.promise(
             ToolCalls.observe({ messageID: input.processor.message.id, sessionID: input.session.id,
               callID: opts.toolCallId, tool: key, args: requestedArgs }, Effect.gen(function* () {
               const ctx = context(args, opts)
