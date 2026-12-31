@@ -691,7 +691,7 @@ export function useRuntimeComposition(sdk?: { readonly directory: string }) {
               ...(signal === undefined ? {} : { signal }),
             },
           )
-        } catch (error) {
+        } catch {
           if (aborted()) return
           failures += 1
           await retry(failures)
@@ -704,34 +704,46 @@ export function useRuntimeComposition(sdk?: { readonly directory: string }) {
           continue
         }
         failures = 0
-        const reader = response.body?.getReader()
-        if (reader === undefined) return
-        const decoder = new TextDecoder()
-        let buffer = ""
-        while (!aborted()) {
-          const { done, value } = await reader.read()
-          if (done) break
-          buffer += decoder.decode(value, { stream: true })
-          let separator = buffer.indexOf("\n\n")
-          while (separator >= 0) {
-            const block = buffer.slice(0, separator)
-            buffer = buffer.slice(separator + 2)
-            const idLine = block.split("\n").find((line) => line.startsWith("id:"))
-            if (idLine !== undefined) lastEventId = idLine.slice(3).trim()
-            const eventLine = block.split("\n").find((line) => line.startsWith("event:"))
-            const eventName = eventLine?.slice(6).trim()
-            const dataLines = block.split("\n").filter((line) => line.startsWith("data:"))
-            if (eventName !== "ping" && dataLines.length > 0) {
-              let data: unknown
-              try {
-                data = JSON.parse(dataLines.map((line) => line.slice(5).trim()).join("\n"))
-              } catch {
-                data = undefined
+        // A stream that breaks mid-read (dropped connection, server restart, a
+        // runtime swapped for another one) rejects `read()`. It must reconnect
+        // from `last-event-id` instead of ending this subscription: every panel
+        // reading the stream would otherwise stop observing the session for
+        // good, and a goal created afterwards would never reach the goal bar.
+        try {
+          const reader = response.body?.getReader()
+          if (reader === undefined) throw new Error("the event stream carries no body")
+          const decoder = new TextDecoder()
+          let buffer = ""
+          while (!aborted()) {
+            const { done, value } = await reader.read()
+            if (done) break
+            buffer += decoder.decode(value, { stream: true })
+            let separator = buffer.indexOf("\n\n")
+            while (separator >= 0) {
+              const block = buffer.slice(0, separator)
+              buffer = buffer.slice(separator + 2)
+              const idLine = block.split("\n").find((line) => line.startsWith("id:"))
+              if (idLine !== undefined) lastEventId = idLine.slice(3).trim()
+              const eventLine = block.split("\n").find((line) => line.startsWith("event:"))
+              const eventName = eventLine?.slice(6).trim()
+              const dataLines = block.split("\n").filter((line) => line.startsWith("data:"))
+              if (eventName !== "ping" && dataLines.length > 0) {
+                let data: unknown
+                try {
+                  data = JSON.parse(dataLines.map((line) => line.slice(5).trim()).join("\n"))
+                } catch {
+                  data = undefined
+                }
+                onEvent(eventName, data)
               }
-              onEvent(eventName, data)
+              separator = buffer.indexOf("\n\n")
             }
-            separator = buffer.indexOf("\n\n")
           }
+        } catch {
+          if (aborted()) return
+          failures += 1
+          await retry(failures)
+          continue
         }
         if (aborted()) return
         await new Promise((resolve) => setTimeout(resolve, 1000))

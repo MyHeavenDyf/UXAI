@@ -117,4 +117,44 @@ describe("createSharedEventStream", () => {
     })
     expect(upstream.connections).toBe(0)
   })
+
+  test("restarts an upstream that ended while listeners are still attached", async () => {
+    const stream = createSharedEventStream({ restartDelayMs: 5 })
+    const emitters: Emit[] = []
+    let connections = 0
+    let breakStream: (() => void) | undefined
+    const connect = (signal: AbortSignal, emit: Emit) => {
+      connections += 1
+      emitters.push(emit)
+      return new Promise<void>((resolve, reject) => {
+        breakStream = () => reject(new Error("the stream broke"))
+        signal.addEventListener("abort", () => resolve(), { once: true })
+      })
+    }
+    const seen: unknown[] = []
+    const controller = new AbortController()
+
+    stream.subscribe({
+      key: "session:four",
+      connect,
+      listener: (event, data) => seen.push([event, data]),
+      signal: controller.signal,
+    })
+    expect(connections).toBe(1)
+
+    // The upstream dies; the reader that stayed subscribed must keep observing
+    // the session instead of waiting for its panel to remount.
+    breakStream?.()
+    for (let attempt = 0; attempt < 50 && connections < 2; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    expect(connections).toBe(2)
+    emitters.at(-1)?.("tick", { value: 3 })
+    expect(seen).toEqual([["tick", { value: 3 }]])
+
+    controller.abort()
+    const before = connections
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(connections).toBe(before)
+  })
 })
