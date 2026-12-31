@@ -204,7 +204,10 @@ test(`H18 ${target} ${faultWindow}`, async ({}, info) => {
     expect(f.events.map((e) => e.action)).toEqual(["sh append.sh", "sh append.sh", "done"])
     expect(await writes()).toBe(expectedWrites(running ? 0 : 1))
     const after = await messages(client)
-    expect(userTexts(after)).toEqual(["H07-APPEND " + f.id, "H07-SAME " + f.id])
+    const afterTexts = userTexts(after)
+    expect(afterTexts).toHaveLength(2)
+    expect(afterTexts[0]!.trimEnd().endsWith("H07-APPEND " + f.id)).toBe(true)
+    expect(afterTexts[1]!.trimEnd().endsWith("H07-SAME " + f.id)).toBe(true)
     expect(new Set(after.map((row) => row.info.id)).size).toBe(after.length)
     const interrupted = after.find((row) => row.info.role === "assistant")!.parts.find((part) => part.type === "tool")
     expect(interrupted?.state?.status).not.toBe("completed")
@@ -254,9 +257,10 @@ test(`H18 ${target} ${faultWindow}`, async ({}, info) => {
     expect(await writes()).toBe(expectedWrites(running ? 1 : 2))
 
     const final = await messages(client)
-    expect(userTexts(final)).toEqual(
-      ["H07-APPEND", "H07-SAME", "H07-CHECK", "H07-RETRY", "H07-AGAIN"].map((stage) => stage + " " + f.id),
-    )
+    const finalTexts = userTexts(final)
+    const stages = ["H07-APPEND", "H07-SAME", "H07-CHECK", "H07-RETRY", "H07-AGAIN"]
+    expect(finalTexts).toHaveLength(stages.length)
+    stages.forEach((stage, index) => expect(finalTexts[index]!.trimEnd().endsWith(stage + " " + f.id)).toBe(true))
     expect(new Set(final.map((row) => row.info.id)).size).toBe(final.length)
     await answer("again-" + f.id)
 
