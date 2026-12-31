@@ -39,65 +39,65 @@ function parseBody(body: string) {
 
 function eventResponse(lastEventId: string | undefined) {
   log.info("global event connected")
-  const events = Stream.callback<EventBuffer.Frame>((queue) =>
-    Effect.acquireRelease(
-      Effect.sync(() => {
-        // M10-D-9：订阅与游标判定是同步的，补发帧先落进 `pending`，等
-        // `server.connected` 入队后再按序冲刷，保证「connected → 补发 → 实时」。
-        const pending: EventBuffer.Frame[] = []
-        let connected = false
-        const subscription = EventBuffer.open(
-          (frame) => (connected ? Queue.offerUnsafe(queue, frame) : pending.push(frame)),
-          lastEventId,
-        )
-        Queue.offerUnsafe(queue, {
-          data: JSON.stringify({
-            payload: {
-              id: Bus.createID(),
-              type: "server.connected",
-              // resumed=true 仅代表「游标之后的事件已全部补发」；降级必须为 false。
-              properties: { resumed: subscription.status === "resumed" },
-            },
-          }),
-        })
-        connected = true
-        for (const frame of pending) Queue.offerUnsafe(queue, frame)
-        pending.length = 0
-        // 重播 pending 权限询问(与 Hono 后端 global.ts 同语义):断连期间
-        // 丢失 permission.asked 的客户端靠重连时的重播恢复,否则服务端无限等待
-        emitPendingAsks()
-        // question 同款重播(子代理 question 挂起的 task 子会话同样会永久卡死)
-        emitPendingQuestionAsks()
-        return subscription
+  // R2 同款修复:Stream.callback 晚 offer 不投递。订阅在 handler Effect 内
+  // 同步获取(scope 经 scopeTransferToStream 随响应体转移到流,断开时退订),
+  // fromQueue 即时送达。保留 M10-D-9「connected → 补发 → 实时」顺序。
+  return Effect.gen(function* () {
+    const queue = yield* Queue.make<EventBuffer.Frame>()
+    // M10-D-9：订阅与游标判定是同步的，补发帧先落进 `pending`，等
+    // `server.connected` 入队后再按序冲刷，保证「connected → 补发 → 实时」。
+    const pending: EventBuffer.Frame[] = []
+    let connected = false
+    const subscription = EventBuffer.open(
+      (frame) => (connected ? Queue.offerUnsafe(queue, frame) : pending.push(frame)),
+      lastEventId,
+    )
+    Queue.offerUnsafe(queue, {
+      data: JSON.stringify({
+        payload: {
+          id: Bus.createID(),
+          type: "server.connected",
+          // resumed=true 仅代表「游标之后的事件已全部补发」；降级必须为 false。
+          properties: { resumed: subscription.status === "resumed" },
+        },
       }),
-      (subscription) => Effect.sync(() => subscription.unsubscribe()),
-    ),
-  )
-  // 心跳不带 `id`：客户端看到 `id:` 行就会推进 Last-Event-ID，而心跳不进回放缓冲。
-  const heartbeat = Stream.tick("10 seconds").pipe(
-    Stream.drop(1),
-    Stream.map(() => ({
-      data: JSON.stringify({ payload: { id: Bus.createID(), type: "server.heartbeat", properties: {} } }),
-    })),
-  )
+    })
+    connected = true
+    for (const frame of pending) Queue.offerUnsafe(queue, frame)
+    pending.length = 0
+    // 重播 pending 权限询问(与 Hono 后端 global.ts 同语义):断连期间
+    // 丢失 permission.asked 的客户端靠重连时的重播恢复,否则服务端无限等待
+    emitPendingAsks()
+    // question 同款重播(子代理 question 挂起的 task 子会话同样会永久卡死)
+    emitPendingQuestionAsks()
+    yield* Effect.addFinalizer(() => Effect.sync(() => subscription.unsubscribe()))
+    const events = Stream.fromQueue(queue)
+    // 心跳不带 `id`：客户端看到 `id:` 行就会推进 Last-Event-ID，而心跳不进回放缓冲。
+    const heartbeat = Stream.tick("10 seconds").pipe(
+      Stream.drop(1),
+      Stream.map(() => ({
+        data: JSON.stringify({ payload: { id: Bus.createID(), type: "server.heartbeat", properties: {} } }),
+      })),
+    )
 
-  return HttpServerResponse.stream(
-    events.pipe(
-      Stream.merge(heartbeat, { haltStrategy: "left" }),
-      Stream.map(eventData),
-      Stream.pipeThroughChannel(Sse.encode()),
-      Stream.encodeText,
-      Stream.ensuring(Effect.sync(() => log.info("global event disconnected"))),
-    ),
-    {
-      contentType: "text/event-stream",
-      headers: {
-        "Cache-Control": "no-cache, no-transform",
-        "X-Accel-Buffering": "no",
-        "X-Content-Type-Options": "nosniff",
+    return HttpServerResponse.stream(
+      events.pipe(
+        Stream.merge(heartbeat, { haltStrategy: "left" }),
+        Stream.map(eventData),
+        Stream.pipeThroughChannel(Sse.encode()),
+        Stream.encodeText,
+        Stream.ensuring(Effect.sync(() => log.info("global event disconnected"))),
+      ),
+      {
+        contentType: "text/event-stream",
+        headers: {
+          "Cache-Control": "no-cache, no-transform",
+          "X-Accel-Buffering": "no",
+          "X-Content-Type-Options": "nosniff",
+        },
       },
-    },
-  )
+    )
+  })
 }
 
 export const globalHandlers = HttpApiBuilder.group(RootHttpApi, "global", (handlers) =>
@@ -112,7 +112,7 @@ export const globalHandlers = HttpApiBuilder.group(RootHttpApi, "global", (handl
 
     const event = Effect.fn("GlobalHttpApi.event")(function* () {
       const request = yield* HttpServerRequest.HttpServerRequest
-      return eventResponse(request.headers["last-event-id"])
+      return yield* eventResponse(request.headers["last-event-id"])
     })
 
     const configGet = Effect.fn("GlobalHttpApi.configGet")(function* () {

@@ -650,16 +650,24 @@ export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", 
           for (const event of replay) {
             if ("seq" in event && typeof event.seq === "number") lastSent = Math.max(lastSent, event.seq)
           }
-          const events = Stream.callback<{ type: string }>((queue) => {
-            const unsubscribe = runtime.subscribe(sessionID, (event) => {
-              if ("seq" in event && typeof event.seq === "number") {
-                if (event.seq <= lastSent) return
-                lastSent = event.seq
-              }
-              Queue.offerUnsafe(queue, event)
-            })
-            return Effect.sync(() => unsubscribe())
+          // R2 缺陷修复:Effect v4 的 Stream.callback 只排空回调自身执行期内
+          // offer 的值——晚到的订阅事件不投递,且旧写法 `return Effect.sync(() =>
+          // unsubscribe())` 会在 setup 时立即退订。改为在 handler Effect 里同步
+          // 获取队列与订阅(无惰性注册竞态:订阅在响应返回前已生效),经
+          // HttpEffect 的 scopeTransferToStream 机制,请求 scope 随响应体转移,
+          // 订阅存活到客户端断开(Stream.onExit 触发 scope 关闭→退订);
+          // Stream.fromQueue 逐条即时送达每次 offer。
+          type LiveEvent = { type: string }
+          const queue = yield* Queue.make<LiveEvent>()
+          const unsubscribe = runtime.subscribe(sessionID, (event) => {
+            if ("seq" in event && typeof event.seq === "number") {
+              if (event.seq <= lastSent) return
+              lastSent = event.seq
+            }
+            Queue.offerUnsafe(queue, event as LiveEvent)
           })
+          yield* Effect.addFinalizer(() => Effect.sync(() => unsubscribe()))
+          const events = Stream.fromQueue(queue)
           const heartbeat = Stream.tick("15 seconds").pipe(
             Stream.drop(1),
             Stream.map(() => ({ type: "ping" })),

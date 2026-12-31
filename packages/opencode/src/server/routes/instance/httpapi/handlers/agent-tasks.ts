@@ -272,27 +272,30 @@ export const agentTaskHandlers = HttpApiBuilder.group(InstanceHttpApi, "agent-ta
             const initial = yield* Effect.promise(() => statusBoardPlan(plan.planId).catch(() => undefined))
             if (initial !== undefined) boardSignature = boardPlanSignature(initial)
           }
-          const events = Stream.callback<AgentTaskEvent>((queue) => {
-            const unsubscribe = AgentTaskEvents.forPlan(plan.planId, (event) => Queue.offerUnsafe(queue, event))
-            return Effect.sync(() => unsubscribe())
-          })
+          // 同 R2 修复(runtime.ts events):Effect v4 的 Stream.callback 晚 offer
+          // 不投递 + 旧写法 setup 即退订。改为 handler Effect 内同步获取队列与
+          // 订阅,经 scopeTransferToStream 存活到断开,fromQueue 即时送达。
+          const eventQueue = yield* Queue.make<AgentTaskEvent>()
+          const unsubscribeAgentTaskEvents = AgentTaskEvents.forPlan(plan.planId, (event) =>
+            Queue.offerUnsafe(eventQueue, event),
+          )
+          yield* Effect.addFinalizer(() => Effect.sync(() => unsubscribeAgentTaskEvents()))
+          const events = Stream.fromQueue(eventQueue)
+          const boardSignalQueue = yield* Queue.make<undefined>()
+          if (isBoardPlan(plan.planId)) {
+            const stopBoardSignals = yield* Effect.promise(() =>
+              onTeamTaskEvents(directory, () => Queue.offerUnsafe(boardSignalQueue, undefined)),
+            )
+            if (stopBoardSignals) yield* Effect.addFinalizer(() => Effect.sync(() => stopBoardSignals()))
+          }
           const boardPoll = isBoardPlan(plan.planId)
             ? // M16-T3: native `team/task` journal events (surface ①) drive the
               // re-read; the slow tick is a missed-notification backstop only.
               Stream.merge(
                 Stream.tick("15 seconds").pipe(Stream.drop(1), Stream.map((): undefined => undefined)),
-                Stream.callback<undefined>((queue) => {
-                  let unsubscribe: (() => void) | undefined
-                  let disposed = false
-                  void onTeamTaskEvents(directory, () => Queue.offerUnsafe(queue, undefined)).then((stop) => {
-                    if (disposed) stop?.()
-                    else unsubscribe = stop
-                  })
-                  return Effect.sync(() => {
-                    disposed = true
-                    unsubscribe?.()
-                  })
-                }),
+                // 同上:team/task 事件桥的订阅在 handler Effect 内获取(async 订阅
+                // 的 stop 以 finalizer 收尾,与原处置语义一致)。
+                Stream.fromQueue(boardSignalQueue),
               ).pipe(
                 Stream.mapEffect((): Effect.Effect<AgentTaskEvent | undefined> =>
                   Effect.promise(async (): Promise<AgentTaskEvent | undefined> => {

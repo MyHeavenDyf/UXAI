@@ -180,3 +180,11 @@ R1(方案 V1.1 §1.1)结果:5 PASS / 3 FAIL / 1 阻塞(多轮对话、工具闭�
 - **记录 P1(fork,未修)**:forkRuntimeSession 经 controller fork 发布的活 Agent 持写句柄,SDK prompt 路径(ensureLive→session/prompt→resume)无法接管→"already owned by an active write handle" 500,regenerate/continue 全废。两版 fork 实现同构(0.3 同病,集成测试只读不 prompt 故从未暴露)。修复方向二选一:①隔离层为 fork 会话走 controller.prompt 管道(需 receipts/wait/事件适配,工程量大);②寻找 DSH 可达的句柄释放面(公开 API 无 dispose-by-id)。已登记待专项。
 - **新发现(应答链路,未修)**:权限 dock 的"允许一次"→`POST /permissions/{id}` 200 但 deferred 未解析、DSH 无 decided、回合继续等待——reply 路径的 Permission 实例与 ask 注册的实例疑似分离(approval.ts 注释描述过该风险类)。影响所有权限应答的完成度(ask 渲染✓/应答传导✗),待专项排查 InstanceState/WithInstance 的实例归一。
 - P2 记录:会话搜索无桌面入口(dsh-session-search 零接线);侧栏标题不实时(journal 齐,SSE 无 session.updated 广播——DSH 侧标题事件未映射)。P3:模型菜单陈旧缓存;工作区内工具调用不弹 dock(0.4 语义:沙箱内免问、越界才问——方案 V1.1 的 dock 预期按此校准,越界场景已由本批修复恢复询问)。
+
+### 第十四批补遗(R2 httpapi SSE 实时投递根因与四处同型修复)
+
+R2 定位的"会话级 SSE 不投递"根因在恢复会话钉死:**Effect v4 的 `Stream.callback` 只排空回调自身执行期内 offer 的值**(晚到的订阅事件永不投递),且 runtime/agent-tasks 两处旧写法 `return Effect.sync(() => unsubscribe())` 会在 setup 时**立即执行退订**——订阅注册即撤销,双 bug 叠加导致 httpapi 侧全部事件流形同虚设(global/studio 是同型潜伏;ripgrep 是回调内长跑+显式 end 的正确用法)。隔离探针逐层证明:Stream.callback 晚 offer 不达;`Stream.scoped(fromEffect)+fromQueue` 组合、Sse.encode 通道、toReadableStreamWith 全通;桌面实际后端为 effect-httpapi(R2 实机抓证含 `runtime.connected` 标记)。
+
+**修复模式(四处统一)**:handler Effect 内同步 `Queue.make`+订阅,`Effect.addFinalizer` 退订;经 `HttpEffect` 的 `scopeTransferToStream` 机制请求 scope 随响应体转移,订阅存活到客户端断开;`Stream.fromQueue` 逐条即时送达。四处:`runtime.ts`(session events)、`agent-tasks.ts`×2(board SSE:AgentTaskEvents 订阅+team/task 事件桥)、`global.ts`(全局事件,M10-D-9 connected→补发→实时顺序保留)、`studio.ts`(风格描述流)。hono 孪生本就正常(其 streamSSE 在请求处理时订阅)。
+
+**验证**:新回归测试 `m16-r2-session-events-sse.test.ts`(双栈,httpapi 为门;hono 在 bun test + app.request 装置下流消费不可靠——193s 挂起实测,标注 skip 留因,其流消费由 m15-t8 同机制覆盖)1 pass/0 fail;M16-T3 board 守卫源码断言随新模式更新(4 pass);team-task 集成 1 pass;httpapi-bridge 基线对照:5 失败中 4 为本机共同基线、1 为本修复**转绿**("keeps legacy compat paths"),零新增;双包 typecheck exit 0。实机复验(goal 面板场景)由 R3 轮顺带覆盖。

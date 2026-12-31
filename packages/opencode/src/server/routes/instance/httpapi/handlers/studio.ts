@@ -95,46 +95,50 @@ function styleDescriptionStreamError(error: unknown): StudioStyleDescriptionGenS
 }
 
 function styleDescriptionResponse(payload: typeof StudioStyleDescriptionGenPayload.Type, instance: InstanceContext) {
-  return HttpServerResponse.stream(
-    Stream.callback<StudioStyleDescriptionGenStreamEvent>((queue) =>
-      Effect.acquireRelease(
-        Effect.sync(() => {
-          const controller = new AbortController()
-          void Instance.restore(instance, () =>
-            createStyleDescriptionGenStream(
-              {
-                style_keywords: payload.style_keywords,
-                style_images: payload.style_images.map((image) => ({ url: image.url })),
-                style_dimensions: [...payload.style_dimensions],
-              },
-              {
-                signal: controller.signal,
-                onEvent: (event) => {
-                  Queue.offerUnsafe(queue, event)
-                },
-              },
-            ),
-          )
-            .catch((error) => {
-              if (!controller.signal.aborted) Queue.offerUnsafe(queue, styleDescriptionStreamError(error))
-            })
-            .finally(() => {
-              Effect.runSync(Queue.shutdown(queue))
-            })
-          return controller
-        }),
-        (controller) => Effect.sync(() => controller.abort()),
+  // R2 同款修复:Stream.callback 晚 offer 不投递。队列在 handler Effect 内
+  // 获取,LLM 流事件逐条入队,fromQueue 即时送达;scope 经
+  // scopeTransferToStream 转移,断开时 abort(与原 acquireRelease 语义一致)。
+  return Effect.gen(function* () {
+    const queue = yield* Queue.make<StudioStyleDescriptionGenStreamEvent>()
+    const controller = new AbortController()
+    yield* Effect.addFinalizer(() => Effect.sync(() => controller.abort()))
+    void Instance.restore(instance, () =>
+      createStyleDescriptionGenStream(
+        {
+          style_keywords: payload.style_keywords,
+          style_images: payload.style_images.map((image) => ({ url: image.url })),
+          style_dimensions: [...payload.style_dimensions],
+        },
+        {
+          signal: controller.signal,
+          onEvent: (event) => {
+            Queue.offerUnsafe(queue, event)
+          },
+        },
       ),
-    ).pipe(Stream.map(styleDescriptionEventData), Stream.pipeThroughChannel(Sse.encode()), Stream.encodeText),
-    {
-      contentType: "text/event-stream",
-      headers: {
-        "Cache-Control": "no-cache, no-transform",
-        "X-Accel-Buffering": "no",
-        "X-Content-Type-Options": "nosniff",
+    )
+      .catch((error) => {
+        if (!controller.signal.aborted) Queue.offerUnsafe(queue, styleDescriptionStreamError(error))
+      })
+      .finally(() => {
+        Effect.runSync(Queue.shutdown(queue))
+      })
+    return HttpServerResponse.stream(
+      Stream.fromQueue(queue).pipe(
+        Stream.map(styleDescriptionEventData),
+        Stream.pipeThroughChannel(Sse.encode()),
+        Stream.encodeText,
+      ),
+      {
+        contentType: "text/event-stream",
+        headers: {
+          "Cache-Control": "no-cache, no-transform",
+          "X-Accel-Buffering": "no",
+          "X-Content-Type-Options": "nosniff",
+        },
       },
-    },
-  )
+    )
+  })
 }
 
 export const studioHandlers = HttpApiBuilder.group(InstanceHttpApi, "studio", (handlers) =>
@@ -439,7 +443,7 @@ export const studioHandlers = HttpApiBuilder.group(InstanceHttpApi, "studio", (h
       const payload = yield* Schema.decodeUnknownEffect(StudioStyleDescriptionGenPayload)(json).pipe(
         Effect.mapError(() => new HttpApiError.BadRequest({})),
       )
-      return styleDescriptionResponse(payload, instance)
+      return yield* styleDescriptionResponse(payload, instance)
     })
 
     const publish = Effect.fn("StudioHttpApi.publishTemplate")(function* (ctx: {

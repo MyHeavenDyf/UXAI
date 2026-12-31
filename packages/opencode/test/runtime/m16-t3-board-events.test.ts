@@ -37,6 +37,9 @@ describe("M16-T3 board event nativeness", () => {
 
   test("both stacks keep the unsubscribe in their abort path", () => {
     expect(hono).toContain("boardEvents?.()")
-    expect(httpapi).toContain("unsubscribe?.()")
+    // R2 修复后 httpapi 侧改在 handler Effect 内订阅、以 scope finalizer 退订
+    // (Stream.callback 的 setup 即退订双 bug 见 runtime.ts events 同款)。
+    expect(httpapi).toContain("Effect.addFinalizer")
+    expect(httpapi).toContain("stopBoardSignals")
   })
 })
