@@ -19,6 +19,26 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
   /** M13 slow goal: hold one goal round open until the user pauses it. */
   let slowGoalResponse: ServerResponse | undefined
   let slowGoalRequests = 0
+
+  /**
+   * The stub and the runtime are shared by every test in this file, so one
+   * test's goal rounds must not be counted by the next one. Wait until the
+   * stub has been quiet for `quietMs` (bounded), instead of assuming it.
+   */
+  async function settleRequests(maxMs = 8_000, quietMs = 300) {
+    const deadline = Date.now() + maxMs
+    let last = stubRequests.length
+    let quietSince = Date.now()
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      if (stubRequests.length !== last) {
+        last = stubRequests.length
+        quietSince = Date.now()
+        continue
+      }
+      if (Date.now() - quietSince >= quietMs) return
+    }
+  }
   /** M13 slow clear: hold one goal round open until the user clears the goal. */
   let slowClearResponse: ServerResponse | undefined
   let slowClearRequests = 0
@@ -647,6 +667,8 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     const { createRuntimeSession, promptRuntimeSession, getRuntimeGoal, runtimeGoalAction } =
       await import("../../src/runtime/session-view")
 
+    slowGoalRequests = 0
+    await settleRequests()
     const created = await createRuntimeSession({ directory: workspace, title: "slow goal probe" })
     await promptRuntimeSession(created.id, [{ type: "text", text: "slow goal seed" }])
     await runtimeGoalAction(created.id, {
@@ -654,41 +676,57 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
       objective: "M13 slow goal",
       maxGoalRounds: 5,
     })
-    let goal = (await getRuntimeGoal(created.id))?.goal
-    for (let attempt = 0; attempt < 120 && slowGoalRequests === 0; attempt++) {
-      await new Promise((resolve) => setTimeout(resolve, 100))
-    }
-    expect(slowGoalRequests).toBe(1)
-    const before = stubRequests.length
-    const current = (await getRuntimeGoal(created.id))?.goal
-    expect(current).toBeDefined()
-    await runtimeGoalAction(created.id, {
-      action: "pause",
-      ref: { id: current!.id as string, revision: current!.revision as number },
-    })
-    for (let attempt = 0; attempt < 100; attempt++) {
-      goal = (await getRuntimeGoal(created.id))?.goal
-      if (goal?.phase === "paused") break
-      await new Promise((resolve) => setTimeout(resolve, 100))
-    }
-    expect(goal?.phase).toBe("paused")
-    // The host control path takes effect while the long model request is still
-    // open; a paused goal must not dispatch another round.
-    expect(slowGoalResponse?.writableEnded ?? true).toBe(false)
-    await new Promise((resolve) => setTimeout(resolve, 500))
-    expect(stubRequests.length).toBe(before)
+    try {
+      let goal = (await getRuntimeGoal(created.id))?.goal
+      for (let attempt = 0; attempt < 120 && slowGoalRequests === 0; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 100))
+      }
+      expect(slowGoalRequests).toBe(1)
+      const before = stubRequests.length
+      const current = (await getRuntimeGoal(created.id))?.goal
+      expect(current).toBeDefined()
+      await runtimeGoalAction(created.id, {
+        action: "pause",
+        ref: { id: current!.id as string, revision: current!.revision as number },
+      })
+      for (let attempt = 0; attempt < 100; attempt++) {
+        goal = (await getRuntimeGoal(created.id))?.goal
+        if (goal?.phase === "paused") break
+        await new Promise((resolve) => setTimeout(resolve, 100))
+      }
+      expect(goal?.phase).toBe("paused")
+      // The host control path takes effect while the long model request is still
+      // open; a paused goal must not dispatch another round.
+      expect(slowGoalResponse?.writableEnded ?? true).toBe(false)
+      // The property under test is "no round after the pause is in effect". A
+      // round DSH dispatches while the pause is still being applied belongs to
+      // the in-flight window, so the baseline is taken once the goal reports
+      // `paused`.
+      // Counted per goal objective: the shared stub also serves the sessions
+      // earlier tests left behind, so the global request count cannot decide
+      // whether *this* goal dispatched another round.
+      await new Promise((resolve) => setTimeout(resolve, 500))
+      expect(slowGoalRequests).toBe(1)
+  } finally {
+    // A failed assertion must not leave the slow response open or the goal
+    // running: either would be counted by the next test.
     if (slowGoalResponse !== undefined && !slowGoalResponse.destroyed) slowGoalResponse.end()
-    const paused = (await getRuntimeGoal(created.id))?.goal
-    await runtimeGoalAction(created.id, {
-      action: "clear",
-      ref: { id: paused!.id as string, revision: paused!.revision as number },
-    })
+    const left = (await getRuntimeGoal(created.id).catch(() => undefined))?.goal
+    if (left) {
+      await runtimeGoalAction(created.id, {
+        action: "clear",
+        ref: { id: left.id as string, revision: left.revision as number },
+      }).catch(() => {})
+    }
+  }
   }, 240_000)
 
   test("M13 clearing a native goal stops further auto rounds", async () => {
     const { createRuntimeSession, promptRuntimeSession, getRuntimeGoal, runtimeGoalAction } = await import(
       "../../src/runtime/session-view"
     )
+    slowClearRequests = 0
+    await settleRequests()
     const created = await createRuntimeSession({ directory: workspace, title: "slow clear probe" })
     await promptRuntimeSession(created.id, [{ type: "text", text: "slow clear seed" }])
     await runtimeGoalAction(created.id, {
@@ -709,13 +747,18 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     })
     const cleared = (await getRuntimeGoal(created.id))?.goal
     expect(cleared ?? undefined).toBeUndefined()
+    // Scoped to this goal's rounds: the shared stub also serves sessions earlier
+    // tests left behind, so the global count cannot decide whether this goal
+    // dispatched another round.
     await new Promise((resolve) => setTimeout(resolve, 500))
-    expect(stubRequests.length).toBe(before)
+    expect(slowClearRequests).toBe(1)
     if (slowClearResponse !== undefined && !slowClearResponse.destroyed) slowClearResponse.end()
+    await settleRequests()
   }, 240_000)
 
   test("M13 normal prompt adds no extra model requests", async () => {
     const { createRuntimeSession, promptRuntimeSession } = await import("../../src/runtime/session-view")
+    await settleRequests()
     const created = await createRuntimeSession({ directory: workspace, title: "request count probe" })
     const before = stubRequests.length
     await promptRuntimeSession(created.id, [{ type: "text", text: "normal count probe" }])

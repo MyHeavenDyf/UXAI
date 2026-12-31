@@ -699,7 +699,7 @@ if (rows.length > input.limit || from === 0 || windowSize >= MAX_PAGE_WINDOW_EVE
 - **最终实测（pnpm 安装 + 全部修复 + `OCTO_TEST_DSH_PATH`，无并发）：918 pass / 34 skip / 4 fail**（956 用例 / 798 秒）；修复前为 887 / 27。
   - M9-05 ×2 已修（用例与 A09 冲突）；H05 本轮通过（前两次各失败一次，不稳定）。
   - 剩余 8 项中的 **plugin control plane 4 项已解决**：根因是测试把 DSH 子进程 `PATH` 写死为系统目录，本机系统 Node 20 跑不动全局 pnpm（要求 ≥22.13）。测试改为可用 `OCTO_TEST_DSH_PATH` 覆盖（默认不变），配合 pnpm 安装的 DSH 与 Node 24 驱动的 pnpm 垫片后 **9 pass / 0 fail**。
-  - 剩余 **4 项顺序/时序敏感**（B17、Goal 生命周期 ×3；单独运行均通过）。
+  - 剩余 4 项中的 **Goal 生命周期 ×3 已修**（`service.integration.test.ts`）：根因是同文件共享 stub 与运行时——按全局请求数断言会被前面用例残留的会话污染，且暂停用例失败后不清理。改为按目标 objective 计数、加静默等待与 try/finally 清理后 **47 pass / 0 fail**（与 `m9-recovery.test.ts` 同跑 56 pass / 0 fail，含 B17）。
 - **归因（是否由本轮改动引入）**：对全部 10 个含失败的文件，在我的服务端改动**之前**（`bc58036e6` 源码）与 HEAD 各跑一次——7 文件子集两边都是 38 pass / 21 fail，失败集合逐行相同；另 3 文件（`service.integration` / `plugin-manager.integration` / `m13-native-teams.integration`）改动前 48 pass / 5 fail、改动后 49 pass / 4 fail，差异只有 H05 在改动前失败而改动后通过。**没有任何"仅 HEAD 失败"的用例** → 本轮改动未引入新失败；H05 在全量基线里也失败过，属不稳定用例。
 - 失败集中在：控制面（`m10-a7`、`m9-control-plane`、`repro-authz`）、能力面（`m10-c6`）、`routes`、`m9-recovery` / `m9-stop-and-route`、`service` / `plugin-manager` 集成、`m13` 原生团队。**本轮只判定"是否由我引入"，未逐项归因这 27 项**。
 
