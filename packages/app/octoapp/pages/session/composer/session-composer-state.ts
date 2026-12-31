@@ -41,6 +41,12 @@ export function createSessionComposerState(options?: { closeMs?: number | (() =>
     })
   })
 
+  const permissionWaiting = createMemo((): PermissionRequest | undefined => {
+    return sessionPermissionRequest(sync.data.session, sync.data.permission, params.id, (item) => {
+      return permission.waiting(item, sdk.directory)
+    })
+  })
+
   const blocked = createMemo(() => {
     const id = params.id
     if (!id) return false
@@ -85,8 +91,8 @@ export function createSessionComposerState(options?: { closeMs?: number | (() =>
     if (store.responding === perm.id) return
 
     setStore("responding", perm.id)
-    sdk.client.permission
-      .respond({ sessionID: perm.sessionID, permissionID: perm.id, response })
+    permission
+      .respond(perm, sdk.directory, response)
       .catch((err: unknown) => {
         const description = err instanceof Error ? err.message : String(err)
         showToast({ title: language.t("common.requestFailed"), description })
@@ -187,6 +193,7 @@ export function createSessionComposerState(options?: { closeMs?: number | (() =>
     busy,
     questionRequest,
     permissionRequest,
+    permissionWaiting,
     permissionResponding,
     decide,
     todos,

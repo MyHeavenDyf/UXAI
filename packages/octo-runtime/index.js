@@ -20,6 +20,7 @@
 
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import { createServer } from 'node:http'
+import { fileURLToPath } from 'node:url'
 
 export const name = 'octo-runtime'
 export const inject = ['sessionController', 'sessions', 'sessionPersistence']
@@ -886,6 +887,12 @@ export function apply(ctx, config = {}) {
     log('OCTO_RUNTIME_TOKEN is not set; control plane disabled')
     return
   }
+  if (process.platform === 'darwin' && !process.env.BASH_ENV && process.ppid > 1) {
+    process.env.OCTO_DSH_OWNER = String(process.pid)
+    process.env.OCTO_DSH_HOST = String(process.ppid)
+    process.env.OCTO_BASH_LIFETIME = fileURLToPath(new URL('./bash-lifetime.sh', import.meta.url))
+    process.env.BASH_ENV = '$OCTO_BASH_LIFETIME'
+  }
   const host = config.host ?? '127.0.0.1'
   const requestedPort = config.port ?? 0
   /** Host-owned dispatch jobs that settle through POST /session/jobs/complete. */
@@ -1020,9 +1027,14 @@ export function apply(ctx, config = {}) {
     }
   }
 
-  // The mask must exist before the first prompt's tool resolution. A host
-  // lookup failure retries before the next step, replacing the conservative mask.
-  ctx.on('agent/created', async ({ agent }) => {
+  // Apply the first-turn mode before tool resolution. The initial SDK
+  // prompt creates the agent, so no synthetic warm-up message is needed.
+  const firstTurnTeams = new Set()
+  ctx.on('agent/created', async ({ agent, signal }) => {
+    if (firstTurnTeams.has(agent.id) && agent.session.header.origin !== 'subagent') {
+      await agentTeamService(ctx).setEnabled(agent, true, signal)
+      firstTurnTeams.delete(agent.id)
+    }
     await applyEngineMask(agent)
   })
   ctx.on('agent/disposed', ({ agent }) => {
@@ -1757,10 +1769,19 @@ export function apply(ctx, config = {}) {
     'POST /session/team-tasks/enabled': async (_url, body) => {
       const sessionId = sessionIdOf(body?.sessionId)
       const teams = agentTeamService(ctx)
-      const agent = requireLiveAgent(ctx, sessionId)
       if (typeof body?.enabled !== 'boolean') throw invalidRequest('enabled must be a boolean')
+      // The SDK creates the Agent lazily on the first prompt. Only the host
+      // can opt a mapped, never-materialized root into deferred selection.
+      if (body.firstTurn === true && liveAgentOf(ctx, sessionId) === undefined) {
+        if (!body.enabled) firstTurnTeams.delete(sessionId)
+        else if (firstTurnTeams.size < 1024 || firstTurnTeams.has(sessionId)) firstTurnTeams.add(sessionId)
+        else throw invalidRequest('too many pending team selections')
+        return { live: false, pending: true, enabled: body.enabled }
+      }
+      const agent = requireLiveAgent(ctx, sessionId)
       try {
         await teams.setEnabled(agent, body.enabled)
+        firstTurnTeams.delete(sessionId)
         return { live: true, enabled: body.enabled }
       } catch (error) {
         throw bridgeError(error)

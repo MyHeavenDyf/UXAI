@@ -103,7 +103,7 @@ export function isRecursiveScanExcludedDir(name: string, extra?: ReadonlySet<str
 
 // 递归的硬性上限:防止损坏/循环目录结构或超大仓库把单次列表拖死。
 export const DEFAULT_MAX_RECURSIVE_DEPTH = 24
-export const DEFAULT_MAX_RECURSIVE_FILES = 500
+export const DEFAULT_MAX_RECURSIVE_FILES = 5000
 export const DEFAULT_MAX_RECURSIVE_DIRS = 2000
 export const DEFAULT_MAX_RECURSIVE_DURATION_MS = 5000
 

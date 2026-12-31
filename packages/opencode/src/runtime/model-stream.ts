@@ -17,13 +17,70 @@ export type DshStreamChunk =
   | { type: "reasoning-delta"; index: number; text: string }
   | { type: "tool-call-delta"; index: number; id: string; name?: string; argumentsDelta: string }
   | { type: "block-end"; index: number; block: unknown }
-  | { type: "usage"; usage: { inputTokens: number; outputTokens: number; totalTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number; reasoningTokens?: number } }
-  | { type: "finish"; reason: { kind: "stop" | "tool-calls" | "max-tokens" | "aborted" | "error"; failure?: { message: string; code: string } } }
+  | {
+      type: "usage"
+      usage: {
+        inputTokens: number
+        outputTokens: number
+        totalTokens?: number
+        cacheReadTokens?: number
+        cacheWriteTokens?: number
+        reasoningTokens?: number
+      }
+    }
+  | {
+      type: "finish"
+      reason: {
+        kind: "stop" | "tool-calls" | "max-tokens" | "aborted" | "error"
+        failure?: { message: string; code: string; status?: number }
+      }
+    }
 
 type Part = { type: string } & Record<string, unknown>
 
 function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {}
+}
+
+// HTTP failures carry statusCode. Embedded SSE errors can be plain objects.
+export function modelFailure(error: unknown) {
+  const data = asRecord(error)
+  const message = typeof data.message === "string" ? data.message : String(error)
+  const raw = Number(data.statusCode ?? data.status ?? data.code)
+  const status = Number.isInteger(raw) && raw >= 400 && raw <= 599 ? raw : undefined
+  if (data.code === "insufficient_quota") return { message, code: "INSUFFICIENT_QUOTA", status }
+  if (status === 401 || status === 403) return { message, code: "AUTH", status }
+  if (status === 429 || (!status && /^(rate_limit_exceeded|rpm_limit)$/i.test(String(data.code))))
+    return { message, code: "RATE_LIMIT", status: 429 }
+  if (status && status >= 500) return { message, code: "SERVER", status }
+  if (
+    message === "Response stream ended without a finish reason." ||
+    (data.statusCode === 200 && message === "Failed to process successful response")
+  )
+    return { message, code: "TRANSPORT" }
+  return { message, code: "MODEL_ERROR", ...(status ? { status } : {}) }
+}
+
+// Reject malformed calls before DSH can commit a tool step and reset its
+// retry budget. The tool itself still checks its full schema and permissions.
+function invalidInput(raw: string, schema?: Record<string, unknown>) {
+  let input: unknown
+  try {
+    input = JSON.parse(raw)
+  } catch {
+    return "expected one JSON object"
+  }
+  if (!input || typeof input !== "object" || Array.isArray(input)) return "expected one JSON object"
+  const required = schema?.required
+  if (Array.isArray(required) && required.some((key) => typeof key === "string" && !Object.hasOwn(input, key)))
+    return "missing required argument"
+  const properties = asRecord(schema?.properties)
+  for (const [key, value] of Object.entries(input)) {
+    const type = asRecord(properties[key]).type
+    if (typeof type !== "string") continue
+    const actual = value === null ? "null" : Array.isArray(value) ? "array" : typeof value
+    if (type === "integer" ? !Number.isInteger(value) : type !== actual) return "wrong argument type"
+  }
 }
 
 /** Map an AI SDK finish reason to the Harness finish reason. */
@@ -42,8 +99,13 @@ export function toFinishReason(reason: unknown, hasToolCall: boolean) {
  * One instance per model call.
  */
 export class StreamChunkMapper {
+  constructor(private readonly tools: readonly { name: string; parameters?: Record<string, unknown> }[] = []) {}
+  private invalid?: string
   private nextIndex = 0
-  private readonly blocks = new Map<string, { index: number; kind: "text" | "reasoning" | "tool-call"; buffer: string; name?: string }>()
+  private readonly blocks = new Map<
+    string,
+    { index: number; kind: "text" | "reasoning" | "tool-call"; buffer: string; name?: string }
+  >()
   private hasToolCall = false
   private terminated = false
   /**
@@ -55,6 +117,9 @@ export class StreamChunkMapper {
   private readonly completed = new Set<string>()
 
   push(part: unknown): DshStreamChunk[] {
+    // The compatible provider emits an error followed by finish on truncated
+    // SSE. Keep the first failure and never dispatch trailing tool calls.
+    if (this.terminated) return []
     const value = asRecord(part) as Part
     const type = String(value.type ?? "")
     const out: DshStreamChunk[] = []
@@ -75,6 +140,8 @@ export class StreamChunkMapper {
       this.blocks.delete(id)
       if (block.kind === "tool-call") {
         this.completed.add(id)
+        this.invalid ??= invalidInput(block.buffer, this.tools.find((tool) => tool.name === block.name)?.parameters)
+        if (this.invalid) return
         out.push({
           type: "block-end",
           index: block.index,
@@ -123,7 +190,8 @@ export class StreamChunkMapper {
         const block = open(id, "tool-call")
         const delta = String(value.delta ?? "")
         block.buffer += delta
-        if (delta) out.push({ type: "tool-call-delta", index: block.index, id, name: block.name, argumentsDelta: delta })
+        if (delta)
+          out.push({ type: "tool-call-delta", index: block.index, id, name: block.name, argumentsDelta: delta })
         return out
       }
       case "tool-input-end":
@@ -133,7 +201,7 @@ export class StreamChunkMapper {
         // Providers that emit a complete tool call without input streaming.
         const id = String(value.toolCallId ?? value.id ?? "")
         const name = String(value.toolName ?? "")
-        const args = typeof value.input === "string" ? value.input : JSON.stringify(value.input ?? {})
+        const args = typeof value.input === "string" ? value.input : JSON.stringify(value.input ?? null)
         this.hasToolCall = true
         // The streamed input already produced and closed this call's block.
         if (this.completed.has(id)) return out
@@ -148,14 +216,25 @@ export class StreamChunkMapper {
       case "finish": {
         const usage = asRecord(value.totalUsage ?? value.usage)
         if (Object.keys(usage).length > 0) out.push({ type: "usage", usage: normalizeUsage(usage) })
-        out.push({ type: "finish", reason: toFinishReason(value.finishReason, this.hasToolCall) })
+        const reason = toFinishReason(value.finishReason, this.hasToolCall)
+        const problem =
+          this.invalid ??
+          ([...this.blocks.values()].some((b) => b.kind === "tool-call") ? "incomplete tool input" : undefined)
+        out.push({
+          type: "finish",
+          reason:
+            problem && reason.kind !== "error"
+              ? {
+                  kind: "error",
+                  failure: { code: "INVALID_TOOL_ARGUMENTS", message: "Invalid tool arguments: " + problem },
+                }
+              : reason,
+        })
         this.terminated = true
         return out
       }
       case "error": {
-        const error = value.error
-        const message = error instanceof Error ? error.message : String(error)
-        out.push({ type: "finish", reason: { kind: "error", failure: { message, code: "MODEL_ERROR" } } })
+        out.push({ type: "finish", reason: { kind: "error", failure: modelFailure(value.error) } })
         this.terminated = true
         return out
       }
@@ -169,18 +248,16 @@ export class StreamChunkMapper {
    * A stream that already produced a terminal chunk (finish or error) keeps it:
    * DSH expects exactly one terminal finish per model call.
    */
-  finish(reason: unknown = "stop"): DshStreamChunk[] {
+  finish(reason: unknown = "error"): DshStreamChunk[] {
     const out: DshStreamChunk[] = []
     for (const id of [...this.blocks.keys()]) {
       const block = this.blocks.get(id)!
       this.blocks.delete(id)
+      if (block.kind === "tool-call") continue
       out.push({
         type: "block-end",
         index: block.index,
-        block:
-          block.kind === "tool-call"
-            ? { type: "tool-call", id, name: block.name ?? "", arguments: block.buffer }
-            : { type: block.kind, text: block.buffer },
+        block: { type: block.kind, text: block.buffer },
       })
     }
     if (this.terminated) return out

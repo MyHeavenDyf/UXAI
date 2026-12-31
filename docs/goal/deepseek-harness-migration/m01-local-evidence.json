@@ -1,0 +1,280 @@
+{
+  "run": "b78a4ef6-5590-484f-aa52-96dd1587db62",
+  "head": "61b20108d8b88243758b3400afa06ce791fa85ba",
+  "baseline": {
+    "previous": "3d7ea3d90da5fe3187c75064719e58cd5655b4bc",
+    "candidate": "61b20108d8b88243758b3400afa06ce791fa85ba",
+    "platform": "darwin-x64",
+    "dsh": "0.3.0-rc.2",
+    "node": "24.23.0",
+    "bun": "1.3.13",
+    "model": "test-model"
+  },
+  "H01": [
+    {
+      "result": {
+        "id": "H01",
+        "variant": "edit-and-test",
+        "layer": "U1",
+        "worker": "A",
+        "platform": "darwin-x64",
+        "dsh": "0.3.0-rc.2",
+        "node": "24.23.0",
+        "project": "b416ddd0-4",
+        "model": "test-model",
+        "writes": 1
+      },
+      "changed": [
+        "input.txt",
+        "writes"
+      ],
+      "session": "http://127.0.0.1:58273/make/ses_d394e7a01ffedlDIa813b5SvcW",
+      "backend": "58271",
+      "frontend": "58273",
+      "modelPort": 58259,
+      "events": [
+        {
+          "model": "test-model",
+          "action": "cat input.txt"
+        },
+        {
+          "model": "test-model",
+          "action": "sh change.sh",
+          "result": "before-b416ddd0-4\n"
+        },
+        {
+          "model": "test-model",
+          "action": "sh verify.sh",
+          "result": "(no output)"
+        },
+        {
+          "model": "test-model",
+          "action": "done",
+          "result": "verified-b416ddd0-4\n"
+        }
+      ]
+    },
+    {
+      "result": {
+        "id": "H01",
+        "variant": "edit-and-test",
+        "layer": "U1",
+        "worker": "B",
+        "platform": "darwin-x64",
+        "dsh": "0.3.0-rc.2",
+        "node": "24.23.0",
+        "project": "b8d20d08-d",
+        "model": "test-model",
+        "writes": 1
+      },
+      "changed": [
+        "input.txt",
+        "writes"
+      ],
+      "session": "http://127.0.0.1:58274/make/ses_d394e7926ffe2hEOwmv2jpeEZM",
+      "backend": "58272",
+      "frontend": "58274",
+      "modelPort": 58264,
+      "events": [
+        {
+          "model": "test-model",
+          "action": "cat input.txt"
+        },
+        {
+          "model": "test-model",
+          "action": "sh change.sh",
+          "result": "before-b8d20d08-d\n"
+        },
+        {
+          "model": "test-model",
+          "action": "sh verify.sh",
+          "result": "(no output)"
+        },
+        {
+          "model": "test-model",
+          "action": "done",
+          "result": "verified-b8d20d08-d\n"
+        }
+      ]
+    }
+  ],
+  "expectedRejections": {
+    "missing": [
+      {
+        "id": "H01",
+        "variant": "edit-and-test",
+        "layer": "U1",
+        "worker": "B",
+        "platform": "darwin-x64",
+        "dsh": "0.3.0-rc.2",
+        "node": "24.23.0",
+        "project": "b8d20d08-d",
+        "model": "test-model",
+        "writes": 1
+      }
+    ],
+    "repeated": [
+      {
+        "id": "H01",
+        "variant": "edit-and-test",
+        "layer": "U1",
+        "worker": "A",
+        "platform": "darwin-x64",
+        "dsh": "0.3.0-rc.2",
+        "node": "24.23.0",
+        "project": "b416ddd0-4",
+        "model": "test-model",
+        "writes": 2
+      },
+      {
+        "id": "H01",
+        "variant": "edit-and-test",
+        "layer": "U1",
+        "worker": "B",
+        "platform": "darwin-x64",
+        "dsh": "0.3.0-rc.2",
+        "node": "24.23.0",
+        "project": "b8d20d08-d",
+        "model": "test-model",
+        "writes": 1
+      }
+    ],
+    "mismatch": [
+      {
+        "id": "H01",
+        "variant": "edit-and-test",
+        "layer": "U1",
+        "worker": "A",
+        "platform": "darwin-x64",
+        "dsh": "wrong",
+        "node": "24.23.0",
+        "project": "b416ddd0-4",
+        "model": "test-model",
+        "writes": 1
+      },
+      {
+        "id": "H01",
+        "variant": "edit-and-test",
+        "layer": "U1",
+        "worker": "B",
+        "platform": "darwin-x64",
+        "dsh": "0.3.0-rc.2",
+        "node": "24.23.0",
+        "project": "b8d20d08-d",
+        "model": "test-model",
+        "writes": 1
+      }
+    ]
+  },
+  "M10-A-9": [
+    {
+      "mode": "abstain",
+      "resumed": true,
+      "dshExit": {
+        "code": null,
+        "signal": "SIGKILL"
+      },
+      "effectsAfterCrash": 1,
+      "effectsAfterRecovery": 1,
+      "ledger": [
+        {
+          "seq": 1,
+          "time": 1798629798618,
+          "body": {
+            "args": {
+              "amount": 10,
+              "customer": "evidence"
+            },
+            "ctxKeys": [
+              "abort",
+              "agent",
+              "ask",
+              "directory",
+              "messageID",
+              "messages",
+              "metadata",
+              "sessionID",
+              "worktree"
+            ],
+            "sessionID": "ses_abstain_0",
+            "messageID": "msg_2c6b0b2d7001XIN596crzXDn1D",
+            "callID": null
+          }
+        }
+      ],
+      "verdict": "not-duplicated"
+    },
+    {
+      "mode": "retry",
+      "resumed": true,
+      "dshExit": {
+        "code": null,
+        "signal": "SIGKILL"
+      },
+      "effectsAfterCrash": 1,
+      "effectsAfterRecovery": 2,
+      "ledger": [
+        {
+          "seq": 1,
+          "time": 1798629808003,
+          "body": {
+            "args": {
+              "amount": 10,
+              "customer": "evidence"
+            },
+            "ctxKeys": [
+              "abort",
+              "agent",
+              "ask",
+              "directory",
+              "messageID",
+              "messages",
+              "metadata",
+              "sessionID",
+              "worktree"
+            ],
+            "sessionID": "ses_retry_0",
+            "messageID": "msg_2c6b0d77d001637ookIbOeU7gQ",
+            "callID": null
+          }
+        },
+        {
+          "seq": 2,
+          "time": 1798629809881,
+          "body": {
+            "args": {
+              "amount": 10,
+              "customer": "evidence"
+            },
+            "ctxKeys": [
+              "abort",
+              "agent",
+              "ask",
+              "directory",
+              "messageID",
+              "messages",
+              "metadata",
+              "sessionID",
+              "worktree"
+            ],
+            "sessionID": "ses_retry_0",
+            "messageID": "msg_2c6b0ded8001Rar0F7VLdl4d0m",
+            "callID": null
+          }
+        }
+      ],
+      "verdict": "duplicated"
+    }
+  ],
+  "packaged": {
+    "version": "24.23.0",
+    "app": "1.14.41",
+    "runtime": "0.3.0-rc.2",
+    "origin": "oc://renderer",
+    "sha256": {
+      "app": "1b6cc15ba8532d2854a6ab1a7f76c0e21e0b6a3ae16d5ff737ef35d56aa0b3ce",
+      "node": "7281c6e841c1528b6cb17b0af38f7dde3ebf28ea2f561c11237fb843ac6d7331",
+      "entry": "d35e3bd512c438ff509e4b0d0a39fc63d07076d340ea9d6a2a848c3a7c7e74ce"
+    }
+  }
+}

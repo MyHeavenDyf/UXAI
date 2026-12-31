@@ -47,6 +47,7 @@ export const Flag = {
   OPENCODE_DISABLE_LSP_DOWNLOAD: truthy("OPENCODE_DISABLE_LSP_DOWNLOAD"),
   OPENCODE_ENABLE_EXPERIMENTAL_MODELS: truthy("OPENCODE_ENABLE_EXPERIMENTAL_MODELS"),
   OPENCODE_DISABLE_AUTOCOMPACT: truthy("OPENCODE_DISABLE_AUTOCOMPACT"),
+  OPENCODE_DISABLE_AUTO_CONTINUE: truthy("OPENCODE_DISABLE_AUTO_CONTINUE"),
   OPENCODE_DISABLE_MODELS_FETCH: truthy("OPENCODE_DISABLE_MODELS_FETCH"),
   OPENCODE_DISABLE_MOUSE: truthy("OPENCODE_DISABLE_MOUSE"),
   OPENCODE_DISABLE_CLAUDE_CODE,
@@ -187,6 +188,18 @@ export const Flag = {
   },
   get OCTO_MEMORY_DEBUG_DIR() {
     return process.env["OCTO_MEMORY_DEBUG_DIR"]
+  },
+  // ModelMessage[] schema diagnostics: off by default. Set
+  // OCTO_MODEL_MESSAGE_SCHEMA_DIAG=1/true to record messageID/partID provenance in
+  // toModelMessages and emit detailed [OCTO-DIAG][MODEL-MESSAGE-SCHEMA] logs when
+  // the AI SDK rejects the prompt. Normal generation does no extra scanning.
+  get OCTO_MODEL_MESSAGE_SCHEMA_DIAG() {
+    return truthy("OCTO_MODEL_MESSAGE_SCHEMA_DIAG")
+  },
+  // Model status awareness: on by default; set OCTO_DISABLE_MODEL_STATUS=1 to
+  // hard-off (no tracking, no probing, no events, no UI dots).
+  get OCTO_DISABLE_MODEL_STATUS() {
+    return truthy("OCTO_DISABLE_MODEL_STATUS")
   },
   // 工具渐进式披露(env 名沿用产品前缀 OCTO_TOOL_SEARCH)。运行时求值:测试与
   // CLI 会在进程启动后才设置该变量。开启后 agent.defer 列出的工具与全部 MCP

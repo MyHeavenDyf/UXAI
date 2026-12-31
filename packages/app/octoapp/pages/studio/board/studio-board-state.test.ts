@@ -1,9 +1,10 @@
-import { boardFrameSourceCount, recoverBoardDraft } from "@opencode-ai/core/studio-board"
+import { boardFrameSourceCount, boardReferenceSlots, recoverBoardDraft } from "@opencode-ai/core/studio-board"
 import { describe, expect, test } from "bun:test"
 import { createStore } from "solid-js/store"
 import {
   boardConnectionError,
   boardReferences,
+  boardReferencesPending,
   boardMedia,
   boardCover,
   boardDisplayedMedia,
@@ -45,14 +46,40 @@ test("new cards skip occupied space to the right using measured bounds and keep 
   expect(obstacles[1].x).toBe(1000)
 })
 
-test("card geometry preserves the actual media ratio with a bounded landscape width and portrait height", () => {
+test("card geometry fixes the shortest side at 300 and preserves the actual media ratio", () => {
   expect(boardCardSize()).toEqual({ width: 300, height: 300 })
-  expect(boardCardSize(1200, 800)).toEqual({ width: 300, height: 800 * (300 / 1200) })
-  expect(boardCardSize(800, 1200)).toEqual({ width: 146.66666666666666, height: 219.99999999999997 })
-  expect(boardCardSize(1920, 1080)).toEqual({ width: 300, height: 1080 * (300 / 1920) })
+  expect(boardCardSize(1200, 800)).toEqual({ width: 450, height: 300 })
+  expect(boardCardSize(800, 1200)).toEqual({ width: 300, height: 450 })
+  expect(boardCardSize(1920, 1080).width).toBeCloseTo(533.3333333333334)
+  expect(boardCardSize(1920, 1080).height).toBe(300)
   expect(boardCardSize(0, 1080)).toEqual({ width: 300, height: 300 })
   expect(boardCardSize(Number.NaN, 1080)).toEqual({ width: 300, height: 300 })
   expect(boardCardSize(undefined, 1080)).toEqual({ width: 300, height: 300 })
+})
+
+test.each([[1, 1], [2, 3], [3, 4], [9, 16], [3, 2], [4, 3], [16, 9], [21, 9], [1, 16], [16, 1]])(
+  "card geometry normalizes %s:%s regardless of media resolution",
+  (width, height) => {
+    const size = boardCardSize(width, height)
+    expect(Math.min(size.width, size.height)).toBe(300)
+    expect(size.width / size.height).toBeCloseTo(width / height)
+    expect(boardCardSize(width * 100, height * 100)).toEqual(size)
+  },
+)
+
+test.each([[undefined, undefined], [-1, 100], [100, 0], [100, Number.POSITIVE_INFINITY], [100, Number.NaN]])(
+  "missing or invalid media dimensions %s x %s use a square placeholder",
+  (width, height) => expect(boardCardSize(width, height)).toEqual({ width: 300, height: 300 }),
+)
+
+test("new cards use their own width and height to skip obstacles", () => {
+  const source = { x: 0, y: 0, width: 300 }
+  expect(boardNextCardPosition(source, [{ x: 800, y: 0, width: 300, height: 300 }], boardCardSize(21, 9)))
+    .toEqual({ x: 1220, y: 0 })
+  expect(boardNextCardPosition(source, [{ x: 420, y: 400, width: 300, height: 300 }], boardCardSize(9, 16)))
+    .toEqual({ x: 840, y: 0 })
+  expect(boardNextCardPosition(source, [{ x: 420, y: 600, width: 300, height: 300 }], boardCardSize(9, 16)))
+    .toEqual({ x: 420, y: 0 })
 })
 
 test.each([
@@ -153,6 +180,32 @@ describe("board task and draft boundaries", () => {
     const { document, results } = fixture()
     expect(boardConnectionError(document, results, "a", "b")).toBeUndefined()
     expect(boardMedia(document.cards[0], results).map((item) => item.mediaID)).toEqual(["m1"])
+  })
+  test.each(["draft", "running", "failed", "create_failed"] as const)("allows a %s source with a pending reference slot", (status) => {
+    const value = fixture()
+    value.a.cover = undefined
+    value.a.taskLinks = status === "draft" ? [] : value.a.taskLinks.filter((link) => link.generationID === "t2")
+    if (status !== "draft") value.results.t2.status = status
+    expect(boardConnectionError(value.document, value.results, "a", "b")).toBeUndefined()
+    value.document.draftEdges.push({ id: "pending", sourceID: "a", targetID: "b", role: "reference" })
+    expect(boardReferenceSlots(value.document, "b", boardReferences(value.document, "b", value.results))).toMatchObject([{ sourceID: "a", pending: true }])
+  })
+  test.each(["running", "failed", "create_failed"] as const)("existing references retain successful media during a later %s task and after serialization", (status) => {
+    const value = fixture()
+    value.a.currentGenerationID = "t1"
+    value.a.preview = value.a.cover
+    value.document.draftEdges.push({ id: "ab", sourceID: "a", targetID: "b", role: "reference" })
+    const references = boardReferences(value.document, "b", value.results)
+    value.a.currentGenerationID = "t2"
+    value.results.t2.status = status
+    expect(boardReferences(value.document, "b", value.results)).toEqual(references)
+    expect(boardReferencesPending(value.document, value.b, value.results)).toBe(false)
+    const restored = boardDocumentSnapshot(JSON.parse(boardDocumentJSON(value.document)))
+    expect(boardReferences(restored, "b", value.results)).toEqual(references)
+    value.results.t2 = { ...value.results.t2, status: "succeeded", images: [{ id: "m2", url: "https://example.test/new.png" }] }
+    value.a.preview = { generationID: "t2", mediaID: "m2" }
+    expect(boardReferences(value.document, "b", value.results)[0]).toMatchObject({ generationID: "t2", mediaID: "m2", image: "https://example.test/new.png" })
+    expect(references[0]).toMatchObject({ generationID: "t1", mediaID: "m1", image: "https://example.test/a.png" })
   })
   test("rejects self, duplicates, cycles, video outputs and active target edits", () => {
     const { document, results, a, b } = fixture()

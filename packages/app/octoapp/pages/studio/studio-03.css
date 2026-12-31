@@ -347,6 +347,7 @@
   min-width: unset;
   height: auto;
   max-height: 180px;
+  background: #f7f7f7;
   box-shadow: none;
 }
 
@@ -377,6 +378,7 @@
   width: auto;
   height: auto;
   max-height: 180px;
+  background: #f7f7f7;
   box-shadow: none;
 }
 
@@ -424,6 +426,7 @@
   justify-content: center;
   flex: 0 0 96px;
   height: auto;
+  background: #f7f7f7;
   box-shadow: none;
 }
 
@@ -458,6 +461,7 @@
   height: auto;
   max-height: 180px;
   min-width: unset;
+  background: #f7f7f7;
   box-shadow: none;
 }
 
@@ -488,6 +492,7 @@
   width: auto;
   height: auto;
   max-height: 180px;
+  background: #f7f7f7;
   box-shadow: none;
 }
 
@@ -533,6 +538,330 @@
   display: block;
   object-fit: contain;
 }
+
+/* ── 图层分离结果：主图最大高度 218px，成功后右侧展示拆分素材列 ── */
+
+.studio-layer-separation-result {
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  height: 218px;
+  background: #fff;
+}
+
+.studio-layer-separation-result.has-materials {
+  padding-right: 107px;
+}
+
+.studio-layer-separation-empty {
+  margin-top: 8px;
+  color: #777;
+  font-size: 12px;
+  line-height: 18px;
+  text-align: center;
+}
+
+.studio-result-thumb.studio-layer-separation-thumb {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  max-width: 100%;
+  max-height: 100%;
+  overflow: hidden;
+  border-radius: 7.77px;
+  background: #f7f7f7;
+  box-shadow: none;
+}
+
+.studio-layer-separation-thumb:disabled {
+  cursor: default;
+  opacity: 1;
+}
+
+.studio-layer-separation-thumb > img,
+.studio-layer-separation-thumb > .studio-result-thumb-media {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 100%;
+  display: block;
+  object-fit: contain;
+}
+
+/* 图层分离完成态：按接口返回的底图与图层坐标把图层拼回原图位置，
+   外层按容器宽高自适应缩放，内层始终保留原图宽高比。 */
+.studio-layer-separation-composite-fit {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  container-type: size;
+}
+
+.studio-layer-separation-composite {
+  position: relative;
+  flex: none;
+  overflow: hidden;
+  background: #fff;
+  line-height: 0;
+  container-type: size;
+  --studio-layer-composite-width-ratio: 1;
+  --studio-layer-composite-height-ratio: 1;
+  width: min(100cqw, calc(100cqh * var(--studio-layer-composite-width-ratio)));
+  height: min(100cqh, calc(100cqw * var(--studio-layer-composite-height-ratio)));
+}
+
+.studio-layer-separation-composite .studio-layer-separation-composite-base,
+.studio-layer-separation-composite .studio-layer-separation-composite-layer {
+  position: absolute;
+  display: block;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  object-fit: fill;
+  user-select: none;
+  -webkit-user-drag: none;
+  pointer-events: none;
+}
+
+.studio-layer-separation-composite .studio-layer-separation-composite-base {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+/* 画布中的图层分离结果：非底图图层可拖动画布内位置 */
+.studio-layer-separation-composite .studio-layer-separation-composite-layer--draggable {
+  pointer-events: auto;
+  cursor: grab;
+  touch-action: none;
+}
+
+.studio-layer-separation-composite .studio-layer-separation-composite-layer--draggable:active {
+  cursor: grabbing;
+}
+
+/* 选中非文本图层时的白色虚线选中框 */
+.studio-layer-separation-composite .studio-layer-separation-composite-layer.is-selected {
+  outline: 1.5px dashed #ffffff;
+  outline-offset: 2px;
+}
+
+.studio-canvas-image-wrapper .studio-layer-separation-composite {
+  border-radius: 6px;
+}
+
+.studio-fullscreen-layer-separation {
+  width: 92vw;
+  height: 92vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.studio-fullscreen-layer-separation .studio-layer-separation-composite {
+  border-radius: 4px;
+}
+
+.studio-layer-separation-thumb.is-generating,
+.studio-layer-separation-result.is-generating .studio-layer-separation-thumb {
+  position: relative;
+  isolation: isolate;
+  background: #f1f2f9;
+}
+
+.studio-layer-separation-thumb.is-complete,
+.studio-layer-separation-result.is-complete .studio-layer-separation-thumb {
+  filter: none;
+  -webkit-filter: none;
+  animation: none;
+}
+
+/* 生成中预览：清晰底图 + 高斯模糊层左右往复扫描；两端短暂停顿并保持相同移动速度，让右→左回扫也清晰可见 */
+.studio-layer-separation-preview {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  background: #f1f2f9;
+  isolation: isolate;
+}
+
+.studio-layer-separation-thumb .studio-layer-separation-base-image,
+.studio-layer-separation-thumb .studio-layer-separation-blurred-image {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+}
+
+.studio-layer-separation-thumb .studio-layer-separation-base-image {
+  z-index: 0;
+}
+
+@property --studio-layer-blur-progress {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 0%;
+}
+
+.studio-layer-separation-blur-region {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  overflow: hidden;
+  contain: paint;
+  pointer-events: none;
+  opacity: 1;
+  --studio-layer-blur-progress: 0%;
+  -webkit-mask-image: linear-gradient(
+    90deg,
+    #000 calc(var(--studio-layer-blur-progress) - 20%),
+    transparent var(--studio-layer-blur-progress)
+  );
+  mask-image: linear-gradient(
+    90deg,
+    #000 calc(var(--studio-layer-blur-progress) - 20%),
+    transparent var(--studio-layer-blur-progress)
+  );
+  will-change: mask-image;
+  animation: studio-layer-separation-blur-sweep 3.2s linear infinite;
+}
+
+.studio-layer-separation-thumb .studio-layer-separation-blurred-image {
+  filter: blur(18px);
+  transform: scale(1.16);
+  will-change: filter, transform;
+}
+
+@keyframes studio-layer-separation-blur-sweep {
+  0%, 10% {
+    --studio-layer-blur-progress: 0%;
+  }
+  45%, 55% {
+    --studio-layer-blur-progress: 125%;
+  }
+  90%, 100% {
+    --studio-layer-blur-progress: 0%;
+  }
+}
+
+.studio-layer-separation-materials {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 101px;
+  overflow: hidden;
+  background: #fff;
+}
+
+.studio-layer-separation-materials-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 101px;
+}
+
+.studio-layer-separation-layer-canvas {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 75px;
+  width: 101px;
+  height: 75px;
+  overflow: hidden;
+  border-radius: 7.77px;
+  background-color: #fafafa;
+  background-image:
+    linear-gradient(45deg, #ebebeb 25%, transparent 25%),
+    linear-gradient(-45deg, #ebebeb 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #ebebeb 75%),
+    linear-gradient(-45deg, transparent 75%, #ebebeb 75%);
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+  background-size: 16px 16px;
+}
+
+.studio-layer-separation-layer-canvas img {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 100%;
+  display: block;
+  object-fit: contain;
+}
+
+.studio-layer-separation-fade {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1;
+  display: block;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  appearance: none;
+  -webkit-appearance: none;
+  background: linear-gradient(to bottom, rgba(255, 255, 255, 0) 0%, #fff 100%);
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.studio-layer-separation-fade:focus-visible {
+  outline: 2px solid rgba(25, 25, 25, 0.35);
+  outline-offset: -2px;
+}
+
+.studio-layer-separation-more {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  height: 20px;
+  background: transparent;
+  color: #777777;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+  pointer-events: none;
+}
+
+.studio-layer-separation-more-icon {
+  display: block;
+  flex: 0 0 14px;
+  width: 14px;
+  height: 14px;
+  background: url("./layer.png") center / contain no-repeat;
+}
+
 .studio-generation-skeleton {
   position: relative;
   height: 160px;
@@ -1253,27 +1582,6 @@
   border-radius: inherit;
   box-shadow: none;
 }
-.studio-video-player.compact .studio-video-player-volume,
-.studio-video-player.compact .studio-video-player-duration {
-  display: none;
-}
-.studio-video-player.compact .studio-video-player-controls {
-  padding: 8px;
-}
-.studio-video-player.compact .studio-video-player-control-row {
-  gap: 4px;
-  flex-wrap: wrap;
-  height: auto;
-  min-height: 26px;
-}
-.studio-video-player.compact .studio-video-player-button {
-  width: 22px;
-  height: 22px;
-  flex: 0 0 22px;
-}
-.studio-video-player.compact .studio-video-player-time {
-  font-size: 10px;
-}
 .studio-video-player.compact .studio-video-player-center-play {
   width: 36px;
   height: 36px;
@@ -1314,6 +1622,15 @@
 
 .studio-video-player:not(.controls-hidden) .studio-video-player-media {
   cursor: pointer;
+}
+
+.studio-video-player.compact,
+.studio-video-player.compact .studio-video-player-media {
+  cursor: inherit;
+}
+
+.studio-video-player.compact .studio-video-player-center-play {
+  pointer-events: none;
 }
 
 .studio-video-player-center-play {
@@ -1508,6 +1825,44 @@
 
 .studio-video-player-fullscreen {
   margin-left: auto;
+}
+
+.studio-video-player-card-controls {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  left: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.studio-video-player-card-time {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 12px 0 4px;
+  margin-right: auto;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.56);
+  pointer-events: auto;
+}
+
+.studio-video-player-card-controls .studio-video-player-button {
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
+  border-radius: 50%;
+  pointer-events: auto;
+}
+
+.studio-video-player-card-controls > .studio-video-player-button {
+  background: rgba(0, 0, 0, 0.56);
+}
+
+.studio-video-player-card-controls .studio-video-player-button:hover {
+  background: rgba(0, 0, 0, 0.76);
 }
 
 .studio-video-player.fullscreen .studio-video-player-controls {

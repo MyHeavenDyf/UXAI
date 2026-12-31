@@ -511,6 +511,77 @@
   object-fit: cover;
 }
 
+/* Seedream 5.0 Pro 编辑徽标气泡：挂在 ref-item 内随图片一起旋转，边与图片上/左边对齐 */
+.studio-composer-ref-edit-badge {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 4px;
+  background: rgba(10, 89, 247, 0.12);
+  z-index: 1;
+}
+
+.studio-composer-ref-edit-badge-icon {
+  width: 14px;
+  height: 14px;
+  display: block;
+}
+
+/* 徽标 hover 弹出框：展示当前图片 + 涂鸦编辑按钮，fixed 定位不受图片旋转影响 */
+.studio-composer-ref-edit-popover {
+  position: fixed;
+  width: 227px;
+  padding: 8px;
+  border-radius: 4px;
+  background: #ffffff;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+  z-index: 90;
+}
+
+/* 指向徽标的三角形箭头，随弹出框水平位置偏移 */
+.studio-composer-ref-edit-popover-arrow {
+  position: absolute;
+  bottom: -6px;
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+  background: #ffffff;
+  box-shadow: 3px 3px 6px rgba(0, 0, 0, 0.08);
+  transform: translateX(-50%) rotate(45deg);
+}
+
+.studio-composer-ref-edit-popover-image {
+  width: 211px;
+  height: 211px;
+  display: block;
+  border-radius: 5px;
+  object-fit: cover;
+}
+
+.studio-composer-ref-edit-popover-button {
+  width: 211px;
+  height: 28px;
+  margin-top: 10px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: rgba(25, 25, 25, 0.05);
+  color: #191919;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.studio-composer-ref-edit-popover-button:hover {
+  background: rgba(25, 25, 25, 0.1);
+}
+
 .studio-composer-ref-remove {
   position: absolute;
   top: -2px;

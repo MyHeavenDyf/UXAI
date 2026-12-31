@@ -7,10 +7,11 @@ import { InstanceStore, type LoadInput } from "./instance-store"
 // provide InstanceStore directly.
 
 export const load = (input: LoadInput) => AppRuntime.runPromise(InstanceStore.Service.use((store) => store.load(input)))
-export const disposeInstance = (ctx: InstanceContext) =>
-  AppRuntime.runPromise(InstanceStore.Service.use((store) => store.dispose(ctx)))
-export const disposeAllInstances = () => AppRuntime.runPromise(InstanceStore.Service.use((store) => store.disposeAll()))
-export const reloadInstance = (input: LoadInput) =>
-  AppRuntime.runPromise(InstanceStore.Service.use((store) => store.reload(input)))
+export const disposeInstance = (ctx: InstanceContext, reason = "instance-runtime") =>
+  AppRuntime.runPromise(InstanceStore.Service.use((store) => store.dispose(ctx, reason)))
+export const disposeAllInstances = (reason = "instance-runtime") =>
+  AppRuntime.runPromise(InstanceStore.Service.use((store) => store.disposeAll(reason)))
+export const reloadInstance = (input: LoadInput, reason = "instance-runtime") =>
+  AppRuntime.runPromise(InstanceStore.Service.use((store) => store.reload(input, reason)))
 
 export * as InstanceRuntime from "./instance-runtime"

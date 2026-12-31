@@ -58,6 +58,7 @@ import { patchFiles } from "./apply-patch-file"
 import { animate } from "motion"
 import { useLocation } from "@solidjs/router"
 import { attached, inline, kind } from "./message-file"
+import { isRecoveryContinuing } from "./error-presentation"
 
 function ShellSubmessage(props: { text: string; animate?: boolean }) {
   let widthRef: HTMLSpanElement | undefined
@@ -275,6 +276,8 @@ export type UserActions = {
   fork?: SessionAction
   revert?: SessionAction
   onCopy?: () => void
+  onContinue?: () => void | Promise<void>
+  onRetry?: () => void | Promise<void>
 }
 
 export interface MessagePartProps {
@@ -2061,6 +2064,11 @@ ToolRegistry.register({
       return childSessionId()
     })
     const running = createMemo(() => props.status === "pending" || props.status === "running")
+    const childStatus = createMemo(() => {
+      const id = childSessionId()
+      return id ? data.store.session_status[id] : undefined
+    })
+    const continuing = createMemo(() => isRecoveryContinuing(childStatus()))
 
     const href = createMemo(() => sessionLink(childSessionId(), location.pathname, data.sessionHref))
     const clickable = createMemo(() => !!(childSessionId() && (data.navigateToSession || href())))
@@ -2097,6 +2105,11 @@ ToolRegistry.register({
             </span>
             <Show when={subtitle()}>
               <span data-slot="basic-tool-tool-subtitle">{subtitle()}</span>
+            </Show>
+            <Show when={continuing()}>
+              <span data-slot="basic-tool-tool-subtitle" data-component="task-tool-recovery">
+                正在继续撰写报告…
+              </span>
             </Show>
           </div>
         </div>

@@ -49,7 +49,7 @@ import { Database, eq } from "@/storage/db"
 import { SessionTable } from "@/session/session.sql"
 import path from "path"
 import { homedir } from "os"
-import { readdirSync, readFileSync } from "fs"
+import { readdirSync, readFileSync } from "node:fs"
 
 const log = Log.create({ service: "proto.theme" })
 

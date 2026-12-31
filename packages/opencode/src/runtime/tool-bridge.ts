@@ -20,6 +20,7 @@ import * as Tool from "@/tool/tool"
 import { toJsonSchema } from "@/util/effect-zod"
 import { RuntimeSessionMap, governedAgent, type RuntimeSessionMapping } from "./session-map"
 import { deniedByRuleset, presetToolMask } from "./permission-alias"
+import { Approvals } from "./approval"
 import { engineForDshSession } from "./engine"
 
 const log = Log.create({ service: "runtime-tool-bridge" })
@@ -86,6 +87,10 @@ export const DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024
 function maxBodyBytes() {
   const raw = Number(process.env.OCTO_TOOL_BRIDGE_MAX_BODY_BYTES)
   return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_MAX_BODY_BYTES
+}
+
+function badRequest(message: string) {
+  return Object.assign(new Error(message), { status: 400 })
 }
 
 function tooLarge(limit: number) {
@@ -155,7 +160,14 @@ export async function readBody(req: IncomingMessage) {
   }
   if (exceeded) throw tooLarge(limit)
   const text = Buffer.concat(chunks).toString("utf8")
-  return text.trim() ? (JSON.parse(text) as Record<string, unknown>) : {}
+  if (!text.trim()) return {}
+  try {
+    const body: unknown = JSON.parse(text)
+    if (body && typeof body === "object" && !Array.isArray(body)) return body as Record<string, unknown>
+  } catch {
+    throw badRequest("invalid JSON request body")
+  }
+  throw badRequest("expected JSON object")
 }
 
 /**
@@ -298,10 +310,35 @@ export async function startToolBridge(options: ToolBridgeOptions) {
         return
       }
 
+      if (req.method === "POST" && url.pathname === "/runtime/tool/authorize") {
+        const body = await readBody(req)
+        const { sessionId, name, callId, previous } = body
+        const command = name === "bash" && typeof body.command === "string" ? body.command : undefined
+        if (
+          typeof sessionId !== "string" || !sessionId ||
+          typeof name !== "string" || !name ||
+          typeof callId !== "string" || !callId ||
+          (previous === undefined && name !== "bash") ||
+          (previous !== undefined && (typeof previous !== "string" || !previous || callId === previous)) ||
+          (name === "bash" && !command)
+        ) {
+          json(res, 400, { confirmed: false })
+          return
+        }
+        const abort = createCallAbort(res)
+        if (res.destroyed) return
+        const outcome = await Approvals.request(
+          { sessionId, toolName: name, callId },
+          { previous, signal: abort.signal, command },
+        )
+        if (!res.destroyed) json(res, 200, { confirmed: outcome === "allowed-once" })
+        return
+      }
+
       if (req.method === "POST" && url.pathname === "/runtime/tool/execute") {
         const body = await readBody(req)
         const name = String(body.name ?? "")
-        const args = (body.args ?? {}) as unknown
+        const args = body.args
         const sessionId = String(body.sessionId ?? "")
         // Unknown sessions get no tools at all (fail closed). A delegated child
         // session the product has not listed yet is resolved from DSH's own
@@ -309,6 +346,8 @@ export async function startToolBridge(options: ToolBridgeOptions) {
         const mapping =
           RuntimeSessionMap.get(sessionId) ?? (await options.resolveSession?.(sessionId).catch(() => undefined))
         if (!mapping) throw new Error(`tool "${name}" refused: unknown runtime session`)
+        if (!args || typeof args !== "object" || Array.isArray(args))
+          throw badRequest(`invalid arguments for ${name}: expected an object`)
 
         const result = await WithInstance.provide({
           directory: mapping.directory,
@@ -323,7 +362,7 @@ export async function startToolBridge(options: ToolBridgeOptions) {
                 if (!def || !allow.has(def.id)) throw new Error(`tool "${name}" is not exposed by the bridge`)
 
                 const decoded = yield* Schema.decodeUnknownEffect(def.parameters as never)(args).pipe(
-                  Effect.mapError((error) => new Error(`invalid arguments for ${name}: ${String(error)}`)),
+                  Effect.mapError((error) => badRequest(`invalid arguments for ${name}: ${String(error)}`)),
                 )
 
                 // Session-level rules apply exactly like the in-tree loop
@@ -343,7 +382,9 @@ export async function startToolBridge(options: ToolBridgeOptions) {
                 if (denied) throw new Error(`tool "${name}" is denied by the session ruleset`)
 
                 const abort = createCallAbort(res)
+                const callID = typeof body.callId === "string" && body.callId.length > 0 ? body.callId : undefined
                 const ctx: Tool.Context = {
+                  callID,
                   sessionID: SessionID.make(mapping.octoSessionID),
                   messageID: MessageID.ascending(),
                   agent: agent.name,
@@ -368,11 +409,11 @@ export async function startToolBridge(options: ToolBridgeOptions) {
                 const plugin = yield* Plugin.Service
                 const permission = yield* Permission.Service
                 const before = { args: decoded as Record<string, unknown> }
-                yield* plugin.trigger("tool.execute.before", { tool: name, sessionID: mapping.octoSessionID, callID: `${name}-bridge` }, before)
+                yield* plugin.trigger("tool.execute.before", { tool: name, sessionID: mapping.octoSessionID, callID: callID ?? `${name}-bridge` }, before)
                 const output = yield* def.execute(before.args as never, ctx)
                 yield* plugin.trigger(
                   "tool.execute.after",
-                  { tool: name, sessionID: mapping.octoSessionID, callID: `${name}-bridge`, args: before.args },
+                  { tool: name, sessionID: mapping.octoSessionID, callID: callID ?? `${name}-bridge`, args: before.args },
                   output,
                 )
                 return { title: output.title, metadata: output.metadata, output: output.output }

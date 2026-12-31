@@ -1,5 +1,5 @@
 import z from "zod"
-import { BoardDocument, BoardSubmission } from "@opencode-ai/core/studio-board"
+import { BoardDocument, BoardImport, BoardMediaRef, BoardSubmission } from "@opencode-ai/core/studio-board"
 import { authTokenFromCredentials } from "@/utils/server"
 import { directoryHeader } from "@/utils/headers"
 
@@ -11,18 +11,19 @@ export const boardResponse = z.object({
     .array(z.object({ cardID: z.string(), generationID: z.string(), operationID: z.string().uuid() }))
     .default([]),
 })
-// 资产库置入：服务端把原生成任务的副本登记到当前会话并挂到空白草稿卡片上。
-export const boardImportRequest = z.object({
-  revision: z.number().int().nonnegative(),
-  cardID: z.string().min(1),
-  submissionID: z.string().min(1),
-  generationID: z.string().min(1),
-  mediaID: z.string().min(1),
-})
+export const boardImportRequest = BoardImport
+export type BoardImportRequest = z.infer<typeof boardImportRequest>
 export const boardImportResponse = boardResponse.extend({ generationID: z.string() })
 export const boardGenerationRequest = z.object({
   sessionID: z.string().min(1),
-  capability: z.enum(["image.generate", "video.generate", "image.upscale", "image.cutout", "image.inpaint", "image.outpaint"]),
+  capability: z.enum([
+    "image.generate",
+    "video.generate",
+    "image.upscale",
+    "image.cutout",
+    "image.inpaint",
+    "image.outpaint",
+  ]),
   prompt: z.string().min(1),
   extra: z.object({ userIdx: z.string().optional() }).catchall(z.unknown()).optional(),
   board: BoardSubmission,
@@ -45,8 +46,12 @@ export const boardBackup = z.object({
   revision: z.number().int().nonnegative(),
   document: BoardDocument,
   suppressed: z.array(z.string()).default([]),
+  historyCovers: z
+    .record(z.string(), z.object({ generationID: z.string().optional(), cover: BoardMediaRef }))
+    .default({}),
   reboots: z.array(z.object({ cardID: z.string(), operationID: z.string().uuid() })).default([]),
   pending: z.array(pendingRequest),
+  pendingImport: boardImportRequest.optional(),
 })
 export function readBoardBackup(key: string) {
   return Promise.resolve()
@@ -64,6 +69,11 @@ export class BoardRequestError extends Error {
     readonly status: number,
   ) {
     super(message)
+  }
+}
+export class BoardResponseError extends Error {
+  constructor(readonly status: number) {
+    super(`服务响应异常 (${status})，操作结果尚未确认，请核对后重试`)
   }
 }
 export function boardErrorMessage(error: unknown, fallback = "画板操作失败") {
@@ -91,7 +101,10 @@ export function createBoardRequest(http: { url: string; username?: string; passw
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
     })
-    const value: unknown = await response.json()
+    // Parsing failures do not prove a write was rejected, even with an HTTP 4xx status.
+    const value: unknown = await response.json().catch(() => {
+      throw new BoardResponseError(response.status)
+    })
     if (!response.ok)
       throw new BoardRequestError(boardErrorMessage(value, `请求失败 (${response.status})`), response.status)
     return value as T

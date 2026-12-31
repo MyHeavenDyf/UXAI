@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { toWithParts } from "../../src/runtime/memory"
+import { continueRecoveryPrompt } from "../../src/runtime/continue-recovery"
 
 const events = [
   { type: "request/header", seq: 1, time: 10, data: { header: { config: { provider: "octo-test", model: "test-model" } } } },
@@ -543,5 +544,81 @@ describe("memory extraction reads the event log in bounded pages (M8 B-09)", () 
       if (previous === undefined) delete process.env.OCTO_DISABLE_MEMORY
       else process.env.OCTO_DISABLE_MEMORY = previous
     }
+  })
+})
+
+describe("DSH continue recovery projection", () => {
+  const conversation = [
+    {
+      type: "user/message",
+      seq: 1,
+      time: 10,
+      data: { id: "u1", source: { kind: "user" }, content: [{ type: "text", text: "do the task" }] },
+    },
+    {
+      type: "assistant/message",
+      seq: 2,
+      time: 20,
+      data: { message: { id: "a1", content: [{ type: "text", text: "partial" }] } },
+    },
+  ]
+
+  test("hides the recovery prompt as the synthetic turn of the previous user message", () => {
+    const rows = toWithParts(
+      [
+        ...conversation,
+        {
+          type: "user/message",
+          seq: 3,
+          time: 30,
+          data: {
+            id: "u2",
+            source: { kind: "user" },
+            content: [{ type: "text", text: continueRecoveryPrompt({ data: { message: "stream lost" } }) }],
+          },
+        },
+        {
+          type: "assistant/message",
+          seq: 4,
+          time: 40,
+          data: { message: { id: "a2", content: [{ type: "text", text: "done" }] } },
+        },
+      ],
+      "ses_runtime",
+    )
+    expect(rows.map((row) => row.info.role)).toEqual(["user", "assistant", "user", "assistant"])
+    const recovery = rows[2]!
+    expect(recovery.parts[0]).toMatchObject({
+      type: "text",
+      synthetic: true,
+      metadata: { continue_recovery: true, recovery_root_user_message_id: "msg_u1" },
+    })
+    const text = (recovery.parts[0] as { text?: string }).text ?? ""
+    expect(text).toContain("stream lost")
+    expect(text).not.toContain("octo:continue-recovery")
+  })
+
+  test("mirrors DSH's turn/end outcome onto the turn's last assistant finish", () => {
+    const completed = toWithParts(
+      [...conversation, { type: "turn/end", seq: 3, time: 30, data: { reason: { kind: "completed" } } }],
+      "ses_runtime",
+    )
+    expect(completed.at(-1)?.info).toMatchObject({ role: "assistant", finish: "stop" })
+
+    const failed = toWithParts(
+      [
+        ...conversation,
+        {
+          type: "turn/end",
+          seq: 3,
+          time: 30,
+          data: { reason: { kind: "error", error: { code: "API_ERROR", message: "stream lost" } } },
+        },
+      ],
+      "ses_runtime",
+    )
+    expect(failed.at(-1)?.info).toMatchObject({ role: "assistant" })
+    expect((failed.at(-1)?.info as { error?: unknown }).error).toBeDefined()
+    expect((failed.at(-1)?.info as { finish?: string }).finish).toBeUndefined()
   })
 })

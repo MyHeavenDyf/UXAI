@@ -16,6 +16,7 @@ const prefixes = {
   account: "act",
   schedule: "sch",
   schedule_run: "run",
+  request: "req",
 } as const
 
 export function schema(prefix: keyof typeof prefixes) {

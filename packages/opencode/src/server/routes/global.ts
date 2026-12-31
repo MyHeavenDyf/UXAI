@@ -5,7 +5,7 @@ import { Effect } from "effect"
 import z from "zod"
 import { BusEvent } from "@/bus/bus-event"
 import { SyncEvent } from "@/sync"
-import { GlobalBus } from "@/bus/global"
+import { GlobalBus, GLOBAL_REPLAY_SCOPE } from "@/bus/global"
 import { emitPendingAsks } from "@/permission/pending-registry"
 import { emitPendingAsks as emitPendingQuestionAsks } from "@/question/pending-registry"
 import { Bus } from "@/bus"
@@ -17,81 +17,75 @@ import * as Log from "@opencode-ai/core/util/log"
 import { lazy } from "../../util/lazy"
 import { Config } from "@/config/config"
 import { ConfigProvider } from "@/config/provider"
+import { MemoryConfigReload } from "@/memory/config-reload"
 import { errors } from "../error"
-import * as EventBuffer from "@/server/event-buffer"
 import { disposeAllInstancesAndEmitGlobalDisposed } from "../global-lifecycle"
 import { getUpdateReadiness } from "@/update/readiness"
+import * as EventReplay from "@/server/event-replay"
 
 const log = Log.create({ service: "server" })
 
-async function streamEvents(c: Context) {
+async function streamEvents(c: Context, subscribe: (q: AsyncQueue<string | null>) => () => void) {
+  const lastEventId = c.req.header("Last-Event-ID")
   return streamSSE(c, async (stream) => {
-    const q = new AsyncQueue<EventBuffer.Frame | null>()
+    const q = new AsyncQueue<string | null>()
     let done = false
-    let unsubscribe = () => {}
 
     // Send heartbeat every 10s to prevent stalled proxy streams.
     // 心跳不带 `id`：客户端只要看到 `id:` 行就会推进 Last-Event-ID，而心跳不进
     // 回放缓冲，给它发 id 会让下次重连必然降级。
     const heartbeat = setInterval(() => {
-      q.push({
-        data: JSON.stringify({
+      q.push(
+        JSON.stringify({
           payload: {
             id: Bus.createID(),
             type: "server.heartbeat",
             properties: {},
           },
         }),
-      })
+      )
     }, 10_000)
-
-    // M10-D-9：订阅与游标判定是同步的，补发帧先落进 `pending`，等
-    // `server.connected` 入队后再按序冲刷，保证「connected → 补发 → 实时」，
-    // 补发与实时流之间既不重复也不乱序。
-    const pending: EventBuffer.Frame[] = []
-    let connected = false
-    const subscription = EventBuffer.open(
-      (frame) => (connected ? q.push(frame) : pending.push(frame)),
-      c.req.header("Last-Event-ID"),
-    )
-    q.push({
-      data: JSON.stringify({
-        payload: {
-          id: Bus.createID(),
-          type: "server.connected",
-          // resumed=true 仅代表「游标之后的事件已全部补发」；降级时必须为 false，
-          // 客户端据此走全量重同步，绝不能静默丢事件。
-          properties: { resumed: subscription.status === "resumed" },
-        },
-      }),
-    })
-    connected = true
-    for (const frame of pending) q.push(frame)
-    pending.length = 0
-    unsubscribe = subscription.unsubscribe
-
-    // 重播 pending 权限询问:订阅注册后同步 emit 必达本连接。
-    // 冻结/断连期间发布到死连接的 permission.asked 事件客户端永远收不到,
-    // 服务端又在无限等待应答(Deferred 无超时),不重播就永久卡死。
-    emitPendingAsks()
-    // question 同款重播:子代理 question(挂起的 task 子会话)断连丢失同样永久卡死
-    emitPendingQuestionAsks()
 
     const stop = () => {
       if (done) return
       done = true
       clearInterval(heartbeat)
-      unsubscribe()
+      unsub()
       q.push(null)
       log.info("global event disconnected")
     }
 
+    // 先建立实时订阅，再确定回放边界：快照与订阅之间的事件否则两边都收不到。
+    const unsub = subscribe(q)
+
     stream.onAbort(stop)
 
     try {
-      for await (const frame of q) {
-        if (frame === null) return
-        await stream.writeSSE(frame.id ? { data: frame.data, id: frame.id } : { data: frame.data })
+      const replay = EventReplay.since(GLOBAL_REPLAY_SCOPE, lastEventId)
+      const replayed = new Set(replay.map((entry) => entry.id))
+      // server.connected 不带 id：它每次连接都新生成，写入缓冲只会让游标指向
+      // 一个无人续传的 id，下次重连 has() 恒为 false。
+      // 顺序必须是 connected → replay → live，否则客户端拿不到 resumed 标记。
+      await stream.writeSSE({
+        data: JSON.stringify({
+          payload: {
+            id: Bus.createID(),
+            type: "server.connected",
+            properties: { resumed: EventReplay.has(GLOBAL_REPLAY_SCOPE, lastEventId), replayed: replay.length },
+          },
+        }),
+      })
+      // 回放事件已在缓冲中，绝不能再次 record()，否则缓冲出现重复 ID。
+      for (const entry of replay) {
+        await stream.writeSSE({ data: entry.data, id: entry.id })
+      }
+      for await (const data of q) {
+        if (data === null) return
+        const existing = EventReplay.idOf(data)
+        // 订阅之后、快照之前产生的事件可能同时落在回放快照里，按 id 去重。
+        if (existing && replayed.has(existing)) continue
+        const id = EventReplay.idOf(data)
+        await stream.writeSSE(id ? { data, id } : { data })
       }
     } finally {
       stop()
@@ -175,7 +169,19 @@ export const GlobalRoutes = lazy(() =>
         c.header("X-Accel-Buffering", "no")
         c.header("X-Content-Type-Options", "nosniff")
 
-        return streamEvents(c)
+        return streamEvents(c, (q) => {
+          async function handler(event: any) {
+            q.push(JSON.stringify(event))
+          }
+          GlobalBus.on("event", handler)
+          // 重播 pending 权限询问:handler 注册后同步 emit 必达本连接。
+          // 冻结/断连期间发布到死连接的 permission.asked 事件客户端永远收不到,
+          // 服务端又在无限等待应答(Deferred 无超时),不重播就永久卡死。
+          emitPendingAsks()
+          // question 同款重播:子代理 question(挂起的 task 子会话)断连丢失同样永久卡死
+          emitPendingQuestionAsks()
+          return () => GlobalBus.off("event", handler)
+        })
       },
     )
     .get(
@@ -219,9 +225,13 @@ export const GlobalRoutes = lazy(() =>
       }),
       validator("json", Config.Info.zod),
       async (c) => {
-        const config = c.req.valid("json")
+        const config = MemoryConfigReload.pickSafeRoutingPatch(
+          c.req.valid("json"),
+          c.req.header(MemoryConfigReload.SAFE_MODEL_ROUTING_PATCH_HEADER),
+        )
         const result = await AppRuntime.runPromise(Config.Service.use((cfg) => cfg.updateGlobal(config)))
-        if (result.changed) {
+        // 只改 memory 时运行时读取即可生效,不销毁实例(销毁会中断所有项目进行中的会话)
+        if (result.changed && result.requiresInstanceDisposal) {
           void AppRuntime.runPromise(disposeAllInstancesAndEmitGlobalDisposed({ swallowErrors: true })).catch(
             () => undefined,
           )

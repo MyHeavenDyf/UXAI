@@ -5,6 +5,7 @@ import {
   SEARCH_TOOLS_DESCRIPTION,
   clampMaxResults,
   formatAnnouncement,
+  guardExecuteParams,
   parseQuery,
   rankTools,
   scoreTool,
@@ -257,5 +258,83 @@ describe("tool-search.unwrapMetaTool", () => {
 
   test("missing params degrades to an empty input object", () => {
     expect(unwrapMetaTool("execute_tool", { tool_name: "bash" })).toEqual({ tool: "bash", input: {} })
+  })
+})
+
+describe("tool-search.guardExecuteParams", () => {
+  const bashSchema: DeferredTool["schema"] = { type: "object", properties: { command: { type: "string" } }, required: ["command"] }
+
+  test("valid envelope passes the params object through by identity", () => {
+    const params = { command: "ls -la" }
+    const result = guardExecuteParams({ tool_name: "bash", params }, bashSchema)
+    expect(result).toEqual({ ok: true, params })
+    expect(result.ok && result.params).toBe(params)
+  })
+
+  test("fields at envelope level instead of inside params are caught as nesting errors", () => {
+    // 事故形态:参数与 tool_name 平级 → 旧行为静默变空参数 {} 发给服务端
+    const result = guardExecuteParams({ tool_name: "octo-d2c_get_design_data", fileKey: "cVrRHXAg" }, {
+      type: "object",
+      properties: { fileKey: { type: "string" } },
+      required: ["fileKey"],
+    })
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.guidance).toContain("INSIDE \"params\"")
+      expect(result.guidance).toContain("fileKey")
+      expect(result.guidance).toContain("once more")
+    }
+  })
+
+  test("missing params with required fields reports the required list", () => {
+    const result = guardExecuteParams({ tool_name: "bash" }, bashSchema)
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.guidance).toContain("command")
+  })
+
+  test("missing params on an all-optional schema degrades to empty object (legacy-equivalent)", () => {
+    // 全可选参数工具省略 params 属合法调用:旧行为 entry.execute(undefined),
+    // 各工具自行兜底;守卫补 {} 保持等价且不依赖工具兜底
+    expect(guardExecuteParams({ tool_name: "fetch" }, { type: "object", properties: { url: { type: "string" } } })).toEqual({
+      ok: true,
+      params: {},
+    })
+  })
+
+  test("missing params on a zero-param schema degrades to empty object", () => {
+    expect(guardExecuteParams({ tool_name: "list" }, { type: "object" })).toEqual({ ok: true, params: {} })
+    expect(guardExecuteParams({ tool_name: "list" }, undefined)).toEqual({ ok: true, params: {} })
+  })
+
+  test("non-object params (array/string/number) is rejected with the correct form", () => {
+    for (const params of [[], "fileKey", 42]) {
+      const result = guardExecuteParams({ tool_name: "bash", params }, bashSchema)
+      expect(result.ok).toBe(false)
+      if (!result.ok) expect(result.guidance).toContain("\"params\" must be an object")
+    }
+  })
+
+  test("params object missing required fields lists them", () => {
+    const result = guardExecuteParams(
+      { tool_name: "bash", params: { timeout: 5000 } },
+      { type: "object", properties: { command: { type: "string" }, timeout: { type: "number" } }, required: ["command"] },
+    )
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.guidance).toContain("command")
+      expect(result.guidance).not.toContain("timeout")
+    }
+  })
+
+  test("stray envelope fields alongside a valid params object are ignored (pass-through)", () => {
+    const params = { command: "true" }
+    const result = guardExecuteParams({ tool_name: "bash", params, junk: "noise" }, bashSchema)
+    expect(result).toEqual({ ok: true, params })
+  })
+
+  test("non-object whole input is rejected", () => {
+    for (const args of ["text", 42, null, undefined]) {
+      expect(guardExecuteParams(args, bashSchema).ok).toBe(false)
+    }
   })
 })

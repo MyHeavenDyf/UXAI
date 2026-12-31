@@ -13,10 +13,11 @@ import { useGlobalSync } from "./global-sync"
 import { useGlobalSDK } from "./global-sdk"
 import { useSDK } from "./sdk"
 import type { Message, Part, Session } from "@opencode-ai/sdk/v2/client"
+import { activeSessions } from "./global-sync/active-sessions"
 import { SESSION_CACHE_LIMIT, dropSessionCaches, pickSessionCacheEvictions } from "./global-sync/session-cache"
 import { diffs as list, message as clean } from "@/utils/diffs"
 import { createSessionMetaLoader } from "./global-sync/session-meta"
-import { createPerfLogger, newPerfTraceId, PERF_PREFIX, PERF_TRACE_HEADER } from "@/utils/perf-log"
+import { createPerfLogger, disposePerfLogger, newPerfTraceId, PERF_PREFIX, PERF_TRACE_HEADER } from "@/utils/perf-log"
 import { formatServerError } from "@/utils/server-errors"
 
 const SKIP_PARTS = new Set(["patch", "step-start", "step-finish"])
@@ -190,7 +191,9 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
     const globalSync = useGlobalSync()
     const globalSDK = useGlobalSDK()
     const sdk = useSDK()
-    const perf = createPerfLogger(sdk.client, sdk.directory)
+    // 快照 client：sdk.client 是随 directory 变化的 getter，dispose 时必须释放创建 logger 的那一个。
+    const perfClient = sdk.client
+    const perf = createPerfLogger(perfClient, { directory: sdk.directory, identity: sdk.logIdentity })
 
     type Child = ReturnType<(typeof globalSync)["child"]>
     type Setter = Child[1]
@@ -203,7 +206,10 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
     createEffect(() => {
       globalSync.setActiveDirectory(sdk.directory)
     })
-    onCleanup(() => globalSync.setActiveDirectory(undefined))
+    onCleanup(() => {
+      globalSync.setActiveDirectory(undefined)
+      disposePerfLogger(perf)
+    })
     const target = (directory?: string) => {
       if (!directory || directory === sdk.directory) return current()
       return globalSync.child(directory)
@@ -228,6 +234,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       // 会话元数据（session.get）失败与消息页失败分开记录：两者并发时消息页成功会清
       // error，不能连带把元数据失败一起抹掉（M10-0-6）。
       metaError: {} as Record<string, string | undefined>,
+      initial: {} as Record<string, number>,
     })
 
     const getSession = (sessionID: string) => {
@@ -259,10 +266,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
         const match = Binary.search(store.session, sessionID, (s) => s.id)
         return match.found ? store.session[match.index] : undefined
       },
-      load: async (_directory, sessionID) => {
-        const response = await retry(() => sdk.client.session.get({ sessionID }))
-        return (response.data as Session | undefined) ?? undefined
-      },
+      load: globalSync.fetchSessionMeta,
       apply: (directory, sessionID, session, canApply) => {
         if (canApply && !canApply()) return
         const [, setStore] = globalSync.child(directory)
@@ -339,6 +343,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
             delete draft.loading[key]
             delete draft.error[key]
             delete draft.metaError[key]
+            delete draft.initial[key]
           }
         }),
       )
@@ -361,9 +366,11 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
     const touch = (directory: string, setStore: Setter, sessionID: string) => {
       // LRU 驱逐同样不能删 busy session 的缓存(streaming 中被驱逐会出现与
       // trim cleanup 相同的 InsightTurn 清空问题),此处传入 preserve 保护。
+      // active(正在浏览)的会话同样保护——见 global-sync/active-sessions.ts。
       const [store] = globalSync.child(directory, { bootstrap: false })
+      const active = activeSessions(directory)
       const preserve = Object.keys(store.session_status).filter(
-        (sid) => store.session_status[sid]?.type === "busy",
+        (sid) => store.session_status[sid]?.type === "busy" || active.has(sid),
       )
       const stale = pickSessionCacheEvictions({
         seen: seenFor(directory),
@@ -535,7 +542,7 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
         })
     }
 
-    async function syncSession(sessionID: string, opts?: { force?: boolean }) {
+    async function syncSession(sessionID: string, opts?: { force?: boolean; limit?: number }) {
       const directory = sdk.directory
       const client = sdk.client
       const [store, setStore] = globalSync.child(directory)
@@ -546,6 +553,12 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       const key = keyFor(directory, sessionID)
 
       touch(directory, setStore, sessionID)
+
+      // 真分页:首次同步可用小初始页(limit),记录到 meta.initial —— 后续无 limit 参数的
+      // force 重取(SSE 重连等)沿用该会话的初始页而非全局默认,防止分页会话被意外扩成 800。
+      if (opts?.limit !== undefined && meta.initial[key] === undefined) {
+        setMeta("initial", key, opts.limit)
+      }
 
       const seeded = getSessionPrefetch(directory, sessionID)
       if (seeded && store.message[sessionID] !== undefined && meta.limit[key] === undefined) {
@@ -576,8 +589,14 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
         const cached = store.message[sessionID] !== undefined && meta.limit[key] !== undefined
         if (cached && hasSession && !opts?.force) return
 
-        // meta.limit 是上次 loadMessages 的快照,SSE 增长不更新它;
-        const limit = Math.max(meta.limit[key] ?? 0, initialMessagePageSize)
+        // meta.limit 是上次 loadMessages 的快照,SSE 增长不更新它;store 实际长度是当前
+        // 已加载量的真值(防历史 meta 快照偏低时 force 重取把 store 缩小——「对话清空」教训)。
+        // 初始页优先级:调用方显式 limit > 该会话首次记录的 meta.initial > 全局默认(800,非分页消费者)。
+        const limit = Math.max(
+          meta.limit[key] ?? 0,
+          store.message[sessionID]?.length ?? 0,
+          opts?.limit ?? meta.initial[key] ?? initialMessagePageSize,
+        )
         const sessionReq =
           hasSession && !opts?.force
             ? Promise.resolve()
@@ -630,8 +649,6 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
       }
     })
     onCleanup(unsubReconnect)
-    // M10-D-9: 卸载后不得再留批量上报定时器。
-    onCleanup(() => perf.dispose())
 
     return {
       get data() {
@@ -789,10 +806,21 @@ export const { use: useSync, provider: SyncProvider } = createSimpleContext({
             })
           },
         },
+        synced(sessionID: string) {
+          const store = current()[0]
+          const key = keyFor(sdk.directory, sessionID)
+          return store.message[sessionID] !== undefined && meta.limit[key] !== undefined
+        },
         evict(sessionID: string, directory = sdk.directory) {
           const [, setStore] = globalSync.child(directory)
           seenFor(directory).delete(sessionID)
           evict(directory, setStore, [sessionID])
+        },
+        // 活动会话登记:浏览中的会话免疫 LRU 驱逐(off 时移除)。页面 effect 挂载/清理时成对调用。
+        setActive(sessionID: string, on: boolean, directory = sdk.directory) {
+          const active = activeSessions(directory)
+          if (on) active.add(sessionID)
+          else active.delete(sessionID)
         },
         fetch: async (count = 10) => {
           const directory = sdk.directory

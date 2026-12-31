@@ -5,7 +5,6 @@ import type { Session } from "@opencode-ai/sdk/v2/client"
 import { sessionThumbnailUsesVideoElement, type ThumbnailMap } from "../session-thumbnail"
 import { boardErrorMessage } from "./studio-board-api"
 import { BOARD_TITLE_LIMIT } from "@opencode-ai/core/studio-board"
-import { StudioBoardIcon } from "./studio-board-icon"
 
 export type BoardSessionPage = {
   sessions: Session[]
@@ -125,7 +124,7 @@ export function StudioBoardHeader(props: {
         disabled={props.disabled}
         onClick={props.onExit}
       >
-        <StudioBoardIcon name="back" />
+        <img src="/studio/board-header-back.svg" width={20} height={20} alt="" draggable={false} />
       </button>
       <div class="studio-board-heading">
         <Show
@@ -195,7 +194,7 @@ export function StudioBoardHeader(props: {
             if (open) void load()
           }}
         >
-          <StudioBoardIcon name="chevron" size={12} />
+          <img src="/studio/board-header-chevron-down.svg" width={20} height={20} alt="" draggable={false} />
         </button>
       </div>
       <button
@@ -213,7 +212,7 @@ export function StudioBoardHeader(props: {
           props.onSave()
         }}
       >
-        <span aria-hidden="true" />
+        <img src="/studio/board-cloud-outline.svg" width={28} height={28} alt="" draggable={false} />
       </button>
       <Show when={state.renameError && !state.open}>
         <p class="studio-board-heading-error" role="alert">

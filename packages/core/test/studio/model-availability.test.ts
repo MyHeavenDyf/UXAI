@@ -54,6 +54,19 @@ test.each(["image.upscale", "image.cutout", "image.inpaint", "image.outpaint", "
   })).toBeUndefined()
 })
 
+test("layer separation uses saved style model and the interactive edit task type fallback", () => {
+  expect(historicalStudioStyleModel({
+    capability: "image.layer-separation", styleModel: "seedream-5-pro",
+    request: { task: { request: { task_type: "txt2img_jimeng_v2" } } },
+  })).toBe("seedream-5-pro")
+  expect(historicalStudioStyleModel({
+    capability: "image.layer-separation", request: { task: { request: { task_type: "txt2img_jimeng_v2" } } },
+  })).toBe("seedream-5-pro")
+  expect(historicalStudioModelUnavailableMessage({
+    capability: "image.layer-separation", styleModel: "seedream-5-lite",
+  })).toContain("模型已下架或不可用")
+})
+
 test("does not parse historical prompt text as model configuration", () => {
   expect(historicalStudioStyleModel({
     capability: "image.generate", request: { input: { prompt: "风格模型：Seedream 5.0 Lite" } },

@@ -1,3 +1,4 @@
+import { octoLogLazy } from "@/utils/octo-log"
 import { extOf, resolveOutputType, type OutputCardType } from "./output-type"
 // 直取纯模块而非 @opencode-ai/ui/message-part 的 re-export:后者会连带评估
 // message-part.tsx 的组件依赖链(kobalte/solid client-only API),bun test 环境直接
@@ -204,11 +205,11 @@ function findWriteCardsByFilter(parts: unknown[], toolFilter: (tool: unknown) =>
 
   const out = [...byPath.values()]
   if (logDiagnostic && seen && (out.length > 0 || seen.some((s) => s.isMatch))) {
-    console.log("[octo:write-card] scan", {
+    octoLogLazy(() => ["[octo:write-card] scan", {
       cardCount: out.length,
       cards: out.map((c) => ({ filePath: c.filePath, type: c.type })),
       toolParts: seen,
-    })
+    }])
   }
   return out
 }

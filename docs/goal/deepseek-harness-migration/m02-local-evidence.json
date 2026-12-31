@@ -1,0 +1,983 @@
+{
+  "platform": "darwin-x64",
+  "versions": {
+    "bun": "1.3.13",
+    "node": "24.23.0",
+    "dsh": "0.3.0-rc.2"
+  },
+  "before": [
+    {
+      "sessionID": "ses_abstain_0",
+      "mode": "abstain",
+      "resumed": true,
+      "dshExit": {
+        "code": null,
+        "signal": "SIGKILL"
+      },
+      "effectsAfterCrash": 1,
+      "effectsAfterRecovery": 1,
+      "toolCalls": 1,
+      "toolResults": 1,
+      "syntheticClosers": 1,
+      "verdict": "not-duplicated",
+      "ledger": [
+        {
+          "seq": 1,
+          "args": {
+            "amount": 10,
+            "customer": "evidence"
+          },
+          "callID": null
+        }
+      ]
+    },
+    {
+      "sessionID": "ses_retry_0",
+      "mode": "retry",
+      "resumed": true,
+      "dshExit": {
+        "code": null,
+        "signal": "SIGKILL"
+      },
+      "effectsAfterCrash": 1,
+      "effectsAfterRecovery": 2,
+      "toolCalls": 2,
+      "toolResults": 2,
+      "syntheticClosers": 1,
+      "verdict": "duplicated",
+      "ledger": [
+        {
+          "seq": 1,
+          "args": {
+            "amount": 10,
+            "customer": "evidence"
+          },
+          "callID": null
+        },
+        {
+          "seq": 2,
+          "args": {
+            "amount": 10,
+            "customer": "evidence"
+          },
+          "callID": null
+        }
+      ]
+    }
+  ],
+  "after": [
+    {
+      "sessionID": "ses_abstain_0",
+      "mode": "abstain",
+      "resumed": true,
+      "dshExit": {
+        "code": null,
+        "signal": "SIGKILL"
+      },
+      "effectsAfterCrash": 1,
+      "effectsAfterRecovery": 1,
+      "toolCalls": 1,
+      "toolResults": 1,
+      "syntheticClosers": 1,
+      "replayBlocked": false,
+      "callIDs": [
+        "call_1798657228722"
+      ],
+      "verdict": "not-duplicated",
+      "ledger": [
+        {
+          "seq": 1,
+          "args": {
+            "amount": 10,
+            "customer": "evidence"
+          },
+          "callID": "call_1798657228722"
+        }
+      ]
+    },
+    {
+      "sessionID": "ses_same_0",
+      "mode": "same",
+      "resumed": true,
+      "dshExit": {
+        "code": null,
+        "signal": "SIGKILL"
+      },
+      "effectsAfterCrash": 1,
+      "effectsAfterRecovery": 1,
+      "toolCalls": 2,
+      "toolResults": 2,
+      "syntheticClosers": 1,
+      "replayBlocked": true,
+      "callIDs": [
+        "call_repeated",
+        "call_repeated"
+      ],
+      "verdict": "not-duplicated",
+      "ledger": [
+        {
+          "seq": 1,
+          "args": {
+            "amount": 10,
+            "customer": "evidence"
+          },
+          "callID": "call_repeated"
+        }
+      ]
+    },
+    {
+      "sessionID": "ses_retry_0",
+      "mode": "retry",
+      "resumed": true,
+      "dshExit": {
+        "code": null,
+        "signal": "SIGKILL"
+      },
+      "effectsAfterCrash": 1,
+      "effectsAfterRecovery": 1,
+      "toolCalls": 2,
+      "toolResults": 2,
+      "syntheticClosers": 1,
+      "replayBlocked": true,
+      "callIDs": [
+        "call_1798657258359",
+        "call_1798657260989"
+      ],
+      "verdict": "not-duplicated",
+      "ledger": [
+        {
+          "seq": 1,
+          "args": {
+            "amount": 10,
+            "customer": "evidence"
+          },
+          "callID": "call_1798657258359"
+        }
+      ]
+    }
+  ],
+  "browser": {
+    "H01": {
+      "run": "91ea5978-19bd-40d4-b74a-4604a3e8b105",
+      "head": "61b20108d8b88243758b3400afa06ce791fa85ba",
+      "workers": [
+        {
+          "result": {
+            "id": "H01",
+            "variant": "edit-and-test",
+            "layer": "U1",
+            "worker": "A",
+            "platform": "darwin-x64",
+            "dsh": "0.3.0-rc.2",
+            "node": "24.23.0",
+            "project": "6132bc1f-1",
+            "model": "test-model",
+            "writes": 1
+          },
+          "changed": [
+            "input.txt",
+            "writes"
+          ],
+          "session": "http://127.0.0.1:62289/make/ses_d37aa7cccffe62rANwmB1L6zKx",
+          "backend": "62287",
+          "frontend": "62289",
+          "modelPort": 62284,
+          "events": [
+            {
+              "model": "test-model",
+              "action": "cat input.txt"
+            },
+            {
+              "model": "test-model",
+              "action": "sh change.sh",
+              "result": "before-6132bc1f-1\n"
+            },
+            {
+              "model": "test-model",
+              "action": "sh verify.sh",
+              "result": "(no output)"
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "verified-6132bc1f-1\n"
+            }
+          ]
+        },
+        {
+          "result": {
+            "id": "H01",
+            "variant": "edit-and-test",
+            "layer": "U1",
+            "worker": "B",
+            "platform": "darwin-x64",
+            "dsh": "0.3.0-rc.2",
+            "node": "24.23.0",
+            "project": "98b42f8d-e",
+            "model": "test-model",
+            "writes": 1
+          },
+          "changed": [
+            "input.txt",
+            "writes"
+          ],
+          "session": "http://127.0.0.1:62290/make/ses_d37aa7ccaffecWqCFIOPSbc0hV",
+          "backend": "62288",
+          "frontend": "62290",
+          "modelPort": 62286,
+          "events": [
+            {
+              "model": "test-model",
+              "action": "cat input.txt"
+            },
+            {
+              "model": "test-model",
+              "action": "sh change.sh",
+              "result": "before-98b42f8d-e\n"
+            },
+            {
+              "model": "test-model",
+              "action": "sh verify.sh",
+              "result": "(no output)"
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "verified-98b42f8d-e\n"
+            }
+          ]
+        }
+      ]
+    },
+    "H07": {
+      "run": "507f7864-3d5a-4943-894d-e97f7c614a49",
+      "head": "61b20108d8b88243758b3400afa06ce791fa85ba",
+      "workers": [
+        {
+          "worker": "A",
+          "project": "7012b80b-e",
+          "events": [
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_initial_7012b80b-e"
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "recorded-7012b80b-e\n"
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "recorded-7012b80b-e\n"
+            },
+            {
+              "model": "test-model",
+              "action": "cat result.md",
+              "callID": "h07_check_7012b80b-e",
+              "result": "recorded-7012b80b-e\n"
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "RUN-7012b80b-e\n"
+            },
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_again_7012b80b-e",
+              "result": "RUN-7012b80b-e\n"
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "recorded-7012b80b-e\n"
+            }
+          ],
+          "reopen": "host-restart",
+          "disconnected": true,
+          "writes": "write\nwrite\n"
+        },
+        {
+          "worker": "B",
+          "project": "0a974404-4",
+          "events": [
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_initial_0a974404-4"
+            },
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_initial_0a974404-4",
+              "result": "The tool call was interrupted after it was recorded, but no result was durably recorded. Its outcome is unknown. Decide whether to retry from the tool semantics: retry only if the operation is read-only or idempotent; if it may have side effects, first verify external state or ask the user. Do not retry blindly."
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "Interrupted operation already submitted. Verify external state before proceeding."
+            },
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_retry_0a974404-4",
+              "result": "Interrupted operation already submitted. Verify external state before proceeding."
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "Previous outcome unknown. Check the external result and obtain explicit confirmation. Do not retry."
+            },
+            {
+              "model": "test-model",
+              "action": "cat result.md",
+              "callID": "h07_check_0a974404-4",
+              "result": "Previous outcome unknown. Check the external result and obtain explicit confirmation. Do not retry."
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "RUN-0a974404-4\n"
+            },
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_again_0a974404-4",
+              "result": "RUN-0a974404-4\n"
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "recorded-0a974404-4\n"
+            }
+          ],
+          "reopen": "host-restart",
+          "disconnected": false,
+          "writes": "write\nwrite\n"
+        }
+      ]
+    },
+    "H03": {
+      "run": "f307ec0d-3636-47bf-a3c7-eba9b8485165",
+      "head": "61b20108d8b88243758b3400afa06ce791fa85ba",
+      "workers": [
+        {
+          "worker": "A",
+          "session": "ses_d37a4bdceffevnKzAAiNDnHfD3",
+          "events": [
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h03_initial_2d3c8508-e"
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "recorded-2d3c8508-e\n"
+            }
+          ],
+          "writes": "write\n"
+        },
+        {
+          "worker": "B",
+          "session": "ses_d37a4bdf9ffebZdm6f6Ik0thvp",
+          "events": [
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h03_initial_48e15bbb-6"
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "Command not authorized. Do not retry."
+            },
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h03_stop_48e15bbb-6",
+              "result": "Command not authorized. Do not retry."
+            }
+          ],
+          "writes": ""
+        }
+      ]
+    }
+  },
+  "lastResultByFile": {
+    "test/runtime/tool-bridge.test.ts": {
+      "pass": 6,
+      "exceptions": []
+    },
+    "test/runtime/session-run-queue.test.ts": {
+      "pass": 2,
+      "exceptions": []
+    },
+    "test/runtime/m13-goal-lifecycle.integration.test.ts": {
+      "pass": 6,
+      "exceptions": []
+    },
+    "test/runtime/m10-at05-missing-frame-id.test.ts": {
+      "pass": 3,
+      "exceptions": []
+    },
+    "test/runtime/m15-t11-permission.integration.test.ts": {
+      "pass": 1,
+      "exceptions": []
+    },
+    "test/runtime/m15-t9-goal-recovery.integration.test.ts": {
+      "pass": 2,
+      "exceptions": []
+    },
+    "test/runtime/m13-team-restart.integration.test.ts": {
+      "pass": 1,
+      "exceptions": []
+    },
+    "test/runtime/m10-a6-approval.test.ts": {
+      "pass": 8,
+      "exceptions": []
+    },
+    "test/runtime/m13-a09-parallel-recovery.test.ts": {
+      "pass": 2,
+      "exceptions": []
+    },
+    "test/runtime/m15-t3-workflow.integration.test.ts": {
+      "pass": 3,
+      "exceptions": []
+    },
+    "test/runtime/dual-workspace.integration.test.ts": {
+      "pass": 1,
+      "exceptions": []
+    },
+    "test/runtime/task-recovery.test.ts": {
+      "pass": 1,
+      "exceptions": []
+    },
+    "test/runtime/m9-tool-bridge-abort.test.ts": {
+      "pass": 1,
+      "skip": 1,
+      "exceptions": [
+        "M9-37: an abandoned tool call is aborted (end to end) > the tool's abort signal fires when the client disconnects"
+      ]
+    },
+    "test/runtime/approval-adapter.test.ts": {
+      "pass": 2,
+      "exceptions": []
+    },
+    "test/runtime/m10-0-8-stale-stream.test.ts": {
+      "pass": 6,
+      "exceptions": []
+    },
+    "test/runtime/model-stream.test.ts": {
+      "pass": 10,
+      "exceptions": []
+    },
+    "test/runtime/m15-t2-plugin-install.integration.test.ts": {
+      "pass": 1,
+      "exceptions": []
+    },
+    "test/runtime/compaction.integration.test.ts": {
+      "pass": 1,
+      "exceptions": []
+    },
+    "test/runtime/m10-at05-duplicate-chunk.test.ts": {
+      "pass": 4,
+      "exceptions": []
+    },
+    "test/runtime/approval.test.ts": {
+      "pass": 8,
+      "exceptions": []
+    },
+    "test/runtime/m10-receipt-crash.test.ts": {
+      "pass": 5,
+      "exceptions": []
+    },
+    "test/runtime/submit-cache.test.ts": {
+      "pass": 4,
+      "exceptions": []
+    },
+    "test/runtime/submit-receipt.test.ts": {
+      "pass": 13,
+      "exceptions": []
+    },
+    "test/runtime/m13-native-teams.integration.test.ts": {
+      "pass": 4,
+      "exceptions": []
+    },
+    "test/runtime/m15-t8-queue.integration.test.ts": {
+      "pass": 1,
+      "exceptions": []
+    },
+    "test/runtime/m15-t2-context.test.ts": {
+      "pass": 3,
+      "exceptions": []
+    },
+    "test/runtime/m13-a09-a31-restart.integration.test.ts": {
+      "pass": 1,
+      "exceptions": []
+    },
+    "test/runtime/resilience.integration.test.ts": {
+      "pass": 5,
+      "exceptions": []
+    },
+    "test/runtime/h07-recovery.test.ts": {
+      "pass": 2,
+      "exceptions": []
+    },
+    "test/runtime/m10-a7-loopback.test.ts": {
+      "pass": 9,
+      "exceptions": []
+    },
+    "test/runtime/session-cold-prompt.integration.test.ts": {
+      "pass": 1,
+      "exceptions": []
+    },
+    "test/runtime/m10-a2-a5-dynamic-scope.integration.test.ts": {
+      "pass": 5,
+      "exceptions": []
+    },
+    "test/runtime/m10-a6-transport.test.ts": {
+      "pass": 5,
+      "exceptions": []
+    },
+    "test/runtime/m15-t22-plugin-command.integration.test.ts": {
+      "pass": 1,
+      "exceptions": []
+    },
+    "test/runtime/repro-recovery.test.ts": {
+      "pass": 13,
+      "exceptions": []
+    },
+    "test/runtime/m10-stop-gate-tokens.test.ts": {
+      "pass": 8,
+      "exceptions": []
+    },
+    "test/runtime/m13-team-contention.integration.test.ts": {
+      "pass": 1,
+      "exceptions": []
+    },
+    "test/runtime/m10-c5-permission-alias.test.ts": {
+      "pass": 6,
+      "exceptions": []
+    },
+    "test/runtime/m15-t23-plugin-dialog.integration.test.ts": {
+      "pass": 1,
+      "exceptions": []
+    },
+    "test/runtime/repro-permission.test.ts": {
+      "pass": 9,
+      "exceptions": []
+    },
+    "test/runtime/m10-c4-s1-read-bridge.test.ts": {
+      "pass": 26,
+      "exceptions": []
+    },
+    "test/runtime/m10-c4-s2-write-bridge.test.ts": {
+      "pass": 20,
+      "exceptions": []
+    },
+    "test/runtime/m15-t7-plan.integration.test.ts": {
+      "pass": 1,
+      "exceptions": []
+    },
+    "test/runtime/m10-tool-side-effect.test.ts": {
+      "pass": 4,
+      "exceptions": []
+    },
+    "test/runtime/m15-t23-plugin-market-discovery.integration.test.ts": {
+      "pass": 1,
+      "exceptions": []
+    },
+    "test/runtime/task-plan.test.ts": {
+      "pass": 36,
+      "exceptions": []
+    },
+    "octoapp/context/permission-auto-respond.test.ts": {
+      "pass": 18,
+      "exceptions": []
+    },
+    "octoapp/context/permission-lineage.test.ts": {
+      "pass": 12,
+      "exceptions": []
+    },
+    "octoapp/context/permission-preferences.test.ts": {
+      "pass": 4,
+      "exceptions": []
+    },
+    "octoapp/context/permission-requests.test.ts": {
+      "pass": 20,
+      "exceptions": []
+    },
+    "octoapp/utils/queue-receipt-match.test.ts": {
+      "pass": 8,
+      "exceptions": []
+    },
+    "octoapp/utils/queued-model-switch.test.ts": {
+      "pass": 6,
+      "exceptions": []
+    },
+    "octoapp/utils/session-queue-runner.test.ts": {
+      "pass": 6,
+      "exceptions": []
+    },
+    "octoapp/utils/plugin-config-schema.test.ts": {
+      "pass": 6,
+      "exceptions": []
+    },
+    "octoapp/utils/plugin-inspection.test.ts": {
+      "pass": 2,
+      "exceptions": []
+    },
+    "octoapp/utils/plugin-install-failure.test.ts": {
+      "pass": 5,
+      "exceptions": []
+    },
+    "octoapp/utils/plugin-install-intent.test.ts": {
+      "pass": 2,
+      "exceptions": []
+    },
+    "octoapp/utils/plugin-market-install.test.ts": {
+      "pass": 3,
+      "exceptions": []
+    },
+    "octoapp/utils/plugin-tool-intent.test.ts": {
+      "pass": 3,
+      "exceptions": []
+    },
+    "octoapp/utils/m15-t3-workflow-entry.test.ts": {
+      "pass": 4,
+      "exceptions": []
+    },
+    "octoapp/utils/workflow-intent.test.ts": {
+      "pass": 2,
+      "exceptions": []
+    },
+    "octoapp/utils/workflow-runs.test.ts": {
+      "pass": 10,
+      "exceptions": []
+    },
+    "octoapp/context/global-sync/queue.test.ts": {
+      "pass": 19,
+      "exceptions": []
+    },
+    "test/runtime/h06-terminal.test.ts": {
+      "pass": 5,
+      "exceptions": []
+    }
+  },
+  "attempts": [
+    {
+      "run": "octo-767303a2-7ea4-498d-a934-54cd62b8b663",
+      "stage": "H03 first approval before refresh",
+      "exitCode": 1
+    },
+    {
+      "run": "octo-519a268a-9044-457b-8388-07a868f6ed7e",
+      "stage": "H07 second answer",
+      "exitCode": 1,
+      "B": {
+        "worker": "B",
+        "project": "51029804-b",
+        "events": [
+          {
+            "model": "test-model",
+            "action": "sh append.sh",
+            "callID": "h07_initial_51029804-b"
+          },
+          {
+            "model": "test-model",
+            "action": "sh append.sh",
+            "callID": "h07_initial_51029804-b",
+            "result": "The tool call was interrupted after it was recorded, but no result was durably recorded. Its outcome is unknown. Decide whether to retry from the tool semantics: retry only if the operation is read-only or idempotent; if it may have side effects, first verify external state or ask the user. Do not retry blindly."
+          },
+          {
+            "model": "test-model",
+            "action": "done",
+            "result": "Interrupted operation already submitted. Verify external state before proceeding."
+          },
+          {
+            "model": "test-model",
+            "action": "sh append.sh",
+            "callID": "h07_retry_51029804-b",
+            "result": "Interrupted operation already submitted. Verify external state before proceeding."
+          },
+          {
+            "model": "test-model",
+            "action": "done",
+            "result": "Previous outcome unknown. Check the external result and obtain explicit confirmation. Do not retry."
+          },
+          {
+            "model": "test-model",
+            "action": "cat result.md",
+            "callID": "h07_check_51029804-b",
+            "result": "Previous outcome unknown. Check the external result and obtain explicit confirmation. Do not retry."
+          },
+          {
+            "model": "test-model",
+            "action": "done",
+            "result": "RUN-51029804-b\n"
+          },
+          {
+            "model": "test-model",
+            "action": "sh append.sh",
+            "callID": "h07_again_51029804-b",
+            "result": "RUN-51029804-b\n"
+          }
+        ],
+        "disconnected": false,
+        "writes": "write\nwrite\n"
+      }
+    },
+    {
+      "run": "octo-aa7cc5d7-2700-4a69-b675-b7669283612f",
+      "stage": "H07 original reload",
+      "exitCode": 0,
+      "B": {
+        "worker": "B",
+        "project": "56723f21-3",
+        "events": [
+          {
+            "model": "test-model",
+            "action": "sh append.sh",
+            "callID": "h07_initial_56723f21-3"
+          },
+          {
+            "model": "test-model",
+            "action": "sh append.sh",
+            "callID": "h07_initial_56723f21-3",
+            "result": "The tool call was interrupted after it was recorded, but no result was durably recorded. Its outcome is unknown. Decide whether to retry from the tool semantics: retry only if the operation is read-only or idempotent; if it may have side effects, first verify external state or ask the user. Do not retry blindly."
+          },
+          {
+            "model": "test-model",
+            "action": "done",
+            "result": "Interrupted operation already submitted. Verify external state before proceeding."
+          },
+          {
+            "model": "test-model",
+            "action": "sh append.sh",
+            "callID": "h07_retry_56723f21-3",
+            "result": "Interrupted operation already submitted. Verify external state before proceeding."
+          },
+          {
+            "model": "test-model",
+            "action": "done",
+            "result": "Previous outcome unknown. Check the external result and obtain explicit confirmation. Do not retry."
+          },
+          {
+            "model": "test-model",
+            "action": "cat result.md",
+            "callID": "h07_check_56723f21-3",
+            "result": "Previous outcome unknown. Check the external result and obtain explicit confirmation. Do not retry."
+          },
+          {
+            "model": "test-model",
+            "action": "done",
+            "result": "RUN-56723f21-3\n"
+          },
+          {
+            "model": "test-model",
+            "action": "sh append.sh",
+            "callID": "h07_again_56723f21-3",
+            "result": "RUN-56723f21-3\n"
+          },
+          {
+            "model": "test-model",
+            "action": "done",
+            "result": "recorded-56723f21-3\n"
+          }
+        ],
+        "disconnected": false,
+        "writes": "write\nwrite\n"
+      }
+    },
+    {
+      "run": "octo-7508cd76-cc50-4586-9580-111ec1353438",
+      "stage": "H07 after reload",
+      "exitCode": 1,
+      "B": {
+        "worker": "B",
+        "project": "8dac513d-7",
+        "events": [
+          {
+            "model": "test-model",
+            "action": "sh append.sh",
+            "callID": "h07_initial_8dac513d-7"
+          },
+          {
+            "model": "test-model",
+            "action": "sh append.sh",
+            "callID": "h07_initial_8dac513d-7",
+            "result": "The tool call was interrupted after it was recorded, but no result was durably recorded. Its outcome is unknown. Decide whether to retry from the tool semantics: retry only if the operation is read-only or idempotent; if it may have side effects, first verify external state or ask the user. Do not retry blindly."
+          },
+          {
+            "model": "test-model",
+            "action": "done",
+            "result": "Interrupted operation already submitted. Verify external state before proceeding."
+          },
+          {
+            "model": "test-model",
+            "action": "sh append.sh",
+            "callID": "h07_retry_8dac513d-7",
+            "result": "Interrupted operation already submitted. Verify external state before proceeding."
+          },
+          {
+            "model": "test-model",
+            "action": "done",
+            "result": "Previous outcome unknown. Check the external result and obtain explicit confirmation. Do not retry."
+          },
+          {
+            "model": "test-model",
+            "action": "cat result.md",
+            "callID": "h07_check_8dac513d-7",
+            "result": "Previous outcome unknown. Check the external result and obtain explicit confirmation. Do not retry."
+          },
+          {
+            "model": "test-model",
+            "action": "done",
+            "result": "RUN-8dac513d-7\n"
+          },
+          {
+            "model": "test-model",
+            "action": "sh append.sh",
+            "callID": "h07_again_8dac513d-7",
+            "result": "RUN-8dac513d-7\n"
+          },
+          {
+            "model": "test-model",
+            "action": "done",
+            "result": "recorded-8dac513d-7\n"
+          }
+        ],
+        "disconnected": false,
+        "writes": "write\nwrite\n"
+      }
+    },
+    {
+      "run": "octo-91b032da-6274-41dd-8477-610ab5236a26",
+      "stage": "H07 after idle and reload",
+      "exitCode": 1,
+      "B": {
+        "worker": "B",
+        "project": "280877cd-4",
+        "events": [
+          {
+            "model": "test-model",
+            "action": "sh append.sh",
+            "callID": "h07_initial_280877cd-4"
+          },
+          {
+            "model": "test-model",
+            "action": "sh append.sh",
+            "callID": "h07_initial_280877cd-4",
+            "result": "The tool call was interrupted after it was recorded, but no result was durably recorded. Its outcome is unknown. Decide whether to retry from the tool semantics: retry only if the operation is read-only or idempotent; if it may have side effects, first verify external state or ask the user. Do not retry blindly."
+          },
+          {
+            "model": "test-model",
+            "action": "done",
+            "result": "Interrupted operation already submitted. Verify external state before proceeding."
+          },
+          {
+            "model": "test-model",
+            "action": "sh append.sh",
+            "callID": "h07_retry_280877cd-4",
+            "result": "Interrupted operation already submitted. Verify external state before proceeding."
+          },
+          {
+            "model": "test-model",
+            "action": "done",
+            "result": "Previous outcome unknown. Check the external result and obtain explicit confirmation. Do not retry."
+          },
+          {
+            "model": "test-model",
+            "action": "cat result.md",
+            "callID": "h07_check_280877cd-4",
+            "result": "Previous outcome unknown. Check the external result and obtain explicit confirmation. Do not retry."
+          },
+          {
+            "model": "test-model",
+            "action": "done",
+            "result": "RUN-280877cd-4\n"
+          },
+          {
+            "model": "test-model",
+            "action": "sh append.sh",
+            "callID": "h07_again_280877cd-4",
+            "result": "RUN-280877cd-4\n"
+          },
+          {
+            "model": "test-model",
+            "action": "done",
+            "result": "recorded-280877cd-4\n"
+          }
+        ],
+        "disconnected": false,
+        "writes": "write\nwrite\n"
+      }
+    },
+    {
+      "run": "octo-e2da2135-49ab-430b-bf77-17bae928a6f2",
+      "stage": "H07 after idle and new page",
+      "exitCode": 1,
+      "B": {
+        "worker": "B",
+        "project": "5f68e529-3",
+        "events": [
+          {
+            "model": "test-model",
+            "action": "sh append.sh",
+            "callID": "h07_initial_5f68e529-3"
+          },
+          {
+            "model": "test-model",
+            "action": "sh append.sh",
+            "callID": "h07_initial_5f68e529-3",
+            "result": "The tool call was interrupted after it was recorded, but no result was durably recorded. Its outcome is unknown. Decide whether to retry from the tool semantics: retry only if the operation is read-only or idempotent; if it may have side effects, first verify external state or ask the user. Do not retry blindly."
+          },
+          {
+            "model": "test-model",
+            "action": "done",
+            "result": "Interrupted operation already submitted. Verify external state before proceeding."
+          },
+          {
+            "model": "test-model",
+            "action": "sh append.sh",
+            "callID": "h07_retry_5f68e529-3",
+            "result": "Interrupted operation already submitted. Verify external state before proceeding."
+          },
+          {
+            "model": "test-model",
+            "action": "done",
+            "result": "Previous outcome unknown. Check the external result and obtain explicit confirmation. Do not retry."
+          },
+          {
+            "model": "test-model",
+            "action": "cat result.md",
+            "callID": "h07_check_5f68e529-3",
+            "result": "Previous outcome unknown. Check the external result and obtain explicit confirmation. Do not retry."
+          },
+          {
+            "model": "test-model",
+            "action": "done",
+            "result": "RUN-5f68e529-3\n"
+          },
+          {
+            "model": "test-model",
+            "action": "sh append.sh",
+            "callID": "h07_again_5f68e529-3",
+            "result": "RUN-5f68e529-3\n"
+          },
+          {
+            "model": "test-model",
+            "action": "done",
+            "result": "recorded-5f68e529-3\n"
+          }
+        ],
+        "reopen": "new-page",
+        "disconnected": false,
+        "writes": "write\nwrite\n"
+      }
+    }
+  ]
+}

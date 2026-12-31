@@ -1,3 +1,4 @@
+import { octoLogLazy } from "@/utils/octo-log"
 import type { SubtypeHandlerContext } from "../../subtype-handlers/types"
 import { getDesktopApi } from "../../lib/electron-api"
 import type { A2uiDocEntry, PrototypeSession } from "./types"
@@ -222,7 +223,7 @@ export async function loadA2uiDocs(session: PrototypeSession, ctx: SubtypeHandle
   }
 
   session.a2uiDocs = entries
-  console.log("[loadA2uiDocs] loaded", entries.length, "docs:", entries.map((e) => ({ rootId: e.rootId, jsonPath: e.jsonPath, dataJsPath: e.dataJsPath })))
+  octoLogLazy(() => ["[loadA2uiDocs] loaded", entries.length, "docs:", entries.map((e) => ({ rootId: e.rootId, jsonPath: e.jsonPath, dataJsPath: e.dataJsPath }))])
   return entries
 }
 

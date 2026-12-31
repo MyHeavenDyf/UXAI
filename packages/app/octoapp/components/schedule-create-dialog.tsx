@@ -1,12 +1,16 @@
 import { type Component, createMemo, createSignal, For, Show } from "solid-js"
+import { splitTrailingFileAttachments } from "@opencode-ai/core/util/file-attachments"
 import { useDialog } from "@opencode-ai/ui/context/dialog"
 import { Dialog } from "@opencode-ai/ui/dialog"
+import { DropdownMenu } from "@opencode-ai/ui/dropdown-menu"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { usePlatform } from "@/context/platform"
 import { useModels } from "@/context/models"
 import { useLanguage } from "@/context/language"
 import { INSIGHT_AGENT } from "@/constants/agent"
-import { showToast } from "@opencode-ai/ui/toast"
+import { AttachmentIcon } from "@/pages/make/components/addon-menu/icons"
+import { fileTypeIconUrl } from "@/pages/insight/icons/illustrations"
+import { showToast, Toast, toaster } from "@opencode-ai/ui/toast"
 import type { ScheduleTask } from "@opencode-ai/sdk/v2/client"
 import { ScheduleSelect } from "./schedule-select"
 import "./schedule-create-dialog.css"
@@ -31,6 +35,11 @@ const DAY_KEYS = [
   "schedule.day.5",
   "schedule.day.6",
   "schedule.day.7",
+] as const
+const attachmentName = (path: string) => path.split(/[\\/]/).at(-1) || path
+const RESULT_DESTINATIONS = [
+  { value: "session", label: "schedule.form.targetSession" },
+  { value: "welink", label: "schedule.form.targetWelinkShort" },
 ] as const
 
 const inputStyle = "schedule-create-field w-full min-w-0 px-3 h-8 text-sm rounded-lg outline-none transition-colors"
@@ -69,7 +78,10 @@ export const ScheduleCreateDialog: Component<{
   // 弹窗生命周期内 task 不变,预填值一次性读取
   const schedule = props.task?.schedule
   // SDK 数字类型带 JSON 有损编码的 "NaN"|"Infinity" 字面量,统一 Number() 收敛
-  const timeSpec = schedule?.kind === "daily" || schedule?.kind === "weekly" || schedule?.kind === "monthly" ? schedule.time : undefined
+  const timeSpec =
+    schedule?.kind === "daily" || schedule?.kind === "weekly" || schedule?.kind === "monthly"
+      ? schedule.time
+      : undefined
   const daysSpec = schedule?.kind === "weekly" ? schedule.days.map(Number) : undefined
   const daySpec = schedule?.kind === "monthly" ? Number(schedule.day) : undefined
   const runAtSpec = schedule?.kind === "once" ? Number(schedule.run_at) : undefined
@@ -79,11 +91,28 @@ export const ScheduleCreateDialog: Component<{
     (schedule?.kind ?? (props.preset ? "daily" : "weekly")) as (typeof KINDS)[number]["value"],
   )
   const [name, setName] = createSignal(props.task?.name ?? props.preset?.name ?? "")
-  const [prompt, setPrompt] = createSignal(props.task?.prompt ?? props.preset?.prompt ?? "")
+  const initialPrompt = splitTrailingFileAttachments(props.task?.prompt ?? props.preset?.prompt ?? "")
+  const [prompt, setPrompt] = createSignal(initialPrompt.text)
+  const [attachments, setAttachments] = createSignal(initialPrompt.paths)
+  const [destinations, setDestinations] = createSignal<ReadonlyArray<(typeof RESULT_DESTINATIONS)[number]["value"]>>([
+    "session",
+  ])
+  const [destinationPortal, setDestinationPortal] = createSignal<HTMLElement>()
+  const toggleDestination = (value: (typeof RESULT_DESTINATIONS)[number]["value"]) =>
+    setDestinations((current) =>
+      current.includes(value) ? current.filter((item) => item !== value) : [...current, value],
+    )
   const [model, setModel] = createSignal(
     props.task?.model ? `${props.task.model.providerID}/${props.task.model.modelID}` : "",
   )
   const [time, setTime] = createSignal(timeSpec ?? (props.preset ? "09:30" : "09:00"))
+  const [timeInvalid, setTimeInvalid] = createSignal(false)
+  const usesTime = () => kind() === "daily" || kind() === "weekly" || kind() === "monthly"
+  const updateTime = (value: string) => {
+    setTime(value)
+    if (timeInvalid()) setError("")
+    setTimeInvalid(false)
+  }
   const [days, setDays] = createSignal<number[]>(daysSpec ?? [1, 2, 3, 4, 5])
   const [day, setDay] = createSignal(daySpec ?? 15)
   const [runAt, setRunAt] = createSignal(runAtSpec !== undefined ? toDatetimeLocal(runAtSpec) : "")
@@ -93,7 +122,9 @@ export const ScheduleCreateDialog: Component<{
   const [error, setError] = createSignal("")
 
   // 可见模型列表(与默认模型选择弹窗同源);空值 = 使用默认模型(编辑模式下提交
-  // model:null 清除任务的模型覆盖,新建模式则不发送该字段)
+  // model:null 清除任务的模型覆盖,新建模式则不发送该字段)。默认模型在执行时
+  // 解析为服务端记录的最近使用模型(createUserMessage 落盘 model.json);解析
+  // 失败时 worker 会让 run 直接报错、不留空会话,可放心留空。
   const visibleModels = createMemo(() =>
     models.list().filter((m) => models.visible({ modelID: m.id, providerID: m.provider.id })),
   )
@@ -106,15 +137,23 @@ export const ScheduleCreateDialog: Component<{
 
   const submit = async () => {
     if (!prompt().trim() || submitting()) return
+    const executionTime = time().trim()
+    if (usesTime() && !/^(?:[01]?\d|2[0-3]):[0-5]\d$/.test(executionTime)) {
+      setTimeInvalid(true)
+      setError(language.t("schedule.form.invalidTime"))
+      return
+    }
     setSubmitting(true)
     setError("")
-    const [providerID, modelID] = model() ? model().split("/") : [undefined, undefined]
+    // 模型 ID 可能含 "/"(如 openai兼容网关的嵌套 id),首段为 providerID,其余归 modelID
+    const [providerID, ...rest] = model().split("/")
+    const modelID = rest.join("/")
     // 两模式共用的字段;model/agent 各自按模式补充(编辑模式 model:null = 清除覆盖)
     const payload = {
       name: name().trim() || undefined,
-      prompt: prompt().trim(),
+      prompt: [prompt().trim(), ...attachments().map((file) => `@${JSON.stringify(file)}`)].join("\n"),
       schedule_kind: kind(),
-      ...(kind() === "daily" || kind() === "weekly" || kind() === "monthly" ? { time: time() } : {}),
+      ...(usesTime() ? { time: executionTime.padStart(5, "0") } : {}),
       ...(kind() === "weekly" ? { days: days() } : {}),
       ...(kind() === "monthly" ? { day: day() } : {}),
       ...(kind() === "once" && runAt() ? { run_at: new Date(runAt()).toISOString() } : {}),
@@ -151,9 +190,8 @@ export const ScheduleCreateDialog: Component<{
       )
       return
     }
-    showToast({
-      title: editing() ? language.t("schedule.toast.saved") : language.t("schedule.toast.created"),
-    })
+    if (editing()) showToast({ title: language.t("schedule.toast.saved") })
+    else showScheduleCreatedToast(language.t("schedule.toast.created"))
     props.onSaved()
     dialog.close()
   }
@@ -198,12 +236,13 @@ export const ScheduleCreateDialog: Component<{
               value={kind()}
               onChange={setKind}
             />
-            <Show when={["daily", "weekly", "monthly"].includes(kind())}>
+            <Show when={usesTime()}>
               <ScheduleSelect
                 label={language.t("schedule.form.runTime")}
                 options={TIME_OPTIONS}
                 value={time()}
-                onChange={setTime}
+                onChange={updateTime}
+                editable={{ onInput: updateTime, invalid: timeInvalid() }}
                 icon={
                   <svg
                     aria-hidden="true"
@@ -328,14 +367,81 @@ export const ScheduleCreateDialog: Component<{
 
         <div class={rowClass}>
           <FieldLabel text={language.t("schedule.form.resultTarget")} />
-          <ScheduleSelect
-            label={language.t("schedule.form.resultTarget")}
-            options={[
-              { value: "session", label: language.t("schedule.form.targetSession") },
-              { value: "welink", label: language.t("schedule.form.targetWelink"), disabled: true },
-            ]}
-            value="session"
-          />
+          <DropdownMenu placement="bottom-start" gutter={4} sameWidth modal={false}>
+            <div
+              ref={(element) =>
+                setDestinationPortal(element.closest<HTMLElement>("[data-slot=dialog-content]") ?? undefined)
+              }
+              class="schedule-destination-field schedule-create-field"
+            >
+              <For each={RESULT_DESTINATIONS.filter((destination) => destinations().includes(destination.value))}>
+                {(destination) => (
+                  <span class="schedule-destination-tag">
+                    {language.t(destination.label)}
+                    <button
+                      type="button"
+                      aria-label={language.t("schedule.form.removeDestination", { name: language.t(destination.label) })}
+                      onClick={() => toggleDestination(destination.value)}
+                    >
+                      <svg
+                        width="8"
+                        height="8"
+                        viewBox="0 0 8 8"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-linecap="round"
+                        aria-hidden="true"
+                      >
+                        <path d="m.5.5 7 7m0-7-7 7" />
+                      </svg>
+                    </button>
+                  </span>
+                )}
+              </For>
+              <DropdownMenu.Trigger
+                type="button"
+                aria-label={language.t("schedule.form.resultTarget")}
+                class="schedule-destination-trigger"
+              >
+                <Show when={!destinations().length}>
+                  <span>{language.t("schedule.form.selectDestination")}</span>
+                </Show>
+                <svg
+                  width="10"
+                  height="10"
+                  viewBox="0 0 10 10"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="m.75 3 4.25 4 4.25-4" />
+                </svg>
+              </DropdownMenu.Trigger>
+            </div>
+            <DropdownMenu.Portal mount={destinationPortal()}>
+              <DropdownMenu.Content class="schedule-destination-menu">
+                <For each={RESULT_DESTINATIONS}>
+                  {(destination) => (
+                    <DropdownMenu.CheckboxItem
+                      checked={destinations().includes(destination.value)}
+                      onChange={() => toggleDestination(destination.value)}
+                      closeOnSelect={false}
+                    >
+                      <span aria-hidden="true" class="schedule-destination-check">
+                        {destinations().includes(destination.value) ? "✓" : ""}
+                      </span>
+                      <span>{language.t(destination.label)}</span>
+                      <Show when={destination.value === "welink"}>
+                        <span class="schedule-destination-note">{language.t("schedule.form.notConnected")}</span>
+                      </Show>
+                    </DropdownMenu.CheckboxItem>
+                  )}
+                </For>
+              </DropdownMenu.Content>
+            </DropdownMenu.Portal>
+          </DropdownMenu>
         </div>
         <div class={rowClass}>
           <FieldLabel text={language.t("schedule.form.model")} />
@@ -353,10 +459,42 @@ export const ScheduleCreateDialog: Component<{
           />
         </div>
 
-        <label class={rowClass}>
-          {language.t("schedule.form.promptLabel")}
+        <div class={rowClass}>
+          <label for="schedule-task-prompt">{language.t("schedule.form.promptLabel")}</label>
           <div class="schedule-create-field flex h-[200px] flex-col gap-2 rounded-lg p-[11px]">
+            <Show when={attachments().length}>
+              <div class="schedule-attachment-list" aria-label={language.t("schedule.form.attachments")}>
+                <For each={attachments()}>
+                  {(file) => (
+                    <div class="schedule-attachment-card">
+                      <img src={fileTypeIconUrl(attachmentName(file))} width={24} height={24} alt="" />
+                      <span class="truncate" title={attachmentName(file)}>
+                        {attachmentName(file)}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label={language.t("schedule.form.removeAttachment", { name: attachmentName(file) })}
+                        onClick={() => setAttachments((current) => current.filter((item) => item !== file))}
+                      >
+                        <svg
+                          aria-hidden="true"
+                          width="16"
+                          height="16"
+                          viewBox="0 0 16 16"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-linecap="round"
+                        >
+                          <path d="m3 3 10 10m0-10L3 13" />
+                        </svg>
+                      </button>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Show>
             <textarea
+              id="schedule-task-prompt"
               class="min-h-0 flex-1 w-full outline-none resize-none text-[14px] leading-[22px]"
               placeholder={language.t("schedule.form.promptPlaceholder")}
               value={prompt()}
@@ -370,25 +508,14 @@ export const ScheduleCreateDialog: Component<{
                 title={language.t("schedule.form.attachLocal")}
                 onClick={async () => {
                   const files = await platform.openFilePickerDialog?.({ multiple: true })
-                  if (files) setPrompt((p) => [p, ...[files].flat().map((f) => "@" + f)].join("\n"))
+                  if (files) setAttachments((current) => [...new Set([...current, ...[files].flat()])])
                 }}
               >
-                <svg
-                  aria-hidden="true"
-                  width="16"
-                  height="16"
-                  viewBox="0 0 16 16"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                >
-                  <path d="m6 11 5.2-5.2a1.2 1.2 0 0 0-1.7-1.7l-6 6a2.5 2.5 0 0 0 3.5 3.5l6.3-6.3a3.4 3.4 0 0 0-4.8-4.8L3.2 7.8" />
-                </svg>
+                <AttachmentIcon />
               </button>
             </Show>
           </div>
-        </label>
+        </div>
         <Show when={error()}>
           <div class="text-xs rounded-lg px-3 py-2" style={{ background: "rgba(220, 38, 38, 0.06)", color: "#DC2626" }}>
             {error()}
@@ -420,6 +547,30 @@ export const ScheduleCreateDialog: Component<{
         </div>
       </div>
     </Dialog>
+  )
+}
+
+export const SCHEDULE_CREATED_TOAST_REGION = "schedule-created"
+
+export function showScheduleCreatedToast(title: string) {
+  toaster.show(
+    ({ toastId }) => (
+      <Toast toastId={toastId} data-variant="success" data-schedule-created-toast>
+        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14">
+          <circle cx="7" cy="7" r="7" fill="#2a9b62" />
+          <path
+            d="m3.7 7 2.1 2.1 4.3-4.3"
+            fill="none"
+            stroke="#fff"
+            stroke-width="1.25"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
+        <Toast.Title>{title}</Toast.Title>
+      </Toast>
+    ),
+    { region: SCHEDULE_CREATED_TOAST_REGION },
   )
 }
 

@@ -29,6 +29,7 @@ import open from "open"
 import { Effect, Exit, Layer, Option, Context, Schema, Stream, Cause } from "effect"
 import { EffectBridge } from "@/effect/bridge"
 import { InstanceState } from "@/effect/instance-state"
+import { elapsedMs, PerfPrefix, perfInfo } from "@/util/perf"
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import { zod as effectZod } from "@/util/effect-zod"
@@ -356,6 +357,12 @@ export const layer = Layer.effect(
 
     const DISABLED_RESULT: CreateResult = { status: { status: "disabled" } }
 
+    // local MCP spawn 失败冷却(见 create 内注释):默认 5 分钟,
+    // OPENCODE_MCP_SPAWN_COOLDOWN_MS 可调(毫秒,0 关闭)。
+    const configuredCooldown = Number(process.env.OPENCODE_MCP_SPAWN_COOLDOWN_MS)
+    const SPAWN_COOLDOWN_MS = Number.isFinite(configuredCooldown) && configuredCooldown >= 0 ? configuredCooldown : 300_000
+    const spawnFailedAt = new Map<string, number>()
+
     const connectRemote = Effect.fn("MCP.connectRemote")(function* (
       key: string,
       mcp: ConfigMCP.Info & { type: "remote" },
@@ -547,6 +554,17 @@ export const layer = Layer.effect(
         return DISABLED_RESULT
       }
 
+      // 失败冷却:local server spawn 失败后冷却期内不再重试。Windows+杀毒机器上
+      // CreateProcess(如 "npx -y <内网tarball>")同步阻塞主线程实测 16.2s
+      // (2026-12-21 stall.stacks:PRE/DURING 均 spawn);失败 server 会在每次
+      // tools()(每条消息)经 reconnect/预检被重新拉起 = 每条消息一次 spawn
+      // 停顿。冷却把风暴压成每窗口一次;OPENCODE_MCP_SPAWN_COOLDOWN_MS 可调。
+      const cooldownRemaining = mcp.type === "local" ? SPAWN_COOLDOWN_MS - (Date.now() - (spawnFailedAt.get(key) ?? 0)) : 0
+      if (cooldownRemaining > 0) {
+        log.info("[octo:mcp] spawn cooldown, skip relaunch", { key, cooldownRemainingMs: cooldownRemaining })
+        return { status: { status: "failed", error: "spawn cooldown after previous failure" } } satisfies CreateResult
+      }
+
       log.info("found", { key, type: mcp.type })
 
       const { client: mcpClient, status } =
@@ -555,15 +573,21 @@ export const layer = Layer.effect(
           : yield* connectLocal(key, mcp as ConfigMCP.Info & { type: "local" })
 
       if (!mcpClient) {
+        if (mcp.type === "local") spawnFailedAt.set(key, Date.now())
         return { status } satisfies CreateResult
       }
 
       const listed = yield* defs(key, mcpClient, mcp.timeout)
       if (!listed) {
         yield* Effect.tryPromise(() => mcpClient.close()).pipe(Effect.ignore)
+        // defs 超时≠spawn 失败:慢网络首次启动 npx MCP,connect 成功但
+        // tools/list 超时是暂态(包缓存暖了就好),不应触发 5 分钟长冷却。
+        // 短冷却 30s 防重试风暴,同时给预热留时间。
+        if (mcp.type === "local") spawnFailedAt.set(key, Date.now() - (SPAWN_COOLDOWN_MS - 30_000))
         return { status: { status: "failed", error: "Failed to get tools" } } satisfies CreateResult
       }
 
+      if (mcp.type === "local") spawnFailedAt.delete(key)
       log.info("create() successfully created client", { key, toolCount: listed.length })
       return { mcpClient, status, defs: listed } satisfies CreateResult
     })
@@ -824,13 +848,36 @@ export const layer = Layer.effect(
       const config = cfg.mcp ?? {}
       const defaultTimeout = cfg.experimental?.mcp_timeout
 
-      // Wait for connecting servers (up to 5s) on first access
+      // Wait for connecting servers on first access. 默认 5s，可用
+      // OPENCODE_MCP_TOOLS_WAIT_MS 调整；wait 过程独立打点，避免与 MCP 启动耗时混淆。
+      const configuredWait = Number(process.env.OPENCODE_MCP_TOOLS_WAIT_MS)
+      const maxWaitMs = Number.isFinite(configuredWait) && configuredWait >= 0 ? configuredWait : 5000
+      const connecting = () =>
+        Object.entries(s.status)
+          .filter(([, value]) => value.status === "connecting")
+          .map(([name]) => name)
+      const waitStartedAt = performance.now()
+      const initialConnecting = connecting()
+      if (initialConnecting.length > 0) {
+        perfInfo(PerfPrefix.mcp, "tools.wait.start", {
+          connecting: initialConnecting,
+          maxWaitMs,
+        })
+      }
       let waitAttempts = 0
-      const maxAttempts = 50 // 50 * 100ms = 5s
-      while (Object.values(s.status).some((v) => v.status === "connecting") && waitAttempts < maxAttempts) {
+      const maxAttempts = Math.ceil(maxWaitMs / 100)
+      while (connecting().length > 0 && waitAttempts < maxAttempts) {
         yield* Effect.sleep(100)
         s = yield* InstanceState.get(state)
         waitAttempts++
+      }
+      if (initialConnecting.length > 0) {
+        perfInfo(PerfPrefix.mcp, "tools.wait.complete", {
+          connecting: connecting(),
+          waitAttempts,
+          durationMs: elapsedMs(waitStartedAt),
+          maxWaitMs,
+        })
       }
 
       // 方案 D2: agent 启动前对 remote client 做 ping 健康检查
@@ -974,6 +1021,13 @@ export const layer = Layer.effect(
       return yield* Effect.tryPromise({
         try: () => fn(client),
         catch: (e: any) => {
+          // -32601 (Method not found) 是 server 未实现该能力,不是故障;本次日志在发消息
+          // 关键路径上产生 3 条 ERROR,降级为 DEBUG,避免污染错误统计与写盘。
+          const message = typeof e?.message === "string" ? e.message : ""
+          if (message.includes("-32601") || message.includes("Method not found")) {
+            log.debug(`unsupported ${label}`, { clientName, ...meta, error: message })
+            return e
+          }
           log.error(`failed to ${label}`, { clientName, ...meta, error: e?.message })
           return e
         },

@@ -4,6 +4,7 @@ const editable = (card: BoardCard) => ({
   title: card.title,
   position: card.position,
   draft: card.draft,
+  continuation: card.continuation,
   cover: card.cover,
   preview: card.preview,
 })
@@ -74,11 +75,14 @@ export function copyBoardCards(
   ids: string[],
   point: { x: number; y: number },
   id = () => crypto.randomUUID() as string,
+  groupIDs: string[] = [],
 ) {
-  const selected = document.cards.filter((card) => ids.includes(card.id))
-  if (!selected.length) return { cards: [], edges: [], groups: [] }
-  const left = Math.min(...selected.map((card) => card.position.x))
-  const top = Math.min(...selected.map((card) => card.position.y))
+  const members = new Set([...ids, ...document.groups.filter((group) => groupIDs.includes(group.id)).flatMap((group) => group.cardIDs)])
+  const selected = document.cards.filter((card) => members.has(card.id))
+  const groups = document.groups.filter((group) => groupIDs.includes(group.id) || (group.cardIDs.length > 0 && group.cardIDs.every((member) => members.has(member))))
+  if (!selected.length && !groups.length) return { cards: [], edges: [], groups: [] }
+  const left = Math.min(...selected.map((card) => card.position.x), ...groups.flatMap((group) => group.bounds ? [group.bounds.x] : group.cardIDs.length ? [] : [0]))
+  const top = Math.min(...selected.map((card) => card.position.y), ...groups.flatMap((group) => group.bounds ? [group.bounds.y] : group.cardIDs.length ? [] : [0]))
   const mapped = new Map(selected.map((card) => [card.id, id()]))
   const cards = selected.map((source) => {
     const card = newBoardCard(mapped.get(source.id)!, source.kind, {
@@ -89,8 +93,28 @@ export function copyBoardCards(
     card.uploadedImage = source.uploadedImage
     card.mediaSource = source.mediaSource
     card.initialMedia = source.initialMedia
+    card.continuation = source.continuation && structuredClone(source.continuation)
     if (!card.uploadedImage && !card.mediaSource && !source.operation && !source.regeneration)
       card.draft = structuredClone(source.draft)
+    if (card.draft.mentions)
+      card.draft.mentions = card.draft.mentions.map((mention) => ({
+        ...mention,
+        sourceID: source.draft.references?.some((reference) =>
+          reference.sourceID === mention.sourceID &&
+          reference.generationID === mention.generationID &&
+          reference.mediaID === mention.mediaID,
+        )
+          ? mention.sourceID
+          : mapped.get(mention.sourceID) ?? mention.sourceID,
+      }))
+    if (card.draft.styleTemplate?.mentions)
+      card.draft.styleTemplate.mentions = Object.fromEntries(
+        Object.entries(card.draft.styleTemplate.mentions).map(([field, mentions]) => [field, mentions?.map((mention) => ({
+          ...mention,
+          sourceID: source.draft.references?.some((reference) => reference.sourceID === mention.sourceID && reference.generationID === mention.generationID && reference.mediaID === mention.mediaID)
+            ? mention.sourceID : mapped.get(mention.sourceID) ?? mention.sourceID,
+        }))]),
+      )
     return card
   })
   return {
@@ -104,6 +128,11 @@ export function copyBoardCards(
           !cards.find((card) => card.id === mapped.get(edge.targetID))?.mediaSource &&
           !cards.find((card) => card.id === mapped.get(edge.targetID))?.uploadedImage,
       )
+      .filter((edge, _index, edges) => {
+        const preferred = edges.find((item) => item.sourceID === edge.sourceID && item.targetID === edge.targetID && item.role === "firstFrame") ??
+          edges.find((item) => item.sourceID === edge.sourceID && item.targetID === edge.targetID)!
+        return edge.id === preferred.id
+      })
       .map((edge) => ({
         ...edge,
         id: id(),
@@ -111,8 +140,11 @@ export function copyBoardCards(
         targetID: mapped.get(edge.targetID)!,
         reference: edge.reference ? { ...edge.reference, sourceID: mapped.get(edge.sourceID)! } : undefined,
       })),
-    groups: document.groups
-      .filter((group) => group.cardIDs.every((member) => mapped.has(member)))
-      .map((group) => ({ ...group, id: id(), cardIDs: group.cardIDs.map((member) => mapped.get(member)!) })),
+    groups: groups.map((group) => ({
+      ...group,
+      id: id(),
+      bounds: group.bounds && { ...group.bounds, x: group.bounds.x - left + point.x, y: group.bounds.y - top + point.y },
+      cardIDs: group.cardIDs.map((member) => mapped.get(member)!),
+    })),
   }
 }

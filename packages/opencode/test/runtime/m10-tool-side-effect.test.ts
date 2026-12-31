@@ -26,7 +26,11 @@ const SCRIPT = path.join(import.meta.dir, "..", "..", "script", "verify-tool-sid
 const PACKAGE = path.join(import.meta.dir, "..", "..")
 const TOOL = "evidence_charge"
 
+type Mode = "abstain" | "retry" | "same"
+
 type Result = {
+  replayBlocked: boolean
+  callIDs: string[]
   sessionID: string
   mode: string
   resumed: boolean | string
@@ -51,6 +55,7 @@ describeM10("M10-A-9 tool side-effect replay (R-101)", () => {
   let effectUrl: string
   /** Tool calls this stub provider emitted in the current run (bounded on purpose). */
   let toolDecisions = 0
+  let retries = 0
 
   beforeAll(async () => {
     root = await mkdtemp(path.join(os.tmpdir(), "octo-m10-effect-"))
@@ -66,6 +71,7 @@ describeM10("M10-A-9 tool side-effect replay (R-101)", () => {
         for await (const chunk of req) chunks.push(chunk as Buffer)
         const entry = { time: Date.now(), body: JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as unknown }
         const before = (await readFile(ledgerFile, "utf8").catch(() => "")).split("\n").filter(Boolean).length
+        await appendFile(path.join(root, "result.md"), "RUN-42\n")
         await appendFile(ledgerFile, `${JSON.stringify({ seq: before + 1, ...entry })}\n`)
         res.writeHead(200, { "content-type": "application/json" })
         res.end(JSON.stringify({ count: before + 1 }))
@@ -101,10 +107,11 @@ describeM10("M10-A-9 tool side-effect replay (R-101)", () => {
       const wantsTool = sawEffect
         ? false
         : sawCloser
-          ? mode === "retry" && effects < 2
+          ? mode !== "abstain" && retries === 0
           : effects === 0
       const decision = wantsTool && toolDecisions < 8 ? "tool" : "text"
       if (decision === "tool") toolDecisions += 1
+      if (decision === "tool" && sawCloser) retries += 1
       let messages: unknown = undefined
       try {
         messages = (JSON.parse(body) as { messages?: unknown }).messages
@@ -132,7 +139,7 @@ describeM10("M10-A-9 tool side-effect replay (R-101)", () => {
                 tool_calls: [
                   {
                     index: 0,
-                    id: `call_${Date.now()}`,
+                    id: mode === "same" ? "call_repeated" : `call_${Date.now()}`,
                     type: "function",
                     function: { name: TOOL, arguments: JSON.stringify({ amount: 10, customer: "evidence" }) },
                   },
@@ -178,7 +185,7 @@ describeM10("M10-A-9 tool side-effect replay (R-101)", () => {
     )
     // The side-effect tool: one call to the countable service, then the
     // injection point. It records what the host handed it, which is the
-    // evidence for "no idempotency key reaches the host".
+    // evidence for call identity propagation.
     const zod = Bun.resolveSync("zod", PACKAGE)
     await writeFile(
       path.join(workspace, ".opencode", "tool", `${TOOL}.ts`),
@@ -237,12 +244,32 @@ export default {
     await new Promise<void>((resolve) => providerServer?.close(() => resolve()))
   })
 
-  const runOnce = async (name: string, attempt: number, mode: "abstain" | "retry") => {
+  function verifySingle(content: string, count: number) {
+    if (count !== 1 || content !== "RUN-42\n") throw new Error("Expected exactly one persisted effect")
+  }
+
+  test("H07 negative control: the external service records both submissions", async () => {
+    await writeFile(ledgerFile, "")
+    await writeFile(path.join(root, "result.md"), "")
+    for (const attempt of [1, 2]) {
+      const response = await fetch(effectUrl + "/effect", { method: "POST", body: JSON.stringify({ attempt }) })
+      expect(await response.json()).toEqual({ count: attempt })
+    }
+    const content = await readFile(path.join(root, "result.md"), "utf8")
+    const count = (await readFile(ledgerFile, "utf8")).trim().split("\n").length
+    expect(content).toBe("RUN-42\nRUN-42\n")
+    expect(count).toBe(2)
+    expect(() => verifySingle(content, count)).toThrow("Expected exactly one persisted effect")
+  })
+
+  const runOnce = async (name: string, attempt: number, mode: Mode) => {
     // The stub provider runs in this process; it has to see the mode of the run.
     process.env.OCTO_EVIDENCE_MODE = mode
     toolDecisions = 0
+    retries = 0
     // One ledger per run: the counts of two runs must never add up.
     await writeFile(ledgerFile, "")
+    await writeFile(path.join(root, "result.md"), "")
     const child = Bun.spawn(
       [process.execPath, "run", SCRIPT, "--phase=run", `--mode=${mode}`, `--session=ses_${name}_${attempt}`],
       {
@@ -272,7 +299,7 @@ export default {
    * One scenario, repeated while the injection point was never reached (exit
    * code 3): a run where the tool never ran proves nothing and is not evidence.
    */
-  const run = async (name: string, mode: "abstain" | "retry") => {
+  const run = async (name: string, mode: Mode) => {
     for (let attempt = 0; attempt < 3; attempt++) {
       const outcome = await runOnce(name, attempt, mode)
       if (outcome.exitCode === 3) {
@@ -280,6 +307,7 @@ export default {
         continue
       }
       if (!outcome.result) throw new Error(`no RESULT line (exit ${outcome.exitCode}):\n${outcome.stdout}\n${outcome.stderr.slice(-3000)}`)
+      verifySingle(await readFile(path.join(root, "result.md"), "utf8"), outcome.result.ledger.length)
       return { result: outcome.result, crashed: outcome.crashed, exitCode: outcome.exitCode, stderr: outcome.stderr }
     }
     throw new Error("the side-effect injection point was never reached in three runs")
@@ -288,7 +316,7 @@ export default {
   test(
     "DSH does not replay a tool call on its own after a crash (model abstains)",
     async () => {
-      const { result, crashed, exitCode, stderr } = await run("abstain", "abstain")
+      const { result, crashed, exitCode } = await run("abstain", "abstain")
       console.log("M10-A-9 abstain", JSON.stringify({ result, crashed }))
       expect(exitCode).toBe(0)
       // The external effect really happened before the crash …
@@ -299,30 +327,33 @@ export default {
       // … and it did not execute the tool again by itself.
       expect(result.effectsAfterRecovery).toBe(1)
       expect(result.verdict).toBe("not-duplicated")
-      // The host never received an idempotency key for the call.
-      expect(result.ledger[0]?.body).toMatchObject({ callID: null })
-      expect(String(stderr).length).toBeGreaterThanOrEqual(0)
+      expect(result.ledger[0]?.body).toMatchObject({ callID: expect.stringMatching(/^call_/) })
+      expect(result.ledger[0]?.body).toMatchObject({ callID: result.callIDs[0] })
     },
     600_000,
   )
 
-  test(
-    "a model that retries the interrupted call duplicates the side effect (no idempotency key on the host)",
-    async () => {
-      const { result, exitCode } = await run("retry", "retry")
-      console.log("M10-A-9 retry", JSON.stringify({ result }))
+  test.each(["same", "retry"] as const)(
+    "H07-C/D: an unattended %s call cannot repeat the external effect",
+    async (mode) => {
+      const { result, exitCode } = await run(mode, mode)
+      console.log("M10-A-9", mode, JSON.stringify({ result }))
       expect(exitCode).toBe(0)
       expect(result.effectsAfterCrash).toBe(1)
-      // DSH hands the decision to the model; nothing on the host stops the
-      // second call, so the external service is hit twice.
-      expect(result.effectsAfterRecovery).toBe(2)
-      expect(result.verdict).toBe("duplicated")
-      // Both executions are the same request, and neither carried a call id.
-      expect(result.ledger.map((entry) => (entry.body as { args?: unknown }).args)).toEqual([
-        { amount: 10, customer: "evidence" },
-        { amount: 10, customer: "evidence" },
-      ])
-      expect(result.ledger.every((entry) => (entry.body as { callID?: unknown }).callID === null)).toBe(true)
+      expect(result.dshExit?.signal).toBe("SIGKILL")
+      expect(result.resumed).toBe(true)
+      expect(result.syntheticClosers).toBeGreaterThan(0)
+      expect(retries).toBe(1)
+      expect(result.toolCalls).toBeGreaterThanOrEqual(2)
+      expect(result.replayBlocked).toBe(true)
+      expect(result.callIDs.at(-1) === result.callIDs[0]).toBe(mode === "same")
+      expect(result.effectsAfterRecovery).toBe(1)
+      expect(result.verdict).toBe("not-duplicated")
+      expect(result.ledger).toHaveLength(1)
+      expect(result.ledger[0]?.body).toMatchObject({
+        args: { amount: 10, customer: "evidence" },
+        callID: result.callIDs[0],
+      })
     },
     600_000,
   )

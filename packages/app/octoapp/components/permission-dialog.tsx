@@ -31,6 +31,25 @@ export interface PermissionDialogProps {
   source?: string
 }
 
+export function PermissionWaitingNotice() {
+  const language = useLanguage()
+  return (
+    <div
+      data-component="permission-waiting"
+      role="status"
+      aria-live="polite"
+      style={{
+        "font-size": "13px",
+        "line-height": "20px",
+        color: "var(--text-weak)",
+        padding: "8px 12px",
+      }}
+    >
+      {language.t("prompt.approval.waiting")}
+    </div>
+  )
+}
+
 export function PermissionDialog(props: PermissionDialogProps) {
   const language = useLanguage()
 
@@ -114,6 +133,9 @@ export function PermissionDialog(props: PermissionDialogProps) {
         </div>
       </Show>
 
+      <Show when={props.request.permission === "retry_interrupted_tool"}>
+        <p role="alert">{language.t("permission.interrupted")}</p>
+      </Show>
       <Show when={props.detail}>
         <div
           data-component="permission-detail"
@@ -210,7 +232,7 @@ export function PermissionDialog(props: PermissionDialogProps) {
         >
           {language.t("ui.permission.deny")}
         </button>
-        <Show when={!props.hideAlways}>
+        <Show when={!props.hideAlways && props.request.permission !== "retry_interrupted_tool"}>
           <button
             type="button"
             style={secondaryButtonStyle}

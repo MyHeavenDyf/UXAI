@@ -71,7 +71,7 @@ export const ConfigRoutes = lazy(() =>
         void runRequest(
           "ConfigRoutes.update.dispose",
           c,
-          InstanceStore.Service.use((store) => store.dispose(result.ctx)).pipe(
+          InstanceStore.Service.use((store) => store.dispose(result.ctx, "config-patch")).pipe(
             Effect.uninterruptible,
             Effect.catchCause((cause) => Effect.sync(() => log.warn("instance disposal failed", { cause }))),
           ),

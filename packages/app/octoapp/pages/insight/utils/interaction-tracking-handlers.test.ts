@@ -78,6 +78,7 @@ test("Markdown real disk save reports success; missing path/IPC and rejection re
     params: { id: "original" }, props: { tab: { source: "path" } }, targetPath: path,
     getDesktopApi: () => ({ writeFile }), setSaveState: () => {}, setSaveError: () => {}, showToast: () => {},
     console: { log() {}, error() {} },
+    octoLog: () => {},
   }
   const save = handler<(value: string) => Promise<void>>("../components/markdown-editor/index.tsx", "doSave", dependencies)
   await save("private document")

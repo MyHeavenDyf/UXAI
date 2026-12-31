@@ -93,7 +93,6 @@ const getBase = (): Configuration => ({
     console.log(`[electron-builder] copied DSH/Node runtime into ${path.join(resources, "dsh")}`)
   },
   releaseInfo: { releaseNotes },
-  // jk-j60099994-replace-with-dyf-bridge-builder-files-start
   // resources/plugin-sdk 排除出 asar：它经 extraResources 单独放入安装目录 resources/plugin-sdk，
   // 若不排除会双份打包（rg 二进制的老问题）。
   // The DSH/Node runtime tree lives in `runtime/` (copied by afterPack), not in
@@ -154,8 +153,6 @@ const getBase = (): Configuration => ({
       to: "icons",
       filter: ["**/*"],
     },
-    // jk-j60099994-replace-with-dyf-bridge-builder-extra-start
-    // jk-j60099994-replace-with-dyf-bridge-builder-extra-end
   ],
   mac: {
     category: "public.app-category.developer-tools",
@@ -190,6 +187,7 @@ const getBase = (): Configuration => ({
   },
   nsis: {
     oneClick: true,
+    installerLanguages: ["zh_CN"],
     perMachine: false,
     installerIcon: `icons/${iconChannel}/icon.ico`,
     installerHeaderIcon: `icons/${iconChannel}/icon.ico`,

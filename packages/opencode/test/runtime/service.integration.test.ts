@@ -66,6 +66,86 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
         return
       }
 
+      // A prompt marked `continue-probe` returns partial assistant text and
+      // then drops the stream without a finish reason after one completed tool
+      // step. The completed tool gives the turn reusable content, so the
+      // product's continue overlay must treat it as resumable and submit a
+      // recovery prompt.
+      if (
+        JSON.stringify(body).includes("continue-probe") &&
+        !JSON.stringify(body).includes("octo:continue-recovery")
+      ) {
+        if (!JSON.stringify(body).includes('"role":"tool"')) {
+          send({
+            id: "c",
+            object: "chat.completion.chunk",
+            choices: [
+              {
+                index: 0,
+                delta: {
+                  role: "assistant",
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: "call_continue_read",
+                      type: "function",
+                      function: {
+                        name: "read",
+                        arguments: JSON.stringify({ file_path: path.join(workspace, "opencode.json") }),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          })
+          send({ id: "c", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] })
+          res.write("data: [DONE]\n\n")
+          res.end()
+          return
+        }
+        send({ id: "c", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant" } }] })
+        send({ id: "c", object: "chat.completion.chunk", choices: [{ index: 0, delta: { content: "partial" } }] })
+        res.end()
+        return
+      }
+
+      // An `octo_insight` session writes a relative file through DSH's native
+      // write tool. The isolation layer must have moved its working directory
+      // to `.octo/<session>/outputs` before the tool runs.
+      if (
+        JSON.stringify(body).includes("workdir-probe") &&
+        !JSON.stringify(body).includes('"role":"tool"')
+      ) {
+        send({
+          id: "c",
+          object: "chat.completion.chunk",
+          choices: [
+            {
+              index: 0,
+              delta: {
+                role: "assistant",
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: "call_workdir_write",
+                    type: "function",
+                    function: {
+                      name: "write",
+                      arguments: JSON.stringify({ file_path: "probe.md", content: "insight output" }),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        })
+        send({ id: "c", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] })
+        res.write("data: [DONE]\n\n")
+        res.end()
+        return
+      }
+
       // A prompt marked `workspace-change-probe` changes one file of the git
       // repository while the turn is open and runs one read-only tool call, so
       // `dsh-workspace-changes` records the turn after `turn/end` (M10-C-1).
@@ -247,6 +327,81 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
       .map((event) => JSON.stringify((event as { message?: unknown }).message ?? ""))
       .join("\n")
     expect(injected).toContain("octo-demo")
+  }, 240_000)
+
+  test("continues an interrupted DSH turn through the product overlay", async () => {
+    const {
+      createRuntimeSession,
+      promptRuntimeSession,
+      continueRuntimeSession,
+      getRuntimeSessionMessages,
+    } = await import("../../src/runtime/session-view")
+
+    const created = await createRuntimeSession({ directory: workspace, title: "continue probe" })
+    const first = await promptRuntimeSession(created.id, [{ type: "text", text: "continue-probe" }])
+    expect(first?.info.role).toBe("assistant")
+
+    const before = (await getRuntimeSessionMessages(created.id)) ?? []
+    expect(before.at(-1)?.info.role).toBe("assistant")
+    expect((before.at(-1)?.info as { error?: unknown } | undefined)?.error).toBeDefined()
+
+    const continued = await continueRuntimeSession(created.id)
+    expect(continued?.info.role).toBe("assistant")
+
+    const after = (await getRuntimeSessionMessages(created.id)) ?? []
+    const recovery = after.find(
+      (row) =>
+        row.info.role === "user" &&
+        row.parts.some(
+          (part) =>
+            part.type === "text" &&
+            part.synthetic === true &&
+            (part.metadata as { continue_recovery?: unknown } | undefined)?.continue_recovery === true,
+        ),
+    )
+    expect(recovery).toBeDefined()
+    const recoveryPart = recovery?.parts.find((part) => part.type === "text") as
+      | { text?: string; metadata?: { continue_recovery?: unknown } }
+      | undefined
+    expect(recoveryPart?.text ?? "").not.toContain("octo:continue-recovery")
+    expect(JSON.stringify(after)).toContain("service OK")
+  }, 240_000)
+
+  test("an octo_insight session writes into its outputs working directory", async () => {
+    const { createRuntimeSession, promptRuntimeSession } = await import("../../src/runtime/session-view")
+
+    const created = await createRuntimeSession({
+      directory: workspace,
+      title: "insight workdir",
+      agent: "octo_insight",
+    })
+    const message = await promptRuntimeSession(created.id, [{ type: "text", text: "workdir-probe" }])
+    expect(message?.info.role).toBe("assistant")
+
+    const expected = path.join(workspace, ".octo", created.id, "outputs", "probe.md")
+    expect(await Bun.file(expected).text()).toContain("insight output")
+  }, 240_000)
+
+  test("a background entry applies its per-run context only for that run", async () => {
+    const { runBackgroundEntry } = await import("../../src/runtime/entry")
+    const marker = "octo-backed-context-probe"
+    let cleaned = false
+    const entry = await runBackgroundEntry({
+      directory: workspace,
+      title: "context probe",
+      agent: "octo_insight",
+      parts: [{ type: "text", text: "context probe" }],
+      context: () => `${marker}: only this scheduled run`,
+      onCreated: (session) => {
+        expect(session.id.startsWith("ses")).toBe(true)
+        return () => {
+          cleaned = true
+        }
+      },
+    })
+    expect(entry.sessionID.startsWith("ses")).toBe(true)
+    expect(cleaned).toBe(true)
+    expect(JSON.stringify(stubRequests)).toContain(marker)
   }, 240_000)
 
   test("creates, prompts, queues and aborts sessions on the default runtime", async () => {
@@ -1202,6 +1357,7 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     const { Bus } = await import("../../src/bus")
     const { Session } = await import("../../src/session/session")
     const { SessionPrompt } = await import("../../src/session/prompt")
+    const { Provider } = await import("../../src/provider/provider")
     const { Database } = await import("../../src/storage/db")
     const { WithInstance } = await import("../../src/project/with-instance")
     const { AppRuntime } = await import("../../src/effect/app-runtime")
@@ -1241,9 +1397,10 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
             const schedule = yield* Schedule.Service
             const sessions = yield* Session.Service
             const prompts = yield* SessionPrompt.Service
+            const provider = yield* Provider.Service
             const bus = yield* Bus.Service
             const state = { directory: workspace, active: new Set<string>(), workerScope: yield* Scope.make() }
-            yield* tick({ bus, schedule, sessions, prompts }, state)
+            yield* tick({ bus, schedule, sessions, prompts, provider }, state)
             // Wait for the forked run to settle before closing its scope.
             for (let attempt = 0; attempt < 120; attempt += 1) {
               const row = Database.use((db) =>

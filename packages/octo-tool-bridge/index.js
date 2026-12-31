@@ -21,6 +21,8 @@
  * @module @octo-agent-ai/dsh-tool-bridge-plugin
  */
 
+import { recoveryGuard } from './recovery.js'
+
 export const name = 'octo-tool-bridge'
 export const inject = ['tools']
 
@@ -82,7 +84,7 @@ function toDefinition(base, token, definition) {
         token,
         'POST',
         '/runtime/tool/execute',
-        { name: definition.name, args, sessionId },
+        { name: definition.name, args, sessionId, callId: exec?.callId },
         exec?.signal,
       )
       const body = await result.json()
@@ -102,6 +104,17 @@ export function apply(ctx) {
 
   /** @type {Map<string, { dispose: () => void, signature: string }>} */
   const registered = new Map()
+
+  ctx.on('tools/execute', recoveryGuard(async (exec, previous) => {
+    const response = await bridgeRequest(base, token, 'POST', '/runtime/tool/authorize', {
+      sessionId: exec.agent.session.id,
+      name: exec.name,
+      callId: exec.callId,
+      previous,
+      command: exec.name === 'bash' ? exec.arguments?.command : undefined,
+    }, exec.signal)
+    return (await response.json()).confirmed === true
+  }), { prepend: true })
   let syncing = false
 
   const sync = async () => {

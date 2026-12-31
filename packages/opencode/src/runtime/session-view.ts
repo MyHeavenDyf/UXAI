@@ -12,6 +12,7 @@ import { ProjectID } from "@/project/schema"
 import { SessionID } from "@/session/schema"
 import type { Session } from "@/session/session"
 import { MessageV2 } from "@/session/message-v2"
+import { SessionContinue } from "@/session/continue"
 import { Snapshot } from "@/snapshot"
 import { readSessionDiff } from "./workspace-diff"
 import { createSessionRunQueue } from "./session-run-queue"
@@ -56,6 +57,7 @@ import { SubmitReceiptStore, reconcilePendingReceipt, type LogEvent, type Pendin
 import { RuntimeSessionMap, type RuntimeSessionMapping } from "./session-map"
 import { engineForNewChild, engineForNewRoot, engineForSession, nativeAgentEnabled } from "./engine"
 import { SUBMIT_STOPPING, SubmitGate } from "./submit-gate"
+import { continueRecoveryPrompt } from "./continue-recovery"
 import * as Log from "@opencode-ai/core/util/log"
 
 const log = Log.create({ service: "runtime-session-view" })
@@ -590,14 +592,137 @@ export async function mergeRuntimeSessions<T extends { id: string; time: { updat
   return options.limit === undefined ? merged : merged.slice(0, options.limit)
 }
 
-/** One DSH session in the product's `Session.Info` shape, or undefined when it is not a runtime session. */
+/**
+ * One DSH session in the product's `Session.Info` shape, or undefined when it is not a runtime session.
+ *
+ * Single-row read: this used to answer one row by rebuilding the whole
+ * directory list — two `RuntimeSessionMap.list()` scans, a `SessionMeta.list()`
+ * scan and a synchronous projection refresh for every stale session of the
+ * workspace. It now reads only the rows one session needs and refreshes at
+ * most that one projection.
+ *
+ * Field parity with `listRuntimeSessionInfos({ directory, archived: true })`
+ * is the contract, branch by branch:
+ * - a runtime that is already live for the workspace is asked for this
+ *   session's `listAllSessions` item, and the row is built exactly like the
+ *   list's live branch: DSH `updatedAt` (`Math.max` with the projection's),
+ *   the item's `parentSessionId`, `ensureMapping` persisting a parent link,
+ *   and the "DeepSeek Harness session" title fallback;
+ * - anything else (no live runtime, session not listed, `blank`) builds the
+ *   list's mapping-only row: stored projection/mapping, the "New session"
+ *   fallback and no `parentDSH`;
+ * - product metadata (pin / sort / archive) comes from `SessionMeta.get`, the
+ *   single-row form of the list's `SessionMeta.list()` decoration, and the
+ *   archived filter stays off (a single-session lookup must find an archived
+ *   session).
+ *
+ * Freshness: the same staleness test as the list (`!projection`, an unread
+ * projection, or a projection older than DSH's `updatedAt` outside
+ * `LIST_REFRESH_WINDOW_MS`) refreshes **this one** projection, so a burst of
+ * clicks costs one incremental tail read instead of one per session. The
+ * list's `deferred` case — fresh inside the window but behind DSH — is caught
+ * up in the background here too.
+ *
+ * Runtime trade-off: the list path may `await getRuntime(directory)` to
+ * discover sessions that have no mapping yet. A single-session read never
+ * needs that — `buildSessionInfo` only uses the mapping, the projection and
+ * the DSH item — so **no runtime is started here**, not even through
+ * `warmRuntime`: a click must not spawn a child process. A stale projection of
+ * a workspace with no live runtime is therefore answered from the stored row,
+ * and the next list (or the message read, which does resolve a runtime)
+ * catches it up.
+ */
 export async function getRuntimeSessionInfo(octoSessionID: string) {
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
-  // A single-session lookup must still find an archived session; list views
-  // filter archived rows explicitly, and archive/pin/sort return this info.
-  const infos = await listRuntimeSessionInfos({ directory: mapping.directory, archived: true })
-  return infos.find((info) => info.id === octoSessionID)
+  // The first live runtime of the workspace that lists this session wins, the
+  // way the list's `seen` set keeps the first row it built for one id.
+  let item: DshListItem | undefined
+  let serving: AgentRuntime | undefined
+  for (const runtime of runtimesForDirectory(mapping.directory)) {
+    // A control-plane failure must not fail a single-row read: the stored
+    // mapping/projection still answer it, exactly like the list's mapping-only
+    // branch does for a workspace with no live runtime.
+    const items = (await runtime.control.listAllSessions().catch(() => [] as unknown[])).map(
+      (entry) => asRecord(entry) as DshListItem,
+    )
+    const found = items.find((entry) => entry.sessionId === mapping.dshSessionID)
+    // A blank session holds no turn; the list skips it in its live branch and
+    // still shows it from its mapping, which is the branch taken below.
+    if (found === undefined || found.blank === true) continue
+    item = found
+    serving = runtime
+    break
+  }
+  // Same as the list: a parent link a live item reports is persisted before
+  // the row is built (`ensureMapping` returns the stored mapping otherwise).
+  const current = item === undefined ? mapping : await ensureMapping(item, mapping.directory)
+  const stored = getProjection(current.dshSessionID)
+  const listed = typeof item?.updatedAt === "number" ? item.updatedAt : 0
+  const recentlyRefreshed = stored !== undefined && Date.now() - stored.refreshedAt < LIST_REFRESH_WINDOW_MS
+  // `refreshedAt === 0` is a title lock written before the first refresh: it
+  // has never read the log, so its counters are empty by construction.
+  const unread = stored !== undefined && stored.refreshedAt === 0
+  const stale = stored === undefined || unread || (!recentlyRefreshed && stored.updatedAt < listed)
+  // The mapping-only branch of the list refreshes nothing, so neither does
+  // this read when no live runtime serves the session.
+  const refreshThis = (control: AgentRuntime["control"]) =>
+    refreshSessionProjection(control, {
+      dshSessionID: current.dshSessionID,
+      octoSessionID: current.octoSessionID,
+      directory: current.directory,
+      ...(current.agent === undefined ? {} : { agent: current.agent }),
+      migrated: current.migrated,
+      createdAt: current.createdAt,
+    })
+  if (item !== undefined && serving !== undefined && stale) {
+    // A failed refresh must not fail the read: `refreshSessionProjection`
+    // stamps the row as read, so the stored projection answers and the next
+    // list retries.
+    await refreshThis(serving.control).catch(() => undefined)
+  }
+  // A projection refreshed inside the freshness window that DSH still reports
+  // as older is the list's `deferred` case: it is caught up in the background
+  // and this answer keeps the stored counters, exactly like the list does.
+  if (
+    item !== undefined &&
+    serving !== undefined &&
+    stored !== undefined &&
+    !unread &&
+    recentlyRefreshed &&
+    stored.updatedAt < listed
+  ) {
+    void refreshThis(serving.control).catch((error: unknown) => {
+      refreshWarnOnce(
+        current.octoSessionID,
+        String((error as { message?: string } | undefined)?.message ?? error),
+      )
+    })
+  }
+  // Read after the refresh, like the list does when it builds its rows.
+  const projection = getProjection(current.dshSessionID)
+  const projectID = await resolveProjectID(current.directory)
+  const info =
+    item === undefined
+      ? buildSessionInfo(current, {
+          projectID,
+          title: visibleRuntimeSessionTitle(projection, current, "New session"),
+          updatedAt: projection?.updatedAt ?? current.updatedAt,
+        })
+      : buildSessionInfo(current, {
+          projectID,
+          title: visibleRuntimeSessionTitle(projection, current, "DeepSeek Harness session"),
+          updatedAt: Math.max(listed, projection?.updatedAt ?? 0),
+          ...(item.parentSessionId === undefined ? {} : { parentDSH: item.parentSessionId }),
+        })
+  const entry = SessionMeta.get(current.dshSessionID)
+  if (!entry) return info
+  return {
+    ...info,
+    pinned: entry.pinned,
+    sort_order: entry.sortOrder,
+    time: { ...info.time, ...(entry.archivedAt === undefined ? {} : { archived: entry.archivedAt }) },
+  } as Session.Info
 }
 
 /**
@@ -620,6 +745,34 @@ export async function getRuntimeSessionMessages(octoSessionID: string): Promise<
 }
 
 const timeOf = (row: MessageV2.WithParts) => row.info.time.created
+
+/**
+ * Smallest tail window a page read starts from when it has no cursor.
+ *
+ * A turn is a handful of events (user message, request header, assistant
+ * message, tool call/result), so 200 events already cover a `limit: 20` page
+ * of an ordinary session in one read, where the old fixed 5,000-event window
+ * paid a cross-process HTTP round trip plus a full JSON parse of 5,001 events
+ * to keep 20 rows.
+ */
+const MIN_PAGE_WINDOW = 200
+
+/**
+ * Hard ceiling of the tail window, in events.
+ *
+ * Sparse histories used to double until the window reached seq 0, i.e. the whole
+ * log — one page of a 100k-event session could read all of it. The ceiling keeps
+ * that pathological case bounded.
+ *
+ * It must stay well above what one page can legitimately need, because reaching
+ * it answers with `more=false` and silently hides older history. The persisted
+ * log carries no token deltas (those are live `agent/assistant-stream` frames,
+ * `events.ts` `fromAssistantStreamFrame`), so a turn is `turn/start` +
+ * `user/message` + `request/header` + one `tool/call` + `tool/result` pair per
+ * tool + `assistant/message` + `turn/end`. A page of `limit` rows is at most
+ * `limit` turns, so even 200 tool calls per turn stay under 100k events.
+ */
+const MAX_PAGE_WINDOW_EVENTS = 100_000
 
 /**
  * One page of a DSH session's history, with the same cursor semantics as the
@@ -649,7 +802,20 @@ export async function pageRuntimeSessionMessages(
   // Tail-window pagination: read the last events first, growing the window only
   // when the page is not full yet. This is what keeps a 100k+ session cheap for
   // the "load older messages" path instead of re-reading everything.
-  let windowSize = Math.max(HISTORY_PAGE, input.limit * 8)
+  // The first page (opening a session — the hot path) starts proportionally to
+  // `limit`; a cursor page keeps the original base window on purpose.
+  //
+  // Why a `before` page must not shrink: `before` points at the oldest row of
+  // the previous page, and every row older than it has to come from the same
+  // tail window. The first page now reads a much smaller window, so its cursor
+  // can sit below what a shrunken window would still cover — the filter would
+  // then find no older row and answer "no more history" for a session that has
+  // plenty. Keeping `max(HISTORY_PAGE, limit * 8)` for cursor pages means a
+  // cursor page's window is never smaller than before this change (and never
+  // smaller than the window that produced its cursor), so the boundary a
+  // cursor walk sees is unchanged.
+  let windowSize =
+    input.before === undefined ? Math.max(MIN_PAGE_WINDOW, input.limit * 4) : Math.max(HISTORY_PAGE, input.limit * 8)
   let rows: MessageV2.WithParts[] = []
   for (;;) {
     const lastSeq = projection?.lastSeq ?? 0
@@ -659,7 +825,11 @@ export async function pageRuntimeSessionMessages(
       octoSessionID,
       toWithParts(page.events, octoSessionID, projectionOptions(mapping.directory, mapping.agent)),
     )
-    if (rows.length > input.limit || from === 0) break
+    // The break conditions are the original ones (`rows.length > limit` or the
+    // window already starts at seq 0) plus the event ceiling: at the ceiling the
+    // rows already read are returned with the same `more`/cursor computation
+    // below, instead of doubling until the whole log is read.
+    if (rows.length > input.limit || from === 0 || windowSize >= MAX_PAGE_WINDOW_EVENTS) break
     windowSize *= 2
   }
   const boundaryInput = input.before ? MessageV2.cursor.decode(input.before) : undefined
@@ -947,7 +1117,7 @@ export async function materializeRuntimeSessionAssets(octoSessionID: string, dir
 export async function promptRuntimeSession(
   octoSessionID: string,
   parts: readonly { type?: string; text?: string; filename?: string; url?: string; mime?: string }[],
-  options: { idempotencyKey?: string; route?: { provider: string; model: string } } = {},
+  options: { idempotencyKey?: string; route?: { provider: string; model: string }; context?: string } = {},
 ) {
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
@@ -959,30 +1129,38 @@ export async function promptRuntimeSession(
   // M10-0-3b: that routing re-selects the model, so it carries the session's
   // requested reasoning effort instead of resetting it.
   const runtime = await runtimeForPrompt(mapping.dshSessionID, mapping.directory, routeWithEffort(mapping.dshSessionID, options.route))
+  await applyRuntimeInsightWorkdir(runtime, mapping)
   const blocks = await toContentBlocksWithAttachments(parts, runtime.control)
   if (blocks.length === 0) throw new Error("a DSH prompt needs at least one text part")
+  if (options.context !== undefined) await runtime.control.setContext(mapping.dshSessionID, options.context)
   // Read only this turn's events after the wait instead of re-reading and
   // re-projecting the whole log on the synchronous request path (ninth review
   // P1-26). Without a projection watermark, fall back to the full read.
   const since = getProjection(mapping.dshSessionID)?.lastSeq
-  const ticket = SubmitGate.enter(mapping.dshSessionID)
-  if (!ticket) throw submitStopping()
-  markRuntimeBusy(runtime, mapping.dshSessionID)
   try {
-    await runtime.submit(mapping.dshSessionID, blocks, options.idempotencyKey)
-    RuntimeSessionMap.markMaterialized(mapping.dshSessionID)
-  } catch (error) {
-    markRuntimeIdle(runtime, mapping.dshSessionID)
-    throw error
+    const ticket = SubmitGate.enter(mapping.dshSessionID)
+    if (!ticket) throw submitStopping()
+    markRuntimeBusy(runtime, mapping.dshSessionID)
+    try {
+      await runtime.submit(mapping.dshSessionID, blocks, options.idempotencyKey)
+      RuntimeSessionMap.markMaterialized(mapping.dshSessionID)
+    } catch (error) {
+      markRuntimeIdle(runtime, mapping.dshSessionID)
+      throw error
+    } finally {
+      // The gate covers the enqueue only: a stop that begins during the wait below
+      // must be able to abort the turn instead of waiting for it to finish.
+      SubmitGate.leave(ticket)
+    }
+    try {
+      await runtime.wait(mapping.dshSessionID)
+    } finally {
+      markRuntimeIdle(runtime, mapping.dshSessionID)
+    }
   } finally {
-    // The gate covers the enqueue only: a stop that begins during the wait below
-    // must be able to abort the turn instead of waiting for it to finish.
-    SubmitGate.leave(ticket)
-  }
-  try {
-    await runtime.wait(mapping.dshSessionID)
-  } finally {
-    markRuntimeIdle(runtime, mapping.dshSessionID)
+    if (options.context !== undefined) {
+      await runtime.control.setContext(mapping.dshSessionID, "").catch(() => {})
+    }
   }
 
   const readRows = async () =>
@@ -1007,6 +1185,62 @@ export async function promptRuntimeSession(
   const assistant = rows.filter((row) => row.info.role === "assistant").at(-1)
   if (!assistant) throw new Error("the DSH turn produced no assistant message")
   return { info: assistant.info, parts: assistant.parts }
+}
+
+/**
+ * Legacy `OctoSessionWorkdirPlugin` redirects an octo_insight session tree to
+ * `.octo/<rootSession>/outputs`. DSH's native write/edit/bash tools never pass
+ * through the host plugin hooks, so the isolation layer applies the same
+ * directory contract through DSH's own working-directory service.
+ */
+async function applyRuntimeInsightWorkdir(
+  runtime: { setWorkingDirectory: (sessionId: string, path: string) => Promise<unknown> },
+  mapping: RuntimeSessionMapping,
+) {
+  const rootDSH = RuntimeSessionMap.ancestry(mapping.dshSessionID).at(-1) ?? mapping.dshSessionID
+  const root = RuntimeSessionMap.get(rootDSH) ?? mapping
+  if (root.agent !== "octo_insight") return
+  const target = path.join(mapping.directory, ".octo", root.octoSessionID, "outputs")
+  await mkdir(target, { recursive: true })
+  await runtime.setWorkingDirectory(mapping.dshSessionID, target)
+}
+
+const continuingRuntime = new Map<string, Promise<MessageV2.WithParts | undefined>>()
+
+/**
+ * Continue an interrupted DSH turn.
+ *
+ * DSH has no native continue operation, so this submits a normal prompt whose
+ * text carries the private recovery marker. The projection turns that user
+ * message into the synthetic recovery turn the shared UI already merges into
+ * the previous logical turn. Concurrent clicks for one session share the first
+ * submission (the same contract as the legacy prompt loop).
+ */
+export async function continueRuntimeSession(octoSessionID: string) {
+  const pending = continuingRuntime.get(octoSessionID)
+  if (pending) return pending
+  const run = (async () => {
+    const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
+    if (!mapping) return undefined
+    const messages = (await getRuntimeSessionMessages(octoSessionID)) ?? []
+    const last = messages.at(-1)
+    if (!last) return undefined
+    if (!SessionContinue.resumable(messages)) return last
+    const lastUser = messages.findLast((row) => row.info.role === "user")
+    const picked = lastUser?.info.role === "user" ? lastUser.info.model : undefined
+    const route =
+      picked !== undefined && picked.providerID !== "unknown" && picked.modelID !== "unknown"
+        ? { provider: picked.providerID, model: picked.modelID }
+        : undefined
+    const text = continueRecoveryPrompt(last.info.role === "assistant" ? last.info.error : undefined)
+    return promptRuntimeSession(octoSessionID, [{ type: "text", text }], route === undefined ? {} : { route })
+  })()
+  continuingRuntime.set(octoSessionID, run)
+  try {
+    return await run
+  } finally {
+    continuingRuntime.delete(octoSessionID)
+  }
 }
 
 /**
@@ -1486,6 +1720,7 @@ export async function submitRuntimePromptAsync(
   if (SubmitGate.stopping(mapping.dshSessionID)) throw submitStopping()
   // M10-0-3b: the routing select must carry the requested effort (see above).
   const runtime = await runtimeForPrompt(mapping.dshSessionID, mapping.directory, routeWithEffort(mapping.dshSessionID, options.route))
+  await applyRuntimeInsightWorkdir(runtime, mapping)
   const blocks = await toContentBlocksWithAttachments(parts, runtime.control)
   if (blocks.length === 0) throw new Error("a DSH prompt needs at least one text part")
   const ticket = SubmitGate.enter(mapping.dshSessionID)
@@ -2045,7 +2280,8 @@ export async function setRuntimeTeamTasksEnabled(sessionID: string, enabled: boo
   if (!mapping) return undefined
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
   await runtime.ensureLiveSession(mapping.dshSessionID)
-  return runtime.control.setTeamTasksEnabled(mapping.dshSessionID, enabled)
+  const firstTurn = mapping.engine === "native" && !mapping.materialized && !mapping.migrated && !mapping.parentDSHSessionID
+  return runtime.control.setTeamTasksEnabled(mapping.dshSessionID, enabled, firstTurn)
 }
 
 /** Native goal mutation (M11-B-3, C-4 S2). */
@@ -2555,6 +2791,7 @@ export async function commandRuntimeSession(
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  await applyRuntimeInsightWorkdir(runtime, mapping)
   const text = `/${command}${args ? ` ${args}` : ""}`
   const blocks = await toCommandContentBlocks(text, parts)
   const context = commandContext(parts)
@@ -2632,6 +2869,7 @@ export async function commandRuntimeNative(
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  await applyRuntimeInsightWorkdir(runtime, mapping)
   const blocks = await toCommandContentBlocks(line, parts)
   const context = commandContext(parts)
   const turn = commandTurnContext(parts)

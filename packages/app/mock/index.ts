@@ -1,12 +1,19 @@
 import type { IncomingMessage, ServerResponse } from "node:http"
 import type { Plugin } from "vite"
 import * as pipeline from "./handlers/pipeline/index.js"
+import * as studio from "./handlers/studio/index.js"
 import * as tracker from "./handlers/tracker/index.js"
+import * as octoAiStatis from "./handlers/octo-ai-statis/index.js"
 import { infoHandler as shareInfo, manifestHandler as shareManifest } from "./handlers/share/index.js"
 
 interface MockHandler {
-  prefix: string
+  prefix: string | string[]
   handle: (req: IncomingMessage, res: ServerResponse, next: () => void) => void
+}
+
+function matchesPrefix(url: string | undefined, prefix: string | string[]) {
+  const prefixes = Array.isArray(prefix) ? prefix : [prefix]
+  return prefixes.some((item) => url?.startsWith(item))
 }
 
 export function octoMockPlugin(): Plugin {
@@ -22,12 +29,14 @@ export function octoMockPlugin(): Plugin {
         proxyKeys.some((key) => prefix.startsWith(key) || key.startsWith(prefix))
       const handlers: MockHandler[] = [
         pipeline,
+        studio,
         tracker,
+        octoAiStatis,
         ...(covered(shareInfo.prefix) ? [] : [shareInfo]),
         ...(covered(shareManifest.prefix) ? [] : [shareManifest]),
       ]
       server.middlewares.use((req, res, next) => {
-        const matched = handlers.find((h) => req.url?.startsWith(h.prefix))
+        const matched = handlers.find((h) => matchesPrefix(req.url, h.prefix))
         matched ? matched.handle(req, res, next) : next()
       })
     },

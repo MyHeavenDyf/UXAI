@@ -33,11 +33,11 @@ import { Dynamic } from "solid-js/web"
 import { CommandProvider } from "@/context/command"
 import { GlobalSDKProvider } from "@/context/global-sdk"
 import { GlobalSyncProvider } from "@/context/global-sync"
-import { HighlightsProvider } from "@/context/highlights"
 import { LanguageProvider, type Locale, useLanguage } from "@/context/language"
 import { Icon } from "@opencode-ai/ui/icon"
 import { LayoutProvider, useLayout } from "@/context/layout"
 import { ModelsProvider } from "@/context/models"
+import { ModelStatusProvider } from "@/context/model-status"
 import { NotificationProvider } from "@/context/notification"
 import { PermissionProvider } from "@/context/permission"
 import { ServerConnection, ServerProvider, serverName, useServer } from "@/context/server"
@@ -56,7 +56,9 @@ import { MakeSidebar } from "@/pages/make/sidebar"
 import { PatternSidebar } from "@/pages/pattern/modules/sidebar/sidebar"
 import { InsightSidebar } from "@/pages/insight/sidebar"
 import { InsightQueueRunner } from "@/pages/insight/queue-runner"
+import { InsightAssistantBridge } from "@/pages/insight/personal-assistant"
 import { ChatFollowupQueueRunner } from "@/pages/chat/followup-runner"
+import { PersonalAssistantRunner } from "@/pages/make/personal-assistant-runner"
 import { ProjectInfo } from "@/components/project-info"
 import { SidebarFooter } from "@/pages/insight/components/sidebar-footer"
 import { MakeLayoutProvider, useMakeLayout } from "@/context/make-layout"
@@ -398,11 +400,11 @@ function AppShellProviders(props: ParentProps) {
         <LayoutProvider>
           <NotificationProvider>
             <ModelsProvider>
+              <ModelStatusProvider>
               <CommandProvider>
-                <HighlightsProvider>
-                  <Layout>{props.children}</Layout>
-                </HighlightsProvider>
+                <Layout>{props.children}</Layout>
               </CommandProvider>
+            </ModelStatusProvider>
             </ModelsProvider>
           </NotificationProvider>
         </LayoutProvider>
@@ -461,6 +463,8 @@ function RouterRoot(props: ParentProps<{ appChildren?: JSX.Element }>) {
     <SettingsProvider>
       <PermissionProvider>
         <LayoutProvider>
+          <LoginController />
+          <PersonalAssistantRunner />
           <RouterInner appChildren={props.appChildren}>
             {props.children}
           </RouterInner>
@@ -521,59 +525,59 @@ function RouterInner(props: ParentProps<{ appChildren?: JSX.Element }>) {
       <FocusModeResetHandler />
       <NotificationProvider>
         <ModelsProvider>
+          <ModelStatusProvider>
           <CommandProvider>
-            <HighlightsProvider>
-              <Layout>
-                <OnboardingLayer />
-                {/* SPEC-INS-010 §11:/insight 由 InsightPage 自带侧栏,不再套 OctoSidebarLayout(否则双侧栏) */}
-                <Show when={isInsightPage()}>
-                  {props.children}
-                </Show>
-                {/* Make + skills from make: 共用 MakeSidebarLayout,侧栏不重挂 */}
-                <Show when={isMakePage() || skillsFromMake()}>
-                  <MakeSidebarLayout>
-                    <Show when={isMakePage()} fallback={<SkillsPage />}>
-                      {props.children}
-                    </Show>
-                  </MakeSidebarLayout>
-                </Show>
-                {/* Pattern + skills from pattern: 共用 PatternSidebarLayout */}
-                <Show when={isPatternPage() || skillsFromPattern()}>
-                  <PatternSidebarLayout>
-                    <Show when={isPatternPage()} fallback={<SkillsPage />}>
-                      {props.children}
-                    </Show>
-                  </PatternSidebarLayout>
-                </Show>
-                {/* Skills from insight/cowork: InsightSidebarLayout */}
-                <Show when={isSkillsPage() && !skillsFromMake() && !skillsFromPattern()}>
-                  <InsightSidebarLayout>
-                    <SkillsPage />
-                  </InsightSidebarLayout>
-                </Show>
-                {/* Assets (knowledge base): SidebarDispatchLayout 根据 sidebarSource 选择 make/pattern/insight 侧栏 */}
-                <Show when={isAssetsPage()}>
-                  <SidebarDispatchLayout>{props.children}</SidebarDispatchLayout>
-                </Show>
-                {/* Best practices: 同 assets,复用 SidebarDispatchLayout 分发侧栏 */}
-                <Show when={isBestPracticesPage()}>
-                  <SidebarDispatchLayout>{props.children}</SidebarDispatchLayout>
-                </Show>
-                {/* Design system: 同 assets,复用 SidebarDispatchLayout 分发侧栏 */}
-                <Show when={isDesignSystemPage()}>
-                  <SidebarDispatchLayout>{props.children}</SidebarDispatchLayout>
-                </Show>
-                {/* Schedule(定时任务):同 assets,复用 SidebarDispatchLayout 分发侧栏 */}
-                <Show when={isSchedulePage()}>
-                  <SidebarDispatchLayout>{props.children}</SidebarDispatchLayout>
-                </Show>
-                <Show when={!isInsightPage() && !isMakePage() && !isPatternPage() && !isSkillsPage() && !isAssetsPage() && !isBestPracticesPage() && !isDesignSystemPage() && !isSchedulePage()}>
-                  {props.appChildren}
-                  {props.children}
-                </Show>
-              </Layout>
-            </HighlightsProvider>
+            <Layout>
+              <OnboardingLayer />
+              {/* SPEC-INS-010 §11:/insight 由 InsightPage 自带侧栏,不再套 OctoSidebarLayout(否则双侧栏) */}
+              <Show when={isInsightPage()}>
+                {props.children}
+              </Show>
+              {/* Make + skills from make: 共用 MakeSidebarLayout,侧栏不重挂 */}
+              <Show when={isMakePage() || skillsFromMake()}>
+                <MakeSidebarLayout>
+                  <Show when={isMakePage()} fallback={<SkillsPage />}>
+                    {props.children}
+                  </Show>
+                </MakeSidebarLayout>
+              </Show>
+              {/* Pattern + skills from pattern: 共用 PatternSidebarLayout */}
+              <Show when={isPatternPage() || skillsFromPattern()}>
+                <PatternSidebarLayout>
+                  <Show when={isPatternPage()} fallback={<SkillsPage />}>
+                    {props.children}
+                  </Show>
+                </PatternSidebarLayout>
+              </Show>
+              {/* Skills from insight/cowork: InsightSidebarLayout */}
+              <Show when={isSkillsPage() && !skillsFromMake() && !skillsFromPattern()}>
+                <InsightSidebarLayout>
+                  <SkillsPage />
+                </InsightSidebarLayout>
+              </Show>
+              {/* Assets (knowledge base): SidebarDispatchLayout 根据 sidebarSource 选择 make/pattern/insight 侧栏 */}
+              <Show when={isAssetsPage()}>
+                <SidebarDispatchLayout>{props.children}</SidebarDispatchLayout>
+              </Show>
+              {/* Best practices: 同 assets,复用 SidebarDispatchLayout 分发侧栏 */}
+              <Show when={isBestPracticesPage()}>
+                <SidebarDispatchLayout>{props.children}</SidebarDispatchLayout>
+              </Show>
+              {/* Design system: 同 assets,复用 SidebarDispatchLayout 分发侧栏 */}
+              <Show when={isDesignSystemPage()}>
+                <SidebarDispatchLayout>{props.children}</SidebarDispatchLayout>
+              </Show>
+              {/* Schedule(定时任务):同 assets,复用 SidebarDispatchLayout 分发侧栏 */}
+              <Show when={isSchedulePage()}>
+                <SidebarDispatchLayout>{props.children}</SidebarDispatchLayout>
+              </Show>
+              <Show when={!isInsightPage() && !isMakePage() && !isPatternPage() && !isSkillsPage() && !isAssetsPage() && !isBestPracticesPage() && !isDesignSystemPage() && !isSchedulePage()}>
+                {props.appChildren}
+                {props.children}
+              </Show>
+            </Layout>
           </CommandProvider>
+          </ModelStatusProvider>
         </ModelsProvider>
       </NotificationProvider>
     </>
@@ -581,6 +585,14 @@ function RouterInner(props: ParentProps<{ appChildren?: JSX.Element }>) {
 }
 
 export function AppBaseProviders(props: ParentProps<{ locale?: Locale }>) {
+  // 桌面端把 markdown 基础解析(lexer+render)卸到主进程现成的 parse-markdown IPC
+  // (preload parseMarkdownCommand ↔ main ipc.ts "parse-markdown" handler);
+  // 渲染端走 ui/context/marked 的 nativeParser 路径,parse 后仍做数学渲染+代码高亮。
+  // 浏览器无 window.api → undefined → 原 jsParser,行为不变。
+  // 强转取 api 而不扩全局 Window.api 声明:上游 src/app.tsx 有同名声明,字段不一致会 TS2717。
+  const nativeParser = (window as unknown as { api?: { parseMarkdownCommand?: (markdown: string) => Promise<string> } })
+    .api?.parseMarkdownCommand
+
   return (
     <MetaProvider>
       <Font />
@@ -600,12 +612,11 @@ export function AppBaseProviders(props: ParentProps<{ locale?: Locale }>) {
             >
               <QueryProvider>
                 <DialogProvider>
-                  <LoginController />
                   {/* jk-j60099994-replace-with-octo-2-start */}
                   {/* jk-j60099994-replace-with-octo-2-end */}
                   {/* jk-j60099994-replace-with-60062650-octo-2-start */}
                   {/* jk-j60099994-replace-with-60062650-octo-2-end */}
-                  <MarkedProvider>
+                  <MarkedProvider nativeParser={nativeParser}>
                     <FileComponentProvider component={File}>{props.children}</FileComponentProvider>
                   </MarkedProvider>
                   {/* jk-j60099994-replace-with-60062650-octo-3-start */}
@@ -768,6 +779,9 @@ export function AppInterface(props: {
                 {/* SPEC-INS-027:insight 排队 drain 运行器。挂在 Router 之外,跨 tab/路由常驻,
                     使会话后台跑完时排队仍能继续 flush(不随 insight 页面卸载而死)。headless。 */}
                 <InsightQueueRunner />
+                {/* Insight 个人助手桥:向 make 侧分发中枢注册 INSIGHT_AGENT 裁决权
+                    (registerAssistantHandler)——域接入走正门,分发 Runner 不 import insight。headless。 */}
+                <InsightAssistantBridge />
                 {/* chat followup 排队 drain 运行器。通过 localStorage 桥接 session.tsx 的
                     persisted followup store,在 chat 页面卸载后继续 drain 排队消息。headless。 */}
                 <ChatFollowupQueueRunner />

@@ -84,6 +84,7 @@ describe("AI SDK → DSH stream chunk mapping", () => {
   test("emits usage and a tool-calls finish reason", () => {
     const mapper = new StreamChunkMapper()
     mapper.push({ type: "tool-input-start", id: "call_1", toolName: "bash" })
+    mapper.push({ type: "tool-input-delta", id: "call_1", delta: '{"command":"ls"}' })
     mapper.push({ type: "tool-input-end", id: "call_1" })
     const chunks = mapper.push({
       type: "finish",

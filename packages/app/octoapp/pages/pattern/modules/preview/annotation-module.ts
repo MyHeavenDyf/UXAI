@@ -10,6 +10,7 @@
  * 使用方式：在 PreviewPage 中调用 useAnnotations(deps)，通过返回的对象
  * 访问状态和操作函数，JSX 渲染仍留在 index.tsx 中。
  */
+import { octoLog, octoLogLazy } from "@/utils/octo-log"
 import { createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import { createStore } from "solid-js/store"
 import type { A2UIDocument, A2UIElement } from "../../utils/a2ui-protocol"
@@ -93,7 +94,7 @@ export function useAnnotations(deps: {
     const elMap = new Map(doc.elements.map((e) => [e.id, e]))
     const baseId = selector.replace(/(:\d+)+$/, "")
     if (!elMap.has(baseId)) {
-      console.log("[preview] selectorExists FAIL:", selector, "baseId not found:", baseId)
+      octoLog("[preview] selectorExists FAIL:", selector, "baseId not found:", baseId)
       return false
     }
     if (baseId === selector) return true
@@ -117,7 +118,7 @@ export function useAnnotations(deps: {
     }
 
     if (ancestorLoops.length !== indices.length) {
-      console.log("[preview] selectorExists FAIL:", selector, "loops:", ancestorLoops.length, "≠ indices:", indices.length)
+      octoLog("[preview] selectorExists FAIL:", selector, "loops:", ancestorLoops.length, "≠ indices:", indices.length)
       return false
     }
 
@@ -132,11 +133,11 @@ export function useAnnotations(deps: {
       const resolvedPath = buildResolvedPath(ancestorLoops, i)
       const arr = resolveStatePath(state, resolvedPath)
       if (!Array.isArray(arr) || indices[i] >= arr.length) {
-        console.log("[preview] selectorExists FAIL:", selector, "loop", i, "resolvedPath:", resolvedPath, "result:", Array.isArray(arr) ? `arr[${arr.length}]` : typeof arr, "index:", indices[i])
+        octoLog("[preview] selectorExists FAIL:", selector, "loop", i, "resolvedPath:", resolvedPath, "result:", Array.isArray(arr) ? `arr[${arr.length}]` : typeof arr, "index:", indices[i])
         return false
       }
     }
-    console.log("[preview] selectorExists OK:", selector)
+    octoLog("[preview] selectorExists OK:", selector)
     return true
   }
 
@@ -205,7 +206,7 @@ export function useAnnotations(deps: {
   async function persistAnnotations() {
     if (!deps.dir() || !deps.sessionId()) return
     const records: AnnotationRecord[] = annotations.map(({ pos: _, ...rest }) => rest)
-    console.log("[preview] persistAnnotations", records.length, "records, selectors:", records.map((r) => r.selector))
+    octoLogLazy(() => ["[preview] persistAnnotations", records.length, "records, selectors:", records.map((r) => r.selector)])
     await saveAnnotations(deps.dir()!, deps.sessionId()!, records)
   }
 
@@ -233,7 +234,7 @@ export function useAnnotations(deps: {
         if (!debugOnce && annotations.length > 0) {
           debugOnce = true
           const r0 = annotations[0].rawRect
-          console.log("[preview] rAF first frame", {
+          octoLog("[preview] rAF first frame", {
             hasCanvasEl: !!canvasEl,
             canvasRect,
             hasWrapper: !!wrapper,
@@ -288,7 +289,7 @@ export function useAnnotations(deps: {
 
   /** 发送新批注：保存附件、写入列表、持久化 */
   async function handleAnnotationSend(text: string, files: File[]) {
-    console.log("[preview] handleAnnotationSend ENTER", { text, filesCount: files.length, hasTarget: !!annotationPopup.target, hasRawRect: !!annotationPopup.rawRect, dir: deps.dir(), sessionId: deps.sessionId() })
+    octoLog("[preview] handleAnnotationSend ENTER", { text, filesCount: files.length, hasTarget: !!annotationPopup.target, hasRawRect: !!annotationPopup.rawRect, dir: deps.dir(), sessionId: deps.sessionId() })
     const id = crypto.randomUUID()
     const attachments: Array<{ fileName: string; id: string }> = []
     for (const file of files) {
@@ -305,9 +306,9 @@ export function useAnnotations(deps: {
       rawRect: annotationPopup.rawRect!,
       pos: null,
     }
-    console.log("[preview] handleAnnotationSend", { selector: record.selector, dir: deps.dir(), sessionId: deps.sessionId(), annotationsBefore: annotations.length })
+    octoLog("[preview] handleAnnotationSend", { selector: record.selector, dir: deps.dir(), sessionId: deps.sessionId(), annotationsBefore: annotations.length })
     setAnnotations([...annotations, record])
-    console.log("[preview] handleAnnotationSend after setAnnotations", { annotationsAfter: annotations.length })
+    octoLog("[preview] handleAnnotationSend after setAnnotations", { annotationsAfter: annotations.length })
     await persistAnnotations()
     if (!deps.editing()) {
       deps.unfreezeDomPicker()

@@ -20,6 +20,8 @@ export const RUNTIME_CAPABILITY_MATRIX = {
   "session.prompt": "native",
   "session.prompt_async": "native",
   "session.abort": "native",
+  /** DSH has no native continue; the host injects a recovery prompt (overlay). */
+  "session.continue": "overlay",
   "session.fork": "native",
   "session.rename": "native",
   "session.update.title": "native",

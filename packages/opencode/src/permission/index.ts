@@ -6,7 +6,7 @@ import { ProjectID } from "@/project/schema"
 import { MessageID, SessionID } from "@/session/schema"
 import { PermissionTable } from "@/session/session.sql"
 import { Database } from "@/storage/db"
-import { eq } from "drizzle-orm"
+import { eq, sql } from "drizzle-orm"
 import { zod } from "@/util/effect-zod"
 import * as Log from "@opencode-ai/core/util/log"
 import { withStatics } from "@/util/schema"
@@ -115,6 +115,7 @@ export const AskInput = Schema.Struct({
   ...Request.fields,
   id: Schema.optional(PermissionID),
   ruleset: Ruleset,
+  manualOnly: Schema.optional(Schema.Boolean),
 })
   .annotate({ identifier: "PermissionAskInput" })
   .pipe(withStatics((s) => ({ zod: zod(s) })))
@@ -130,13 +131,21 @@ export type ReplyInput = Schema.Schema.Type<typeof ReplyInput>
 
 export interface Interface {
   readonly ask: (input: AskInput) => Effect.Effect<void, Error>
-  readonly reply: (input: ReplyInput) => Effect.Effect<void>
+  /** Resolves the pending ask. Returns false when the requestID is unknown
+   *  (already replied / abandoned) so routes can answer 404 instead of a
+   *  silent 200 that leaves the client dialog stuck. */
+  readonly reply: (input: ReplyInput) => Effect.Effect<boolean>
   readonly list: () => Effect.Effect<ReadonlyArray<Request>>
 }
 
 interface PendingEntry {
+  manualOnly?: boolean
   info: Request
   deferred: Deferred.Deferred<void, RejectedError | CorrectedError>
+  /** Set on the explicit reply paths so the ask's interrupt cleanup can tell
+   *  "answered normally" (reply already published its events) from
+   *  "abandoned" (interrupt/timeout/disposal — nobody will ever reply). */
+  settled: boolean
 }
 
 interface State {
@@ -156,9 +165,26 @@ export const layer = Layer.effect(
     const bus = yield* Bus.Service
     const state = yield* InstanceState.make<State>(
       Effect.fn("Permission.state")(function* (ctx) {
-        const row = Database.use((db) =>
-          db.select().from(PermissionTable).where(eq(PermissionTable.project_id, ctx.project.id)).get(),
-        )
+        // 当 Octo 与官方 opencode 用到同一个库文件时(文件名见 storage/db.ts 的 getChannelPath,
+        // 也可能由 OPENCODE_DB 指定),官方新版(anomalyco/opencode#30287)会把 permission 表
+        // 重建成一条规则一行的新结构,不再有 data 列,直接查询会报 `no such column: "data"`,
+        // 导致需要权限检查的工具(含 MCP)在执行前就失败。所以先判断:
+        // - 有 data 列:照旧读取已保存的授权;
+        // - 没有 data 列(含整张表不存在):跳过查询,按「没有已保存的授权」处理。不会因此
+        //   自动放行,后续仍按 ruleset 判定 allow / deny / ask。同时记一条 warning,带上库
+        //   路径和现有列,用来区分官方升级、迁移异常、表丢失、用错库文件。
+        // 这里是每个项目实例的初始化,只执行一次,不会每次调用工具都记日志。
+        const row = Database.use((db) => {
+          const columns = db.all<{ name: string }>(sql`PRAGMA table_info(permission)`).map((column) => column.name)
+          if (columns.includes("data"))
+            return db.select().from(PermissionTable).where(eq(PermissionTable.project_id, ctx.project.id)).get()
+          log.warn("incompatible permission table schema", {
+            path: Database.Path,
+            tableExists: columns.length > 0,
+            columns,
+          })
+          return undefined
+        })
         const state = {
           pending: new Map<PermissionID, PendingEntry>(),
           approved: row?.data ?? [],
@@ -180,7 +206,7 @@ export const layer = Layer.effect(
 
     const ask = Effect.fn("Permission.ask")(function* (input: AskInput) {
       const { approved, pending } = yield* InstanceState.get(state)
-      const { ruleset, ...request } = input
+      const { ruleset, manualOnly, ...request } = input
       let needsAsk = false
 
       for (const pattern of request.patterns) {
@@ -191,7 +217,7 @@ export const layer = Layer.effect(
             ruleset: ruleset.filter((rule) => Wildcard.match(request.permission, rule.permission)),
           })
         }
-        if (rule.action === "allow") continue
+        if (!manualOnly && rule.action === "allow") continue
         needsAsk = true
       }
 
@@ -205,7 +231,8 @@ export const layer = Layer.effect(
       log.info("asking", { id, permission: info.permission, patterns: info.patterns })
 
       const deferred = yield* Deferred.make<void, RejectedError | CorrectedError>()
-      pending.set(id, { info, deferred })
+      const entry: PendingEntry = { info, deferred, settled: false, manualOnly }
+      pending.set(id, entry)
       trackPendingAsk(id, {
         directory: yield* InstanceState.directory,
         project: (yield* InstanceState.context).project.id,
@@ -215,9 +242,20 @@ export const layer = Layer.effect(
       yield* bus.publish(Event.Asked, info)
       return yield* Effect.ensuring(
         Deferred.await(deferred),
-        Effect.sync(() => {
+        Effect.gen(function* () {
           pending.delete(id)
           untrackPendingAsk(id)
+          // 被中断(排程超时/用户停止/实例释放)而非正常应答:ask 已无人等待,
+          // 但收到过 permission.asked 的客户端弹框还挂着、点击会命中"未知
+          // requestID"的静默 200 —— 表现为"点击无效"的幽灵弹框。这里广播
+          // replied(reject) 让所有客户端立即撤掉弹框(reducer 已按 requestID
+          // 幂等删除,重复事件无副作用)。
+          if (entry.settled) return
+          yield* bus.publish(Event.Replied, {
+            sessionID: info.sessionID,
+            requestID: id,
+            reply: "reject",
+          })
         }),
       )
     })
@@ -225,8 +263,9 @@ export const layer = Layer.effect(
     const reply = Effect.fn("Permission.reply")(function* (input: ReplyInput) {
       const { approved, pending } = yield* InstanceState.get(state)
       const existing = pending.get(input.requestID)
-      if (!existing) return
+      if (!existing) return false
 
+      existing.settled = true
       pending.delete(input.requestID)
       untrackPendingAsk(input.requestID)
       yield* bus.publish(Event.Replied, {
@@ -243,6 +282,7 @@ export const layer = Layer.effect(
 
         for (const [id, item] of pending.entries()) {
           if (item.info.sessionID !== existing.info.sessionID) continue
+          item.settled = true
           pending.delete(id)
           yield* bus.publish(Event.Replied, {
             sessionID: item.info.sessionID,
@@ -251,11 +291,11 @@ export const layer = Layer.effect(
           })
           yield* Deferred.fail(item.deferred, new RejectedError())
         }
-        return
+        return true
       }
 
       yield* Deferred.succeed(existing.deferred, undefined)
-      if (input.reply === "once") return
+      if (input.reply === "once" || existing.manualOnly) return true
 
       for (const pattern of existing.info.always) {
         approved.push({
@@ -283,10 +323,12 @@ export const layer = Layer.effect(
 
       for (const [id, item] of pending.entries()) {
         if (item.info.sessionID !== existing.info.sessionID) continue
+        if (item.manualOnly) continue
         const ok = item.info.patterns.every(
           (pattern) => evaluate(item.info.permission, pattern, approved).action === "allow",
         )
         if (!ok) continue
+        item.settled = true
         pending.delete(id)
         yield* bus.publish(Event.Replied, {
           sessionID: item.info.sessionID,
@@ -295,6 +337,7 @@ export const layer = Layer.effect(
         })
         yield* Deferred.succeed(item.deferred, undefined)
       }
+      return true
     })
 
     const list = Effect.fn("Permission.list")(function* () {

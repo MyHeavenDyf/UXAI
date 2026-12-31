@@ -18,6 +18,9 @@ import {
 import { testEffect } from "../lib/effect"
 import { resetDatabase } from "../fixture/db"
 import { MessageID, SessionID } from "../../src/session/schema"
+import { PermissionTable } from "../../src/session/session.sql"
+import { Database, eq } from "../../src/storage/db"
+import { InstanceState } from "../../src/effect/instance-state"
 
 const bus = Bus.layer
 const env = Layer.mergeAll(Permission.layer.pipe(Layer.provide(bus)), bus, CrossSpawnSpawner.defaultLayer)
@@ -1138,4 +1141,194 @@ it.live("ask - abort should clear pending request", () =>
     expect(Exit.isFailure(exit)).toBe(true)
     if (Exit.isFailure(exit)) expect(Cause.squash(exit.cause)).toBeInstanceOf(Permission.RejectedError)
   }),
+)
+
+// 中断补发:ask 被中断(排程超时/用户停止/实例释放)时必须广播 replied,
+// 否则客户端弹框永久挂着、点击命中"未知 requestID"的静默 200 —— 幽灵弹框。
+it.live("ask - interrupted publishes replied so clients drop the ghost dialog", () =>
+  withDir({ git: true }, () =>
+    Effect.gen(function* () {
+      const bus = yield* Bus.Service
+      // subscribeCallback 回调经 Promise.resolve 微任务投递,publish 后立即
+      // 断言数组有竞态:用 resolve 的 Promise 等 arrival(与上方既有模式一致)
+      let resolve!: (value: { requestID: PermissionID; reply: string }) => void
+      const first = Effect.promise<{ requestID: PermissionID; reply: string }>(
+        () =>
+          new Promise((res) => {
+            resolve = res
+          }),
+      )
+      const unsub = yield* bus.subscribeCallback(Permission.Event.Replied, (event) => {
+        resolve({ requestID: event.properties.requestID, reply: event.properties.reply })
+      })
+
+      try {
+        const fiber = yield* ask({
+          sessionID: SessionID.make("session_interrupt"),
+          permission: "bash",
+          patterns: ["ls"],
+          metadata: {},
+          always: [],
+          ruleset: [{ permission: "bash", pattern: "*", action: "ask" }],
+        }).pipe(Effect.forkScoped)
+
+        const items = yield* waitForPending(1)
+        // 模拟排程超时/用户停止:整条 ask fiber 被中断
+        yield* Fiber.interrupt(fiber)
+
+        expect(yield* waitForPending(0)).toHaveLength(0)
+        expect(yield* first).toMatchObject({ requestID: items[0]!.id, reply: "reject" })
+      } finally {
+        unsub()
+      }
+    }),
+  ),
+)
+
+it.live("reply - unknown requestID returns false so routes can answer 404", () =>
+  withDir({ git: true }, () =>
+    Effect.gen(function* () {
+      const found = yield* reply({ requestID: PermissionID.ascending(), reply: "once" })
+      expect(found).toBe(false)
+    }),
+  ),
+)
+
+// 正常应答只发一次 replied(settled 守卫防止中断补发与 reply 重复广播)
+it.live("reply - normal path publishes exactly one replied", () =>
+  withDir({ git: true }, () =>
+    Effect.gen(function* () {
+      const bus = yield* Bus.Service
+      const seen: PermissionID[] = []
+      let resolve!: (value: PermissionID) => void
+      const first = Effect.promise<PermissionID>(
+        () =>
+          new Promise((res) => {
+            resolve = res
+          }),
+      )
+      const unsub = yield* bus.subscribeCallback(Permission.Event.Replied, (event) => {
+        seen.push(event.properties.requestID)
+        resolve(event.properties.requestID)
+      })
+
+      try {
+        const fiber = yield* ask({
+          sessionID: SessionID.make("session_once"),
+          permission: "bash",
+          patterns: ["ls"],
+          metadata: {},
+          always: [],
+          ruleset: [{ permission: "bash", pattern: "*", action: "ask" }],
+        }).pipe(Effect.forkScoped)
+
+        const items = yield* waitForPending(1)
+        yield* reply({ requestID: items[0]!.id, reply: "once" })
+        yield* Fiber.await(fiber)
+
+        // 先等回调收到首个事件(微任务投递),再留一拍确认 settled 守卫没有补发第二条
+        expect(yield* first).toBe(items[0]!.id)
+        yield* Effect.sleep("50 millis")
+        expect(seen.filter((id) => id === items[0]!.id)).toHaveLength(1)
+      } finally {
+        unsub()
+      }
+    }),
+  ),
+)
+
+// permission 表结构兼容。测试共用同一个内存库,所以换表在事务里完成(中途失败会整体回滚),
+// 成功后由 acquireRelease 保证恢复,不影响其他测试。
+const swapPermissionTable = (statements: string[]) => {
+  const run = (items: string[]) =>
+    Effect.sync(() => Database.transaction((db) => items.forEach((item) => void db.run(item))))
+  return Effect.acquireRelease(run(["ALTER TABLE permission RENAME TO permission_octo", ...statements]), () =>
+    run(["DROP TABLE IF EXISTS permission", "ALTER TABLE permission_octo RENAME TO permission"]),
+  )
+}
+
+// 官方 opencode 升级后的结构:没有 data 列,一条规则一行。预置一条官方规则,
+// 确认 Octo 既不报错,也不会把它当成自己的授权。
+const officialPermissionTable = [
+  "CREATE TABLE permission (id text PRIMARY KEY, project_id text NOT NULL, action text NOT NULL, resource text NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL)",
+  "INSERT INTO permission SELECT id, id, 'bash', '*', 0, 0 FROM project",
+]
+
+const askBash = (ruleset: Permission.Ruleset) =>
+  ask({
+    sessionID: SessionID.make("session_permission_schema"),
+    permission: "bash",
+    patterns: ["ls"],
+    metadata: {},
+    always: [],
+    ruleset,
+  })
+
+const expectPrompt = Effect.gen(function* () {
+  const fiber = yield* askBash([]).pipe(Effect.forkScoped)
+  expect(yield* waitForPending(1)).toHaveLength(1)
+  yield* rejectAll()
+  yield* Fiber.await(fiber)
+})
+
+it.live("schema - official permission table still prompts by default", () =>
+  withDir({ git: true }, () =>
+    Effect.gen(function* () {
+      yield* swapPermissionTable(officialPermissionTable)
+      yield* expectPrompt
+    }),
+  ),
+)
+
+it.live("schema - official permission table still honors deny", () =>
+  withDir({ git: true }, () =>
+    Effect.gen(function* () {
+      yield* swapPermissionTable(officialPermissionTable)
+      expect(yield* fail(askBash([{ permission: "bash", pattern: "*", action: "deny" }]))).toBeInstanceOf(
+        Permission.DeniedError,
+      )
+    }),
+  ),
+)
+
+it.live("schema - official permission table still honors allow", () =>
+  withDir({ git: true }, () =>
+    Effect.gen(function* () {
+      yield* swapPermissionTable(officialPermissionTable)
+      expect(yield* askBash([{ permission: "bash", pattern: "*", action: "allow" }])).toBeUndefined()
+    }),
+  ),
+)
+
+it.live("schema - missing permission table still prompts by default", () =>
+  withDir({ git: true }, () =>
+    Effect.gen(function* () {
+      yield* swapPermissionTable([])
+      yield* expectPrompt
+    }),
+  ),
+)
+
+it.live("schema - octo permission table still loads saved approvals", () =>
+  withDir({ git: true }, () =>
+    Effect.gen(function* () {
+      const project_id = (yield* InstanceState.context).project.id
+      yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          Database.use((db) =>
+            db
+              .insert(PermissionTable)
+              .values({ project_id, data: [{ permission: "bash", pattern: "ls", action: "allow" }] })
+              .run(),
+          ),
+        ),
+        () =>
+          Effect.sync(() =>
+            Database.use((db) => db.delete(PermissionTable).where(eq(PermissionTable.project_id, project_id)).run()),
+          ),
+      )
+      // ruleset 为空时默认会询问;直接通过说明读到了已保存的授权
+      expect(yield* askBash([])).toBeUndefined()
+    }),
+  ),
 )

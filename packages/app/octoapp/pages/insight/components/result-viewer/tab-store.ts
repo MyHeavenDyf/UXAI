@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 import { createSignal } from "solid-js"
 import type { OutputCard } from "../insight-turn"
 import type { OutputCardType } from "../../utils/output-type"
@@ -88,7 +89,7 @@ export function createTabStore() {
       const incomingPath = card.filePath
       const byPath = current.find((t) => samePath(tabLocalPath(t), incomingPath))
       if (byPath) {
-        console.log("[octo:tab] dedupe-by-path", {
+        octoLog("[octo:tab] dedupe-by-path", {
           existingTabId: byPath.id,
           existingType: byPath.type,
           incomingCardId: card.id,
@@ -106,7 +107,7 @@ export function createTabStore() {
     if (card.uri) {
       const byUri = current.find((t) => t.uri === card.uri)
       if (byUri) {
-        console.log("[octo:tab] dedupe-by-uri", {
+        octoLog("[octo:tab] dedupe-by-uri", {
           existingTabId: byUri.id,
           existingType: byUri.type,
           incomingCardId: card.id,
@@ -122,7 +123,7 @@ export function createTabStore() {
     }
     const byId = current.find((t) => t.id === card.id)
     if (byId) {
-      console.log("[octo:tab] dedupe-by-id", { tabId: card.id })
+      octoLog("[octo:tab] dedupe-by-id", { tabId: card.id })
       setActiveId(card.id)
       return card.id
     }
@@ -141,7 +142,7 @@ export function createTabStore() {
       createdAt: card.createdAt,
       fromAttachment: card.fromAttachment,
     }
-    console.log("[octo:tab] openTab", {
+    octoLog("[octo:tab] openTab", {
       id: card.id,
       type: card.type,
       source: card.source,
@@ -171,7 +172,7 @@ export function createTabStore() {
     if (diskIdx === -1) {
       // B
       if (samePath(prev[tempIdx].filePath, path)) return // 已绑定过,免去无谓的信号更新
-      console.log("[octo:tab] bind-local-path", { tabId: cardId, path })
+      octoLog("[octo:tab] bind-local-path", { tabId: cardId, path })
       setTabs((ts) => ts.map((t, i) => (i === tempIdx ? { ...t, filePath: path } : t)))
       return
     }
@@ -180,7 +181,7 @@ export function createTabStore() {
     const dropIdx = Math.max(tempIdx, diskIdx)
     const keep = prev[keepIdx]
     const drop = prev[dropIdx]
-    console.log("[octo:tab] merge-on-bind", {
+    octoLog("[octo:tab] merge-on-bind", {
       keptTabId: keep.id,
       keptType: keep.type,
       closedTabId: drop.id,

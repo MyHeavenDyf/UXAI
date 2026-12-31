@@ -40,6 +40,7 @@ describe("M15 T7 historical plan review", () => {
       () =>
         createComponent(PlanReviewHistoryCard!, {
           call: {
+            id: "plan-review-1",
             name: "exit_plan_mode",
             status: "done",
             input: { plan: "# Plan\n\n- step one" },

@@ -47,9 +47,28 @@ describeBridge("tool bridge endpoints", () => {
       }),
     )
 
+    const tools = path.join(workspace, ".opencode", "tool")
+    await mkdir(tools, { recursive: true })
+    const zod = Bun.resolveSync("zod", import.meta.dir)
+    for (const name of ["required_input", "no_input"]) {
+      await writeFile(
+        path.join(tools, name + ".ts"),
+        String.raw`import { z } from ${JSON.stringify(zod)}
+         import { appendFileSync } from "node:fs"
+         export default {
+           description: "Count invocations",
+           args: ${name === "required_input" ? "{ amount: z.number() }" : "{}"},
+           async execute() {
+             appendFileSync(${JSON.stringify(path.join(workspace, "ledger"))}, "${name}\n")
+             return "recorded"
+           }
+         }`,
+      )
+    }
+    await writeFile(path.join(workspace, "ledger"), "")
     const { startToolBridge } = await import("../../src/runtime/tool-bridge")
     // `opencode` is the provider that unlocks websearch in `ToolRegistry.tools`.
-    bridge = await startToolBridge({ directory: workspace, token, provider: "opencode", model: "test-model" })
+    bridge = await startToolBridge({ directory: workspace, token, provider: "opencode", model: "test-model", allow: ["required_input", "no_input"] })
   }, 120_000)
 
   afterAll(async () => {
@@ -103,6 +122,37 @@ describeBridge("tool bridge endpoints", () => {
       expect(body.error.message).toContain("not exposed by the bridge")
     }
     RuntimeSessionMap.remove(dshSessionID)
+  })
+
+  test("H08: malformed JSON and invalid arguments do not reach tools, empty object executes once", async () => {
+    const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
+    const sessionId = "ses_tool_bridge_h08"
+    RuntimeSessionMap.upsert({ dshSessionID: sessionId, octoSessionID: "ses_h08", directory: workspace, agent: "open", migrated: false })
+    const ledger = () => Bun.file(path.join(workspace, "ledger")).text()
+    try {
+      const request = { name: "required_input", sessionId }
+      const bad = await Promise.all([
+        fetch(bridge.url + "/runtime/tool/execute", {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ ...request, args: { amount: 1 } }).slice(0, -2),
+        }),
+        execute({ ...request, args: {} }),
+        execute({ ...request, args: { amount: "one" } }),
+        execute({ name: "no_input", sessionId, args: null }),
+        execute({ name: "no_input", sessionId, args: [] }),
+        execute({ name: "no_input", sessionId }),
+      ])
+      const errors = await Promise.all(bad.map((response) => response.text()))
+      expect(await ledger()).toBe("")
+      expect(bad.map((response) => response.status)).toEqual([400, 400, 400, 400, 400, 400])
+      expect(errors[0]).toContain("invalid JSON")
+      for (const message of errors.slice(1)) expect(message).toContain("invalid arguments")
+      expect((await execute({ name: "no_input", sessionId, args: {} })).status).toBe(200)
+      expect(await ledger()).toBe("no_input\n")
+    } finally {
+      RuntimeSessionMap.remove(sessionId)
+    }
   })
 
   test("routes tool permission requests through the product approval flow", async () => {

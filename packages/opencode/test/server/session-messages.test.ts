@@ -181,6 +181,70 @@ describe("session messages endpoint", () => {
     )
   })
 
+  test("keeps pending/running tool parts untouched across concurrent message reads", async () => {
+    await using tmp = await tmpdir({ git: true })
+    await withoutWatcher(() =>
+      WithInstance.provide({
+        directory: tmp.path,
+        fn: async () => {
+          const session = await svc.create({})
+          const [userId] = await fill(session.id, 1)
+          const created = Date.now() + 1_000
+          const assistantID = MessageID.ascending()
+          insertLegacyMessage({
+            id: assistantID,
+            sessionID: session.id,
+            created,
+            parentID: userId,
+            tokens: { total: 0, input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          })
+          const partID = PartID.ascending()
+          insertLegacyPart({
+            id: partID,
+            sessionID: session.id,
+            messageID: assistantID,
+            created,
+            data: {
+              type: "tool",
+              tool: "bash",
+              callID: "call_running",
+              state: { status: "running", input: { command: "sleep 10" }, time: { start: 1 } },
+            },
+          })
+
+          const app = Server.Default().app
+          const responses = await Promise.all([
+            app.request(`/session/${session.id}/message`),
+            app.request(`/session/${session.id}/message?limit=1`),
+            app.request(`/session/${session.id}/message?limit=2`),
+            app.request(`/session/${session.id}/message?limit=1`),
+          ])
+          for (const response of responses) expect(response.status).toBe(200)
+
+          const storedPart = Database.use((db) =>
+            db.select().from(PartTable).where(eq(PartTable.id, partID)).get(),
+          )
+          expect(storedPart?.time_updated).toBe(created)
+          const partData = storedPart?.data as unknown as {
+            state: { status: string; error?: string; metadata?: Record<string, unknown> }
+          }
+          expect(partData.state.status).toBe("running")
+          expect(partData.state.error).toBeUndefined()
+          expect(partData.state.metadata).toBeUndefined()
+
+          const storedMessage = Database.use((db) =>
+            db.select().from(MessageTable).where(eq(MessageTable.id, assistantID)).get(),
+          )
+          expect(storedMessage?.time_updated).toBe(created)
+          const messageData = storedMessage?.data as unknown as { time: { completed?: number } }
+          expect(messageData.time.completed).toBeUndefined()
+
+          await svc.remove(session.id)
+        },
+      }),
+    )
+  })
+
   test("rejects invalid cursors and missing sessions", async () => {
     await using tmp = await tmpdir({ git: true })
     await withoutWatcher(() =>

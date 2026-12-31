@@ -3,13 +3,14 @@ import { showToast } from "@opencode-ai/ui/toast"
 import { base64Encode } from "@opencode-ai/core/util/encode"
 import { Binary } from "@opencode-ai/core/util/binary"
 import { useNavigate, useParams } from "@solidjs/router"
-import { batch, type Accessor } from "solid-js"
+import { batch, createSignal, type Accessor } from "solid-js"
 import { produce } from "solid-js/store"
 import type { FileSelection } from "@/context/file"
 import { useGlobalSync } from "@/context/global-sync"
 import { useLanguage } from "@/context/language"
 import { useLayout } from "@/context/layout"
 import { useLocal } from "@/context/local"
+import { getCommandRequest, getModelRequest } from "@/context/model-variant"
 import { usePermission } from "@/context/permission"
 import { type ContextItem, type ImageAttachmentPart, type Prompt, usePrompt } from "@/context/prompt"
 import { useSDK } from "@/context/sdk"
@@ -36,8 +37,9 @@ export type FollowupDraft = {
   prompt: Prompt
   context: (ContextItem & { key: string })[]
   agent: string
-  model: { providerID: string; modelID: string }
+  model: { providerID: string; modelID: string; candidates?: string[] }
   variant?: string
+  autoCandidates?: string[]
 }
 
 type FollowupSendInput = {
@@ -140,8 +142,13 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
         command: cmd,
         arguments: tail.join(" "),
         agent: input.draft.agent,
-        model: `${input.draft.model.providerID}/${input.draft.model.modelID}`,
-        variant: input.draft.variant,
+        ...getCommandRequest(
+          getModelRequest({
+            ...input.draft.model,
+            variant: input.draft.variant,
+            autoCandidates: input.draft.autoCandidates,
+          }),
+        ),
         parts: images.map((attachment) => ({
           id: Identifier.ascending("part"),
           type: "file" as const,
@@ -214,6 +221,7 @@ export async function sendFollowupDraft(input: FollowupSendInput) {
       messageID,
       parts: requestParts,
       variant: input.draft.variant,
+      ...(input.draft.autoCandidates !== undefined ? { autoCandidates: input.draft.autoCandidates } : {}),
     })
     verifySoon()
     return true
@@ -230,7 +238,8 @@ type PromptSubmitInput = {
   info: Accessor<{ id: string } | undefined>
   imageAttachments: Accessor<ImageAttachmentPart[]>
   commentCount: Accessor<number>
-  autoAccept: Accessor<boolean>
+  autoAccept: Accessor<boolean | undefined>
+  onSessionCreated?: () => void
   mode: Accessor<"normal" | "shell">
   working: Accessor<boolean>
   editor: () => HTMLDivElement | undefined
@@ -268,7 +277,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
   const layout = useLayout()
   const language = useLanguage()
   const params = useParams()
-  let creatingSession = false
+  const [creatingSession, setCreatingSession] = createSignal(false)
 
   const errorMessage = (err: unknown) => {
     if (err && typeof err === "object" && "data" in err) {
@@ -364,10 +373,8 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     })
   }
 
-  const handleSubmit = async (event: Event) => {
+  const submit = async (event: Event) => {
     event.preventDefault()
-
-    if (creatingSession) return
 
     const currentPrompt = prompt.current()
     const text = currentPrompt.map((part) => ("content" in part ? part.content : "")).join("")
@@ -379,9 +386,10 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       return
     }
 
-    const currentModel = local.model.current()
+    const modelRequest = local.model.request()
+    const currentModel = modelRequest.model
     const currentAgent = local.agent.current()
-    const variant = local.model.variant.current()
+    const variant = modelRequest.variant
     if (!currentModel || !currentAgent) {
       showToast({
         title: language.t("prompt.toast.modelAgentRequired.title"),
@@ -395,7 +403,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
 
     const projectDirectory = sdk.directory
     const isNewSession = !params.id
-    const shouldAutoAccept = isNewSession && input.autoAccept()
+    const autoAccept = isNewSession ? input.autoAccept() : undefined
     const worktreeSelection = input.newSessionWorktree?.() || "main"
 
     let sessionDirectory = projectDirectory
@@ -442,28 +450,24 @@ export function createPromptSubmit(input: PromptSubmitInput) {
 
     let session = input.info()
     if (!session && isNewSession) {
-      creatingSession = true
-      try {
-        const created = await client.session
-          .create({ directory: sessionDirectory, agent: currentAgent.name })
-          .then((x) => x.data ?? undefined)
-          .catch((err) => {
-            showToast({
-              title: language.t("prompt.toast.sessionCreateFailed.title"),
-              description: errorMessage(err),
-            })
-            return undefined
+      const created = await client.session
+        .create({ directory: sessionDirectory, agent: currentAgent.name })
+        .then((x) => x.data ?? undefined)
+        .catch((err) => {
+          showToast({
+            title: language.t("prompt.toast.sessionCreateFailed.title"),
+            description: errorMessage(err),
           })
-        if (created) {
-          seed(sessionDirectory, created)
-          session = created
-          if (shouldAutoAccept) permission.enableAutoAccept(session.id, sessionDirectory)
-          local.session.promote(sessionDirectory, session.id)
-          layout.handoff.setTabs(base64Encode(sessionDirectory), session.id)
-          navigate(`/${base64Encode(sessionDirectory)}/chat/${session.id}`)
-        }
-      } finally {
-        creatingSession = false
+          return undefined
+        })
+      if (created) {
+        seed(sessionDirectory, created)
+        session = created
+        permission.initializeSession(session.id, sessionDirectory, autoAccept)
+        input.onSessionCreated?.()
+        local.session.promote(sessionDirectory, session.id)
+        layout.handoff.setTabs(base64Encode(sessionDirectory), session.id)
+        navigate(`/${base64Encode(sessionDirectory)}/chat/${session.id}`)
       }
     }
     if (!session) {
@@ -474,10 +478,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       return
     }
 
-    const model = {
-      modelID: currentModel.id,
-      providerID: currentModel.provider.id,
-    }
+    const model = currentModel
     const agent = currentAgent.name
     const context = prompt.context.items().slice()
     const draft: FollowupDraft = {
@@ -488,6 +489,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       agent,
       model,
       variant,
+      autoCandidates: modelRequest.autoCandidates,
     }
 
     const clearInput = () => {
@@ -570,8 +572,7 @@ export function createPromptSubmit(input: PromptSubmitInput) {
             command: commandName,
             arguments: args.join(" "),
             agent,
-            model: `${model.providerID}/${model.modelID}`,
-            variant,
+            ...getCommandRequest(modelRequest),
             parts: images.map((attachment) => ({
               id: Identifier.ascending("part"),
               type: "file" as const,
@@ -685,6 +686,12 @@ export function createPromptSubmit(input: PromptSubmitInput) {
 
   return {
     abort,
-    handleSubmit,
+    creatingSession,
+    handleSubmit(event: Event) {
+      if (creatingSession()) return event.preventDefault()
+      if (params.id) return submit(event)
+      setCreatingSession(true)
+      return submit(event).finally(() => setCreatingSession(false))
+    },
   }
 }

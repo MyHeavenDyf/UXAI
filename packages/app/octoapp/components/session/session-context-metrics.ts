@@ -8,10 +8,14 @@ type Provider = {
 
 type Model = {
   name?: string
-  limit: {
+  limit?: {
     context: number
     input?: number
   }
+  capabilities?: {
+    reasoning: boolean
+  }
+  variants?: Record<string, unknown>
 }
 
 type Context = {
@@ -86,7 +90,7 @@ const build = (messages: Message[] = [], providers: Provider[] = []): Metrics =>
 
   const provider = providers.find((item) => item.id === message.providerID)
   const model = provider?.models[message.modelID]
-  const limit = model?.limit.input ?? model?.limit.context
+  const limit = model?.limit?.input ?? model?.limit?.context
   const total = tokenTotal(message)
 
   return {
@@ -111,4 +115,52 @@ const build = (messages: Message[] = [], providers: Provider[] = []): Metrics =>
 
 export function getSessionContextMetrics(messages: Message[] = [], providers: Provider[] = []) {
   return build(messages, providers)
+}
+
+export type OffVariantNotice = "off-unsupported" | "model-default" | "thinking-unsupported"
+export type VariantNoticeKey =
+  | "context.variant.offUnsupported"
+  | "context.variant.thinkingUnsupported"
+  | "context.variant.modelDefault"
+
+const isOff = (value: string | undefined) => value === "none" || value === "off"
+const hasOffVariant = (variants: Record<string, unknown> | undefined) =>
+  !!variants && ("none" in variants || "off" in variants)
+const supportsThinking = (model: Model) => {
+  const keys = Object.keys(model.variants ?? {})
+  if (keys.some((key) => !isOff(key))) return true
+  if (keys.length > 0) return false
+  return !!model.capabilities?.reasoning
+}
+
+export function variantNoticeKey(notice: OffVariantNotice): VariantNoticeKey {
+  if (notice === "off-unsupported") return "context.variant.offUnsupported"
+  if (notice === "thinking-unsupported") return "context.variant.thinkingUnsupported"
+  return "context.variant.modelDefault"
+}
+
+/**
+ * 基于最终 assistant 消息与其父 user 消息推导思考档位降级提示。
+ * 只读取现有消息与模型目录数据，不产生额外请求。
+ */
+export function getOffVariantNotice(input: {
+  messages: Message[]
+  message: AssistantMessage | undefined
+  providers: Provider[]
+}): OffVariantNotice | undefined {
+  const message = input.message
+  if (!message) return
+  const parent = input.messages.find((item) => item.id === message.parentID)
+  if (!parent || parent.role !== "user") return
+  const requested = parent.model.variant
+  if (!requested) return
+  const model = input.providers.find((item) => item.id === message.providerID)?.models[message.modelID]
+  if (isOff(requested)) {
+    if (isOff(message.variant)) return
+    if (!model) return "model-default"
+    if (!model.capabilities?.reasoning || hasOffVariant(model.variants)) return
+    return model.variants && Object.keys(model.variants).length > 0 ? "off-unsupported" : "model-default"
+  }
+  if (!model) return "model-default"
+  return supportsThinking(model) ? undefined : "thinking-unsupported"
 }

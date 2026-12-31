@@ -1,0 +1,1289 @@
+{
+  "head": "61b20108d8b88243758b3400afa06ce791fa85ba",
+  "platform": "darwin-x64",
+  "sdk": "1.14.41",
+  "bun": "1.3.13",
+  "dsh": "0.3.0-rc.2",
+  "diagnostics": {
+    "scopeOnly": {
+      "id": "d738f731-851b-4c41-901c-7b1c2e5f2215",
+      "exitCode": 1
+    },
+    "unseededInspector": {
+      "id": "21d43d5d-8b93-4945-97bd-4b57e8e22a9a",
+      "exitCode": 1
+    },
+    "firstTeamUI": {
+      "id": "6db17e73-d7d4-4a8a-9c1a-dc5df48dc077",
+      "exitCode": 1
+    },
+    "identicalParentReplies": {
+      "id": "2a6603dd-c847-4f20-8198-f07a1dff184e",
+      "exitCode": 1
+    },
+    "coldTeamError": "SESSION_NOT_LIVE",
+    "unscopedTeamRequest": "session/not-mapped",
+    "burstScopeBefore": 101,
+    "burstScopeAfter": 2
+  },
+  "suites": {
+    "h08final": {
+      "files": [
+        "test/runtime/tool-bridge.test.ts",
+        "test/runtime/m10-a7-loopback.test.ts",
+        "test/runtime/m8-b05-bridges.test.ts",
+        "test/runtime/m9-preset-rules.test.ts",
+        "test/runtime/h07-policy-refresh.test.ts"
+      ],
+      "pass": 55
+    },
+    "scopes": {
+      "files": [
+        "test/runtime/h07-recovery.test.ts",
+        "test/runtime/m10-a6-approval.test.ts",
+        "test/runtime/m10-tool-side-effect.test.ts",
+        "test/runtime/m10-a2-a5-dynamic-scope.integration.test.ts",
+        "test/runtime/m10-c5-permission-alias.test.ts"
+      ],
+      "pass": 25
+    },
+    "teamsfinal": {
+      "files": [
+        "test/runtime/m10-c4-s1-read-bridge.test.ts",
+        "test/runtime/m10-c4-s2-write-bridge.test.ts",
+        "test/runtime/m13-native-teams.integration.test.ts"
+      ],
+      "pass": 51
+    },
+    "app5": {
+      "files": [
+        "octoapp/components/native-agent-panel.test.tsx",
+        "octoapp/components/native-session-engine.test.tsx",
+        "octoapp/components/native-collab-panel.test.tsx",
+        "octoapp/utils/runtime-composition.test.ts",
+        "octoapp/pages/make/m15-t10-teams.test.ts"
+      ],
+      "pass": 39
+    }
+  },
+  "keepHost": [
+    {
+      "id": "0e2cb5c3-d2e8-401a-8f86-0999a9004106",
+      "exitCode": 0,
+      "workers": [
+        {
+          "worker": "A",
+          "project": "e59814e6-3",
+          "sdk": "1.14.41",
+          "reopenMs": 4494,
+          "events": [
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_initial_e59814e6-3"
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "recorded-e59814e6-3\n"
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "recorded-e59814e6-3\n"
+            },
+            {
+              "model": "test-model",
+              "action": "cat result.md",
+              "callID": "h07_check_e59814e6-3",
+              "result": "recorded-e59814e6-3\n"
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "RUN-e59814e6-3\n"
+            },
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_again_e59814e6-3",
+              "result": "RUN-e59814e6-3\n"
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "recorded-e59814e6-3\n"
+            }
+          ],
+          "reopen": "new-page",
+          "disconnected": true,
+          "writes": "write\nwrite\n"
+        },
+        {
+          "worker": "B",
+          "project": "8e38a45d-3",
+          "sdk": "1.14.41",
+          "reopenMs": 2179,
+          "events": [
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_initial_8e38a45d-3"
+            },
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_initial_8e38a45d-3",
+              "result": "The tool call was interrupted after it was recorded, but no result was durably recorded. Its outcome is unknown. Decide whether to retry from the tool semantics: retry only if the operation is read-only or idempotent; if it may have side effects, first verify external state or ask the user. Do not retry blindly."
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "Interrupted operation already submitted. Verify external state before proceeding."
+            },
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_retry_8e38a45d-3",
+              "result": "Interrupted operation already submitted. Verify external state before proceeding."
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "Previous outcome unknown. Check the external result and obtain explicit confirmation. Do not retry."
+            },
+            {
+              "model": "test-model",
+              "action": "cat result.md",
+              "callID": "h07_check_8e38a45d-3",
+              "result": "Previous outcome unknown. Check the external result and obtain explicit confirmation. Do not retry."
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "RUN-8e38a45d-3\n"
+            },
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_again_8e38a45d-3",
+              "result": "RUN-8e38a45d-3\n"
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "recorded-8e38a45d-3\n"
+            }
+          ],
+          "reopen": "new-page",
+          "disconnected": false,
+          "writes": "write\nwrite\n"
+        }
+      ]
+    },
+    {
+      "id": "7616aecc-7a62-4119-ad22-ed045b1ea43e",
+      "exitCode": 0,
+      "workers": [
+        {
+          "worker": "A",
+          "project": "1e3dee6a-f",
+          "sdk": "1.14.41",
+          "reopenMs": 4108,
+          "events": [
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_initial_1e3dee6a-f"
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "recorded-1e3dee6a-f\n"
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "recorded-1e3dee6a-f\n"
+            },
+            {
+              "model": "test-model",
+              "action": "cat result.md",
+              "callID": "h07_check_1e3dee6a-f",
+              "result": "recorded-1e3dee6a-f\n"
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "RUN-1e3dee6a-f\n"
+            },
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_again_1e3dee6a-f",
+              "result": "RUN-1e3dee6a-f\n"
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "recorded-1e3dee6a-f\n"
+            }
+          ],
+          "reopen": "reload",
+          "disconnected": true,
+          "writes": "write\nwrite\n"
+        },
+        {
+          "worker": "B",
+          "project": "4516f331-a",
+          "sdk": "1.14.41",
+          "reopenMs": 1806,
+          "events": [
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_initial_4516f331-a"
+            },
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_initial_4516f331-a",
+              "result": "The tool call was interrupted after it was recorded, but no result was durably recorded. Its outcome is unknown. Decide whether to retry from the tool semantics: retry only if the operation is read-only or idempotent; if it may have side effects, first verify external state or ask the user. Do not retry blindly."
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "Interrupted operation already submitted. Verify external state before proceeding."
+            },
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_retry_4516f331-a",
+              "result": "Interrupted operation already submitted. Verify external state before proceeding."
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "Previous outcome unknown. Check the external result and obtain explicit confirmation. Do not retry."
+            },
+            {
+              "model": "test-model",
+              "action": "cat result.md",
+              "callID": "h07_check_4516f331-a",
+              "result": "Previous outcome unknown. Check the external result and obtain explicit confirmation. Do not retry."
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "RUN-4516f331-a\n"
+            },
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_again_4516f331-a",
+              "result": "RUN-4516f331-a\n"
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "recorded-4516f331-a\n"
+            }
+          ],
+          "reopen": "reload",
+          "disconnected": false,
+          "writes": "write\nwrite\n"
+        }
+      ]
+    },
+    {
+      "id": "3fc064b7-7f5a-462d-81fc-fce4e4c70f26",
+      "exitCode": 0,
+      "workers": [
+        {
+          "worker": "A",
+          "project": "ef9721e8-6",
+          "sdk": "1.14.41",
+          "reopenMs": 3592,
+          "events": [
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_initial_ef9721e8-6"
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "recorded-ef9721e8-6\n"
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "recorded-ef9721e8-6\n"
+            },
+            {
+              "model": "test-model",
+              "action": "cat result.md",
+              "callID": "h07_check_ef9721e8-6",
+              "result": "recorded-ef9721e8-6\n"
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "RUN-ef9721e8-6\n"
+            },
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_again_ef9721e8-6",
+              "result": "RUN-ef9721e8-6\n"
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "recorded-ef9721e8-6\n"
+            }
+          ],
+          "reopen": "new-page",
+          "disconnected": true,
+          "writes": "write\nwrite\n"
+        },
+        {
+          "worker": "B",
+          "project": "fed502a9-a",
+          "sdk": "1.14.41",
+          "reopenMs": 2219,
+          "events": [
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_initial_fed502a9-a"
+            },
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_initial_fed502a9-a",
+              "result": "The tool call was interrupted after it was recorded, but no result was durably recorded. Its outcome is unknown. Decide whether to retry from the tool semantics: retry only if the operation is read-only or idempotent; if it may have side effects, first verify external state or ask the user. Do not retry blindly."
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "Interrupted operation already submitted. Verify external state before proceeding."
+            },
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_retry_fed502a9-a",
+              "result": "Interrupted operation already submitted. Verify external state before proceeding."
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "Previous outcome unknown. Check the external result and obtain explicit confirmation. Do not retry."
+            },
+            {
+              "model": "test-model",
+              "action": "cat result.md",
+              "callID": "h07_check_fed502a9-a",
+              "result": "Previous outcome unknown. Check the external result and obtain explicit confirmation. Do not retry."
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "RUN-fed502a9-a\n"
+            },
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_again_fed502a9-a",
+              "result": "RUN-fed502a9-a\n"
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "recorded-fed502a9-a\n"
+            }
+          ],
+          "reopen": "new-page",
+          "disconnected": false,
+          "writes": "write\nwrite\n"
+        }
+      ]
+    },
+    {
+      "id": "1ebda3fc-4dc4-40a6-b59b-dd2c354429e0",
+      "exitCode": 0,
+      "workers": [
+        {
+          "worker": "A",
+          "project": "5ecd36a9-3",
+          "sdk": "1.14.41",
+          "reopenMs": 3170,
+          "events": [
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_initial_5ecd36a9-3"
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "recorded-5ecd36a9-3\n"
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "recorded-5ecd36a9-3\n"
+            },
+            {
+              "model": "test-model",
+              "action": "cat result.md",
+              "callID": "h07_check_5ecd36a9-3",
+              "result": "recorded-5ecd36a9-3\n"
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "RUN-5ecd36a9-3\n"
+            },
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_again_5ecd36a9-3",
+              "result": "RUN-5ecd36a9-3\n"
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "recorded-5ecd36a9-3\n"
+            }
+          ],
+          "reopen": "reload",
+          "disconnected": true,
+          "writes": "write\nwrite\n"
+        },
+        {
+          "worker": "B",
+          "project": "8f078c2c-0",
+          "sdk": "1.14.41",
+          "reopenMs": 1837,
+          "events": [
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_initial_8f078c2c-0"
+            },
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_initial_8f078c2c-0",
+              "result": "The tool call was interrupted after it was recorded, but no result was durably recorded. Its outcome is unknown. Decide whether to retry from the tool semantics: retry only if the operation is read-only or idempotent; if it may have side effects, first verify external state or ask the user. Do not retry blindly."
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "Interrupted operation already submitted. Verify external state before proceeding."
+            },
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_retry_8f078c2c-0",
+              "result": "Interrupted operation already submitted. Verify external state before proceeding."
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "Previous outcome unknown. Check the external result and obtain explicit confirmation. Do not retry."
+            },
+            {
+              "model": "test-model",
+              "action": "cat result.md",
+              "callID": "h07_check_8f078c2c-0",
+              "result": "Previous outcome unknown. Check the external result and obtain explicit confirmation. Do not retry."
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "RUN-8f078c2c-0\n"
+            },
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_again_8f078c2c-0",
+              "result": "RUN-8f078c2c-0\n"
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "recorded-8f078c2c-0\n"
+            }
+          ],
+          "reopen": "reload",
+          "disconnected": false,
+          "writes": "write\nwrite\n"
+        }
+      ]
+    },
+    {
+      "id": "951ac0a0-76d9-407a-972b-aba4a9e916e7",
+      "exitCode": 0,
+      "workers": [
+        {
+          "worker": "A",
+          "project": "cb9b0513-a",
+          "sdk": "1.14.41",
+          "reopenMs": 3552,
+          "events": [
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_initial_cb9b0513-a"
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "recorded-cb9b0513-a\n"
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "recorded-cb9b0513-a\n"
+            },
+            {
+              "model": "test-model",
+              "action": "cat result.md",
+              "callID": "h07_check_cb9b0513-a",
+              "result": "recorded-cb9b0513-a\n"
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "RUN-cb9b0513-a\n"
+            },
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_again_cb9b0513-a",
+              "result": "RUN-cb9b0513-a\n"
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "recorded-cb9b0513-a\n"
+            }
+          ],
+          "reopen": "new-page",
+          "disconnected": true,
+          "writes": "write\nwrite\n"
+        },
+        {
+          "worker": "B",
+          "project": "7b607664-8",
+          "sdk": "1.14.41",
+          "reopenMs": 2154,
+          "events": [
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_initial_7b607664-8"
+            },
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_initial_7b607664-8",
+              "result": "The tool call was interrupted after it was recorded, but no result was durably recorded. Its outcome is unknown. Decide whether to retry from the tool semantics: retry only if the operation is read-only or idempotent; if it may have side effects, first verify external state or ask the user. Do not retry blindly."
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "Interrupted operation already submitted. Verify external state before proceeding."
+            },
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_retry_7b607664-8",
+              "result": "Interrupted operation already submitted. Verify external state before proceeding."
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "Previous outcome unknown. Check the external result and obtain explicit confirmation. Do not retry."
+            },
+            {
+              "model": "test-model",
+              "action": "cat result.md",
+              "callID": "h07_check_7b607664-8",
+              "result": "Previous outcome unknown. Check the external result and obtain explicit confirmation. Do not retry."
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "RUN-7b607664-8\n"
+            },
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_again_7b607664-8",
+              "result": "RUN-7b607664-8\n"
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "recorded-7b607664-8\n"
+            }
+          ],
+          "reopen": "new-page",
+          "disconnected": false,
+          "writes": "write\nwrite\n"
+        }
+      ]
+    },
+    {
+      "id": "9f7f82ee-292d-4dc1-9532-40683dcc3288",
+      "exitCode": 0,
+      "workers": [
+        {
+          "worker": "A",
+          "project": "926e959a-e",
+          "sdk": "1.14.41",
+          "reopenMs": 3473,
+          "events": [
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_initial_926e959a-e"
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "recorded-926e959a-e\n"
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "recorded-926e959a-e\n"
+            },
+            {
+              "model": "test-model",
+              "action": "cat result.md",
+              "callID": "h07_check_926e959a-e",
+              "result": "recorded-926e959a-e\n"
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "RUN-926e959a-e\n"
+            },
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_again_926e959a-e",
+              "result": "RUN-926e959a-e\n"
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "recorded-926e959a-e\n"
+            }
+          ],
+          "reopen": "reload",
+          "disconnected": true,
+          "writes": "write\nwrite\n"
+        },
+        {
+          "worker": "B",
+          "project": "c7dafa70-c",
+          "sdk": "1.14.41",
+          "reopenMs": 2021,
+          "events": [
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_initial_c7dafa70-c"
+            },
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_initial_c7dafa70-c",
+              "result": "The tool call was interrupted after it was recorded, but no result was durably recorded. Its outcome is unknown. Decide whether to retry from the tool semantics: retry only if the operation is read-only or idempotent; if it may have side effects, first verify external state or ask the user. Do not retry blindly."
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "Interrupted operation already submitted. Verify external state before proceeding."
+            },
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_retry_c7dafa70-c",
+              "result": "Interrupted operation already submitted. Verify external state before proceeding."
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "Previous outcome unknown. Check the external result and obtain explicit confirmation. Do not retry."
+            },
+            {
+              "model": "test-model",
+              "action": "cat result.md",
+              "callID": "h07_check_c7dafa70-c",
+              "result": "Previous outcome unknown. Check the external result and obtain explicit confirmation. Do not retry."
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "RUN-c7dafa70-c\n"
+            },
+            {
+              "model": "test-model",
+              "action": "sh append.sh",
+              "callID": "h07_again_c7dafa70-c",
+              "result": "RUN-c7dafa70-c\n"
+            },
+            {
+              "model": "test-model",
+              "action": "done",
+              "result": "recorded-c7dafa70-c\n"
+            }
+          ],
+          "reopen": "reload",
+          "disconnected": false,
+          "writes": "write\nwrite\n"
+        }
+      ]
+    }
+  ],
+  "H02": {
+    "id": "e24afe6c-69ae-4945-a00f-2753cf5c69af",
+    "exitCode": 0,
+    "workers": [
+      {
+        "worker": "A",
+        "first": "ses_d36d35aa8ffeBVCwdEedMNCNyV",
+        "second": "ses_d36d3436fffephPulVzFIIBvfu",
+        "reply": "once",
+        "result": [
+          "before-595b1521-f\n",
+          "other-595b1521-f\n"
+        ],
+        "events": [
+          {
+            "model": "test-model",
+            "action": "cat input.txt >> writes && cat input.txt",
+            "callID": "h02_first_595b1521-f"
+          },
+          {
+            "model": "test-model",
+            "action": "cat input.txt >> writes && cat input.txt",
+            "callID": "h02_second_595b1521-f"
+          },
+          {
+            "model": "test-model",
+            "action": "done",
+            "result": "other-595b1521-f\n"
+          },
+          {
+            "model": "test-model",
+            "action": "done",
+            "result": "before-595b1521-f\n"
+          }
+        ]
+      },
+      {
+        "worker": "B",
+        "first": "ses_d36d35ab3ffeBogYJklTrAIiQb",
+        "second": "ses_d36d3436affekLhrYXShV7XyDX",
+        "reply": "reject",
+        "result": [
+          "",
+          "other-c7181ad2-d\n"
+        ],
+        "events": [
+          {
+            "model": "test-model",
+            "action": "cat input.txt >> writes && cat input.txt",
+            "callID": "h02_first_c7181ad2-d"
+          },
+          {
+            "model": "test-model",
+            "action": "cat input.txt >> writes && cat input.txt",
+            "callID": "h02_second_c7181ad2-d"
+          },
+          {
+            "model": "test-model",
+            "action": "done",
+            "result": "other-c7181ad2-d\n"
+          },
+          {
+            "model": "test-model",
+            "action": "done",
+            "result": "Command not authorized. Do not retry."
+          }
+        ]
+      }
+    ]
+  },
+  "H04": {
+    "id": "8c22af20-cdb5-43d5-bdd1-ce793629cf37",
+    "exitCode": 0,
+    "workers": [
+      {
+        "worker": "A",
+        "session": "ses_d36947401ffe57j08Y3neUT374",
+        "events": [
+          {
+            "model": "test-model",
+            "action": "root",
+            "result": [
+              "team_task_create",
+              "team_task_create"
+            ]
+          },
+          {
+            "model": "test-model",
+            "action": "root",
+            "result": [
+              "subagent",
+              "subagent"
+            ]
+          },
+          {
+            "model": "test-model",
+            "action": "root",
+            "result": "progress-2"
+          },
+          {
+            "model": "test-model",
+            "action": "child-a",
+            "result": [
+              "team_task_list"
+            ]
+          },
+          {
+            "model": "test-model",
+            "action": "child-b",
+            "result": [
+              "team_task_list"
+            ]
+          },
+          {
+            "model": "test-model",
+            "action": "child-a",
+            "result": [
+              "team_task_update"
+            ]
+          },
+          {
+            "model": "test-model",
+            "action": "child-b",
+            "result": [
+              "team_task_update"
+            ]
+          },
+          {
+            "model": "test-model",
+            "action": "child-b",
+            "result": [
+              "team_task_update"
+            ]
+          },
+          {
+            "model": "test-model",
+            "action": "child-b",
+            "result": "done"
+          },
+          {
+            "model": "test-model",
+            "action": "child-a",
+            "result": [
+              "team_task_update"
+            ]
+          },
+          {
+            "model": "test-model",
+            "action": "root",
+            "result": "progress-10"
+          },
+          {
+            "model": "test-model",
+            "action": "child-a",
+            "result": "done"
+          },
+          {
+            "model": "test-model",
+            "action": "root",
+            "result": "summary"
+          }
+        ],
+        "completed": [
+          "child-b",
+          "child-a"
+        ],
+        "tasks": [
+          {
+            "id": "task-1",
+            "revision": 3,
+            "subject": "M13 native task A",
+            "description": "count a.txt",
+            "status": "completed",
+            "blockedBy": [],
+            "writeScopes": [
+              "a.txt"
+            ],
+            "ownerId": "b99b8d9d-a8da-434e-82ae-e16b7719cf1e",
+            "ownerName": "agent-1",
+            "ready": false,
+            "writeScopeWarnings": []
+          },
+          {
+            "id": "task-2",
+            "revision": 3,
+            "subject": "M13 native task B",
+            "description": "count b.txt",
+            "status": "completed",
+            "blockedBy": [],
+            "writeScopes": [
+              "b.txt"
+            ],
+            "ownerId": "d4441f95-134f-40e6-8881-20f0612bf44a",
+            "ownerName": "agent-2",
+            "ready": false,
+            "writeScopeWarnings": []
+          }
+        ]
+      },
+      {
+        "worker": "B",
+        "session": "ses_d36947afcffe6ZbY7X0vveNyGX",
+        "events": [
+          {
+            "model": "test-model",
+            "action": "root",
+            "result": [
+              "team_task_create",
+              "team_task_create"
+            ]
+          },
+          {
+            "model": "test-model",
+            "action": "root",
+            "result": [
+              "subagent",
+              "subagent"
+            ]
+          },
+          {
+            "model": "test-model",
+            "action": "root",
+            "result": "progress-2"
+          },
+          {
+            "model": "test-model",
+            "action": "child-b",
+            "result": [
+              "team_task_list"
+            ]
+          },
+          {
+            "model": "test-model",
+            "action": "child-a",
+            "result": [
+              "team_task_list"
+            ]
+          },
+          {
+            "model": "test-model",
+            "action": "child-a",
+            "result": [
+              "team_task_update"
+            ]
+          },
+          {
+            "model": "test-model",
+            "action": "child-b",
+            "result": [
+              "team_task_update"
+            ]
+          },
+          {
+            "model": "test-model",
+            "action": "child-b",
+            "result": [
+              "team_task_update"
+            ]
+          },
+          {
+            "model": "test-model",
+            "action": "child-b",
+            "result": "done"
+          },
+          {
+            "model": "test-model",
+            "action": "child-a",
+            "result": [
+              "team_task_update"
+            ]
+          },
+          {
+            "model": "test-model",
+            "action": "root",
+            "result": "progress-10"
+          },
+          {
+            "model": "test-model",
+            "action": "child-a",
+            "result": "done"
+          },
+          {
+            "model": "test-model",
+            "action": "root",
+            "result": "summary"
+          }
+        ],
+        "completed": [
+          "child-b",
+          "child-a"
+        ],
+        "tasks": [
+          {
+            "id": "task-1",
+            "revision": 3,
+            "subject": "M13 native task A",
+            "description": "count a.txt",
+            "status": "completed",
+            "blockedBy": [],
+            "writeScopes": [
+              "a.txt"
+            ],
+            "ownerId": "485e8756-9dd4-4f23-ba10-f5cc72f02194",
+            "ownerName": "agent-1",
+            "ready": false,
+            "writeScopeWarnings": []
+          },
+          {
+            "id": "task-2",
+            "revision": 3,
+            "subject": "M13 native task B",
+            "description": "count b.txt",
+            "status": "completed",
+            "blockedBy": [],
+            "writeScopes": [
+              "b.txt"
+            ],
+            "ownerId": "8915ef4d-dcd5-4257-a4e4-2dcec7139af6",
+            "ownerName": "agent-2",
+            "ready": false,
+            "writeScopeWarnings": []
+          }
+        ]
+      }
+    ]
+  },
+  "H02Recheck": {
+    "id": "d961a6c9-3a35-40cd-8542-84fc1b6826cf",
+    "exitCode": 0,
+    "workers": [
+      {
+        "worker": "A",
+        "first": "ses_d36920c5cffe68B8kGq7YhlXJi",
+        "second": "ses_d3691f97cffeEnyGtH4FP46zxe",
+        "reply": "once",
+        "result": [
+          "before-75ec8579-c\n",
+          "other-75ec8579-c\n"
+        ],
+        "events": [
+          {
+            "model": "test-model",
+            "action": "cat input.txt >> writes && cat input.txt",
+            "callID": "h02_first_75ec8579-c"
+          },
+          {
+            "model": "test-model",
+            "action": "cat input.txt >> writes && cat input.txt",
+            "callID": "h02_second_75ec8579-c"
+          },
+          {
+            "model": "test-model",
+            "action": "done",
+            "result": "other-75ec8579-c\n"
+          },
+          {
+            "model": "test-model",
+            "action": "done",
+            "result": "before-75ec8579-c\n"
+          }
+        ]
+      },
+      {
+        "worker": "B",
+        "first": "ses_d36920cc6ffeZvjE92QPL0NtoD",
+        "second": "ses_d3691f9d5ffeyvJRoUJiLWyizW",
+        "reply": "reject",
+        "result": [
+          "",
+          "other-756b488b-7\n"
+        ],
+        "events": [
+          {
+            "model": "test-model",
+            "action": "cat input.txt >> writes && cat input.txt",
+            "callID": "h02_first_756b488b-7"
+          },
+          {
+            "model": "test-model",
+            "action": "cat input.txt >> writes && cat input.txt",
+            "callID": "h02_second_756b488b-7"
+          },
+          {
+            "model": "test-model",
+            "action": "done",
+            "result": "other-756b488b-7\n"
+          },
+          {
+            "model": "test-model",
+            "action": "done",
+            "result": "Command not authorized. Do not retry."
+          }
+        ]
+      }
+    ]
+  },
+  "H03": {
+    "id": "a2b24f8c-4f84-4688-9652-18bb0d40499f",
+    "exitCode": 0,
+    "workers": [
+      {
+        "worker": "A",
+        "session": "ses_d3691517effeGrRFnIsIX5GW5d",
+        "events": [
+          {
+            "model": "test-model",
+            "action": "sh append.sh",
+            "callID": "h03_initial_d9b968ca-d"
+          },
+          {
+            "model": "test-model",
+            "action": "done",
+            "result": "recorded-d9b968ca-d\n"
+          }
+        ],
+        "writes": "write\n"
+      },
+      {
+        "worker": "B",
+        "session": "ses_d369152c4ffe3EkVlAz3zrZ8BD",
+        "events": [
+          {
+            "model": "test-model",
+            "action": "sh append.sh",
+            "callID": "h03_initial_f5e61442-1"
+          },
+          {
+            "model": "test-model",
+            "action": "done",
+            "result": "Command not authorized. Do not retry."
+          },
+          {
+            "model": "test-model",
+            "action": "sh append.sh",
+            "callID": "h03_stop_f5e61442-1",
+            "result": "Command not authorized. Do not retry."
+          }
+        ],
+        "writes": ""
+      }
+    ]
+  },
+  "H01": {
+    "id": "5392c161-17e9-4231-84c9-d7416051621c",
+    "exitCode": 0,
+    "workers": [
+      {
+        "result": {
+          "id": "H01",
+          "variant": "edit-and-test",
+          "layer": "U1",
+          "worker": "A",
+          "platform": "darwin-x64",
+          "dsh": "0.3.0-rc.2",
+          "node": "24.23.0",
+          "project": "8ebffa36-7",
+          "model": "test-model",
+          "writes": 1
+        },
+        "changed": [
+          "input.txt",
+          "writes"
+        ],
+        "session": "http://127.0.0.1:51263/make/ses_d369097cbffeDbF83mV70fqHOa",
+        "backend": "51261",
+        "frontend": "51263",
+        "modelPort": 51255,
+        "events": [
+          {
+            "model": "test-model",
+            "action": "cat input.txt"
+          },
+          {
+            "model": "test-model",
+            "action": "sh change.sh",
+            "result": "before-8ebffa36-7\n"
+          },
+          {
+            "model": "test-model",
+            "action": "sh verify.sh",
+            "result": "(no output)"
+          },
+          {
+            "model": "test-model",
+            "action": "done",
+            "result": "verified-8ebffa36-7\n"
+          }
+        ]
+      },
+      {
+        "result": {
+          "id": "H01",
+          "variant": "edit-and-test",
+          "layer": "U1",
+          "worker": "B",
+          "platform": "darwin-x64",
+          "dsh": "0.3.0-rc.2",
+          "node": "24.23.0",
+          "project": "e3158047-a",
+          "model": "test-model",
+          "writes": 1
+        },
+        "changed": [
+          "input.txt",
+          "writes"
+        ],
+        "session": "http://127.0.0.1:51264/make/ses_d369098cbffeHzZil8yB5rrDK0",
+        "backend": "51262",
+        "frontend": "51264",
+        "modelPort": 51260,
+        "events": [
+          {
+            "model": "test-model",
+            "action": "cat input.txt"
+          },
+          {
+            "model": "test-model",
+            "action": "sh change.sh",
+            "result": "before-e3158047-a\n"
+          },
+          {
+            "model": "test-model",
+            "action": "sh verify.sh",
+            "result": "(no output)"
+          },
+          {
+            "model": "test-model",
+            "action": "done",
+            "result": "verified-e3158047-a\n"
+          }
+        ]
+      }
+    ]
+  }
+}

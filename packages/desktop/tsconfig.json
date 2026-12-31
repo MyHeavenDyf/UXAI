@@ -12,6 +12,10 @@
     "resolveJsonModule": true,
     "strict": true,
     "isolatedModules": true,
+    "paths": {
+      "@opencode-ai/app": ["../app/node_modules/.ts-dist/src/index.d.ts"],
+      "@/*": ["../app/node_modules/.ts-dist/octoapp/*", "../app/node_modules/.ts-dist/src/*"]
+    },
     "noEmit": true,
     "emitDeclarationOnly": false,
     "outDir": "node_modules/.ts-dist",

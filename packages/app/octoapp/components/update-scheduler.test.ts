@@ -26,7 +26,7 @@ function mount(forceUpdate = false, enabled = true) {
     if (timer !== undefined) timers.delete(timer)
     Reflect.apply(realClear, globalThis, [timer])
   })
-  const [state, setState] = createStore({ enabled, dialog: false, onboarding: false, busy: false,
+  const [state, setState] = createStore({ enabled, dialog: false, onboarding: false, busy: false, readinessFailed: false,
     available: true, forceUpdate, failed: false, version: "3.3.3" })
   const events = { resume: () => {} }
   const shown: { forced?: boolean }[] = []
@@ -37,7 +37,10 @@ function mount(forceUpdate = false, enabled = true) {
   const dispose = render(() => createComponent(() => createUpdateChecker({
     platform: {
       checkUpdate: async () => ({ updateAvailable: state.available, version: state.version, forceUpdate: state.forceUpdate, failed: state.failed }),
-      checkUpdateReadiness: async () => ({ ready: untrack(() => !state.busy) }),
+      checkUpdateReadiness: async () => {
+        if (untrack(() => state.readinessFailed)) throw new Error("Readiness unavailable")
+        return { ready: untrack(() => !state.busy) }
+      },
       onResume: (callback) => { events.resume = callback; return () => {} },
     },
     startup: () => state.enabled,
@@ -106,6 +109,13 @@ test("forced prompts wait for background tasks even with automatic updates disab
   expect(app.shown).toEqual([])
   app.setState("busy", false)
   advance(1000)
+  await Bun.sleep(1)
+  expect(app.shown).toEqual([{ forced: true }])
+})
+
+test("forced prompts proceed when the readiness check fails", async () => {
+  const app = mount(true)
+  app.setState("readinessFailed", true)
   await Bun.sleep(1)
   expect(app.shown).toEqual([{ forced: true }])
 })

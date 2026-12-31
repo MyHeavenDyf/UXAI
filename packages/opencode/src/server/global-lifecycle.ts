@@ -27,14 +27,14 @@ export const disposeAllInstancesAndEmitGlobalDisposed = Effect.fn("Server.dispos
       // cachedGlobal 仍是旧值，该实例会一直保留旧 MCP 列表，直到下一次全局刷新。
       yield* config.invalidate()
       yield* options?.swallowErrors
-        ? store.disposeAll().pipe(
+        ? store.disposeAll("global-config-changed").pipe(
             Effect.catchCause((cause) =>
               Effect.sync(() => {
                 log.warn("global disposal failed", { cause })
               }),
             ),
           )
-        : store.disposeAll()
+        : store.disposeAll("global-config-changed")
       log.info("disposeAll:emit-disposed", { t: Date.now() })
       yield* emitGlobalDisposed
       log.info("disposeAll:done", { t: Date.now() })

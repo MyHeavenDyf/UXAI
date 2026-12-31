@@ -106,3 +106,42 @@
 - T4:**已完成**(第七批);残余:CI 首跑的 manifest 哈希可复现性验证(需推送后 CI run);0.4 适配属未来升级决策,不在 M16 范围
 - 本机环境:72 个基线失败(与版本无关);solid DOM 测试需 `--conditions=browser`(全部 octoapp DOM 测试受影响,非本分支引入)
 - M16 四任务(T0–T4)全部执行完毕;本记录后续批次仅追加修正或补验
+
+### 第九批(桌面端 GUI 实机走查:Plan 原语全链路 + 插件页冒烟)
+
+2026-12-30,DSH 基底桌面端(dev,`@deepseek-ai/dsh@0.3.0-rc.2`,glm-5.3 实模型),Playwright 经 CDP 9222 驱动真实窗口:
+
+- **Plan 原语全链路 PASS**:`/plan` 斜杠命令进入计划模式 → 发送规划请求 → 模型探索工作区(bash/glob/read ×6)→ `exit_plan_mode` 提交计划 → **NativePlanReview 实机渲染**(计划正文 Markdown、"批准计划"、反馈输入、"稍后答复"齐全,+116s 出现,时长为模型规划耗时非 UI 延迟)→ 点击"批准计划" → 3s 内审阅关闭、question 应答回传 DSH、会话退出计划模式继续执行(写入产物 ×2)。T1 的 GUI 走查缺口就此闭合。
+- **M17 插件页冒烟 PASS**(合入后首验):插件列表(行/版本 0.3.0-rc.2/启用禁用/内置受保护标签)、"发现"标签空状态("尚未配置插件来源"+ 添加索引入口)均正常。
+- 同批发现的与 M16 无关的桌面端缺陷见第十批(其中 1 项已修复)。
+
+### 第十批(端到端走查发现:1 项经裁定为设计行为,1 项缺陷记录未修)
+
+- **经用户裁定为设计行为(勿改)**:项目引导弹窗("选择项目&版本")**每次启动/刷新都会全屏重现、无关闭按钮、无 Esc 出口**——这是产品强制引导:用户点"确认"即关闭进入应用。走查中一度按缺陷处理并加了"返回用户自动跳过"的补丁(`octoapp/octo.tsx` OnboardingLayer,基于 `octo.welcome.shown` 跳过项目步骤),**用户裁决后已全部撤销,代码回到 HEAD 原样**。走查时观察到的"偶发自动消失"不影响该结论(最终仍以用户点击确认为主路径)。后续若再动 onboarding 逻辑,须先与产品确认。
+- **已记录未修(偶发,2 次实证,真缺陷)**:设置弹窗关闭竞态可残留**隐形遮罩**——`[data-component="dialog-overlay"]` 以 `aria-hidden="true"` + `pointer-events: auto` 滞留 DOM,全屏拦截一切点击且**不自愈**(11s+ 仍滞留,需 reload)。干净单次"开→Esc"不复现;触发条件疑为弹窗内容切换/异步重渲染期间发生编程式或穿透关闭(presence 退出动画事件丢失)。修复面在 `@opencode-ai/ui` dialog 的 presence 收尾,建议后续单独立项。
+- 次要观察(不计缺陷):composer 的目录选择芯片与 ProseMirror 中心区重叠(点击编辑器中心会点到芯片,点编辑器上部无碍);`aria-describedby="dir-error"` 在无错误时指向不存在的元素;walk 脚本 2.5s 截图窗口内 insight 懒加载可能未完成(误报空白,等待后正常)。
+
+### 第十一批(前端×DSH 底座全量按钮级 E2E:1 个 P0 崩溃修复 + 3 项排查结论)
+
+工具:CDP 9222 + Playwright 按钮走查器(MutationObserver+请求窗口判定,共扫 make 闲置/会话视图/设置七标签/insight/技能库/优秀实践/设计系统/定时任务,约 300+ 按钮点击),console/pageerror/4xx-5xx 全程采集。
+
+- **已修复 P0(本批提交)**:会话视图 → 定时任务页 → `#/make` 的导航**必现整应用崩溃**(全屏"出了点问题"错误页)。根因:首个 `InsightTurn` 的 `messageID={userMessages()[0].id}` 等 10 处 props 是 Solid 惰性 getter,卸载竞态中 `userMessages()` 先清空、Show 卸载未完成时 getter 重求值 → `TypeError: Cannot read properties of undefined (reading 'id')` → 击穿 ErrorBoundary。修复:新增 `firstUserMessage()` memo,10 处 props 全部空安全化 + `isHiddenTaskPromptMessage` 加空消息守卫。**验证**:原崩溃路径 5 轮零崩溃、计划会话渲染回归、新发送全链路回归、typecheck 0、visible-message/message-order 22 pass。
+- **排查后非缺陷 ①**:Studio 权限/prompt-tags 502/400——dev 渠道把 Studio 图像服务指向 `localhost:3000` 本地 mock(未运行),环境依赖;前端已按 error 状态降级,beta/prod 渠道走真实网关。
+- **排查后非缺陷 ②**:`/experimental/runtime/plugins/events` 的 requestfailed——SSE 连接在弹窗关闭时按 AbortSignal 正常中止+重连;直连实测 200。
+- **排查后未复现(记录在案)**:某单一实例窗口内模型芯片/Addon 触发器对真实鼠标点击无响应(合成点击正常),证据链指向弹层受控状态与 DOM 脱锁(`store.open=true` 但菜单未挂载/aria-expanded=false);该实例整页 reload 后 6 组复现尝试(序列重放/12 轮快速开关压力/HMR 触发/干净状态)全部无法复现。疑与该实例特定历史(疑似 HMR 热更后响应式图损伤)相关,未证实为产品缺陷;若再出现,优先记录当时操作序列。
+- **卡顿测量**:发送→回复 3.9s(纯模型耗时),主线程 0 冻结样本、0 long task、0 慢查询([octo:query] ≥300ms 无)——核心链路无可测卡顿。
+- 走查器的 NOOP 大宗为坐标失效假象(侧栏列表虚拟化重渲染),定位器点击复核全部正常。
+
+### 第十二批(动作交互全测 + 客户端↔后端连接面审计:侧栏死列表根因修复)
+
+**动作类交互实测**(此前走查器刻意跳过的破坏性/状态类操作,用一次性会话驱动):
+- 停止/中止 ✅:提交按钮在回合进行中变形为停止键(`icon=stop`),点击→`POST /session/{id}/abort` 200→回合终止。专用 `prompt-stop` 按钮仅在 prompt 提交窗口显示;回合内中止另有"中止对话"按钮但仅在阻塞 ≥180s 时出现(设计如此,非缺陷)。
+- 删除 ✅:侧栏右键→删除→确认弹窗→服务端删除;修复后同步发 `session.deleted` 事件,侧栏实时移除。
+- 重命名 ✅:右键→重命名→行内输入框→回车;修复后发 `session.updated`,标题实时更新。
+- 置顶 ✅;分享菜单项在本会话状态未出现(条件渲染,记录未深究);附件/上传链路未驱动(记录为后续项)。
+
+**P0 接缝 bug 修复(本批核心,双栈 6 处)**:DSH 运行时分支的会话创建/更新/删除**从不发布 `session.created`/`session.updated`/`session.deleted` 总线事件**(遗留 svc 走 SyncEvent 全发)→ 前端会话列表(监听这三类事件做实时增删改)**完全死掉**——新建/重命名/删除的会话都要 reload 才在侧栏出现/消失。实机抓证:新会话整回合期间 SSE 只有 `message.*`/`session.status`/`session.idle`,三类列表事件一条没有。修复:`instance/session.ts`(Hono)+ `httpapi/handlers/session.ts`(HttpApi)的 create/update/delete 运行时分支各补一次 `Bus.publish`(与 event-bridge 同通道、chat-migration 同先例;删除先取 info 再删;fire-and-forget,发布失败不影响请求)。**双栈 parity 同批保持**。
+- **live 验证**:新建会话→`session.created` 到达 SSE+侧栏免 reload 出现(严格计数 1→2);重命名→`session.updated`+标题实时换;删除→`session.deleted`+侧栏 2→1 实时移除。
+- typecheck(opencode)exit 0;httpapi 双栈 parity 测试套件的失败集经基线对照为机器时序抖动(同一测试三次运行失败集不同、单跑全过),非本补丁引入。
+
+**连接面终审**:全页面+全部设置标签+会话创建/发送一趟巡游,采集全部请求——**24 个端点全部 2xx/3xx,零失败**(已知环境项除外:dev 渠道 Studio 图像服务指向未运行的 localhost:3000 mock)。

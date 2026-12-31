@@ -5,8 +5,10 @@ import { Button } from "@opencode-ai/ui/button"
 import { Component, createSignal, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { usePlatform } from "@/context/platform"
+import { updateFeedback } from "@/utils/update-feedback"
 import { useLanguage } from "@/context/language"
 import { Icon } from "@opencode-ai/ui/icon"
+import { sanitizeErrorText } from "@opencode-ai/core/error-business"
 
 export type InitError = {
   name: string
@@ -63,11 +65,11 @@ function formatInitError(error: InitError, t: Translator): string {
     }
     case "ProviderAuthError": {
       const providerID = typeof data.providerID === "string" ? data.providerID : t("common.unknown")
-      const message = typeof data.message === "string" ? data.message : json(data.message)
+      const message = typeof data.message === "string" ? sanitizeErrorText(data.message) : json(data.message)
       return t("error.chain.providerAuthFailed", { provider: providerID, message })
     }
     case "APIError": {
-      const message = typeof data.message === "string" ? data.message : t("error.chain.apiError")
+      const message = typeof data.message === "string" ? sanitizeErrorText(data.message) || t("error.chain.apiError") : t("error.chain.apiError")
       const lines: string[] = [message]
 
       if (typeof data.statusCode === "number") {
@@ -76,10 +78,6 @@ function formatInitError(error: InitError, t: Translator): string {
 
       if (typeof data.isRetryable === "boolean") {
         lines.push(t("error.chain.retryable", { retryable: data.isRetryable }))
-      }
-
-      if (typeof data.responseBody === "string" && data.responseBody) {
-        lines.push(t("error.chain.responseBody", { body: data.responseBody }))
       }
 
       return lines.join("\n")
@@ -137,10 +135,10 @@ function formatInitError(error: InitError, t: Translator): string {
       return [line, ...issues].join("\n")
     }
     case "UnknownError":
-      return typeof data.message === "string" ? data.message : json(data)
+      return typeof data.message === "string" ? sanitizeErrorText(data.message) || t("error.chain.unknown") : t("error.chain.unknown")
     default:
-      if (typeof data.message === "string") return data.message
-      return json(data)
+      if (typeof data.message === "string") return sanitizeErrorText(data.message) || t("error.chain.unknown")
+      return t("error.chain.unknown")
   }
 }
 
@@ -224,20 +222,22 @@ export const ErrorPage: Component<ErrorPageProps> = (props) => {
   const [store, setStore] = createStore({
     checking: false,
     version: undefined as string | undefined,
-    actionError: undefined as string | undefined,
+    updateMessage: undefined as string | undefined,
   })
 
   async function checkForUpdates() {
     if (!platform.checkUpdate) return
-    setStore("checking", true)
+    setStore({ checking: true, version: undefined, updateMessage: undefined })
     await platform
       .checkUpdate()
       .then((result) => {
-        setStore("actionError", undefined)
-        if (result.updateAvailable && result.version) setStore("version", result.version)
+        if (result.failed) return setStore("updateMessage", "暂时无法检查更新，请稍后再试。")
+        if (!result.updateAvailable) return setStore("updateMessage", "当前已是最新版本。")
+        setStore("version", result.version)
       })
       .catch((err) => {
-        setStore("actionError", formatError(err, language.t))
+        console.warn("Update check failed", err)
+        setStore("updateMessage", "暂时无法检查更新，请稍后再试。")
       })
       .finally(() => {
         setStore("checking", false)
@@ -248,9 +248,10 @@ export const ErrorPage: Component<ErrorPageProps> = (props) => {
     if (!platform.updateAndRestart) return
     await platform
       .updateAndRestart()
-      .then(() => setStore("actionError", undefined))
+      .then((issue) => setStore("updateMessage", issue ? updateFeedback[issue].message : undefined))
       .catch((err) => {
-        setStore("actionError", formatError(err, language.t))
+        console.warn("Update request failed", err)
+        setStore("updateMessage", updateFeedback.unknown.message)
       })
   }
 
@@ -309,8 +310,8 @@ export const ErrorPage: Component<ErrorPageProps> = (props) => {
             </Show>
           </Show> */}
         </div>
-        <Show when={store.actionError}>
-          {(message) => <p class="text-xs text-text-danger-base text-center max-w-2xl">{message()}</p>}
+        <Show when={store.updateMessage}>
+          {(message) => <p role="status" class="text-[13px] text-[#cf1322] text-center max-w-2xl">{message()}</p>}
         </Show>
         <div class="flex flex-col items-center gap-2">
           <div class="flex items-center justify-center gap-1">

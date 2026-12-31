@@ -1,3 +1,4 @@
+import { octoWarn } from "@/utils/octo-log"
 import { createEffect, onCleanup, type JSX } from "solid-js"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import type { SnapshotFileDiff, VcsFileDiff } from "@opencode-ai/sdk/v2"
@@ -57,7 +58,7 @@ export function SessionReviewTab(props: SessionReviewTabProps) {
       .read({ path })
       .then((x) => x.data)
       .catch((error) => {
-        console.debug("[session-review] failed to read file", { path, error })
+        octoWarn("[session-review] failed to read file", { path, error })
         return undefined
       })
   }

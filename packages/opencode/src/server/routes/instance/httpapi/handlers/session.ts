@@ -5,7 +5,12 @@ import { Bus } from "@/bus"
 import { Command } from "@/command"
 import { Permission } from "@/permission"
 import { PermissionID } from "@/permission/schema"
-import { configureModelsApiHeaders } from "@/plugin/model-headers"
+import {
+  authGenerationFromHeaders,
+  abortGenerationFromHeaders,
+  configureModelsApiHeaders,
+  requestAccount,
+} from "@/plugin/model-headers"
 import { SessionShare } from "@/share/session"
 import { Session } from "@/session/session"
 import {
@@ -19,6 +24,8 @@ import { previewSession } from "@/session/share-preview"
 import { SessionCompaction } from "@/session/compaction"
 import { MessageV2 } from "@/session/message-v2"
 import { SessionPrompt } from "@/session/prompt"
+import { SessionContinue } from "@/session/continue"
+import { ModelRouting } from "@/session/model-routing"
 import { SessionRevert } from "@/session/revert"
 import { SessionRunState } from "@/session/run-state"
 import { SessionStatus } from "@/session/status"
@@ -58,6 +65,7 @@ import { engineForSession } from "@/runtime/engine"
 import {
   commandRuntimeSession,
   commandRuntimeNative,
+  continueRuntimeSession,
   runWithRuntimeCommandContext,
   nativeCommandMessage,
   forkRuntimeSession,
@@ -94,6 +102,7 @@ import * as SessionError from "./session-errors"
 import { ApiBadRequestError, notFound } from "../errors"
 import { runtimeUnsupportedResponse } from "../../runtime-session-policy"
 import { exportRuntimeSession, shareRuntimeSession } from "@/runtime/portable"
+import { elapsedMs, PerfPrefix, PerfTrace, perfDebug, perfInfo, perfWarn, traceIDFrom } from "@/util/perf"
 
 const log = Log.create({ service: "session-httpapi" })
 
@@ -113,24 +122,59 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     const bus = yield* Bus.Service
     const scope = yield* Scope.Scope
 
+    const taskIdentity = (headers: Record<string, string | undefined>) => {
+      const generation = authGenerationFromHeaders(headers)
+      if (!generation) return undefined
+      return { generation, account: requestAccount(headers) }
+    }
+
+    const continueOwnership = Effect.fnUntraced(function* (
+      sessionID: SessionID,
+      headers: Record<string, string | undefined>,
+    ) {
+      const owner = yield* runState.taskOwner(sessionID)
+      const account = requestAccount(headers)
+      if (owner?.account && owner.account !== account)
+        return yield* Effect.fail(new HttpApiError.Forbidden({}))
+    })
+
     const list = Effect.fn("SessionHttpApi.list")(function* (ctx: { query: typeof ListQuery.Type }) {
-      log.info("list:enter", {
+      const request = yield* HttpServerRequest.HttpServerRequest
+      const traceId = traceIDFrom(request.headers)
+      yield* Effect.sync(() => PerfTrace.enter(traceId))
+      const startedAt = performance.now()
+      perfDebug(PerfPrefix.session, "request.start", {
+        traceId,
         scope: ctx.query.scope,
         directory: ctx.query.directory,
         path: ctx.query.path,
         start: ctx.query.start,
         limit: ctx.query.limit,
-      })
-      const result = yield* session.list({
-        directory: ctx.query.scope === "project" ? undefined : ctx.query.directory,
-        scope: ctx.query.scope,
-        path: ctx.query.path,
         roots: ctx.query.roots,
-        start: ctx.query.start,
-        search: ctx.query.search,
-        limit: ctx.query.limit,
-        category: ctx.query.category,
+        hasSearch: !!ctx.query.search,
+        hasCategory: !!ctx.query.category,
       })
+      const result = yield* session.list(
+        {
+          directory: ctx.query.scope === "project" ? undefined : ctx.query.directory,
+          scope: ctx.query.scope,
+          path: ctx.query.path,
+          roots: ctx.query.roots,
+          start: ctx.query.start,
+          search: ctx.query.search,
+          limit: ctx.query.limit,
+          category: ctx.query.category,
+        },
+        { traceId },
+      )
+      const totalMs = elapsedMs(startedAt)
+      perfInfo(PerfPrefix.session, "request.complete", {
+        traceId,
+        status: 200,
+        totalDurationMs: totalMs,
+        resultCount: result.length,
+      })
+      if (totalMs > 500) perfWarn(PerfPrefix.slow, "session.request", { traceId, totalMs, resultCount: result.length })
       log.info("list:success", { count: Array.isArray(result) ? result.length : "n/a" })
       // Phase 8.4: DSH sessions join the same list (parity with the Hono backend).
       if (!runtimeEnabled()) return result
@@ -271,6 +315,16 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
           catch: () => new HttpApiError.BadRequest({}),
         })
       }
+      const request = yield* HttpServerRequest.HttpServerRequest
+      const traceId = traceIDFrom(request.headers)
+      yield* Effect.sync(() => PerfTrace.enter(traceId))
+      const startedAt = performance.now()
+      perfDebug(PerfPrefix.message, "request.start", {
+        traceId,
+        sessionID: ctx.params.sessionID,
+        limit: ctx.query.limit,
+        hasBefore: !!ctx.query.before,
+      })
       if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) {
         // Phase 8.4 / R-46: a DSH session's history is projected from its event
         // log. P1-02: a paginated request must take the paging branch — the
@@ -283,8 +337,18 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
           const inspected = inspectMessages(rows)
           const headers = invalidMessagesHeaders(inspected.invalid)
           const cursor = Array.isArray(paged) ? undefined : paged.cursor
+          const totalMs = elapsedMs(startedAt)
+          perfInfo(PerfPrefix.message, "request.complete", {
+            traceId,
+            status: 200,
+            totalDurationMs: totalMs,
+            resultCount: inspected.valid.length,
+            more: !!cursor,
+          })
+          if (totalMs > 500) {
+            perfWarn(PerfPrefix.slow, "message.request", { traceId, totalMs, resultCount: inspected.valid.length })
+          }
           if (!cursor) return HttpServerResponse.jsonUnsafe(inspected.valid, { headers })
-          const request = yield* HttpServerRequest.HttpServerRequest
           const url = Option.getOrElse(HttpServerRequest.toURL(request), () => new URL(request.url, "http://localhost"))
           url.searchParams.set("limit", String(ctx.query.limit))
           url.searchParams.set("before", cursor)
@@ -295,8 +359,18 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       }
       yield* SessionError.mapStorageNotFound(session.get(ctx.params.sessionID))
       if (ctx.query.limit === undefined || ctx.query.limit === 0) {
-        const all = yield* session.messages({ sessionID: ctx.params.sessionID })
+        const all = yield* session.messages({ sessionID: ctx.params.sessionID }, { traceId })
         const inspected = inspectMessages(all)
+        const totalMs = elapsedMs(startedAt)
+        perfInfo(PerfPrefix.message, "request.complete", {
+          traceId,
+          status: 200,
+          totalDurationMs: totalMs,
+          resultCount: inspected.valid.length,
+        })
+        if (totalMs > 500) {
+          perfWarn(PerfPrefix.slow, "message.request", { traceId, totalMs, resultCount: inspected.valid.length })
+        }
         return HttpServerResponse.jsonUnsafe(inspected.valid, { headers: invalidMessagesHeaders(inspected.invalid) })
       }
 
@@ -304,13 +378,24 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
         sessionID: ctx.params.sessionID,
         limit: ctx.query.limit,
         before: ctx.query.before,
+        traceId,
       })
       const inspected = inspectMessages(page.items)
+      const totalMs = elapsedMs(startedAt)
+      perfInfo(PerfPrefix.message, "request.complete", {
+        traceId,
+        status: 200,
+        totalDurationMs: totalMs,
+        resultCount: page.items.length,
+        more: !!page.cursor,
+      })
+      if (totalMs > 500) {
+        perfWarn(PerfPrefix.slow, "message.request", { traceId, totalMs, resultCount: page.items.length })
+      }
       if (!page.cursor) {
         return HttpServerResponse.jsonUnsafe(inspected.valid, { headers: invalidMessagesHeaders(inspected.invalid) })
       }
 
-      const request = yield* HttpServerRequest.HttpServerRequest
       // toURL() honors the Host + x-forwarded-proto headers, so the Link
       // header echoes the real origin instead of a hard-coded localhost.
       const url = Option.getOrElse(HttpServerRequest.toURL(request), () => new URL(request.url, "http://localhost"))
@@ -364,6 +449,14 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
               : { studio_creation_id: ctx.payload.studio_creation_id }),
           }),
         )
+        // 遗留 svc.create 经 SyncEvent 发布 session.created(SSE → 前端会话列表实时刷新);
+        // runtime 分支此前不发,新会话要 reload 才出现在侧栏。对齐遗留语义补发(与 Hono
+        // 孪生分支一致);失败只影响列表自刷,不让创建请求报错。
+        yield* Effect.promise(() => Bus.publish(Session.Event.Created, { sessionID: created.id, info: created })).pipe(
+          Effect.catchCause((cause) =>
+            Effect.sync(() => log.warn("session.created publish failed", { sessionID: created.id, cause: String(cause) })),
+          ),
+        )
         return HttpServerResponse.jsonUnsafe(created, { headers: { [RUNTIME_HEADER]: "dsh" } })
       }
       return yield* shareSvc.create(ctx.payload)
@@ -389,10 +482,19 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
 
     const remove = Effect.fn("SessionHttpApi.remove")(function* (ctx: { params: { sessionID: SessionID } }) {
       if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) {
+        // 删除前先取 info:session.deleted 事件需要完整会话负载(前端按 info.id 从列表
+        // 摘除);与遗留 svc.remove 的发布语义及 Hono 孪生分支对齐。
+        const info = yield* Effect.promise(() => getRuntimeSessionInfo(ctx.params.sessionID))
+        if (info === undefined) return yield* Effect.fail(notFound("session not found"))
         const deleted = yield* Effect.promise(() => deleteRuntimeSession(ctx.params.sessionID))
         if (deleted === undefined) return yield* Effect.fail(notFound("session not found"))
         // M9-13: the turn could not be stopped, so nothing was deleted.
         if (deleted === false) return yield* new HttpApiError.Conflict({})
+        yield* Effect.promise(() => Bus.publish(Session.Event.Deleted, { sessionID: ctx.params.sessionID, info })).pipe(
+          Effect.catchCause((cause) =>
+            Effect.sync(() => log.warn("session.deleted publish failed", { sessionID: ctx.params.sessionID, cause: String(cause) })),
+          ),
+        )
         return HttpServerResponse.jsonUnsafe(true, { headers: { [RUNTIME_HEADER]: "dsh" } })
       }
       yield* SessionError.mapStorageNotFound(session.remove(ctx.params.sessionID))
@@ -428,6 +530,14 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
           info = yield* Effect.promise(() => setRuntimeSessionSortOrder(ctx.params.sessionID, payload.sort_order!))
         }
         if (!info) return yield* Effect.fail(notFound("session not found"))
+        // 与遗留 svc 的 setTitle/setPinned/… 各自发布 session.updated 对齐(同 Hono 孪生
+        // 分支):runtime 分支此前不发,重命名/置顶/归档后侧栏要 reload 才更新。合并为一次
+        // 最终态发布。
+        yield* Effect.promise(() => Bus.publish(Session.Event.Updated, { sessionID: ctx.params.sessionID, info })).pipe(
+          Effect.catchCause((cause) =>
+            Effect.sync(() => log.warn("session.updated publish failed", { sessionID: ctx.params.sessionID, cause: String(cause) })),
+          ),
+        )
         return HttpServerResponse.jsonUnsafe(info, { headers: { [RUNTIME_HEADER]: "dsh" } })
       }
       const current = yield* SessionError.mapStorageNotFound(session.get(ctx.params.sessionID))
@@ -483,10 +593,19 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
           ),
         )
         if (!created) return runtimeUnsupportedResponse("session.fork")
-        return HttpServerResponse.jsonUnsafe(created, { headers: { [RUNTIME_HEADER]: "dsh" } })
+        const title = ctx.payload.title
+        if (title === undefined) {
+          return HttpServerResponse.jsonUnsafe(created, { headers: { [RUNTIME_HEADER]: "dsh" } })
+        }
+        const titled = yield* Effect.promise(() => renameRuntimeSession(created.id, title))
+        return HttpServerResponse.jsonUnsafe(titled ?? created, { headers: { [RUNTIME_HEADER]: "dsh" } })
       }
       return yield* SessionError.mapStorageNotFound(
-        session.fork({ sessionID: ctx.params.sessionID, messageID: ctx.payload.messageID }),
+        session.fork({
+          sessionID: ctx.params.sessionID,
+          messageID: ctx.payload.messageID,
+          title: ctx.payload.title,
+        }),
       )
     })
 
@@ -495,8 +614,9 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
         const handled = yield* Effect.promise(() => abortRuntimeSession(ctx.params.sessionID))
         if (handled) return HttpServerResponse.jsonUnsafe(true, { headers: { [RUNTIME_HEADER]: "dsh" } })
       }
-      yield* promptSvc.cancel(ctx.params.sessionID)
-      return true
+      const request = yield* HttpServerRequest.HttpServerRequest
+      const expected = abortGenerationFromHeaders(request.headers)
+      return yield* promptSvc.cancel(ctx.params.sessionID, expected)
     })
 
     const init = Effect.fn("SessionHttpApi.init")(function* (ctx: {
@@ -504,13 +624,18 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       payload: typeof InitPayload.Type
     }) {
       if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) return runtimeUnsupportedResponse("session.init")
-      yield* promptSvc.command({
-        sessionID: ctx.params.sessionID,
-        messageID: ctx.payload.messageID,
-        model: `${ctx.payload.providerID}/${ctx.payload.modelID}`,
-        command: Command.Default.INIT,
-        arguments: "",
-      })
+      const request = yield* HttpServerRequest.HttpServerRequest
+      configureModelsApiHeaders(request.headers)
+      yield* promptSvc.command(
+        {
+          sessionID: ctx.params.sessionID,
+          messageID: ctx.payload.messageID,
+          model: `${ctx.payload.providerID}/${ctx.payload.modelID}`,
+          command: Command.Default.INIT,
+          arguments: "",
+        },
+        taskIdentity(request.headers),
+      )
       return true
     })
 
@@ -531,21 +656,42 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       payload: typeof SummarizePayload.Type
     }) {
       if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) return runtimeUnsupportedResponse("session.summarize")
+      const request = yield* HttpServerRequest.HttpServerRequest
+      configureModelsApiHeaders(request.headers)
       yield* revertSvc.cleanup(yield* SessionError.mapStorageNotFound(session.get(ctx.params.sessionID)))
       const messages = yield* session.messages({ sessionID: ctx.params.sessionID })
       const defaultAgent = yield* agentSvc.defaultAgent()
       const currentAgent = messages.findLast((message) => message.info.role === "user")?.info.agent ?? defaultAgent
+      const requested = { providerID: ctx.payload.providerID, modelID: ctx.payload.modelID }
+      const history = ModelRouting.isAuto(requested)
+        ? messages.findLast((message) => {
+            if (message.info.role !== "user") return false
+            const model = message.info.model
+            return model.autoCandidates !== undefined || (ModelRouting.isAuto(model) && model.candidates !== undefined)
+          })
+        : undefined
+      const historyCandidates =
+        history?.info.role === "user"
+          ? (history.info.model.autoCandidates ?? history.info.model.candidates)
+          : undefined
+      const candidates = ModelRouting.isAuto(requested)
+        ? (ctx.payload.autoCandidates ?? ctx.payload.candidates ?? historyCandidates)
+        : undefined
+      if (ModelRouting.isAuto(requested)) {
+        yield* ModelRouting.requireCandidates(candidates).pipe(Effect.orDie)
+      }
 
       yield* compactSvc.create({
         sessionID: ctx.params.sessionID,
         agent: currentAgent,
         model: {
-          providerID: ctx.payload.providerID,
-          modelID: ctx.payload.modelID,
+          ...requested,
+          ...(candidates !== undefined ? { candidates: [...candidates] } : {}),
+          ...(ctx.payload.variant !== undefined ? { variant: ctx.payload.variant } : {}),
         },
         auto: ctx.payload.auto ?? false,
       })
-      yield* promptSvc.loop({ sessionID: ctx.params.sessionID })
+      yield* promptSvc.loop({ sessionID: ctx.params.sessionID }, taskIdentity(request.headers))
       return true
     })
 
@@ -553,7 +699,8 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID }
       payload: typeof PromptPayload.Type
     }) {
-      configureModelsApiHeaders((yield* HttpServerRequest.HttpServerRequest).headers)
+      const request = yield* HttpServerRequest.HttpServerRequest
+      configureModelsApiHeaders(request.headers)
       if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) {
         // P0-04: unsupported prompt parameters are reported explicitly and the
         // model/reasoning selection is applied through the control plane.
@@ -561,7 +708,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
         if (ignored.length > 0) yield* Effect.logWarning("runtime.unsupported_prompt_field", { sessionID: ctx.params.sessionID, fields: ignored })
         yield* Effect.promise(() => selectRuntimeModel(ctx.params.sessionID, ctx.payload as never))
         const key = submitKeyFrom(
-          (yield* HttpServerRequest.HttpServerRequest).headers["x-opencode-idempotency-key"],
+          request.headers["x-opencode-idempotency-key"],
           (ctx.payload as { messageID?: unknown }).messageID,
         )
         const picked = (ctx.payload as { model?: { providerID?: string; modelID?: string } }).model
@@ -600,15 +747,19 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
         }
         if (message) return HttpServerResponse.jsonUnsafe(message, { headers: { [RUNTIME_HEADER]: "dsh" } })
       }
+      const identity = taskIdentity(request.headers)
       const instance = yield* InstanceState.context
       const workspace = yield* InstanceState.workspaceID
       return HttpServerResponse.stream(
         Stream.fromEffect(
           promptSvc
-            .prompt({
-              ...ctx.payload,
-              sessionID: ctx.params.sessionID,
-            })
+            .prompt(
+              {
+                ...ctx.payload,
+                sessionID: ctx.params.sessionID,
+              },
+              identity,
+            )
             .pipe(Effect.provideService(InstanceRef, instance), Effect.provideService(WorkspaceRef, workspace)),
         ).pipe(
           Stream.map((message) => JSON.stringify(message)),
@@ -622,7 +773,8 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID }
       payload: typeof PromptPayload.Type
     }) {
-      configureModelsApiHeaders((yield* HttpServerRequest.HttpServerRequest).headers)
+      const request = yield* HttpServerRequest.HttpServerRequest
+      configureModelsApiHeaders(request.headers)
       if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) {
         const ignored = unsupportedPromptFields(ctx.payload as Record<string, unknown>)
         if (ignored.length > 0) yield* Effect.logWarning("runtime.unsupported_prompt_field", { sessionID: ctx.params.sessionID, fields: ignored })
@@ -630,7 +782,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
         // P0-05: no silent fallback for DSH sessions; a failed enqueue is an
         // error, and a retried request with the same key reuses its receipt.
         const key = submitKeyFrom(
-          (yield* HttpServerRequest.HttpServerRequest).headers["x-opencode-idempotency-key"],
+          request.headers["x-opencode-idempotency-key"],
           (ctx.payload as { messageID?: unknown }).messageID,
         )
         const picked = (ctx.payload as { model?: { providerID?: string; modelID?: string } }).model
@@ -670,7 +822,8 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
         }
         return HttpApiSchema.NoContent.make()
       }
-      yield* promptSvc.prompt({ ...ctx.payload, sessionID: ctx.params.sessionID }).pipe(
+      const identity = taskIdentity(request.headers)
+      yield* promptSvc.prompt({ ...ctx.payload, sessionID: ctx.params.sessionID }, identity).pipe(
         Effect.catchCause((cause) =>
           Effect.gen(function* () {
             yield* Effect.logError("prompt_async failed", { sessionID: ctx.params.sessionID, cause })
@@ -685,10 +838,33 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       return HttpApiSchema.NoContent.make()
     })
 
+    const continueSession = Effect.fn("SessionHttpApi.continueSession")(function* (ctx: {
+      params: { sessionID: SessionID }
+    }) {
+      const request = yield* HttpServerRequest.HttpServerRequest
+      configureModelsApiHeaders(request.headers)
+      if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) {
+        const message = yield* Effect.promise(() => continueRuntimeSession(ctx.params.sessionID))
+        if (!message) return yield* Effect.fail(new HttpApiError.BadRequest({}))
+        return HttpServerResponse.jsonUnsafe(message, { headers: { [RUNTIME_HEADER]: "dsh" } })
+      }
+      yield* SessionError.mapStorageNotFound(session.get(ctx.params.sessionID))
+      yield* continueOwnership(ctx.params.sessionID, request.headers)
+      const messages = yield* session.messages({ sessionID: ctx.params.sessionID })
+      const last = messages.at(-1)
+      if (!last) return yield* Effect.fail(new HttpApiError.BadRequest({}))
+      if (!SessionContinue.resumable(messages)) return last
+      const interaction = request.headers["x-octo-interaction"] === "manual" ? "manual" : undefined
+      // prompt.continue 在错误中断时按 Agent 注入恢复指令。
+      return yield* promptSvc.continue({ sessionID: ctx.params.sessionID }, taskIdentity(request.headers), interaction)
+    })
+
     const command = Effect.fn("SessionHttpApi.command")(function* (ctx: {
       params: { sessionID: SessionID }
       payload: typeof CommandPayload.Type
     }) {
+      const request = yield* HttpServerRequest.HttpServerRequest
+      configureModelsApiHeaders(request.headers)
       if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) {
         // M14 T2: a command must carry the composer's selected model/effort,
         // and its attachments must not be dropped at the command boundary.
@@ -778,7 +954,10 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
         }
         return HttpServerResponse.jsonUnsafe(result, { headers: { [RUNTIME_HEADER]: "dsh" } })
       }
-      return yield* promptSvc.command({ ...ctx.payload, sessionID: ctx.params.sessionID })
+      return yield* promptSvc.command(
+        { ...ctx.payload, sessionID: ctx.params.sessionID },
+        taskIdentity(request.headers),
+      )
     })
 
     const shell = Effect.fn("SessionHttpApi.shell")(function* (ctx: {
@@ -786,7 +965,9 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       payload: typeof ShellPayload.Type
     }) {
       if (runtimeEnabled() && isRuntimeSession(ctx.params.sessionID)) return runtimeUnsupportedResponse("session.shell")
-      return yield* promptSvc.shell({ ...ctx.payload, sessionID: ctx.params.sessionID })
+      const request = yield* HttpServerRequest.HttpServerRequest
+      configureModelsApiHeaders(request.headers)
+      return yield* promptSvc.shell({ ...ctx.payload, sessionID: ctx.params.sessionID }, taskIdentity(request.headers))
     })
 
     const revert = Effect.fn("SessionHttpApi.revert")(function* (ctx: {
@@ -815,7 +996,10 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { permissionID: PermissionID }
       payload: typeof PermissionResponsePayload.Type
     }) {
-      yield* permissionSvc.reply({ requestID: ctx.params.permissionID, reply: ctx.payload.response })
+      const found = yield* permissionSvc.reply({ requestID: ctx.params.permissionID, reply: ctx.payload.response })
+      // 未知 requestID(已应答/已被中断清理)→ 404,与 legacy Hono 路由及 permission
+      // 组 handler 同语义:客户端据此撤掉本地弹框,不再静默 200 留"点击无效"的幽灵弹框
+      if (!found) return yield* Effect.fail(new HttpApiError.NotFound({}))
       return true
     })
 
@@ -901,6 +1085,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       .handle("summarize", summarize)
       .handle("prompt", prompt)
       .handle("promptAsync", promptAsync)
+      .handle("continueSession", continueSession)
       .handle("command", command)
       .handle("shell", shell)
       .handle("revert", revert)

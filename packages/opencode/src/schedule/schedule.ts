@@ -7,7 +7,7 @@ import { ModelID, ProviderID } from "@/provider/schema"
 import { SessionID } from "@/session/schema"
 import { SyncEvent } from "@/sync"
 import { Effect, Layer, Context, Schema, Types } from "effect"
-import { and, desc, eq } from "drizzle-orm"
+import { and, desc, eq, inArray, or } from "drizzle-orm"
 import { zod } from "@/util/effect-zod"
 import { optionalOmitUndefined, withStatics } from "@/util/schema"
 import { type ScheduleSpec, buildSpec, describe, expiryFor, nextRun, validateSpec } from "./cron"
@@ -150,6 +150,17 @@ export const Event = {
       runID: ScheduleRunID,
     }),
   ),
+  // 执行会话创建成功即回填 run.session_id 并广播:前端(会话头闹钟入口、侧栏
+  // 定时任务分区)从执行一开始就能建立 session ↔ task 映射,不必等 run 结束;
+  // run 被中断(进程退出/实例销毁)时归属也已落库。
+  RunSession: BusEvent.define(
+    "schedule.run.session",
+    Schema.Struct({
+      taskID: ScheduleID,
+      runID: ScheduleRunID,
+      sessionID: SessionID,
+    }),
+  ),
   RunFinished: BusEvent.define(
     "schedule.run.finished",
     Schema.Struct({
@@ -157,19 +168,6 @@ export const Event = {
       runID: ScheduleRunID,
       status: Schema.Literals(["success", "error", "skipped"]),
       error: Schema.optional(Schema.String),
-    }),
-  ),
-  /**
-   * M11-0-12 / D-6: the run's execution session exists from the moment the
-   * worker creates it, so the product can classify the session while it is
-   * still running instead of waiting for `schedule.run.finished`.
-   */
-  RunSession: BusEvent.define(
-    "schedule.run.session",
-    Schema.Struct({
-      taskID: ScheduleID,
-      runID: ScheduleRunID,
-      sessionID: SessionID,
     }),
   ),
 }
@@ -238,8 +236,6 @@ export const HEADLESS_DENY: Permission.Ruleset = [
   { permission: "plan_exit", pattern: "*", action: "deny" },
 ]
 
-const DEFAULT_TIMEOUT_MS = 900_000
-
 /** Whether two schedule specs describe the same cadence (used to detect no-op edits). */
 function sameSpec(a: ScheduleSpec, b: ScheduleSpec): boolean {
   if (a.kind !== b.kind) return false
@@ -267,8 +263,16 @@ export function describeTask(row: Pick<TaskRow, "schedule">): string {
 
 export const history = Effect.fn("Schedule.history")(function* () {
   const directory = yield* InstanceState.directory
-  return Database.use((db) =>
-    db
+  return Database.use((db) => {
+    // A long-running task must stay visible even after 200 newer runs.
+    const recent = db
+      .select({ id: ScheduleRunTable.id })
+      .from(ScheduleRunTable)
+      .innerJoin(ScheduleTaskTable, eq(ScheduleRunTable.task_id, ScheduleTaskTable.id))
+      .where(eq(ScheduleTaskTable.directory, directory))
+      .orderBy(desc(ScheduleRunTable.started_at))
+      .limit(200)
+    return db
       .select({
         id: ScheduleRunTable.id,
         task_id: ScheduleTaskTable.id,
@@ -284,11 +288,15 @@ export const history = Effect.fn("Schedule.history")(function* () {
       })
       .from(ScheduleRunTable)
       .innerJoin(ScheduleTaskTable, eq(ScheduleRunTable.task_id, ScheduleTaskTable.id))
-      .where(eq(ScheduleTaskTable.directory, directory))
+      .where(
+        and(
+          eq(ScheduleTaskTable.directory, directory),
+          or(eq(ScheduleRunTable.status, "running"), inArray(ScheduleRunTable.id, recent)),
+        ),
+      )
       .orderBy(desc(ScheduleRunTable.started_at))
-      .limit(200)
-      .all(),
-  )
+      .all()
+  })
 })
 
 export const setEnabled = Effect.fn("Schedule.setEnabled")(function* (id: ScheduleID, enabled: boolean) {
@@ -391,7 +399,8 @@ export const layer: Layer.Layer<Service, never, SyncEvent.Service> = Layer.effec
         status: "enabled",
         next_run_at: first,
         expires_at: expiryFor(input.schedule_kind) === undefined ? undefined : now + expiryFor(input.schedule_kind)!,
-        timeout_ms: input.timeout_ms ?? DEFAULT_TIMEOUT_MS,
+        // Retain the numeric field for older clients. Runs have no time limit.
+        timeout_ms: input.timeout_ms ?? 0,
         time_created: now,
         time_updated: now,
       }

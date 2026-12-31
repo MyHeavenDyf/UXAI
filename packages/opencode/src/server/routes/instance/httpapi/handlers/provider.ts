@@ -44,7 +44,12 @@ export const providerHandlers = HttpApiBuilder.group(InstanceHttpApi, "provider"
     })
 
     const auth = Effect.fn("ProviderHttpApi.auth")(function* () {
-      return yield* svc.methods()
+      // 初始化期不悬挂(与 legacy Hono 路由对齐):2s 内答不出返回空映射,
+      // 渲染端回退 API Key 表单;引导完成后返回真实方法
+      return yield* Effect.timeoutOrElse(svc.methods(), {
+        duration: "2 seconds",
+        orElse: () => Effect.succeed({} as ProviderAuth.Methods),
+      })
     })
 
     const authorize = Effect.fn("ProviderHttpApi.authorize")(function* (ctx: {

@@ -79,6 +79,17 @@ function findClose(text: string): Tag | undefined {
   return m ? { kind: "close", index: m.index, length: m[0].length } : undefined
 }
 
+/** A partial `<think...>`/`</think...>` suffix at the end of an interrupted stream. */
+const INCOMPLETE_TAG_PREFIX = /^<(?:\/)?(?:t(?:h(?:i(?:n(?:k(?:i(?:n(?:g)?)?)?)?)?)?)?)?\s*$/i
+
+function stripIncompleteTagSuffix(text: string) {
+  const max = "</thinking>".length
+  for (let length = Math.min(text.length, max); length > 0; length--) {
+    if (INCOMPLETE_TAG_PREFIX.test(text.slice(-length))) return text.slice(0, -length)
+  }
+  return text
+}
+
 /** Emit `pending` as text, keeping only the tag-straddle holdback tail. */
 function emitText(pending: string): { delta: string; pending: string } {
   if (pending.length <= HOLDBACK) return { delta: "", pending }
@@ -157,16 +168,23 @@ export function createThinkingSplitter() {
   }
 
   /** Flush at `text-end`: release the holdback (text mode) or the unclosed
-   * thinking buffer (think mode), then prepare for the next text part. */
-  const endTextPart = (): ThinkingSplitterEvent[] => {
+   * thinking buffer (think mode), then prepare for the next text part.
+   *
+   * `interrupted` is used when the stream ends without a normal text-end
+   * (SSE timeout, connection reset, abort). A trailing partial thinking tag is
+   * dropped instead of being committed as answer text; everything before it is
+   * still released. The call is idempotent so failure and cleanup paths can
+   * both invoke it safely. */
+  const endTextPart = (options: { interrupted?: boolean } = {}): ThinkingSplitterEvent[] => {
     const events: ThinkingSplitterEvent[] = []
     if (mode === "text") {
+      if (options.interrupted) pending = stripIncompleteTagSuffix(pending)
       if (pending) events.push({ type: "text", delta: pending })
       pending = ""
     } else {
       // Unclosed explicit open tag: everything buffered is thinking; keep
       // think mode for later parts of this message.
-      thinkingBuf += pending
+      thinkingBuf = stripIncompleteTagSuffix(thinkingBuf + pending)
       pending = ""
       events.push(...migrateThinking(thinkingBuf, "unclosed-flush"))
       thinkingBuf = ""

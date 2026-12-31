@@ -1,3 +1,22 @@
+.schedule-select {
+  position: relative;
+}
+
+.schedule-select-input {
+  position: absolute;
+  inset: 1px 40px 1px 1px;
+  width: calc(100% - 41px);
+  padding-inline: 11px 0;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  outline: none;
+}
+
+.schedule-select:focus-within .schedule-select-trigger {
+  border-color: #0a59f7;
+}
+
 .schedule-select-trigger {
   border: 1px solid rgba(0, 0, 0, 0.1);
   background: #fff;
@@ -60,4 +79,34 @@
 .schedule-select-option[data-disabled] {
   opacity: 0.45;
   cursor: default;
+}
+
+:has(> .schedule-select-panel-wrap-labels) {
+  /* Override the popper's inline min-width: max-content. */
+  min-width: 0 !important;
+}
+
+.schedule-select-option-label {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  min-width: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.schedule-select-label-tooltip {
+  position: fixed;
+  z-index: 52;
+  transform: translateY(calc(-100% - 4px));
+  max-width: min(480px, calc(100vw - 16px));
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: #262626;
+  color: #fff;
+  font-size: 14px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+  pointer-events: none;
 }

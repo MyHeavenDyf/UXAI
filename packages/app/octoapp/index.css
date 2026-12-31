@@ -97,6 +97,11 @@
   width: 436px;
 }
 
+/* DMG 修改的确认面板要列出做法选项,比普通确认框宽 */
+[data-component="dialog"]:has(.critic-fix-dialog) [data-slot="dialog-container"] {
+  width: 600px;
+}
+
 .delete-dialog[data-slot="dialog-content"] {
   border-radius: 20px;
   box-shadow: 0 16px 48px 0 rgba(0,0,0,0.16);

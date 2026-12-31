@@ -79,7 +79,6 @@ Use this skill.
           }
 
           const result = yield* tool.execute({ name: "tool-skill" }, ctx)
-          const file = path.resolve(skill, "scripts", "demo.txt")
 
           expect(requests.length).toBe(1)
           expect(requests[0].permission).toBe("skill")
@@ -88,9 +87,13 @@ Use this skill.
           expect(result.metadata.dir).toBe(skill)
           expect(result.output).toContain(`<skill_content name="tool-skill">`)
           expect(result.output).toContain(`Skill directory (absolute path): ${skill}`)
-          expect(result.output).not.toContain("file list is sampled")
-          expect(result.output).toContain(`<file>${file}</file>`)
+          // 采样清单是存在性提示而非读取指令:列出文件但指示按需读取,
+          // 不再回到全量列出+directly-as-read 的形态。
+          expect(result.output).toContain(`<file>${path.resolve(skill, "scripts", "demo.txt")}</file>`)
           expect(result.output).toContain(`<file>${path.resolve(skill, "references", "guide.md")}</file>`)
+          expect(result.output).toContain("is sampled and may be incomplete")
+          expect(result.output).toContain("only when the task needs it")
+          expect(result.output).not.toContain("Use them directly as read")
         }),
       { git: true },
     ),

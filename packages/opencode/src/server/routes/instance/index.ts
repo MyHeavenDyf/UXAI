@@ -28,6 +28,7 @@ import { runtimeSessionPolicy } from "./runtime-session-policy"
 import { SessionGroupRoutes } from "./session-group"
 import { PtyRoutes } from "./pty"
 import { McpRoutes } from "./mcp"
+import { ModelStatusRoutes } from "./model-status"
 import { FileRoutes } from "./file"
 import { ConfigRoutes } from "./config"
 import { MemoryRoutes } from "./memory"
@@ -131,6 +132,9 @@ export const InstanceRoutes = (upgrade: UpgradeWebSocket, opts?: CorsOptions): H
     app.post(ExperimentalPaths.worktreeReset, (c) => handler(c.req.raw, context))
     app.get(ExperimentalPaths.session, (c) => handler(c.req.raw, context))
     app.get(ExperimentalPaths.resource, (c) => handler(c.req.raw, context))
+    app.get("/model-status", (c) => handler(c.req.raw, context))
+    app.get("/model-status/:modelKey", (c) => handler(c.req.raw, context))
+    app.post("/model-status/refresh", (c) => handler(c.req.raw, context))
     app.get("/provider", (c) => handler(c.req.raw, context))
     app.get("/provider/auth", (c) => handler(c.req.raw, context))
     app.post("/provider/:providerID/oauth/authorize", (c) => handler(c.req.raw, context))
@@ -256,6 +260,7 @@ export const InstanceRoutes = (upgrade: UpgradeWebSocket, opts?: CorsOptions): H
     .route("/", FileRoutes())
     .route("/", EventRoutes())
     .route("/mcp", McpRoutes())
+    .route("/model-status", ModelStatusRoutes())
     .route("/tui", TuiRoutes())
     .route("/studio", StudioRoutes())
     .route("/schedule", ScheduleRoutes())

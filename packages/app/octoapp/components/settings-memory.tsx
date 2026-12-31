@@ -3,13 +3,13 @@ import { Icon } from "@opencode-ai/ui/icon"
 import { IconButton } from "@opencode-ai/ui/icon-button"
 import { Switch } from "@opencode-ai/ui/switch"
 import { TextField } from "@opencode-ai/ui/text-field"
-import { showToast } from "@opencode-ai/ui/toast"
 import { useLanguage } from "@/context/language"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { useGlobalSync } from "@/context/global-sync"
 import { useProjectDir } from "@/hooks/use-project-dir"
 import { getRelativeTime } from "@/utils/time"
 import { SettingsList } from "./settings-list"
+import { MemoryMessageHost, memoryMessage } from "./memory-message"
 import { createMemoryToggle, memoryEnabledOf, memoryInfoOf } from "./settings-memory-toggle"
 import { createMemoryList, ensureSuccess, type MemoryEntry, type MemoryScope } from "./settings-memory-list"
 
@@ -97,11 +97,8 @@ export const SettingsMemory: Component = () => {
   })
 
   function showError(message: string) {
-    showToast({
-      variant: "error",
-      title: language.t("common.requestFailed"),
-      description: message,
-    })
+    const title = language.t("common.requestFailed")
+    memoryMessage.error(message ? language.t("memory.message.detail", { title, detail: message }) : title)
   }
 
   // client 按显式 directory 构造:展示数据、用户操作与请求作用域严格一致,
@@ -145,11 +142,11 @@ export const SettingsMemory: Component = () => {
   }
 
   const removeEntry = async (entry: MemoryEntry) => {
-    if (await list.remove(entry.topic)) showToast({ variant: "success", title: language.t("settings.memory.action.removed") })
+    if (await list.remove(entry.topic)) memoryMessage.success(language.t("settings.memory.action.removed"))
   }
 
   return (
-    <div data-settings-memory class="flex flex-col h-full min-h-0">
+    <div data-settings-memory class="flex flex-col h-full min-h-0" style={{ position: "relative" }}>
       <div style={{ "flex-shrink": 0 }}>
         <div style={sectionTitle}>{language.t("settings.memory.title")}</div>
         <div style={{ "font-size": "12px", "line-height": "20px", color: "rgba(0, 0, 0, 0.6)", "padding-bottom": "12px" }}>
@@ -283,6 +280,8 @@ export const SettingsMemory: Component = () => {
           </div>
         </div>
       </div>
+      {/* 消息提示容器:删除成功、请求失败等提示浮在本页顶部居中 */}
+      <MemoryMessageHost offset={16} closeLabel={language.t("memory.dialog.close")} />
     </div>
   )
 }

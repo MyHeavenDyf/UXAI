@@ -238,6 +238,7 @@ const bootWorker = Effect.fn("memoryE2E.bootWorker")(function* (timeoutMs?: numb
     provider: yield* ProviderSvc.Service,
     llm: yield* LLM.Service,
     config: yield* Config.Service,
+    status: yield* SessionStatus.Service,
   })
 })
 
@@ -249,6 +250,16 @@ const waitForFile = (file: string, timeoutMs = 20_000) =>
       yield* Effect.sleep("100 millis")
     }
     return fs.existsSync(file)
+  })
+
+const waitForText = (file: string, text: string, timeoutMs = 20_000) =>
+  Effect.gen(function* () {
+    const deadline = Date.now() + timeoutMs
+    while (Date.now() < deadline) {
+      if (fs.existsSync(file) && fs.readFileSync(file, "utf8").includes(text)) return true
+      yield* Effect.sleep("100 millis")
+    }
+    return false
   })
 
 const waitForInput = (llm: TestLLMServer["Service"], predicate: (body: string) => boolean, timeoutMs = 20_000) =>
@@ -390,11 +401,11 @@ describe("memory e2e: cross-session pipeline", () => {
             const result2 = yield* prompt.loop({ sessionID: chat2.id })
             expect(result2.info.role).toBe("assistant")
 
-            // 跨会话注入:新会话的 system prompt 含 <memory> 与记忆内容
+            // 跨会话注入:新会话的 system prompt 含 <memory> 与记忆索引行(只有摘要,不含正文)
             const second = systemOf(findHit(yield* llm.inputs, "新会话探针"))
             expect(second).toContain("<memory>")
-            expect(second).toContain("pkg_manager")
-            expect(second).toContain("本仓库包管理只用 pnpm,禁止 npm")
+            expect(second).toContain("- (feedback) pkg_manager: 包管理器偏好")
+            expect(second).not.toContain("本仓库包管理只用 pnpm,禁止 npm")
 
             // 提取请求本身是 hidden agent:不注入 <memory>
             const extractionHit = (yield* llm.inputs).find((body) => stringify(body).includes("提取上述对话中的记忆"))
@@ -458,7 +469,9 @@ describe("memory e2e: cross-session pipeline", () => {
 
             const system = systemOf(findHit(yield* llm.inputs, "注入探针"))
             expect(system).toContain("<memory>")
-            expect(system).toContain("用户偏好暗色主题和简洁回复")
+            // 注入只有索引行(topic + 摘要),正文不进入系统提示
+            expect(system).toContain("- (user) ui_theme: 界面偏好")
+            expect(system).not.toContain("用户偏好暗色主题和简洁回复")
           }),
         { git: true, config: (url) => providerCfg(url) },
       ),
@@ -1172,6 +1185,35 @@ describe("memory e2e: cross-session pipeline", () => {
   )
 
   it.live(
+    "worker 启动时校准存量索引:手动记忆在 MEMORY.md 中改用名称",
+    () =>
+      provideTmpdirServer(
+        () =>
+          Effect.gen(function* () {
+            const sessions = yield* Session.Service
+            const chat = yield* sessions.create({ title: "index-reconcile" })
+            const scope = persist.scopeID(chat.directory)
+            const dir = path.join(Global.Path.data, "memory", scope)
+            const index = path.join(dir, "MEMORY.md")
+            // 存量数据:手动记忆的摘要仍是正文开头,MEMORY.md 也是旧规则生成的内容
+            fs.mkdirSync(path.join(dir, "topics"), { recursive: true })
+            fs.writeFileSync(
+              path.join(dir, "topics", "legacy_manual.md"),
+              "---\ntype: project\nversion: 1796000000000\ntitle: 旧版手动记忆\norigin: user\nlocked: true\nsummary: 旧摘要取自正文开头\n---\n旧版正文\n",
+            )
+            fs.writeFileSync(index, "# Memory\n\n- (project) legacy_manual: 旧摘要取自正文开头\n")
+
+            // 校准在 worker 启动后的后台执行:轮询等待索引更新
+            yield* bootWorker()
+            expect(yield* waitForText(index, "- (project) legacy_manual: 旧版手动记忆")).toBe(true)
+            expect(fs.readFileSync(index, "utf8")).not.toContain("旧摘要取自正文开头")
+          }),
+        { git: true, config: (url) => providerCfg(url) },
+      ),
+    60_000,
+  )
+
+  it.live(
     "连续 reload 不累积 disposer:销毁即关 Scope 并注销(统一销毁路径)",
     () =>
       provideTmpdirServer(
@@ -1342,7 +1384,7 @@ describe("memory e2e: cross-session pipeline", () => {
               expect(result.info.role).toBe("assistant")
               const system = systemOf(findHit(yield* llm.inputs, "埋点异常探针"))
               expect(system).toContain("<memory>")
-              expect(system).toContain("埋点异常下的记忆")
+              expect(system).toContain("- (feedback) fault_iso: s")
             } finally {
               delete process.env.OCTO_MEMORY_DEBUG
               delete process.env.OCTO_MEMORY_DEBUG_DIR
@@ -1433,7 +1475,7 @@ describe("memory e2e: cross-session pipeline", () => {
             // 确定性等待:LLM 请求已发出且挂起(说明 epoch 快照必然已完成)
             yield* waitForInput(llm, (body) => body.includes("提取上述对话中的记忆"))
             yield* Effect.sleep("100 millis")
-            persist.clear(scope) // Worker 等待 LLM 返回时执行 clear
+            yield* Effect.promise(() => persist.clear(scope)) // Worker 等待 LLM 返回时执行 clear
             releaseLLM() // LLM 返回(放行 hold)
             const result = yield* Effect.promise(() => extractPromise)
             // 旧批次整批拒绝(不创建清除前不存在的 topic)
@@ -1537,6 +1579,7 @@ describe("memory e2e: cross-session pipeline", () => {
               sessions,
             })
             expect(r1.outcome).toBe("applied")
+            expect(r1.hasMore).toBe(true) // 剩余批次/窗口外消息 → 后台据此前移自动续提
             expect(fs.existsSync(path.join(memoryDir, "topics", "batch_1.md"))).toBe(true)
             // 游标推进到批尾(不是会话尾)
             const cursor1 = persist.readCursor(scope, chat.id)
@@ -1617,7 +1660,7 @@ describe("memory e2e: cross-session pipeline", () => {
   it.live("超预算索引被截断并附 read 工具提示", () =>
     Effect.gen(function* () {
       const scope = persist.scopeID("/memory-e2e-budget-probe")
-      yield* Effect.sync(() => persist.clear(scope))
+      yield* Effect.promise(() => persist.clear(scope))
       yield* Effect.promise(() =>
         persist.applyActions(
           scope,
@@ -1629,8 +1672,8 @@ describe("memory e2e: cross-session pipeline", () => {
         ),
       )
 
-      // 两条 200 字 CJK 摘要 ≈ 440 tokens,超出 300 预算 → 截断
-      const truncated = MemoryStore.system(scope, 300)
+      // 两条 200 字 CJK 摘要 ≈ 440 tokens,超出 600 预算扣除说明文字后的剩余额度 → 截断
+      const truncated = MemoryStore.system(scope, 600)
       expect(truncated).toContain("<memory>")
       expect(truncated).toContain("已截断")
 
@@ -1639,8 +1682,79 @@ describe("memory e2e: cross-session pipeline", () => {
       expect(full).toContain("偏".repeat(50))
       expect(full).not.toContain("已截断")
 
-      yield* Effect.sync(() => persist.clear(scope))
+      yield* Effect.promise(() => persist.clear(scope))
     }),
+  )
+
+  it.live(
+    "用户保护的记忆被提取批次拒绝后视为处理完成(游标推进),新记忆记录来源会话",
+    () =>
+      provideTmpdirServer(
+        ({ llm }) =>
+          Effect.gen(function* () {
+            const sessions = yield* Session.Service
+            const agents = yield* AgentSvc.Service
+            const provider = yield* ProviderSvc.Service
+            const llmSvc = yield* LLM.Service
+            const chat = yield* sessions.create({ title: "locked-memory" })
+            const scope = persist.scopeID(chat.directory)
+
+            // 预置一条用户保护的记忆(手动新增)
+            const seeded = yield* Effect.promise(() =>
+              MemoryStore.create(scope, { title: "手动规则", content: "手动内容", type: "project" }),
+            )
+            expect(seeded.ok).toBe(true)
+            const topic = seeded.ok ? seeded.item.topic : "none"
+
+            const u = yield* user(chat.id, "记住:手动规则需要更新")
+            const a = yield* assistant(chat.id, u.id)
+            // 提取模型试图更新受保护的记忆 → 程序拒绝
+            yield* llm.text(JSON.stringify([{ action: "update", type: "project", topic, content: "覆盖", summary: "s" }]))
+            const sourceSession = { id: chat.id, title: "locked-memory" }
+            const rejected = yield* extract({
+              sessionID: chat.id,
+              scopeID: scope,
+              agent: agents,
+              provider,
+              llm: llmSvc,
+              sessions,
+              sourceSession,
+            })
+            expect(rejected.applied).toBe(0)
+            // 游标推进:保护不会自行解除,保留游标只会在每次 idle 重复调用模型
+            expect(persist.readCursor(scope, chat.id)).toBe(a.id)
+            expect(persist.list(scope).find((r) => r.topic === topic)?.content).toBe("手动内容")
+            // 提取上下文向模型标注了用户保护
+            const context = (yield* llm.inputs).find((body) => stringify(body).includes("提取上述对话中的记忆"))
+            expect(stringify(context!)).toContain("用户保护,禁止修改或删除")
+
+            // 新建的记忆记录来源会话与标题快照
+            const u2 = yield* user(chat.id, "记住:部署走内网 CI")
+            yield* assistant(chat.id, u2.id)
+            yield* llm.text(
+              JSON.stringify([
+                { action: "create", type: "project", title: "部署走内网CI", topic: "deploy_ci", content: "部署走内网 CI", summary: "s" },
+              ]),
+            )
+            const created = yield* extract({
+              sessionID: chat.id,
+              scopeID: scope,
+              agent: agents,
+              provider,
+              llm: llmSvc,
+              sessions,
+              sourceSession,
+            })
+            expect(created.applied).toBe(1)
+            expect(persist.list(scope).find((r) => r.topic === "deploy_ci")).toMatchObject({
+              title: "部署走内网CI",
+              source_session_id: chat.id,
+              source_session_title: "locked-memory",
+            })
+          }),
+        { git: true, config: (url) => providerCfg(url) },
+      ),
+    60_000,
   )
 })
 
@@ -1808,7 +1922,9 @@ describe("memory e2e: personal memory(个人记忆,跨项目)", () => {
             expect(system).toContain("<memory>")
             expect(system).toContain("# 个人记忆(适用于你的所有项目)")
             expect(system).toContain("language_preference")
-            expect(system).toContain("用户要求所有项目都用中文简洁回复")
+            // 注入只有索引行(topic + 摘要),正文不进入系统提示
+            expect(system).toContain("- (user) language_preference: 中文简洁回复")
+            expect(system).not.toContain("用户要求所有项目都用中文简洁回复")
             expect(system).toContain("# 项目记忆(当前目录)")
             expect(system).toContain("pkg_manager")
             // 个人段在项目段之前(预算内优先保留)
@@ -2293,4 +2409,364 @@ describe("memory e2e: personal memory(个人记忆,跨项目)", () => {
       ),
     60_000,
   )
+  it.live(
+    "游标写入失败返回 cursor-error 且不推进 hasMore 自动续提,恢复后幂等重试",
+    () =>
+      provideTmpdirServer(
+        ({ llm }) =>
+          Effect.gen(function* () {
+            const sessions = yield* Session.Service
+            const agents = yield* AgentSvc.Service
+            const provider = yield* ProviderSvc.Service
+            const llmSvc = yield* LLM.Service
+            const chat = yield* sessions.create({ title: "cursor-fail" })
+            const u = yield* user(chat.id, "记住:cursor_fail_probe")
+            yield* assistant(chat.id, u.id)
+            const scope = persist.scopeID(chat.directory)
+            // 阻塞游标目录:把 .cursors 路径占为普通文件 → writeCursor 明确失败
+            const cursors = persist.paths(scope).cursors
+            fs.mkdirSync(path.dirname(cursors), { recursive: true })
+            fs.writeFileSync(cursors, "blocked")
+            yield* llm.text(
+              JSON.stringify([
+                { action: "create", type: "project", topic: "cursor_fail_probe", content: "游标失败探针", summary: "s" },
+              ]),
+            )
+            const result = yield* extract({
+              sessionID: chat.id,
+              scopeID: scope,
+              agent: agents,
+              provider,
+              llm: llmSvc,
+              sessions,
+            })
+            expect(result.outcome).toBe("cursor-error")
+            expect(result.hasMore).toBe(false)
+            expect(persist.readCursor(scope, chat.id)).toBeUndefined()
+            // 恢复路径后重试:只重试游标写入(已提交批次不重复调 LLM),游标正常推进
+            fs.rmSync(cursors, { force: true })
+            yield* llm.text("SHOULD-NOT-BE-CONSUMED")
+            const retried = yield* extract({
+              sessionID: chat.id,
+              scopeID: scope,
+              agent: agents,
+              provider,
+              llm: llmSvc,
+              sessions,
+            })
+            expect(retried.outcome).toBe("no-new-messages")
+            expect(yield* llm.pending).toBe(1)
+            expect(persist.readCursor(scope, chat.id)).toBeDefined()
+          }),
+        { git: true, config: (url) => providerCfg(url) },
+      ),
+    60_000,
+  )
+
+  it.live(
+    "自动续提前复检会话状态:用户重发消息(会话忙)期间不读取、不推进游标",
+    () =>
+      provideTmpdirServer(
+        ({ llm }) =>
+          Effect.gen(function* () {
+            yield* bootWorker()
+            const bus = yield* Bus.Service
+            const sessions = yield* Session.Service
+            const statusSvc = yield* SessionStatus.Service
+            const chat = yield* sessions.create({ title: "busy-continuation" })
+            // 60 条消息:首提回填窗口 100 条,批上限 40 → hasMore=true,自动安排续提
+            for (let i = 0; i < 30; i++) {
+              const u = yield* user(chat.id, `第${i}条:记住 busy_${i}`)
+              yield* assistant(chat.id, u.id)
+            }
+            const scope = persist.scopeID(chat.directory)
+            const cursorFile = path.join(persist.paths(scope).cursors, chat.id)
+            yield* llm.text(
+              JSON.stringify([
+                { action: "create", type: "feedback", topic: "busy_batch_1", content: "第一批", summary: "s" },
+              ]),
+            )
+            yield* bus.publish(SessionStatus.Event.Idle, { sessionID: chat.id })
+            expect(yield* waitForFile(cursorFile, 10_000)).toBe(true)
+            const firstCursor = fs.readFileSync(cursorFile, "utf8")
+
+            // 用户重新发送消息:会话进入 busy 并写入正在流式生成的消息
+            yield* statusSvc.set(chat.id, { type: "busy" })
+            const uNew = yield* user(chat.id, "用户重新发送:正在流式生成的消息")
+            yield* assistant(chat.id, uNew.id)
+            yield* llm.text(
+              JSON.stringify([
+                { action: "create", type: "feedback", topic: "busy_batch_2", content: "第二批", summary: "s" },
+              ]),
+            )
+            // 自动续提定时器(interval=2s)应复检到 busy 并跳过:3s 内游标不推进、不消费模型回复
+            yield* Effect.sleep("3 seconds")
+            expect(fs.readFileSync(cursorFile, "utf8")).toBe(firstCursor)
+            expect(yield* llm.pending).toBe(1)
+
+            // 恢复 idle 后继续推进游标
+            yield* statusSvc.set(chat.id, { type: "idle" })
+            const deadline = Date.now() + 10_000
+            while (Date.now() < deadline) {
+              if (fs.readFileSync(cursorFile, "utf8") !== firstCursor) break
+              yield* Effect.sleep("100 millis")
+            }
+            expect(fs.readFileSync(cursorFile, "utf8")).not.toBe(firstCursor)
+          }),
+        { git: true, config: (url) => providerCfg(url, { enabled: true, extraction_interval_seconds: 2 }) },
+      ),
+    60_000,
+  )
+
+  it.live(
+    "已提交批次游标失败恢复:只重试游标,不重复执行 create/update/delete/merge",
+    () =>
+      provideTmpdirServer(
+        ({ llm }) =>
+          Effect.gen(function* () {
+            const sessions = yield* Session.Service
+            const agents = yield* AgentSvc.Service
+            const provider = yield* ProviderSvc.Service
+            const llmSvc = yield* LLM.Service
+            const chat = yield* sessions.create({ title: "cursor-idempotent" })
+            const u = yield* user(chat.id, "记住:幂等恢复探针")
+            const a = yield* assistant(chat.id, u.id)
+            const scope = persist.scopeID(chat.directory)
+            const seeded = Date.now() - 5_000
+            yield* Effect.promise(() =>
+              persist.applyActions(
+                scope,
+                [
+                  { action: "create", type: "project", topic: "idem_update", content: "旧内容", summary: "旧" },
+                  { action: "create", type: "project", topic: "idem_delete", content: "待删除", summary: "删" },
+                  { action: "create", type: "project", topic: "idem_src", content: "合并源", summary: "源" },
+                  { action: "create", type: "project", topic: "idem_dst", content: "合并目标", summary: "目标" },
+                ] as never[],
+                seeded,
+              ),
+            )
+            const actions = [
+              { action: "create", type: "project", topic: "idem_create", content: "新建内容", summary: "新建" },
+              { action: "update", type: "project", topic: "idem_update", content: "新内容", summary: "新" },
+              { action: "delete", topic: "idem_delete" },
+              { action: "merge", from: "idem_src", into: "idem_dst", content: "合并后内容", summary: "合并" },
+            ]
+            yield* llm.text(JSON.stringify(actions))
+            const cursors = persist.paths(scope).cursors
+            fs.mkdirSync(path.dirname(cursors), { recursive: true })
+            fs.writeFileSync(cursors, "blocked")
+            const first = yield* extract({
+              sessionID: chat.id,
+              scopeID: scope,
+              agent: agents,
+              provider,
+              llm: llmSvc,
+              sessions,
+            })
+            expect(first.outcome).toBe("cursor-error")
+            expect(first.applied).toBe(4)
+            expect(first.hasMore).toBe(false)
+            expect(persist.readCursor(scope, chat.id)).toBeUndefined()
+            expect(persist.readPendingCursor(scope, chat.id)?.messageID).toBe(a.id)
+
+            const topics = persist.paths(scope).topics
+            const readTopic = (topic: string) => fs.readFileSync(path.join(topics, `${topic}.md`), "utf8")
+            const snapshot = {
+              create: readTopic("idem_create"),
+              update: readTopic("idem_update"),
+              dst: readTopic("idem_dst"),
+              revisions: fs.readFileSync(path.join(persist.paths(scope).dir, ".revision"), "utf8"),
+              tombstones: fs.readFileSync(path.join(persist.paths(scope).dir, ".tombstones.json"), "utf8"),
+            }
+            expect(fs.existsSync(path.join(topics, "idem_delete.md"))).toBe(false)
+            expect(fs.existsSync(path.join(topics, "idem_src.md"))).toBe(false)
+
+            // 恢复路径后重试:排队一个哨兵模型回复,若错误重调 LLM 会消费它
+            fs.rmSync(cursors, { force: true })
+            yield* llm.text("SHOULD-NOT-BE-CONSUMED")
+            const retried = yield* extract({
+              sessionID: chat.id,
+              scopeID: scope,
+              agent: agents,
+              provider,
+              llm: llmSvc,
+              sessions,
+            })
+            expect(retried.outcome).toBe("no-new-messages")
+            expect(retried.applied).toBe(0)
+            expect(yield* llm.pending).toBe(1)
+            expect(persist.readCursor(scope, chat.id)).toBe(a.id)
+            expect(persist.readPendingCursor(scope, chat.id)).toBeUndefined()
+            // 已完成操作未被重复执行:文件、墓碑与 revision 完全不变
+            expect(readTopic("idem_create")).toBe(snapshot.create)
+            expect(readTopic("idem_update")).toBe(snapshot.update)
+            expect(readTopic("idem_dst")).toBe(snapshot.dst)
+            expect(fs.readFileSync(path.join(persist.paths(scope).dir, ".revision"), "utf8")).toBe(snapshot.revisions)
+            expect(fs.readFileSync(path.join(persist.paths(scope).dir, ".tombstones.json"), "utf8")).toBe(
+              snapshot.tombstones,
+            )
+          }),
+        { git: true, config: (url) => providerCfg(url) },
+      ),
+    60_000,
+  )
+
+  it.live(
+    "陈旧待写游标落后于当前游标:不写回,游标不倒退、不重复处理",
+    () =>
+      provideTmpdirServer(
+        ({ llm }) =>
+          Effect.gen(function* () {
+            const sessions = yield* Session.Service
+            const agents = yield* AgentSvc.Service
+            const provider = yield* ProviderSvc.Service
+            const llmSvc = yield* LLM.Service
+            const chat = yield* sessions.create({ title: "cursor-stale-pending" })
+            const u1 = yield* user(chat.id, "第一轮")
+            const a1 = yield* assistant(chat.id, u1.id)
+            const u2 = yield* user(chat.id, "第二轮")
+            const a2 = yield* assistant(chat.id, u2.id)
+            const scope = persist.scopeID(chat.directory)
+            // 同项目多进程/手工恢复 .cursors 会留下落后于真实游标的 sidecar
+            expect(persist.writeCursor(scope, chat.id, a2.id).ok).toBe(true)
+            expect(persist.writePendingCursor(scope, chat.id, a1.id, persist.readEpochForTest(scope)).ok).toBe(true)
+            // 哨兵:游标若被写回 a1,会重新读取 u2/a2 并消费它
+            yield* llm.text("SHOULD-NOT-BE-CONSUMED")
+            const result = yield* extract({
+              sessionID: chat.id,
+              scopeID: scope,
+              agent: agents,
+              provider,
+              llm: llmSvc,
+              sessions,
+            })
+            expect(result.outcome).toBe("no-new-messages")
+            expect(persist.readCursor(scope, chat.id)).toBe(a2.id)
+            expect(persist.readPendingCursor(scope, chat.id)).toBeUndefined()
+            expect(yield* llm.pending).toBe(1)
+          }),
+        { git: true, config: (url) => providerCfg(url) },
+      ),
+    60_000,
+  )
+
+  it.live(
+    "跨进程清空后旧待写游标不恢复:epoch 不一致即丢弃,清空前消息重新提取",
+    () =>
+      provideTmpdirServer(
+        ({ llm }) =>
+          Effect.gen(function* () {
+            const sessions = yield* Session.Service
+            const agents = yield* AgentSvc.Service
+            const provider = yield* ProviderSvc.Service
+            const llmSvc = yield* LLM.Service
+            const chat = yield* sessions.create({ title: "cursor-xproc-clear" })
+            const u = yield* user(chat.id, "记住:跨进程清空探针")
+            const a = yield* assistant(chat.id, u.id)
+            const scope = persist.scopeID(chat.directory)
+            const dir = persist.paths(scope).dir
+
+            // 进程 A:游标写入失败 → 待写游标进本进程内存 + 磁盘 sidecar
+            const cursors = persist.paths(scope).cursors
+            fs.mkdirSync(path.dirname(cursors), { recursive: true })
+            fs.writeFileSync(cursors, "blocked")
+            yield* llm.text(
+              JSON.stringify([{ action: "create", type: "project", topic: "xproc_topic", content: "内容", summary: "s" }]),
+            )
+            const first = yield* extract({
+              sessionID: chat.id,
+              scopeID: scope,
+              agent: agents,
+              provider,
+              llm: llmSvc,
+              sessions,
+            })
+            expect(first.outcome).toBe("cursor-error")
+            expect(persist.readPendingCursor(scope, chat.id)?.messageID).toBe(a.id)
+
+            // 进程 B 执行 clear():bump epoch、删除游标与 sidecar;进程 A 的内存缓存清不掉
+            fs.rmSync(cursors, { force: true })
+            fs.rmSync(path.join(dir, ".pending-cursors"), { recursive: true, force: true })
+            const epochFile = path.join(dir, ".epoch")
+            const currentEpoch = fs.existsSync(epochFile) ? Number(fs.readFileSync(epochFile, "utf8").trim() || "0") : 0
+            fs.writeFileSync(epochFile, String(Math.max(Date.now(), currentEpoch + 1)))
+
+            // 进程 A 下次提取:旧待写游标 epoch 不一致 → 丢弃,清空前消息重新提取(消费哨兵)
+            yield* llm.text(
+              JSON.stringify([
+                { action: "create", type: "project", topic: "xproc_topic_2", content: "内容2", summary: "s2" },
+              ]),
+            )
+            const second = yield* extract({
+              sessionID: chat.id,
+              scopeID: scope,
+              agent: agents,
+              provider,
+              llm: llmSvc,
+              sessions,
+            })
+            expect(second.outcome).toBe("applied")
+            expect(yield* llm.pending).toBe(0)
+            expect(persist.readCursor(scope, chat.id)).toBe(a.id)
+            expect(persist.readPendingCursor(scope, chat.id)).toBeUndefined()
+          }),
+        { git: true, config: (url) => providerCfg(url) },
+      ),
+    60_000,
+  )
+
+  it.live(
+    "状态检查通过后、实际读取前用户重新发送消息:复检发现忙则不消费、不推进游标",
+    () =>
+      provideTmpdirServer(
+        ({ llm }) =>
+          Effect.gen(function* () {
+            const sessions = yield* Session.Service
+            const agents = yield* AgentSvc.Service
+            const provider = yield* ProviderSvc.Service
+            const llmSvc = yield* LLM.Service
+            const chat = yield* sessions.create({ title: "busy-race" })
+            const u = yield* user(chat.id, "记住:race_topic_1")
+            yield* assistant(chat.id, u.id)
+            const scope = persist.scopeID(chat.directory)
+            yield* llm.text(
+              JSON.stringify([
+                { action: "create", type: "project", topic: "race_topic_1", content: "竞态不应写入", summary: "s" },
+              ]),
+            )
+            // 模拟:状态检查通过后、实际读取前用户重新发送消息 → 读取后复检返回忙
+            const blocked = yield* extract({
+              sessionID: chat.id,
+              scopeID: scope,
+              agent: agents,
+              provider,
+              llm: llmSvc,
+              sessions,
+              checkBusy: () => Effect.succeed(true),
+            })
+            expect(blocked.outcome).toBe("session-busy")
+            expect(blocked.hasMore).toBe(false)
+            expect(persist.readCursor(scope, chat.id)).toBeUndefined()
+            expect(yield* llm.pending).toBe(1) // 未消费模型回复
+            expect(fs.existsSync(path.join(persist.paths(scope).topics, "race_topic_1.md"))).toBe(false)
+
+            // 会话恢复空闲后:同一待处理消息可正常提取并推进游标
+            const ok = yield* extract({
+              sessionID: chat.id,
+              scopeID: scope,
+              agent: agents,
+              provider,
+              llm: llmSvc,
+              sessions,
+              checkBusy: () => Effect.succeed(false),
+            })
+            expect(ok.outcome).toBe("applied")
+            expect(ok.applied).toBe(1)
+            expect(persist.readCursor(scope, chat.id)).toBeDefined()
+          }),
+        { git: true, config: (url) => providerCfg(url) },
+      ),
+    60_000,
+  )
+
 })

@@ -1,3 +1,4 @@
+import { octoLog } from "@/utils/octo-log"
 import "./assets/style/pattern-tokens.css"
 import type { Message, Session, SessionStatus, UserMessage, FilePartInput } from "@opencode-ai/sdk/v2/client"
 import { DataProvider } from "@opencode-ai/ui/context/data"
@@ -95,7 +96,13 @@ function PatternContent() {
   const activeModelKey = createMemo(() => {
     const m = currentModel()
     if (!m) return null
-    return { providerID: m.provider.id, modelID: m.id, variant: local.model.variant.current() }
+    return {
+      providerID: m.provider.id,
+      modelID: m.id,
+      variant: local.model.variant.current(),
+      ...("candidates" in m ? { candidates: m.candidates } : {}),
+      autoCandidates: local.model.autoCandidates(),
+    }
   })
 
   const [sessionInfo, { refetch: refetchSession, mutate: mutateSession }] = createResource(
@@ -669,7 +676,7 @@ function PatternContent() {
     const text = prompt().trim()
     if (!text || sending() || !activeModelKey()) return
     const genStartTime = performance.now()
-    console.log("[Pattern] 开始生成页面:", text)
+    octoLog("[Pattern] 开始生成页面:", text)
     const submitSessionId = params.id
     setPrompt("")
     const mk = activeModelKey()!

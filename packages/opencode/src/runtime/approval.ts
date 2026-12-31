@@ -124,10 +124,15 @@ export const Approvals = {
     policies.delete(dshSessionID)
   },
 
-  async request(params: ApprovalParams): Promise<ApprovalOutcome> {
+  async request(
+    params: ApprovalParams,
+    gate?: { previous?: string; command?: string; signal: AbortSignal },
+  ): Promise<ApprovalOutcome> {
+    const replay = gate?.previous
     // Unattended session: evaluate the frozen rules instead of the UI. Anything
     // not explicitly allowed fails closed.
     const policy = policies.get(params.sessionId)
+    if (replay && policy) return "rejected"
     if (policy !== undefined) {
       // Unattended sessions: anything not explicitly allowed is rejected. A
       // blanket `*: allow` rule (agent defaults) must not let arbitrary DSH
@@ -139,7 +144,7 @@ export const Approvals = {
       )
       const names = permissionKeys(params.toolName)
       if (deniedByRuleset(params.toolName, policy)) return "rejected"
-      const allowed = names.some((name) => evaluate(name, "*", specific).action === "allow")
+      const allowed = names.some((name) => evaluate(name, gate?.command ?? "*", specific).action === "allow")
       return allowed ? "allowed-once" : "rejected"
     }
 
@@ -206,7 +211,8 @@ export const Approvals = {
       // Deny wins across every name of the tool: an alias on one side of
       // the pair must not be bypassed by an allow on the other.
       const denied = deniedByRuleset(params.toolName, ruleset)
-      if (denied) return yield* Effect.fail(new Error(`denied by the agent ruleset: ${params.toolName}`))
+      if (denied || (gate?.command && evaluate("bash", gate.command, ruleset).action === "deny"))
+        return yield* Effect.fail(new Error(`denied by the agent ruleset: ${params.toolName}`))
       const permission = yield* Permission.Service
       // A cancel that arrived while this request was still being set up
       // must not leave an approval nobody can answer (ninth review P1-13).
@@ -215,10 +221,12 @@ export const Approvals = {
         id,
         sessionID: SessionID.make(mapping.octoSessionID),
         // Asked under the product key so rulesets written with it apply.
-        permission: productKey(params.toolName),
-        patterns: [productKey(params.toolName)],
+        permission: replay ? "retry_interrupted_tool" : productKey(params.toolName),
+        patterns: [gate?.command ?? productKey(params.toolName)],
+        ...(replay && { manualOnly: true }),
         metadata: {
           runtime: "dsh",
+          ...(replay && { previousCallId: replay }),
           ...(params.callId === undefined ? {} : { callId: params.callId }),
           ...(params.reason === undefined ? {} : { reason: params.reason }),
         },
@@ -227,7 +235,7 @@ export const Approvals = {
         // same option the in-tree loop offers. It stays under the preset:
         // the deny check above runs on every alias of the tool first, so a
         // grant can never override an agent or session deny.
-        always: ["*"],
+        always: replay ? [] : ["*"],
         ruleset,
       })
     })
@@ -251,6 +259,7 @@ export const Approvals = {
                   ),
               },
             ),
+            { signal: gate?.signal },
           ),
       })
       // M12-2-6: an answer that races the session stop must not grant the tool.

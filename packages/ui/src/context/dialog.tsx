@@ -40,9 +40,11 @@ function init() {
     active()?.dispose()
   })
 
-  const close = () => {
+  const close = (force = false) => {
     const current = active()
-    if (!current || !current.dismissible || lock.value) return
+    // A protected dialog is not user-dismissible, but its owner may still close it
+    // programmatically (for example after a forced login succeeds).
+    if (!current || (!force && !current.dismissible) || lock.value) return
     lock.value = true
     current.onClose?.()
     current.setClosing(true)
@@ -108,7 +110,7 @@ function init() {
             }}
           >
             <Kobalte.Portal>
-              <Kobalte.Overlay data-component="dialog-overlay" onClick={close} />
+              <Kobalte.Overlay data-component="dialog-overlay" onClick={() => close()} />
               {element()}
             </Kobalte.Portal>
           </Kobalte>
@@ -159,8 +161,8 @@ export function useDialog() {
       const base = ctx.active?.owner ?? owner
       ctx.show(element, base, onClose, options)
     },
-    close() {
-      ctx.close()
+    close(force?: boolean) {
+      ctx.close(force)
     },
   }
 }

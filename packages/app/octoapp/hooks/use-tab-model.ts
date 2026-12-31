@@ -106,7 +106,7 @@ export function useTabModel(tab: TabName) {
   // allows the model setter to change the global visibility preference.
   const origSet = local.model.set.bind(local.model)
   local.model.set = (item, options) => {
-    if (options?.recent || options?.enable) syncTabSelection = true
+    if (options?.recent || options?.enable || item?.providerID === "auto" && item.modelID === "auto") syncTabSelection = true
     return origSet(item, options)
   }
 }

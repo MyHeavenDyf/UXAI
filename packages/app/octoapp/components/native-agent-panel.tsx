@@ -56,7 +56,7 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
  * legacy (which also hid the native goal bar).
  */
 export function useSessionEngine(sessionID: () => string) {
-  const composition = useRuntimeComposition()
+  const composition = useRuntimeComposition(useSDK())
   const sync = useSync()
   const [engine, setEngine] = createSignal<"native" | "legacy" | undefined>()
   const id = createMemo(sessionID)
@@ -253,7 +253,7 @@ function GoalInlineEditor(props: {
 
 /** DSH-like goal dock: one 36px row with phase, truncated objective and icon actions. */
 export function NativeGoalBar(props: { sessionID: string }): JSX.Element {
-  const composition = useRuntimeComposition()
+  const composition = useRuntimeComposition(useSDK())
   const sync = useSync()
   const language = useLanguage()
   const runtime = createMemo(() => runtimeSession(sync, props.sessionID))
@@ -659,7 +659,7 @@ export function NativeGoalBar(props: { sessionID: string }): JSX.Element {
  * it on requires an explicit confirmation; cancelling leaves the mode unchanged.
  */
 export function NativeTeamToggle(props: { sessionID: string }): JSX.Element {
-  const composition = useRuntimeComposition()
+  const composition = useRuntimeComposition(useSDK())
   const sync = useSync()
   const language = useLanguage()
   const runtime = createMemo(() => runtimeSession(sync, props.sessionID))
@@ -869,9 +869,9 @@ export function NewSessionTeamToggle(props: {
  * mode. Exiting uses the runtime's own `/plan off` command.
  */
 export function NativePlanStatus(props: { sessionID: string }): JSX.Element {
-  const composition = useRuntimeComposition()
-  const sync = useSync()
   const sdk = useSDK()
+  const composition = useRuntimeComposition(sdk)
+  const sync = useSync()
   const language = useLanguage()
   const runtime = createMemo(() => runtimeSession(sync, props.sessionID))
   const [plan, setPlan] = createSignal<{ active: boolean; pending: boolean }>()
@@ -1009,9 +1009,9 @@ export function NativeCollabPanel(props: {
   /** Insert a stable member reference into the parent composer. */
   onReferenceMember?: (member: { sessionID: string; name: string; path: string }) => void
 }): JSX.Element {
-  const composition = useRuntimeComposition()
-  const sync = useSync()
   const sdk = useSDK()
+  const composition = useRuntimeComposition(sdk)
+  const sync = useSync()
   const language = useLanguage()
   const runtime = createMemo(() => runtimeSession(sync, props.sessionID))
   const [expanded, setExpanded] = createSignal(false)

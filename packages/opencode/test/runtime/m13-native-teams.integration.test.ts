@@ -1,3 +1,14 @@
+import {
+  type StubCall,
+  type RequestState,
+  asRecord,
+  textOf,
+  readState,
+  parseJson,
+  answer,
+  childScript,
+  teamScenario,
+} from "./team-scenario"
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { createServer, type Server } from "node:http"
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises"
@@ -13,179 +24,8 @@ import path from "node:path"
 const DSH_BIN = process.env.OCTO_DSH_BIN
 const describeM13 = DSH_BIN ? describe : describe.skip
 
-type StubCall = { id: string; name: string; args: Record<string, unknown> }
-type RequestState = { issued: Set<string>; results: Map<string, string>; role: string }
-
-const ROLE_TOKEN = /\[\[M13T:([a-z0-9-]+)\]\]/
 const scripts = new Map<string, (state: RequestState) => StubCall[] | null>()
 const requests: string[] = []
-
-function asRecord(value: unknown): Record<string, unknown> {
-  return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {}
-}
-
-function textOf(message: Record<string, unknown>): string {
-  const content = message.content
-  if (typeof content === "string") return content
-  if (!Array.isArray(content)) return ""
-  return content
-    .map((block) => {
-      const value = asRecord(block)
-      return value.type === "text" || value.type === undefined ? String(value.text ?? "") : ""
-    })
-    .join("\n")
-}
-
-function readState(body: Record<string, unknown>): RequestState {
-  const issued = new Set<string>()
-  const results = new Map<string, string>()
-  const messages = (body.messages ?? []) as Array<Record<string, unknown>>
-  for (const message of messages) {
-    if (message.role === "assistant") {
-      for (const call of (message.tool_calls ?? []) as Array<Record<string, unknown>>) {
-        if (typeof call.id === "string") issued.add(call.id)
-      }
-    }
-    if (message.role === "tool") {
-      results.set(String(message.tool_call_id ?? message.toolCallId ?? ""), textOf(message))
-    }
-  }
-  const token = messages
-    .filter((message) => message.role === "user")
-    .map((message) => ROLE_TOKEN.exec(textOf(message)))
-    .filter((match) => match !== null)
-    .at(-1)
-  return { issued, results, role: token?.[1] ?? "" }
-}
-
-function parseJson(text: string | undefined): Record<string, unknown> | undefined {
-  if (!text) return undefined
-  try {
-    return asRecord(JSON.parse(text))
-  } catch {
-    const match = /\{[\s\S]*\}/.exec(text)
-    if (!match) return undefined
-    try {
-      return asRecord(JSON.parse(match[0]))
-    } catch {
-      return undefined
-    }
-  }
-}
-
-function sse(res: import("node:http").ServerResponse, payload: unknown) {
-  res.write(`data: ${JSON.stringify(payload)}\n\n`)
-}
-
-function answer(res: import("node:http").ServerResponse, calls: StubCall[] | null, text: string) {
-  if (!calls || calls.length === 0) {
-    sse(res, { id: "c", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant" } }] })
-    sse(res, { id: "c", object: "chat.completion.chunk", choices: [{ index: 0, delta: { content: text } }] })
-    sse(res, { id: "c", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })
-    res.write("data: [DONE]\n\n")
-    res.end()
-    return
-  }
-  sse(res, {
-    id: "c",
-    object: "chat.completion.chunk",
-    choices: [
-      {
-        index: 0,
-        delta: {
-          role: "assistant",
-          tool_calls: calls.map((call, index) => ({
-            index,
-            id: call.id,
-            type: "function",
-            function: { name: call.name, arguments: JSON.stringify(call.args) },
-          })),
-        },
-      },
-    ],
-  })
-  sse(res, { id: "c", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] })
-  res.write("data: [DONE]\n\n")
-  res.end()
-}
-
-const rootScript = (): ((state: RequestState) => StubCall[] | null) => (state) => {
-  if (!state.issued.has("m13_root_create_a")) {
-    return [
-      {
-        id: "m13_root_create_a",
-        name: "team_task_create",
-        args: { subject: "M13 native task A", description: "count a.txt", write_scopes: ["a.txt"] },
-      },
-      {
-        id: "m13_root_create_b",
-        name: "team_task_create",
-        args: { subject: "M13 native task B", description: "count b.txt", write_scopes: ["b.txt"] },
-      },
-    ]
-  }
-  if (!state.issued.has("m13_root_sub_a")) {
-    return [
-      {
-        id: "m13_root_sub_a",
-        name: "subagent",
-        args: {
-          description: "child a",
-          prompt: "[[M13T:child-a]] claim and complete M13 native task A",
-          agent_preset: "octo_make",
-        },
-      },
-      {
-        id: "m13_root_sub_b",
-        name: "subagent",
-        args: {
-          description: "child b",
-          prompt: "[[M13T:child-b]] claim and complete M13 native task B",
-          agent_preset: "octo_make",
-        },
-      },
-    ]
-  }
-  return null
-}
-
-const childScript =
-  (role: string, subject: string) =>
-  (state: RequestState): StubCall[] | null => {
-    if (!state.issued.has(`${role}_list`)) {
-      return [{ id: `${role}_list`, name: "team_task_list", args: { status: "pending" } }]
-    }
-    const tasks = parseJson(state.results.get(`${role}_list`))?.tasks
-    if (!Array.isArray(tasks)) return null
-    const task = tasks.map(asRecord).find((item) => item.subject === subject)
-    if (task === undefined) return null
-    const taskId = String(task.id)
-    const revision = Number(task.revision)
-    if (!state.issued.has(`${role}_claim`)) {
-      return [
-        {
-          id: `${role}_claim`,
-          name: "team_task_update",
-          args: { task_id: taskId, expected_revision: revision, action: "claim" },
-        },
-      ]
-    }
-    const claimed = parseJson(state.results.get(`${role}_claim`))
-    if (!state.issued.has(`${role}_complete`)) {
-      return [
-        {
-          id: `${role}_complete`,
-          name: "team_task_update",
-          args: {
-            task_id: taskId,
-            expected_revision: Number(claimed?.revision ?? revision),
-            action: "complete",
-          },
-        },
-      ]
-    }
-    return null
-  }
 
 const a24RootScript = (): ((state: RequestState) => StubCall[] | null) => (state) => {
   if (!state.issued.has("a24_root_create_long")) {
@@ -479,6 +319,7 @@ const a14ChildB = (): ((state: RequestState) => StubCall[] | null) => (state) =>
 describeM13("M13 native Teams: two real subagents share the native board", () => {
   let stub: Server
   let workspace = ""
+  const team = teamScenario()
   const previousCwd = process.cwd()
   const previousEnv = { ...process.env }
 
@@ -498,7 +339,7 @@ describeM13("M13 native Teams: two real subagents share the native board", () =>
       }
       const state = readState(body)
       const script = scripts.get(state.role)
-      answer(res, script ? script(state) : null, "done")
+      answer(res, script ? script(state) : await team.respond(state), "done")
     })
     await new Promise<void>((resolve) => stub.listen(0, "127.0.0.1", () => resolve()))
     const port = (stub.address() as { port: number }).port
@@ -550,7 +391,7 @@ describeM13("M13 native Teams: two real subagents share the native board", () =>
     await new Promise<void>((resolve) => stub.close(() => resolve()))
   })
 
-  test("root creates two tasks; two real subagents claim and complete them", async () => {
+  test("H04: first prompt creates two tasks; real subagents complete in reverse order", async () => {
     const { getRuntime } = await import("../../src/runtime/service")
     const {
       createRuntimeSession,
@@ -563,16 +404,9 @@ describeM13("M13 native Teams: two real subagents share the native board", () =>
     await getRuntime()
     const root = await createRuntimeSession({ directory: workspace, title: "m13 native teams" })
 
-    // Seed the root so it has a live Agent; the team switch needs one.
-    scripts.set("seed", () => null)
-    await promptRuntimeSession(root.id, [{ type: "text", text: "[[M13T:seed]] warm up" }], {
-      route: { provider: "octo-m13", model: "m13-model" },
-    })
-    await setRuntimeTeamTasksEnabled(root.id, true)
+    const enabled = await setRuntimeTeamTasksEnabled(root.id, true)
+    expect(enabled).toMatchObject({ live: false, pending: true, enabled: true })
 
-    scripts.set("root", rootScript())
-    scripts.set("child-a", childScript("child-a", "M13 native task A"))
-    scripts.set("child-b", childScript("child-b", "M13 native task B"))
     await promptRuntimeSession(root.id, [{ type: "text", text: "[[M13T:root]] create and delegate" }], {
       route: { provider: "octo-m13", model: "m13-model" },
     })
@@ -596,8 +430,87 @@ describeM13("M13 native Teams: two real subagents share the native board", () =>
 
     const view = await getRuntimeAgentInstances(root.id)
     const children = (view?.instances ?? []).filter((instance) => instance.origin === "subagent")
-    expect(children.length).toBeGreaterThanOrEqual(2)
+    expect(team.completed).toEqual(["child-b", "child-a"])
+    expect(children).toHaveLength(2)
+    for (const task of [taskA, taskB]) {
+      expect(children.some((child) => child.dshSessionID === task?.ownerId || child.id === task?.ownerId)).toBe(true)
+    }
   }, 600_000)
+
+  test("H05: a failed child and a parent stop preserve the successful sibling's file", async () => {
+    const runtime = await import("../../src/runtime/session-view")
+    const root = await runtime.createRuntimeSession({ directory: workspace, title: "H05 partial failure" })
+    await runtime.setRuntimeTeamTasksEnabled(root.id, true)
+    const roles = ["h05-good", "h05-bad"]
+    const errors: string[] = []
+    const shell = (id: string, command: string) => [{ id, name: "bash", args: { command, description: id } }]
+    scripts.set("h05-parent", (state) => {
+      if (!state.issued.has("create_h05-good")) {
+        return roles.map((role) => ({
+          id: "create_" + role,
+          name: "team_task_create",
+          args: { subject: role, description: role, write_scopes: [role + ".txt"] },
+        }))
+      }
+      if (!state.issued.has("delegate_h05-good")) {
+        return roles.map((role) => ({
+          id: "delegate_" + role,
+          name: "subagent",
+          args: { description: role, prompt: "[[M13T:" + role + "]] run task", agent_preset: "octo_make" },
+        }))
+      }
+      if (state.issued.has("h05_wait")) return null
+      return shell("h05_wait", "i=0; while [ $i -lt 45 ]; do echo tick >> h05-wait.log; sleep 1; i=$((i+1)); done")
+    })
+    for (const role of roles) {
+      const task = childScript(role, role)
+      scripts.set(role, (state) => {
+        if (!state.issued.has(role + "_claim")) return task(state)
+        if (!state.issued.has(role + "_run")) {
+          return shell(
+            role + "_run",
+            role === "h05-good" ? "echo delivered >> h05-good.txt" : "echo H05_FAILED >&2; exit 17",
+          )
+        }
+        if (role === "h05-good") return task(state)
+        errors.push(state.results.get(role + "_run") ?? "")
+        return null
+      })
+    }
+    const prompt = runtime
+      .promptRuntimeSession(root.id, [{ type: "text", text: "[[M13T:h05-parent]] delegate and wait" }], {
+        route: { provider: "octo-m13", model: "m13-model" },
+      })
+      .then(
+        () => "finished",
+        () => "interrupted",
+      )
+    const ticks = () =>
+      Bun.file(path.join(workspace, "h05-wait.log"))
+        .text()
+        .catch(() => "")
+    const board = async () => (await runtime.getRuntimeTeamTasks(root.id))?.tasks ?? []
+    for (let i = 0; i < 80; i++) {
+      if (errors.length && (await ticks()) && (await board()).some((t) => t.status === "completed")) break
+      await Bun.sleep(250)
+    }
+    const before = await ticks()
+    expect(await runtime.abortAndConfirmSessionDetailed(root.id, 10000)).toBe("stopped")
+    await prompt
+    expect(before).toContain("tick")
+    expect(errors).toHaveLength(1)
+    expect(errors[0]).toContain("H05_FAILED")
+    const stopped = await ticks()
+    await Bun.sleep(2200)
+    expect(await ticks()).toBe(stopped)
+    expect(await Bun.file(path.join(workspace, "h05-good.txt")).text()).toBe("delivered\n")
+    const tasks = await board()
+    expect(tasks).toHaveLength(2)
+    expect(tasks.find((t) => t.subject === "h05-good")?.status).toBe("completed")
+    const failed = tasks.find((t) => t.subject === "h05-bad")
+    expect(failed).toBeDefined()
+    expect(failed?.status).not.toBe("completed")
+  }, 90000)
 
   test("A24 closing Teams keeps the active child; stopping one child stops its bash", async () => {
     const { getRuntime } = await import("../../src/runtime/service")
@@ -632,7 +545,11 @@ describeM13("M13 native Teams: two real subagents share the native board", () =>
 
     const logPath = path.join(workspace, "a24-long.log")
     const logLines = async () =>
-      (await Bun.file(logPath).text().catch(() => ""))
+      (
+        await Bun.file(logPath)
+          .text()
+          .catch(() => "")
+      )
         .split("\n")
         .filter((line) => line.length > 0).length
 
@@ -785,8 +702,7 @@ describeM13("M13 native Teams: two real subagents share the native board", () =>
 
     const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
     const childAMapping = RuntimeSessionMap.get(childA!.dshSessionID)
-    const childASession =
-      childA!.productSessionID ?? childAMapping?.octoSessionID ?? childA!.dshSessionID
+    const childASession = childA!.productSessionID ?? childAMapping?.octoSessionID ?? childA!.dshSessionID
     // The child's message view omits subagent user/inbox rows, so the model
     // request is the authoritative delivery evidence. The new turn appends a
     // second assistant response in that same conversation.
@@ -863,7 +779,10 @@ describeM13("M13 native Teams: two real subagents share the native board", () =>
     ).catch(() => {})
 
     const sharedPath = path.join(workspace, "shared.txt")
-    const sharedText = async () => Bun.file(sharedPath).text().catch(() => "")
+    const sharedText = async () =>
+      Bun.file(sharedPath)
+        .text()
+        .catch(() => "")
     let board: Awaited<ReturnType<typeof getRuntimeTeamTasks>> | undefined
     for (let attempt = 0; attempt < 160; attempt++) {
       board = await getRuntimeTeamTasks(root.id)
@@ -890,7 +809,11 @@ describeM13("M13 native Teams: two real subagents share the native board", () =>
     const two = tasks.find((task) => task.subject === "A14 two")
     expect(one?.status).toBe("in_progress")
     expect(two?.status).toBe("in_progress")
-    expect([...(one?.writeScopeWarnings ?? []), ...(two?.writeScopeWarnings ?? [])].some((warning) => warning.includes("overlap"))).toBe(true)
+    expect(
+      [...(one?.writeScopeWarnings ?? []), ...(two?.writeScopeWarnings ?? [])].some((warning) =>
+        warning.includes("overlap"),
+      ),
+    ).toBe(true)
     expect(one?.ownerName).toBeDefined()
     expect(two?.ownerName).toBeDefined()
     const shared = await sharedText()
@@ -901,9 +824,7 @@ describeM13("M13 native Teams: two real subagents share the native board", () =>
     const children = (view?.instances ?? []).filter((instance) => instance.origin === "subagent")
     const childA = children.find(
       (instance) =>
-        instance.dshSessionID === one?.ownerId ||
-        instance.id === one?.ownerId ||
-        instance.catalog?.name === "a14-a",
+        instance.dshSessionID === one?.ownerId || instance.id === one?.ownerId || instance.catalog?.name === "a14-a",
     )
     expect(childA).toBeDefined()
     await interruptRuntimeSubagent(root.id, childA!.dshSessionID)

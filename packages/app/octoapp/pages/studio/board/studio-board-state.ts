@@ -1,8 +1,11 @@
+import { supportsStyleTemplate } from "@opencode-ai/core/studio-style-template"
+import { boardTemplateReferenceNames, changeBoardTemplate } from "@opencode-ai/core/studio-board-template"
 import {
   BoardDocument,
   BOARD_MIN_ZOOM,
   BOARD_MAX_ZOOM,
   boardEdgeError,
+  boardEdgeRole,
   boardDraftReferences,
   boardFrameSourceCount,
   boardReferenceActive,
@@ -24,6 +27,9 @@ export type {
 } from "@opencode-ai/core/studio-board"
 export type BoardResults = Record<string, StudioGenerationResult>
 
+// Keep older documents with longer titles readable until the user renames the card.
+export const BOARD_CARD_TITLE_LIMIT = 100
+
 export function boardCardSize(width?: number, height?: number) {
   if (
     typeof width !== "number" ||
@@ -34,20 +40,22 @@ export function boardCardSize(width?: number, height?: number) {
     height <= 0
   )
     return { width: 300, height: 300 }
-  const scale = width >= height ? 300 / width : 220 / height
-  return { width: width * scale, height: height * scale }
+  return width >= height
+    ? { width: (width / height) * 300, height: 300 }
+    : { width: 300, height: (height / width) * 300 }
 }
 
 export function boardNextCardPosition(
   source: { x: number; y: number; width: number },
   obstacles: { x: number; y: number; width: number; height: number }[],
+  size = { width: 300, height: 300 },
 ) {
   return {
     x: obstacles
-      .filter((rect) => source.y + 330 + 24 >= rect.y && source.y <= rect.y + rect.height + 24)
+      .filter((rect) => source.y + size.height + 24 >= rect.y && source.y <= rect.y + rect.height + 24)
       .sort((a, b) => a.x - b.x)
       .reduce(
-        (x, rect) => (x + 304 + 40 < rect.x || x > rect.x + rect.width + 40 ? x : rect.x + rect.width + 120),
+        (x, rect) => (x + size.width + 40 < rect.x || x > rect.x + rect.width + 40 ? x : rect.x + rect.width + 120),
         source.x + source.width + 120,
       ),
     y: source.y,
@@ -69,9 +77,10 @@ export function normalizeBoardSettings(settings: BoardSettings) {
 }
 
 export function normalizeBoardDraft(document: BoardDocument): BoardDocument {
+  const normalized = document.cards.reduce((current, card) => card.draft.styleTemplate && !supportsStyleTemplate(card.draft.settings.styleModel) ? changeBoardTemplate(current, card.id, [], undefined, card.draft.settings.styleModel) : current, document)
   return {
-    ...document,
-    cards: document.cards.map((card) =>
+    ...normalized,
+    cards: normalized.cards.map((card) =>
       card.kind === "image"
         ? { ...card, draft: { ...card.draft, settings: normalizeBoardSettings(card.draft.settings) } }
         : card,
@@ -148,9 +157,22 @@ export function boardDisplayedMedia(card: BoardCard, results: BoardResults) {
   )
 }
 export function boardReferences(document: BoardDocument, targetID: string, results: BoardResults): BoardReference[] {
-  return boardDraftReferences(document, targetID, (source) => {
+  const references = boardDraftReferences(document, targetID, (source) => {
     const image = source && boardDisplayedMedia(source, results)
     return image?.remoteUrl ?? image?.url
+  })
+  const card = document.cards.find((card) => card.id === targetID)
+  return card?.kind === "image" ? boardTemplateReferenceNames(card.draft, references) : references
+}
+export function boardReferencesPending(document: BoardDocument, card: BoardCard, results: BoardResults) {
+  return document.draftEdges.some((edge) => {
+    if (
+      edge.targetID !== card.id ||
+      edge.purpose === "derivation" ||
+      !boardReferenceActive(card.kind, card.draft.settings, boardEdgeRole(card.kind, card.draft.settings, edge))
+    ) return false
+    const source = document.cards.find((source) => source.id === edge.sourceID)
+    return !source || (!edge.reference && !boardDisplayedMedia(source, results))
   })
 }
 export function boardConnectionRole(document: BoardDocument, id: string): "reference" | "firstFrame" | "lastFrame" {
@@ -162,7 +184,7 @@ export function boardConnectionRole(document: BoardDocument, id: string): "refer
 }
 
 export function boardVideoInputReady(card: BoardCard, references: BoardReference[]) {
-  if (card.kind !== "video") return !!card.draft.prompt.trim()
+  if (card.kind !== "video") return !!card.draft.styleTemplate || !!card.draft.prompt.trim()
   const multi = card.draft.settings.videoInputMode === "multi-reference"
   // First-last-frame mode forbids a last frame without a first frame, matching conversation rules.
   if (
