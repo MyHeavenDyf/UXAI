@@ -16,7 +16,7 @@ const manifest = JSON.parse(await readFile(path.join(resources, "runtime-manifes
 const node = await realpath(path.join(resources, manifest.node.bin))
 const dsh = await realpath(path.join(resources, manifest.dsh.bin))
 for (const file of [node, dsh]) assert(file.startsWith(resources + "/"))
-assert.equal(JSON.parse(await readFile(path.resolve(dsh, "../../package.json"), "utf8")).version, "0.3.0-rc.2")
+assert.equal(JSON.parse(await readFile(path.resolve(dsh, "../../package.json"), "utf8")).version, manifest.dsh.version)
 const version = execFileSync(node, ["-p", "process.versions.node"], { encoding: "utf8" }).trim()
 assert.equal(version, manifest.node.version)
 const root = await mkdtemp(path.join(tmpdir(), "octo-window-"))
