@@ -163,6 +163,15 @@ test("titles and summaries hide explicitly labeled sources that haven't been cal
   }
 })
 
+test("delivery summaries and quoted fallback requests cannot create Make artifacts", () => {
+  const example = '待办：修改 <Artifact type="html" title="页面"><p>标题</p></Artifact>'
+  for (const summary of [example, undefined]) {
+    const text = deliveryText({}, example, summary, false)
+    expect(text).toContain("待办：修改 &lt;Artifact")
+    expect(text).not.toContain("<")
+  }
+})
+
 test("only the delivery summary uses the confirmed plan behind the display label", () => {
   const plan = `调整标题，增加导出按钮\n参考 ##${code}##`
   const label = "[confirm-plan]"

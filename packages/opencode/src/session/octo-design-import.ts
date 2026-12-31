@@ -245,7 +245,9 @@ export function deliveryText(turn: DesignTurn, request: string, summary: string 
     : ready
   const skills = !child && turn.preview?.remainingSkills
   const message = turn.delivered?.incomplete ? text + "\n\n" + missingResources : text
-  return skills && skills.length ? message + "\n\n尚未执行的 Skill：" + skills.map((name) => "/" + redact(turn, name)).join("、") : message
+  const reply = skills && skills.length ? message + "\n\n尚未执行的 Skill：" + skills.map((name) => "/" + redact(turn, name)).join("、") : message
+  // A quoted request or summary is prose. Make parses raw tags before Markdown and auto-saves artifacts.
+  return reply.replaceAll("<", "&lt;")
 }
 
 // 首次调用未传 input（仅传 projectRoot）时绑定本轮用户口令；不改动后续轮询或本地文件读取。
