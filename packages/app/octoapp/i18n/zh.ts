@@ -2611,6 +2611,8 @@ export const dict = {
   "native.team.action.delete": "删除",
   "native.team.action.edit": "编辑",
   "native.team.action.dependencies": "编辑依赖",
+  "native.team.action.reassign": "转派",
+  "native.team.unassign": "取消指派",
   "native.team.save": "保存",
   "native.team.dependenciesPlaceholder": "逗号分隔的任务 ID",
   "native.team.dependenciesCycle": "依赖会形成循环，未发送。",

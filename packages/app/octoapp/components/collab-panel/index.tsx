@@ -750,10 +750,11 @@ export function NativeCollabPanel(props: {
   const writeTask = async (
     task: RuntimeTeamTask,
     input: {
-      action: TaskWriteAction | "edit" | "set_dependencies"
+      action: TaskWriteAction | "edit" | "set_dependencies" | "reassign"
       subject?: string
       description?: string
       blockedBy?: string[]
+      owner?: string
     },
   ) => {
     const sessionID = props.sessionID
@@ -1170,6 +1171,13 @@ export function NativeCollabPanel(props: {
                 onCreate={(input) => void createTask(input)}
                 onEdit={(task, input) => void writeTask(task, { action: "edit", ...input })}
                 onDependencies={(task, blockedBy) => void writeTask(task, { action: "set_dependencies", blockedBy })}
+                // C10: DSH resolves the owner through the subagent tree and
+                // refuses anything that is not a continuable descendant, so a
+                // wrong pick is an error, never a silent mis-assignment.
+                assignees={childMembers().map((item) => ({ id: item.id.replace(/^dsh:/, ""), label: titleOf(item) }))}
+                onReassign={(task, owner) =>
+                  void writeTask(task, { action: "reassign", ...(owner === undefined ? {} : { owner }) })
+                }
                 creating={creatingTask()}
                 t={t}
               />

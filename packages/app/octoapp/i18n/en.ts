@@ -2675,6 +2675,8 @@ export const dict = {
   "native.team.action.delete": "Delete",
   "native.team.action.edit": "Edit",
   "native.team.action.dependencies": "Edit dependencies",
+  "native.team.action.reassign": "Reassign",
+  "native.team.unassign": "Unassign",
   "native.team.save": "Save",
   "native.team.dependenciesPlaceholder": "Comma-separated task ids",
   "native.team.dependenciesCycle": "That would create a dependency cycle; nothing was sent.",

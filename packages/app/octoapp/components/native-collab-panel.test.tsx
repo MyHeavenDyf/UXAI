@@ -528,6 +528,44 @@ describeM13("M13 native collaboration panel", () => {
     }
   })
 
+  test("C10 reassigns to a member's DSH session id and can unassign", async () => {
+    taskWriteCalls.length = 0
+    const { root, dispose } = mountPanel()
+    try {
+      await openPanel(root)
+      expect(await openTaskMenu(root)).toBe(true)
+      const reassign = root.querySelector("[data-native-team-task-reassign]") as HTMLButtonElement
+      reassign.click()
+      expect(await waitFor(() => root.querySelector("[data-native-team-task-reassign-form]") !== null)).toBe(true)
+      const select = root.querySelector("[data-native-team-task-reassign-select]") as HTMLSelectElement
+      // The member id reaches the board without the app's `dsh:` prefix.
+      expect([...select.options].map((option) => option.value)).toEqual(["", "child"])
+      select.value = "child"
+      select.dispatchEvent(new Event("change", { bubbles: true }))
+      const save = root.querySelector("[data-native-team-task-reassign-save]") as HTMLButtonElement
+      save.click()
+      expect(await waitFor(() => taskWriteCalls.length > 0)).toBe(true)
+      expect(taskWriteCalls[0]?.input).toEqual({
+        taskId: "task-1",
+        expectedRevision: 1,
+        action: "reassign",
+        owner: "child",
+      })
+
+      expect(await openTaskMenu(root)).toBe(true)
+      const again = root.querySelector("[data-native-team-task-reassign]") as HTMLButtonElement
+      again.click()
+      await waitFor(() => root.querySelector("[data-native-team-task-reassign-form]") !== null)
+      const unassign = root.querySelector("[data-native-team-task-reassign-save]") as HTMLButtonElement
+      unassign.click()
+      expect(await waitFor(() => taskWriteCalls.length > 1)).toBe(true)
+      expect(taskWriteCalls[1]?.input).toEqual({ taskId: "task-1", expectedRevision: 1, action: "reassign" })
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
   test("C11 a failed member states the impact and offers re-dispatch", async () => {
     childStatus = "failed"
     const redelivered: Array<{ sessionID: string; name: string; path: string }> = []

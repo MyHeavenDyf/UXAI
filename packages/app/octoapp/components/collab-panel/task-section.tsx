@@ -50,6 +50,9 @@ export function TaskSection(props: {
   /** C10: content and dependency edits carry the same revision as every other write. */
   onEdit?: (task: RuntimeTeamTask, input: { subject: string; description: string }) => void
   onDependencies?: (task: RuntimeTeamTask, blockedBy: string[]) => void
+  /** C10: reassign targets are DSH session ids of continuable descendants. */
+  assignees?: Array<{ id: string; label: string }>
+  onReassign?: (task: RuntimeTeamTask, owner: string | undefined) => void
   t: Translate
 }) {
   const [openMenu, setOpenMenu] = createSignal<string | undefined>()
@@ -57,6 +60,8 @@ export function TaskSection(props: {
   const [composing, setComposing] = createSignal(false)
   const [editing, setEditing] = createSignal<{ id: string; subject: string; description: string } | undefined>()
   const [dependencies, setDependencies] = createSignal<{ id: string; value: string; error?: string } | undefined>()
+  const [assigning, setAssigning] = createSignal<string | undefined>()
+  const [assignee, setAssignee] = createSignal("")
   const [subject, setSubject] = createSignal("")
   const [description, setDescription] = createSignal("")
 
@@ -88,6 +93,22 @@ export function TaskSection(props: {
     if (!current || current.subject.trim().length === 0) return
     setEditing(undefined)
     props.onEdit?.(task, { subject: current.subject.trim(), description: current.description })
+  }
+
+  const startAssign = (task: RuntimeTeamTask) => {
+    setOpenMenu(undefined)
+    setEditing(undefined)
+    setDependencies(undefined)
+    setAssignee("")
+    setAssigning(task.id)
+  }
+
+  const submitAssign = (task: RuntimeTeamTask) => {
+    const owner = assignee()
+    setAssigning(undefined)
+    // An empty selection unassigns; DSH resolves the id and refuses a member
+    // that is not a continuable descendant.
+    props.onReassign?.(task, owner.length > 0 ? owner : undefined)
   }
 
   const submitDependencies = (task: RuntimeTeamTask) => {
@@ -267,6 +288,16 @@ export function TaskSection(props: {
                       >
                         {props.t("native.team.action.dependencies")}
                       </button>
+                      <Show when={task.status === "pending" || task.status === "in_progress"}>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-native-team-task-reassign
+                          onClick={() => startAssign(task)}
+                        >
+                          {props.t("native.team.action.reassign")}
+                        </button>
+                      </Show>
                     </Show>
                   </div>
                 </Show>
@@ -333,6 +364,36 @@ export function TaskSection(props: {
                   {props.t("native.team.save")}
                 </button>
                 <button type="button" class="octo-collab-button" onClick={() => setDependencies(undefined)}>
+                  {props.t("common.cancel")}
+                </button>
+              </div>
+            </Show>
+            <Show when={assigning() === task.id}>
+              <div
+                class="octo-collab-form"
+                data-native-team-task-reassign-form
+                onClick={(event) => event.stopPropagation()}
+              >
+                <select
+                  data-native-team-task-reassign-select
+                  value={assignee()}
+                  onChange={(event) => setAssignee(event.currentTarget.value)}
+                >
+                  <option value="">{props.t("native.team.unassign")}</option>
+                  <For each={props.assignees ?? []}>
+                    {(member) => <option value={member.id}>{member.label}</option>}
+                  </For>
+                </select>
+                <button
+                  type="button"
+                  class="octo-collab-button octo-collab-button-primary"
+                  data-native-team-task-reassign-save
+                  disabled={props.busyTaskId === task.id}
+                  onClick={() => submitAssign(task)}
+                >
+                  {props.t("native.team.save")}
+                </button>
+                <button type="button" class="octo-collab-button" onClick={() => setAssigning(undefined)}>
                   {props.t("common.cancel")}
                 </button>
               </div>
