@@ -1,0 +1,2140 @@
+{
+  "id": "eaead516-fe6d-4cd1-8e81-6d94d7de7e01",
+  "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+  "exitCode": 0,
+  "baseline": {
+    "previous": "3d7ea3d90da5fe3187c75064719e58cd5655b4bc",
+    "candidate": "a9352939cc74061b6e7fea14abbba94c622e0b98",
+    "platform": "darwin-x64",
+    "dsh": "0.4.0-rc.2",
+    "node": "24.23.0",
+    "bun": "1.3.13",
+    "model": "test-model"
+  },
+  "manifest": [
+    {
+      "id": "H01",
+      "variant": "edit-and-test",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H01",
+      "variant": "edit-and-test",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H01",
+      "variant": "edit-and-test",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H02",
+      "variant": "switch-stream",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H02",
+      "variant": "late-reply",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H02",
+      "variant": "switch-stream",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H02",
+      "variant": "late-reply",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H02",
+      "variant": "switch-stream",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H02",
+      "variant": "late-reply",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H03",
+      "variant": "allow",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H03",
+      "variant": "deny",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H03",
+      "variant": "stop-pending",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H03",
+      "variant": "late-approval",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H03",
+      "variant": "allow",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H03",
+      "variant": "deny",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H03",
+      "variant": "stop-pending",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H03",
+      "variant": "late-approval",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H03",
+      "variant": "allow",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H03",
+      "variant": "deny",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H03",
+      "variant": "stop-pending",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H03",
+      "variant": "late-approval",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H04",
+      "variant": "make-first",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H04",
+      "variant": "insight-first",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H04",
+      "variant": "reversed-children",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H04",
+      "variant": "make-first",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H04",
+      "variant": "insight-first",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H04",
+      "variant": "reversed-children",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H04",
+      "variant": "make-first",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H04",
+      "variant": "insight-first",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H04",
+      "variant": "reversed-children",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H05",
+      "variant": "partial-failure",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H05",
+      "variant": "stop-while-waiting",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H06",
+      "variant": "before-first",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H06",
+      "variant": "after-prefix",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H06",
+      "variant": "missing-finish",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H06",
+      "variant": "before-first",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H06",
+      "variant": "after-prefix",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H06",
+      "variant": "missing-finish",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H06",
+      "variant": "before-first",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H06",
+      "variant": "after-prefix",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H06",
+      "variant": "missing-finish",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H07",
+      "variant": "A",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H07",
+      "variant": "B-query",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H07",
+      "variant": "B-unknown",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H07",
+      "variant": "C",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H07",
+      "variant": "D",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H07",
+      "variant": "E",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H07",
+      "variant": "A",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H07",
+      "variant": "B-query",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H07",
+      "variant": "B-unknown",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H07",
+      "variant": "C",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H07",
+      "variant": "D",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H07",
+      "variant": "E",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H07",
+      "variant": "A",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H07",
+      "variant": "B-query",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H07",
+      "variant": "B-unknown",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H07",
+      "variant": "C",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H07",
+      "variant": "D",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H07",
+      "variant": "E",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H08",
+      "variant": "truncated",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H08",
+      "variant": "missing-required",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H08",
+      "variant": "wrong-type",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H08",
+      "variant": "valid-empty",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H09",
+      "variant": "embedded-429",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H09",
+      "variant": "unauthorized",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H09",
+      "variant": "forbidden",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H09",
+      "variant": "overload",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H09",
+      "variant": "cancel",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H10",
+      "variant": "pause",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H10",
+      "variant": "restart",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H10",
+      "variant": "continue",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H10",
+      "variant": "disarmed",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H10",
+      "variant": "make-timeout",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H10",
+      "variant": "insight-timeout",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H10",
+      "variant": "clear",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H10",
+      "variant": "pause",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H10",
+      "variant": "restart",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H10",
+      "variant": "continue",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H10",
+      "variant": "disarmed",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H10",
+      "variant": "make-timeout",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H10",
+      "variant": "insight-timeout",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H10",
+      "variant": "clear",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H11",
+      "variant": "upload",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H11",
+      "variant": "next-empty",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H11",
+      "variant": "interleaved",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H11",
+      "variant": "invalid",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H11",
+      "variant": "cancel",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H11",
+      "variant": "queued",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H11",
+      "variant": "goal-resume",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H11",
+      "variant": "upload",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H11",
+      "variant": "next-empty",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H11",
+      "variant": "interleaved",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H11",
+      "variant": "invalid",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H11",
+      "variant": "cancel",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H11",
+      "variant": "queued",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H11",
+      "variant": "goal-resume",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H11",
+      "variant": "upload",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H11",
+      "variant": "next-empty",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H11",
+      "variant": "interleaved",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H11",
+      "variant": "invalid",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H11",
+      "variant": "cancel",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H11",
+      "variant": "queued",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H11",
+      "variant": "goal-resume",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H12",
+      "variant": "compact",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H12",
+      "variant": "first",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H12",
+      "variant": "middle",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H12",
+      "variant": "last",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H12",
+      "variant": "failed",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H12",
+      "variant": "cancel",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H12",
+      "variant": "rollback-confirm",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H12",
+      "variant": "rollback-cancel",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H12",
+      "variant": "compact",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H12",
+      "variant": "first",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H12",
+      "variant": "middle",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H12",
+      "variant": "last",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H12",
+      "variant": "failed",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H12",
+      "variant": "cancel",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H12",
+      "variant": "rollback-confirm",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H12",
+      "variant": "rollback-cancel",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H13",
+      "variant": "late-A",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H13",
+      "variant": "direct-B",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H13",
+      "variant": "checked-B",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H13",
+      "variant": "double-click",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H13",
+      "variant": "same-name",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H13",
+      "variant": "directory",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H13",
+      "variant": "profile",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H13",
+      "variant": "reject",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H13",
+      "variant": "reopen",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H13",
+      "variant": "late-A",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H13",
+      "variant": "direct-B",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H13",
+      "variant": "checked-B",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H13",
+      "variant": "double-click",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H13",
+      "variant": "same-name",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H13",
+      "variant": "directory",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H13",
+      "variant": "profile",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H13",
+      "variant": "reject",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H13",
+      "variant": "reopen",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H13",
+      "variant": "late-A",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H13",
+      "variant": "direct-B",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H13",
+      "variant": "checked-B",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H13",
+      "variant": "double-click",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H13",
+      "variant": "same-name",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H13",
+      "variant": "directory",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H13",
+      "variant": "profile",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H13",
+      "variant": "reject",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H13",
+      "variant": "reopen",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H14",
+      "variant": "mcp-reconnect",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H14",
+      "variant": "disable",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H14",
+      "variant": "reload",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H14",
+      "variant": "ptc",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H14",
+      "variant": "cancel",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H15",
+      "variant": "initial",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H15",
+      "variant": "restart-second",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H15",
+      "variant": "cleanup",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H16",
+      "variant": "manual",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H16",
+      "variant": "auto",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H16",
+      "variant": "image",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H16",
+      "variant": "small-context",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H18",
+      "variant": "dsh-running",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H18",
+      "variant": "dsh-before-ack",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H18",
+      "variant": "service-running",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H18",
+      "variant": "service-before-ack",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H18",
+      "variant": "dsh-running",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H18",
+      "variant": "dsh-before-ack",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H18",
+      "variant": "service-running",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H18",
+      "variant": "service-before-ack",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H18",
+      "variant": "desktop-running",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H18",
+      "variant": "desktop-before-ack",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H19",
+      "variant": "double-click",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H19",
+      "variant": "resubmit",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H19",
+      "variant": "independent-identical",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H19",
+      "variant": "double-click",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H19",
+      "variant": "resubmit",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H19",
+      "variant": "independent-identical",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H20",
+      "variant": "switch",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H20",
+      "variant": "close",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H20",
+      "variant": "restart",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H20",
+      "variant": "late-approval",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H20",
+      "variant": "switch",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H20",
+      "variant": "close",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H20",
+      "variant": "restart",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H20",
+      "variant": "late-approval",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H20",
+      "variant": "switch",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H20",
+      "variant": "close",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H20",
+      "variant": "restart",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H20",
+      "variant": "late-approval",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H21",
+      "variant": "quota",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H21",
+      "variant": "readonly",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "H21",
+      "variant": "partial",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U01",
+      "variant": "signed-in",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U01",
+      "variant": "signed-out",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U01",
+      "variant": "reload",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U01",
+      "variant": "untrusted-origin",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U02",
+      "variant": "background",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U02",
+      "variant": "foreground",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U02",
+      "variant": "guide",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U02",
+      "variant": "cancel",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U02",
+      "variant": "reject",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U02",
+      "variant": "switch-directory",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U02",
+      "variant": "make-control",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U02",
+      "variant": "background",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U02",
+      "variant": "foreground",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U02",
+      "variant": "guide",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U02",
+      "variant": "cancel",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U02",
+      "variant": "reject",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U02",
+      "variant": "switch-directory",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U02",
+      "variant": "make-control",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U02",
+      "variant": "background",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U02",
+      "variant": "foreground",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U02",
+      "variant": "guide",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U02",
+      "variant": "cancel",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U02",
+      "variant": "reject",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U02",
+      "variant": "switch-directory",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U02",
+      "variant": "make-control",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U03",
+      "variant": "cross-page",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U03",
+      "variant": "end-only",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U03",
+      "variant": "tail-boundary",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U03",
+      "variant": "out-of-window",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U03",
+      "variant": "same-name",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U03",
+      "variant": "reconnect",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U03",
+      "variant": "cross-page",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U03",
+      "variant": "end-only",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U03",
+      "variant": "tail-boundary",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U03",
+      "variant": "out-of-window",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U03",
+      "variant": "same-name",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U03",
+      "variant": "reconnect",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U04",
+      "variant": "single",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U04",
+      "variant": "long",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U04",
+      "variant": "identical",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U04",
+      "variant": "over-100k",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U04",
+      "variant": "reconnect",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U04",
+      "variant": "single",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U04",
+      "variant": "long",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U04",
+      "variant": "identical",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U04",
+      "variant": "over-100k",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U04",
+      "variant": "reconnect",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U05",
+      "variant": "partial-failure",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U05",
+      "variant": "retry",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U06",
+      "variant": "preview",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U06",
+      "variant": "refresh",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U06",
+      "variant": "restart",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U06",
+      "variant": "preview",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U06",
+      "variant": "refresh",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U06",
+      "variant": "restart",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U07",
+      "variant": "large-tree",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U07",
+      "variant": "hidden",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U07",
+      "variant": "cancel",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U07",
+      "variant": "denied",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U07",
+      "variant": "granted",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U07",
+      "variant": "regrant",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U07",
+      "variant": "exhausted",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U07",
+      "variant": "transient",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U08",
+      "variant": "stop",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U08",
+      "variant": "resend",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U08",
+      "variant": "refresh",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U08",
+      "variant": "reopen",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U08",
+      "variant": "stop",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U08",
+      "variant": "resend",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U08",
+      "variant": "refresh",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U08",
+      "variant": "reopen",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U08",
+      "variant": "stop",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U08",
+      "variant": "resend",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U08",
+      "variant": "refresh",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U08",
+      "variant": "reopen",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U09",
+      "variant": "upgrade",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U09",
+      "variant": "restore",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U10",
+      "variant": "review",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U10",
+      "variant": "revise",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U10",
+      "variant": "reject",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U10",
+      "variant": "confirm",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U11",
+      "variant": "expired",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U11",
+      "variant": "renew",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U11",
+      "variant": "switch",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U12",
+      "variant": "wake",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U12",
+      "variant": "network",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U12",
+      "variant": "proxy",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U13",
+      "variant": "reading",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U13",
+      "variant": "writing",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    },
+    {
+      "id": "U13",
+      "variant": "committed",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "dsh": "0.4.0-rc.2"
+    }
+  ],
+  "run": {
+    "id": "eaead516-fe6d-4cd1-8e81-6d94d7de7e01",
+    "branch": "exp/harness-base-switch",
+    "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+    "headEnd": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+    "dirty": false,
+    "dirtyFiles": [],
+    "formal": true,
+    "requireClean": true,
+    "baselineAncestor": true,
+    "startedAt": "2026-12-31T06:32:10.945Z",
+    "endedAt": "2026-12-31T06:46:51.461Z",
+    "scope": [
+      "browser:H01",
+      "browser:H02",
+      "browser:H03",
+      "browser:H04",
+      "browser:H06",
+      "browser:H07",
+      "browser:H08",
+      "browser:H09",
+      "browser:H18:running",
+      "browser:H18:before-ack",
+      "packaged:H18:dsh:running",
+      "packaged:H18:dsh:before-ack",
+      "packaged:H18:service:running",
+      "packaged:H18:service:before-ack",
+      "packaged:H18:desktop:running",
+      "packaged:H18:desktop:before-ack"
+    ],
+    "environment": {
+      "platform": "darwin-x64",
+      "os": "darwin",
+      "cpu": "Intel(R) Core(TM) i7-10700K CPU @ 3.80GHz",
+      "bun": "1.3.13",
+      "node": "24.23.0",
+      "dsh": "0.4.0-rc.2",
+      "playwright": "1.59.1",
+      "chrome": "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    },
+    "runs": [
+      {
+        "executor": "browser:H01",
+        "command": "bun run test:octo:m1",
+        "exitCode": 0,
+        "startedAt": "2026-12-31T06:32:11.090Z",
+        "endedAt": "2026-12-31T06:32:59.722Z",
+        "reason": null
+      },
+      {
+        "executor": "browser:H02",
+        "command": "bun run test:octo:h02",
+        "exitCode": 0,
+        "startedAt": "2026-12-31T06:32:59.722Z",
+        "endedAt": "2026-12-31T06:33:47.089Z",
+        "reason": null
+      },
+      {
+        "executor": "browser:H03",
+        "command": "bun run test:octo:h03",
+        "exitCode": 0,
+        "startedAt": "2026-12-31T06:33:47.089Z",
+        "endedAt": "2026-12-31T06:34:34.178Z",
+        "reason": null
+      },
+      {
+        "executor": "browser:H04",
+        "command": "bun run test:octo:h04",
+        "exitCode": 0,
+        "startedAt": "2026-12-31T06:34:34.178Z",
+        "endedAt": "2026-12-31T06:35:23.024Z",
+        "reason": null
+      },
+      {
+        "executor": "browser:H06",
+        "command": "bun run test:octo:h06",
+        "exitCode": 0,
+        "startedAt": "2026-12-31T06:35:23.024Z",
+        "endedAt": "2026-12-31T06:36:10.687Z",
+        "reason": null
+      },
+      {
+        "executor": "browser:H07",
+        "command": "bun run test:octo:h07",
+        "exitCode": 0,
+        "startedAt": "2026-12-31T06:36:10.687Z",
+        "endedAt": "2026-12-31T06:36:58.571Z",
+        "reason": null
+      },
+      {
+        "executor": "browser:H08",
+        "command": "bun run test:octo:h08",
+        "exitCode": 0,
+        "startedAt": "2026-12-31T06:36:58.571Z",
+        "endedAt": "2026-12-31T06:37:56.934Z",
+        "reason": null
+      },
+      {
+        "executor": "browser:H09",
+        "command": "bun run test:octo:h09",
+        "exitCode": 0,
+        "startedAt": "2026-12-31T06:37:56.934Z",
+        "endedAt": "2026-12-31T06:38:44.332Z",
+        "reason": null
+      },
+      {
+        "executor": "browser:H18:running",
+        "command": "OCTO_H18_RUNNING=1 bun run test:octo:h18",
+        "exitCode": 0,
+        "startedAt": "2026-12-31T06:38:44.332Z",
+        "endedAt": "2026-12-31T06:39:31.366Z",
+        "reason": null
+      },
+      {
+        "executor": "browser:H18:before-ack",
+        "command": "bun run test:octo:h18",
+        "exitCode": 0,
+        "startedAt": "2026-12-31T06:39:31.366Z",
+        "endedAt": "2026-12-31T06:40:18.897Z",
+        "reason": null
+      },
+      {
+        "executor": "packaged:H18:dsh:running",
+        "command": "OCTO_H18_TARGET=dsh OCTO_H18_RUNNING=1 bun run test:octo:h18:desktop",
+        "exitCode": 0,
+        "startedAt": "2026-12-31T06:40:18.897Z",
+        "endedAt": "2026-12-31T06:41:20.340Z",
+        "reason": null
+      },
+      {
+        "executor": "packaged:H18:dsh:before-ack",
+        "command": "OCTO_H18_TARGET=dsh bun run test:octo:h18:desktop",
+        "exitCode": 0,
+        "startedAt": "2026-12-31T06:41:20.340Z",
+        "endedAt": "2026-12-31T06:41:57.326Z",
+        "reason": null
+      },
+      {
+        "executor": "packaged:H18:service:running",
+        "command": "OCTO_H18_TARGET=service OCTO_H18_RUNNING=1 bun run test:octo:h18:desktop",
+        "exitCode": 0,
+        "startedAt": "2026-12-31T06:41:57.326Z",
+        "endedAt": "2026-12-31T06:42:36.502Z",
+        "reason": null
+      },
+      {
+        "executor": "packaged:H18:service:before-ack",
+        "command": "OCTO_H18_TARGET=service bun run test:octo:h18:desktop",
+        "exitCode": 0,
+        "startedAt": "2026-12-31T06:42:36.502Z",
+        "endedAt": "2026-12-31T06:43:16.234Z",
+        "reason": null
+      },
+      {
+        "executor": "packaged:H18:desktop:running",
+        "command": "OCTO_H18_TARGET=desktop OCTO_H18_RUNNING=1 bun run test:octo:h18:desktop",
+        "exitCode": 0,
+        "startedAt": "2026-12-31T06:43:16.234Z",
+        "endedAt": "2026-12-31T06:43:56.655Z",
+        "reason": null
+      },
+      {
+        "executor": "packaged:H18:desktop:before-ack",
+        "command": "OCTO_H18_TARGET=desktop bun run test:octo:h18:desktop",
+        "exitCode": 0,
+        "startedAt": "2026-12-31T06:43:56.655Z",
+        "endedAt": "2026-12-31T06:44:37.177Z",
+        "reason": null
+      }
+    ]
+  }
+}

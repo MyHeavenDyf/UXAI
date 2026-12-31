@@ -1,0 +1,3963 @@
+{
+  "schema": "octo-perf-bench/compare/v1",
+  "generatedAt": "2026-12-31T07:26:12.464Z",
+  "smoke": false,
+  "benches": [
+    "session-view",
+    "provider-log",
+    "agent-polling"
+  ],
+  "before": {
+    "label": "before",
+    "ref": "5a7a159028e4bd7b887b22bedbf1c797e6a6b408",
+    "head": "5a7a159028e4bd7b887b22bedbf1c797e6a6b408",
+    "tree": "/Users/ucd/Documents/GitHub/UXAI/.tmp/perf-compare-before",
+    "dirty": false,
+    "dirtyNote": "worktree 里只多了复制进来的 bench 脚本与 node_modules 符号链接"
+  },
+  "after": {
+    "label": "after",
+    "ref": "HEAD",
+    "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+    "short": "2f8cdec8d",
+    "tree": "/Users/ucd/Documents/GitHub/UXAI",
+    "dirty": false,
+    "dirtyFiles": []
+  },
+  "closure": {
+    "dsh": "/Users/ucd/Documents/GitHub/UXAI/packages/desktop/runtime/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js",
+    "dshVersion": "0.4.0-rc.2",
+    "node": "/Users/ucd/Documents/GitHub/UXAI/packages/desktop/runtime/node/bin/node",
+    "nodeVersion": "24.23.0",
+    "bun": "/Users/ucd/Documents/GitHub/UXAI/.tmp/pinned-bun/bun",
+    "bunVersion": "1.3.13",
+    "pluginSdk": "/Users/ucd/Documents/GitHub/UXAI/packages/desktop/resources/plugin-sdk",
+    "pluginSdkVersion": "1.14.41",
+    "chrome": "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "note": "前后版本共用以上同一份闭包；worktree 的 node_modules 是主树目录的符号链接。"
+  },
+  "environment": {
+    "platform": "darwin-x64",
+    "os": "Darwin 25.6.0",
+    "cpu": "Intel(R) Core(TM) i7-10700K CPU @ 3.80GHz",
+    "cpus": 16
+  },
+  "input": {
+    "session-view": {
+      "sessions": 100,
+      "longEvents": 20000,
+      "mediumEvents": 2000,
+      "sparseEvents": 1500,
+      "toolsPerTurn": 20,
+      "sparseToolsPerTurn": 150,
+      "repeats": 30,
+      "walkRepeats": 3,
+      "fullReadRepeats": 3,
+      "promptRepeats": 5,
+      "noRuntimeRepeats": 5
+    },
+    "provider-log": {
+      "bodyBytes": 1600000,
+      "messages": 400,
+      "repeats": 5
+    },
+    "agent-polling": {
+      "idleSeconds": 60,
+      "warmupSeconds": 5
+    }
+  },
+  "deltas": [
+    {
+      "metric": "sessionInfoWarm",
+      "bench": "session-view",
+      "unit": "ms",
+      "before": {
+        "median": 143.638,
+        "p95": 163.29
+      },
+      "after": {
+        "median": 78.004,
+        "p95": 104.383
+      },
+      "delta": -65.634,
+      "ratio": 0.543
+    },
+    {
+      "metric": "sessionInfoCold",
+      "bench": "session-view",
+      "unit": "ms",
+      "before": {
+        "median": 2138.979,
+        "p95": 2335.159
+      },
+      "after": {
+        "median": 84.75,
+        "p95": 121.812
+      },
+      "delta": -2054.229,
+      "ratio": 0.04
+    },
+    {
+      "metric": "sessionInfoStale",
+      "bench": "session-view",
+      "unit": "ms",
+      "before": {
+        "median": 331.318,
+        "p95": 372.614
+      },
+      "after": {
+        "median": 85.143,
+        "p95": 150.387
+      },
+      "delta": -246.175,
+      "ratio": 0.257
+    },
+    {
+      "metric": "sessionInfoNoLiveRuntime",
+      "bench": "session-view",
+      "unit": "ms",
+      "before": {
+        "median": 2081.527,
+        "p95": 2125.126
+      },
+      "after": {
+        "median": 64.183,
+        "p95": 65.742
+      },
+      "delta": -2017.344,
+      "ratio": 0.031
+    },
+    {
+      "metric": "longFirstPage",
+      "bench": "session-view",
+      "unit": "ms",
+      "before": {
+        "median": 42.76,
+        "p95": 81.594
+      },
+      "after": {
+        "median": 12.663,
+        "p95": 16.444
+      },
+      "delta": -30.097,
+      "ratio": 0.296
+    },
+    {
+      "metric": "tailMessage",
+      "bench": "session-view",
+      "unit": "ms",
+      "before": {
+        "median": 42.974,
+        "p95": 57.721
+      },
+      "after": {
+        "median": 5.806,
+        "p95": 10.126
+      },
+      "delta": -37.168,
+      "ratio": 0.135
+    },
+    {
+      "metric": "earliestCursorWalkMedium.total",
+      "bench": "session-view",
+      "unit": "ms",
+      "before": {
+        "median": 185.616,
+        "p95": 198.322
+      },
+      "after": {
+        "median": 160.486,
+        "p95": 179.992
+      },
+      "delta": -25.13,
+      "ratio": 0.865
+    },
+    {
+      "metric": "earliestCursorWalkLong.total",
+      "bench": "session-view",
+      "unit": "ms",
+      "before": {
+        "median": 667.518,
+        "p95": 687.423
+      },
+      "after": {
+        "median": 664.761,
+        "p95": 731.646
+      },
+      "delta": -2.757,
+      "ratio": 0.996
+    },
+    {
+      "metric": "sessionSwitch.leg",
+      "bench": "session-view",
+      "unit": "ms",
+      "before": {
+        "median": 285.633,
+        "p95": 475.145
+      },
+      "after": {
+        "median": 89.96,
+        "p95": 194.753
+      },
+      "delta": -195.673,
+      "ratio": 0.315
+    },
+    {
+      "metric": "sessionSwitch.round",
+      "bench": "session-view",
+      "unit": "ms",
+      "before": {
+        "median": 1005.463,
+        "p95": 1055.623
+      },
+      "after": {
+        "median": 356.561,
+        "p95": 402.302
+      },
+      "delta": -648.902,
+      "ratio": 0.355
+    },
+    {
+      "metric": "longFullRead",
+      "bench": "session-view",
+      "unit": "ms",
+      "before": {
+        "median": 194.955,
+        "p95": 213.765
+      },
+      "after": {
+        "median": 163.083,
+        "p95": 185.549
+      },
+      "delta": -31.872,
+      "ratio": 0.837
+    },
+    {
+      "metric": "promptWithCoexistingSessions",
+      "bench": "session-view",
+      "unit": "ms",
+      "before": {
+        "median": 142.967,
+        "p95": 144.36
+      },
+      "after": {
+        "median": 143.082,
+        "p95": 146.67
+      },
+      "delta": 0.115,
+      "ratio": 1.001
+    },
+    {
+      "metric": "fetchDebugBytes(OPENCODE_FETCH_DEBUG=1)",
+      "bench": "provider-log",
+      "unit": "bytes",
+      "before": {
+        "median": 1049889,
+        "p95": 1049889
+      },
+      "after": {
+        "median": 2144,
+        "p95": 2144
+      },
+      "delta": -1047745,
+      "ratio": 0.002
+    },
+    {
+      "metric": "fetchDebugBytes(env unset)",
+      "bench": "provider-log",
+      "unit": "bytes",
+      "before": {
+        "median": 1049889,
+        "p95": 1049889
+      },
+      "after": {
+        "median": 0,
+        "p95": 0
+      },
+      "delta": -1049889,
+      "ratio": 0
+    },
+    {
+      "metric": "idleAgentInstancesRequests",
+      "bench": "agent-polling",
+      "unit": "count",
+      "before": 0,
+      "after": 0,
+      "delta": 0,
+      "ratio": null
+    },
+    {
+      "metric": "idleAgentInstancesPerMinute",
+      "bench": "agent-polling",
+      "unit": "count/min",
+      "before": 0,
+      "after": 0,
+      "delta": 0,
+      "ratio": null
+    },
+    {
+      "metric": "idleAllApiRequests",
+      "bench": "agent-polling",
+      "unit": "count",
+      "before": 1,
+      "after": 1,
+      "delta": 0,
+      "ratio": 1
+    }
+  ],
+  "failures": [],
+  "runs": {
+    "before": {
+      "session-view": {
+        "exitCode": 0,
+        "seconds": 583,
+        "json": {
+          "schema": "octo-perf-bench/session-view/v1",
+          "label": "before",
+          "generatedAt": "2026-12-31T07:15:20.309Z",
+          "git": {
+            "head": "5a7a159028e4bd7b887b22bedbf1c797e6a6b408",
+            "branch": "HEAD",
+            "dirty": false,
+            "tree": "/Users/ucd/Documents/GitHub/UXAI/.tmp/perf-compare-before"
+          },
+          "input": {
+            "sessions": 100,
+            "longEvents": 20000,
+            "mediumEvents": 2000,
+            "sparseEvents": 1500,
+            "toolsPerTurn": 20,
+            "sparseToolsPerTurn": 150,
+            "pageLimit": 20,
+            "repeats": 30,
+            "warmup": 2,
+            "infoTarget": "rotate",
+            "walkRepeats": 3,
+            "fullReadRepeats": 3,
+            "promptRepeats": 5,
+            "noRuntimeRepeats": 5
+          },
+          "environment": {
+            "platform": "darwin-x64",
+            "os": "Darwin 25.6.0",
+            "cpu": "Intel(R) Core(TM) i7-10700K CPU @ 3.80GHz",
+            "cpus": 16,
+            "bun": "1.3.13",
+            "node": "24.23.0",
+            "dsh": "0.4.0-rc.2",
+            "dshBin": "/Users/ucd/Documents/GitHub/UXAI/packages/desktop/runtime/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js",
+            "nodeBin": "/Users/ucd/Documents/GitHub/UXAI/packages/desktop/runtime/node/bin/node",
+            "profile": "octo",
+            "dshPid": 57424,
+            "runtimeStarted": true
+          },
+          "method": {
+            "layer": "服务层（packages/opencode/src/runtime/session-view.ts / adapter.ts），不含 HTTP 路由、浏览器与渲染",
+            "timer": "performance.now() 包裹一次 await 完成的调用",
+            "statistics": "每个指标重复 repeats 次（前置 warmup 次不计入），报告中位数 / P95 / min / max / 全部样本",
+            "dataset": "真实 turn 灌入：stub 模型每轮发起 toolsPerTurn 个 read 工具调用，事件时间戳为 DSH 真实写入时间；填充会话用 control.migrate（3 轮）",
+            "probe": "控制面 events / listSessions / listAllSessions / state 的调用次数与读到的事件数（进程内包装实例方法）",
+            "variants": {
+              "sessionInfoWarm": "每个样本前把全部会话的投影刷新一遍（5s 新鲜窗口内）",
+              "sessionInfoCold": "每个样本前删除全部会话的投影行",
+              "sessionInfoStale": "每个样本前把全部投影行改成 updated_at=1、refreshed_at=60s 前（落后 DSH 且超出新鲜窗口）",
+              "sessionInfoNoLiveRuntime": "每个样本前刷新全部投影并 stopRuntime()，测量没有活 runtime 时的单行读"
+            },
+            "notes": [
+              "sessionInfo 的目标会话按 --info-target 选取（默认轮转 allSessions[i % N]）。",
+              "earliestCursorWalk 在 medium 与 long 两个会话上各走 walkRepeats 次；perPage 是所有页的样本。",
+              "sessionSwitch 每轮 A→B→A 三段，每段 = getRuntimeSessionInfo + pageRuntimeSessionMessages(limit)。",
+              "prompt 指标包含 DSH 整轮耗时（stub 模型），只用于观察 ensureLive 的控制面调用差异。"
+            ]
+          },
+          "dataset": {
+            "long": {
+              "id": "ses_d351469b6ffe5u6JkIxJFSJLkp",
+              "title": "bench long",
+              "turns": 392,
+              "events": 20003,
+              "projectedMessageEvents": 1179,
+              "toolCalls": 7840,
+              "seedMs": 350664.889,
+              "referenceRows": 1176
+            },
+            "medium": {
+              "id": "ses_d3514adc0ffeSQ4nOxnXexn3FG",
+              "title": "bench medium",
+              "turns": 39,
+              "events": 2000,
+              "projectedMessageEvents": 120,
+              "toolCalls": 780,
+              "seedMs": 17330.879,
+              "referenceRows": 117
+            },
+            "sparse": {
+              "id": "ses_d350f0f34ffe5DqOufQ2iJaW0y",
+              "title": "bench sparse",
+              "turns": 5,
+              "events": 1566,
+              "projectedMessageEvents": 18,
+              "toolCalls": 750,
+              "seedMs": 6855.501,
+              "referenceRows": 15
+            },
+            "prompt": {
+              "id": "ses_d350ef414ffeuvAU1LrYvt6uCs",
+              "title": "bench prompt",
+              "turns": 1,
+              "events": 19,
+              "projectedMessageEvents": 5,
+              "toolCalls": 0,
+              "seedMs": 355.365
+            },
+            "fillers": {
+              "count": 96,
+              "eventsEach": 3,
+              "seedMs": 6907.977
+            },
+            "coexistingSessions": 100
+          },
+          "metrics": {
+            "sessionInfoWarm": {
+              "n": 30,
+              "medianMs": 143.638,
+              "p95Ms": 163.29,
+              "minMs": 141.304,
+              "maxMs": 182.86,
+              "meanMs": 147.807,
+              "samplesMs": [
+                144.858,
+                141.807,
+                145.54,
+                143.638,
+                182.86,
+                158.314,
+                153.855,
+                144.615,
+                143.008,
+                143.025,
+                150.117,
+                150.829,
+                148.367,
+                141.31,
+                142.31,
+                158.213,
+                163.29,
+                143.059,
+                153.618,
+                147.609,
+                143.897,
+                141.781,
+                142.29,
+                141.992,
+                142.566,
+                141.783,
+                142.964,
+                152.697,
+                142.689,
+                141.304
+              ],
+              "controlPlanePerSample": {
+                "eventsCalls": 0,
+                "eventsRead": 0,
+                "listCalls": 1,
+                "listPages": 1,
+                "stateCalls": 0
+              }
+            },
+            "sessionInfoCold": {
+              "n": 30,
+              "medianMs": 2138.979,
+              "p95Ms": 2335.159,
+              "minMs": 1867.779,
+              "maxMs": 2338.264,
+              "meanMs": 2146.288,
+              "samplesMs": [
+                2123.158,
+                2012.4,
+                2151.186,
+                1962.009,
+                2306.9,
+                2136.455,
+                1867.779,
+                2062.91,
+                2298.407,
+                2039.478,
+                2298.797,
+                1970.669,
+                2038.524,
+                2161.285,
+                2188.935,
+                2143.669,
+                2158.516,
+                2161.02,
+                2121.106,
+                2338.264,
+                2327.54,
+                2335.159,
+                2314.769,
+                2084.392,
+                2038.291,
+                2310.237,
+                2138.979,
+                2317.081,
+                1992.241,
+                1988.471
+              ],
+              "controlPlanePerSample": {
+                "eventsCalls": 104,
+                "eventsRead": 25708,
+                "listCalls": 1,
+                "listPages": 1,
+                "stateCalls": 100
+              }
+            },
+            "sessionInfoStale": {
+              "n": 30,
+              "medianMs": 331.318,
+              "p95Ms": 372.614,
+              "minMs": 322.295,
+              "maxMs": 379.678,
+              "meanMs": 341.06,
+              "samplesMs": [
+                344.133,
+                366.924,
+                327.243,
+                324.505,
+                327.973,
+                379.678,
+                331.993,
+                324.71,
+                358.114,
+                322.295,
+                326.613,
+                356.953,
+                323.125,
+                329.16,
+                326.297,
+                352.913,
+                331.318,
+                339.154,
+                331.762,
+                325.52,
+                372.245,
+                329.683,
+                372.614,
+                363.46,
+                326.361,
+                328.759,
+                330.559,
+                340.159,
+                350.88,
+                366.7
+              ],
+              "controlPlanePerSample": {
+                "eventsCalls": 4,
+                "eventsRead": 4,
+                "listCalls": 1,
+                "listPages": 1,
+                "stateCalls": 4
+              }
+            },
+            "sessionInfoNoLiveRuntime": {
+              "n": 5,
+              "medianMs": 2081.527,
+              "p95Ms": 2125.126,
+              "minMs": 2069.659,
+              "maxMs": 2125.126,
+              "meanMs": 2093.755,
+              "samplesMs": [
+                2113.998,
+                2081.527,
+                2069.659,
+                2078.463,
+                2125.126
+              ],
+              "controlPlanePerSample": {
+                "eventsCalls": 0,
+                "eventsRead": 0,
+                "listCalls": 0,
+                "listPages": 0,
+                "stateCalls": 0
+              }
+            },
+            "longFirstPage": {
+              "n": 30,
+              "medianMs": 42.76,
+              "p95Ms": 81.594,
+              "minMs": 39.715,
+              "maxMs": 96.182,
+              "meanMs": 48.298,
+              "samplesMs": [
+                41.133,
+                40.703,
+                41.192,
+                41.485,
+                41.569,
+                43.483,
+                61.148,
+                49.135,
+                42.76,
+                42.092,
+                43.021,
+                41.746,
+                39.715,
+                42.609,
+                43.255,
+                81.594,
+                58.825,
+                56.814,
+                43.497,
+                41.795,
+                44.799,
+                53.922,
+                96.182,
+                41.432,
+                41.218,
+                46.663,
+                44.151,
+                42.192,
+                41.462,
+                59.359
+              ],
+              "controlPlanePerSample": {
+                "eventsCalls": 2,
+                "eventsRead": 5002,
+                "listCalls": 0,
+                "listPages": 0,
+                "stateCalls": 1
+              }
+            },
+            "tailMessage": {
+              "n": 30,
+              "medianMs": 42.974,
+              "p95Ms": 57.721,
+              "minMs": 39.658,
+              "maxMs": 61.947,
+              "meanMs": 44.393,
+              "samplesMs": [
+                57.563,
+                39.712,
+                41.629,
+                46.358,
+                41.668,
+                43.262,
+                43.248,
+                39.658,
+                42.505,
+                57.721,
+                45.529,
+                42.973,
+                45.025,
+                41.862,
+                42.512,
+                43.204,
+                46.542,
+                43.219,
+                44.305,
+                43.369,
+                43.816,
+                61.947,
+                40.293,
+                42.974,
+                41.933,
+                43.184,
+                42.067,
+                42.247,
+                40.905,
+                40.568
+              ],
+              "controlPlanePerSample": {
+                "eventsCalls": 2,
+                "eventsRead": 5002,
+                "listCalls": 0,
+                "listPages": 0,
+                "stateCalls": 1
+              }
+            },
+            "earliestCursorWalk": {
+              "medium": {
+                "total": {
+                  "n": 3,
+                  "medianMs": 185.616,
+                  "p95Ms": 198.322,
+                  "minMs": 179.627,
+                  "maxMs": 198.322,
+                  "meanMs": 187.855,
+                  "samplesMs": [
+                    198.322,
+                    179.627,
+                    185.616
+                  ]
+                },
+                "perPage": {
+                  "n": 18,
+                  "medianMs": 30.805,
+                  "p95Ms": 45.033,
+                  "minMs": 26.659,
+                  "maxMs": 45.033,
+                  "meanMs": 31.293,
+                  "samplesMs": [
+                    45.033,
+                    31.601,
+                    29.611,
+                    30.071,
+                    33.179,
+                    28.729,
+                    30.125,
+                    32.546,
+                    27.283,
+                    31.718,
+                    26.659,
+                    31.219,
+                    32.176,
+                    27.776,
+                    30.805,
+                    31.708,
+                    34.214,
+                    28.819
+                  ]
+                },
+                "controlPlanePerWalk": {
+                  "eventsCalls": 12,
+                  "eventsRead": 12012,
+                  "listCalls": 0,
+                  "listPages": 0,
+                  "stateCalls": 6
+                },
+                "result": {
+                  "pages": 6,
+                  "rowsSeen": 117,
+                  "syntheticBoundaryRows": 0,
+                  "duplicates": 0,
+                  "extras": 0,
+                  "missing": 0,
+                  "reachedEarliest": true,
+                  "coveredRows": 117,
+                  "totalRows": 117,
+                  "truncatedByPageCap": false,
+                  "sample": {
+                    "oldestSeen": "msg_89ced664-3ef0-41b6-ad13-5e226e7215a6",
+                    "earliest": "msg_89ced664-3ef0-41b6-ad13-5e226e7215a6"
+                  }
+                }
+              },
+              "long": {
+                "total": {
+                  "n": 3,
+                  "medianMs": 667.518,
+                  "p95Ms": 687.423,
+                  "minMs": 657.416,
+                  "maxMs": 687.423,
+                  "meanMs": 670.786,
+                  "samplesMs": [
+                    657.416,
+                    687.423,
+                    667.518
+                  ]
+                },
+                "perPage": {
+                  "n": 45,
+                  "medianMs": 42.672,
+                  "p95Ms": 57.697,
+                  "minMs": 39.555,
+                  "maxMs": 60.578,
+                  "meanMs": 44.712,
+                  "samplesMs": [
+                    43.066,
+                    41.172,
+                    41.64,
+                    40.252,
+                    43.203,
+                    41.479,
+                    60.578,
+                    44.115,
+                    43.979,
+                    44.058,
+                    44.07,
+                    42.639,
+                    42.841,
+                    41.533,
+                    42.672,
+                    46.051,
+                    40.987,
+                    42.671,
+                    56.397,
+                    42.039,
+                    41.44,
+                    44.207,
+                    53.456,
+                    60.543,
+                    45.891,
+                    45.431,
+                    42.881,
+                    41.915,
+                    42.143,
+                    41.267,
+                    57.697,
+                    42.23,
+                    42.565,
+                    41.374,
+                    45.658,
+                    41.673,
+                    41.641,
+                    43.084,
+                    42.148,
+                    43.867,
+                    39.555,
+                    40.212,
+                    57.202,
+                    47.185,
+                    41.326
+                  ]
+                },
+                "controlPlanePerWalk": {
+                  "eventsCalls": 30,
+                  "eventsRead": 75030,
+                  "listCalls": 0,
+                  "listPages": 0,
+                  "stateCalls": 15
+                },
+                "result": {
+                  "pages": 15,
+                  "rowsSeen": 295,
+                  "syntheticBoundaryRows": 0,
+                  "duplicates": 0,
+                  "extras": 0,
+                  "missing": 0,
+                  "reachedEarliest": false,
+                  "coveredRows": 295,
+                  "totalRows": 1176,
+                  "truncatedByPageCap": false,
+                  "sample": {
+                    "oldestSeen": "msg_a3c8c5a3-1e1e-49cc-b4bf-34113bbcd9e1",
+                    "earliest": "msg_a86e34ac-a7cf-4b99-bc6d-e344fd3c4011"
+                  }
+                }
+              }
+            },
+            "sessionSwitch": {
+              "leg": {
+                "n": 90,
+                "medianMs": 285.633,
+                "p95Ms": 475.145,
+                "minMs": 176.095,
+                "maxMs": 489.922,
+                "meanMs": 337.359,
+                "samplesMs": [
+                  436.662,
+                  270.974,
+                  311.059,
+                  428.481,
+                  279.133,
+                  269.496,
+                  448.715,
+                  282.39,
+                  267.208,
+                  482.004,
+                  280.724,
+                  273.52,
+                  475.145,
+                  297.62,
+                  268.859,
+                  442.291,
+                  291.978,
+                  269.709,
+                  435.052,
+                  275.083,
+                  272.095,
+                  480.452,
+                  176.095,
+                  418.32,
+                  440.081,
+                  277.663,
+                  267.343,
+                  448.612,
+                  302.799,
+                  273.28,
+                  489.922,
+                  286.464,
+                  279.237,
+                  459.163,
+                  282.553,
+                  278.529,
+                  433.802,
+                  295.506,
+                  271.919,
+                  446.506,
+                  278.521,
+                  322.067,
+                  442.24,
+                  275.843,
+                  265.615,
+                  452.137,
+                  272.643,
+                  269.271,
+                  431.255,
+                  290.141,
+                  313.519,
+                  446.412,
+                  274.969,
+                  284.081,
+                  464.472,
+                  281.309,
+                  270.017,
+                  437.646,
+                  278.061,
+                  263.077,
+                  440.535,
+                  281.144,
+                  270.12,
+                  457.941,
+                  292.128,
+                  282.53,
+                  437.663,
+                  270.167,
+                  285.633,
+                  449.659,
+                  272.568,
+                  270.117,
+                  443.115,
+                  269.183,
+                  301.728,
+                  458.511,
+                  276.746,
+                  302.118,
+                  436.508,
+                  280.649,
+                  264.74,
+                  445.777,
+                  297.45,
+                  274.145,
+                  435.707,
+                  275.229,
+                  293.755,
+                  480.722,
+                  271.828,
+                  264.49
+                ]
+              },
+              "round": {
+                "n": 30,
+                "medianMs": 1005.463,
+                "p95Ms": 1055.623,
+                "minMs": 977.109,
+                "maxMs": 1074.866,
+                "meanMs": 1012.078,
+                "samplesMs": [
+                  1018.695,
+                  977.109,
+                  998.314,
+                  1036.249,
+                  1041.623,
+                  1003.978,
+                  982.23,
+                  1074.866,
+                  985.087,
+                  1024.691,
+                  1055.623,
+                  1020.244,
+                  1001.227,
+                  1047.095,
+                  983.698,
+                  994.051,
+                  1034.916,
+                  1005.463,
+                  1015.799,
+                  978.784,
+                  991.799,
+                  1032.599,
+                  993.464,
+                  992.344,
+                  1014.026,
+                  1037.375,
+                  981.897,
+                  1017.372,
+                  1004.691,
+                  1017.04
+                ]
+              },
+              "controlPlanePerRound": {
+                "eventsCalls": 15.267,
+                "eventsRead": 12015.267,
+                "listCalls": 3,
+                "listPages": 3,
+                "stateCalls": 12.267
+              }
+            },
+            "longFullRead": {
+              "n": 3,
+              "medianMs": 194.955,
+              "p95Ms": 213.765,
+              "minMs": 183.199,
+              "maxMs": 213.765,
+              "meanMs": 197.306,
+              "samplesMs": [
+                213.765,
+                183.199,
+                194.955
+              ],
+              "controlPlanePerSample": {
+                "eventsCalls": 5,
+                "eventsRead": 20004,
+                "listCalls": 0,
+                "listPages": 0,
+                "stateCalls": 0
+              }
+            },
+            "promptWithCoexistingSessions": {
+              "n": 5,
+              "medianMs": 142.967,
+              "p95Ms": 144.36,
+              "minMs": 132.086,
+              "maxMs": 144.36,
+              "meanMs": 140.916,
+              "samplesMs": [
+                132.086,
+                141.894,
+                143.271,
+                144.36,
+                142.967
+              ],
+              "controlPlanePerSample": {
+                "eventsCalls": 0,
+                "eventsRead": 0,
+                "listCalls": 1,
+                "listPages": 1,
+                "stateCalls": 0
+              }
+            }
+          },
+          "correctness": {
+            "checks": [
+              {
+                "name": "long: first page is the newest 20 rows",
+                "ok": true,
+                "detail": "expected 20 rows, got 20"
+              },
+              {
+                "name": "medium: first page is the newest 20 rows",
+                "ok": true,
+                "detail": "expected 20 rows, got 20"
+              },
+              {
+                "name": "sparse: first page is the newest 15 rows",
+                "ok": true,
+                "detail": "expected 15 rows, got 15"
+              },
+              {
+                "name": "tail: limit=1 answers the newest message",
+                "ok": true,
+                "detail": "tail=msg_cdedf635-c50a-470b-8292-cc2b9cce4545 newest=msg_cdedf635-c50a-470b-8292-cc2b9cce4545"
+              },
+              {
+                "name": "long session has the requested event count",
+                "ok": true,
+                "detail": "events=20003 (target 20000)"
+              },
+              {
+                "name": "long session has >= 20000 events",
+                "ok": true,
+                "detail": "events=20003"
+              },
+              {
+                "name": "many tool events: tool results are attached to their assistant rows",
+                "ok": true,
+                "detail": "projection toolCalls=7840, full read tool parts=7840, first page tool parts=140"
+              },
+              {
+                "name": "sparse messages: every row is returned and no cursor is offered",
+                "ok": true,
+                "detail": "rows=15, events=1566, cursor=none"
+              },
+              {
+                "name": "history window doubling terminates at seq 0 with the whole sparse history",
+                "ok": true,
+                "detail": "eventsCalls=2, eventsRead=1568, events=1566"
+              },
+              {
+                "name": "cursor walk (medium): no duplicates, no omissions, reaches the earliest row",
+                "ok": true,
+                "detail": "{\"pages\":6,\"rowsSeen\":117,\"syntheticBoundaryRows\":0,\"duplicates\":0,\"extras\":0,\"missing\":0,\"reachedEarliest\":true,\"coveredRows\":117,\"totalRows\":117,\"truncatedByPageCap\":false,\"sample\":{\"oldestSeen\":\"msg_89ced664-3ef0-41b6-ad13-5e226e7215a6\",\"earliest\":\"msg_89ced664-3ef0-41b6-ad13-5e226e7215a6\"}}"
+              },
+              {
+                "name": "cursor walk (long): no duplicates and no omissions inside the covered range",
+                "ok": true,
+                "detail": "{\"pages\":15,\"rowsSeen\":295,\"syntheticBoundaryRows\":0,\"duplicates\":0,\"extras\":0,\"missing\":0,\"reachedEarliest\":false,\"coveredRows\":295,\"totalRows\":1176,\"truncatedByPageCap\":false,\"sample\":{\"oldestSeen\":\"msg_a3c8c5a3-1e1e-49cc-b4bf-34113bbcd9e1\",\"earliest\":\"msg_a86e34ac-a7cf-4b99-bc6d-e344fd3c4011\"}}"
+              },
+              {
+                "name": "single-row read equals the list row field by field",
+                "ok": true,
+                "detail": "compared 7 sessions"
+              },
+              {
+                "name": "single-row read carries product metadata (pin)",
+                "ok": true,
+                "detail": "pinned=true unpinned=false"
+              }
+            ],
+            "observations": [
+              {
+                "name": "noLiveRuntimeRead",
+                "value": {
+                  "runtimeStartedByRead": true,
+                  "dshPidAfterRead": 57424
+                },
+                "note": "优化前单行读在没有活 runtime 时会同步拉起 DSH 子进程（runtimeStartedByRead=true）；优化后不拉起。"
+              },
+              {
+                "name": "windowDoubling",
+                "value": {
+                  "sparse": {
+                    "eventsCalls": 2,
+                    "eventsRead": 1568
+                  },
+                  "long": {
+                    "eventsCalls": 2,
+                    "eventsRead": 5002
+                  },
+                  "medium": {
+                    "eventsCalls": 2,
+                    "eventsRead": 2002
+                  }
+                },
+                "note": "首页读取时控制面 events 调用次数与读到的事件数；sparse 行数 ≤ limit 时窗口必须翻倍到 seq 0。"
+              },
+              {
+                "name": "longEarliestReachable",
+                "value": {
+                  "reachedEarliest": false,
+                  "coveredRows": 295,
+                  "totalRows": 1176,
+                  "pages": 15,
+                  "syntheticBoundaryRows": 0
+                },
+                "note": "游标页的窗口固定为尾部 max(5000, limit*8) 个事件（前后版本一致）。limit=20 时窗口为 5000 事件，事件数超过窗口的长会话翻不到最早一页：最后一页 more=false，界面会认为没有更早的消息。这是尾窗设计的既有边界，不是本次优化引入的回归；完整规模（≥20000 事件）会在这里给出实测值。"
+              },
+              {
+                "name": "longCursorWalkStopsAtWindowBoundary",
+                "value": {
+                  "oldestSeen": "msg_a3c8c5a3-1e1e-49cc-b4bf-34113bbcd9e1",
+                  "earliest": "msg_a86e34ac-a7cf-4b99-bc6d-e344fd3c4011"
+                },
+                "note": "游标走到尾窗下界即结束；未覆盖的行数 = totalRows - coveredRows。"
+              }
+            ],
+            "allPassed": true
+          },
+          "timing": {
+            "totalMs": 580613.557,
+            "upstreamModelRequests": 883,
+            "upstreamRequestBytes": 1418109163
+          }
+        }
+      },
+      "provider-log": {
+        "exitCode": 0,
+        "seconds": 8,
+        "json": {
+          "schema": "octo-perf-bench/provider-log/v1",
+          "label": "before",
+          "generatedAt": "2026-12-31T07:15:28.967Z",
+          "git": {
+            "head": "5a7a159028e4bd7b887b22bedbf1c797e6a6b408",
+            "branch": "HEAD",
+            "dirty": false,
+            "tree": "/Users/ucd/Documents/GitHub/UXAI/.tmp/perf-compare-before"
+          },
+          "input": {
+            "targetBodyBytes": 1600000,
+            "messages": 400,
+            "repeats": 5
+          },
+          "environment": {
+            "platform": "darwin-x64",
+            "os": "Darwin 25.6.0",
+            "cpu": "Intel(R) Core(TM) i7-10700K CPU @ 3.80GHz",
+            "bun": "1.3.13",
+            "logSink": "file (Log.init print=false；单条 1MB 截断、单文件 20MB 滚动)"
+          },
+          "method": {
+            "path": "model bridge POST /runtime/model/stream → Provider.getLanguage → options.fetch 包装器（fetch-debug）→ 本地 stub 上游",
+            "measured": "一次请求新增的日志行中 service=fetch-debug 的 UTF-8 字节数（文件 sink，等队列落盘后统计）",
+            "statistics": "每个用例重复 repeats 次，报告中位数 / P95 / min / max / 全部样本",
+            "upstream": "stub 记录实际收到的请求体字节数、整体 sha256 与「顶层标量字段 + 非系统消息」的 payload sha256；后者跨进程可比，用于核对前后版本线上 body 是否等价",
+            "cases": {
+              "fetchDebugOn": "OPENCODE_FETCH_DEBUG=1",
+              "fetchDebugOff": "不设置 OPENCODE_FETCH_DEBUG（优化前仍常开，优化后不写）"
+            },
+            "notes": [
+              "文件 sink 对单条日志有 1MB 硬截断（log.ts MAX_ENTRY_BYTES），truncatedEntries 记录被截断的条数。",
+              "requestMs 含 stub 往返与 SDK 序列化，只作辅助参考；主指标是 fetchDebugBytes。",
+              "系统提示含工作目录与时间，跨进程不可比，因此等价性只比较顶层标量字段与非系统消息。"
+            ]
+          },
+          "cases": {
+            "fetchDebugOn": {
+              "case": "fetchDebugOn",
+              "fetchDebugEnv": "1",
+              "environment": {
+                "platform": "darwin-x64",
+                "os": "Darwin 25.6.0",
+                "cpu": "Intel(R) Core(TM) i7-10700K CPU @ 3.80GHz",
+                "bun": "1.3.13",
+                "logSink": "file (Log.init print=false；单条 1MB 截断、单文件 20MB 滚动)"
+              },
+              "input": {
+                "targetBodyBytes": 1600000,
+                "messages": 400,
+                "repeats": 5
+              },
+              "samples": [
+                {
+                  "requestStatus": 200,
+                  "responseBytes": 334,
+                  "responseHasFinish": true,
+                  "requestMs": 108.364,
+                  "upstreamBodyBytes": 1624109,
+                  "upstreamBodySha256": "d05fd77f9a7ea01ed15473fefdb42d7d8b97e024c7f1332dc1de295bcb57d2c0",
+                  "upstreamPayloadSha256": "0ffaa4bd82f597512babe9bd95f07c04e763c354f61f23f6ef8d8c8ff0621045",
+                  "upstreamSystemMessages": 2,
+                  "upstreamTopLevelKeys": [
+                    "model",
+                    "max_tokens",
+                    "messages",
+                    "stream",
+                    "stream_options",
+                    "isExternal"
+                  ],
+                  "logTotalBytes": 1050249,
+                  "fetchDebugBytes": 1049889,
+                  "fetchDebugLines": 6,
+                  "largestFetchDebugLineBytes": 1048591,
+                  "fetchDebugLineHeads": [
+                    "INFO 2026-12-31T07:15:23 +0ms service=fetch-debug provider_id=octo-bench model_id=bench-model headers={\"authorization\":\"",
+                    "INFO 2026-12-31T07:15:23 +6ms service=fetch-debug seq=2 provider_id=octo-bench npm=@ai-sdk/openai-compatible base_url=ht",
+                    "INFO 2026-12-31T07:15:23 +6ms service=fetch-debug seq=2 provider_id=octo-bench url=http://127.0.0.1:59421/v1/chat/comple",
+                    "INFO 2026-12-31T07:15:23 +18ms service=fetch-debug seq=2 provider_id=octo-bench url=http://127.0.0.1:59421/v1/chat/compl",
+                    "INFO 2026-12-31T07:15:23 +1ms service=fetch-debug seq=2 dispatcher_active=true fetch #2 wrapped SSE",
+                    "INFO 2026-12-31T07:15:23 +0ms service=fetch-debug seq=2 reason=ended pull_count=2 chunk_count=1 received_bytes=400 first"
+                  ],
+                  "logStats": {
+                    "queue": 0,
+                    "queueBytes": 0,
+                    "dropped": 0,
+                    "written": 120,
+                    "rotated": 0,
+                    "truncated": 1,
+                    "failures": 0,
+                    "rotationFailures": 0,
+                    "fileBytes": 1092086,
+                    "degraded": false,
+                    "loggers": 101
+                  }
+                },
+                {
+                  "requestStatus": 200,
+                  "responseBytes": 334,
+                  "responseHasFinish": true,
+                  "requestMs": 85.699,
+                  "upstreamBodyBytes": 1624109,
+                  "upstreamBodySha256": "d05fd77f9a7ea01ed15473fefdb42d7d8b97e024c7f1332dc1de295bcb57d2c0",
+                  "upstreamPayloadSha256": "0ffaa4bd82f597512babe9bd95f07c04e763c354f61f23f6ef8d8c8ff0621045",
+                  "upstreamSystemMessages": 2,
+                  "upstreamTopLevelKeys": [
+                    "model",
+                    "max_tokens",
+                    "messages",
+                    "stream",
+                    "stream_options",
+                    "isExternal"
+                  ],
+                  "logTotalBytes": 1050249,
+                  "fetchDebugBytes": 1049889,
+                  "fetchDebugLines": 6,
+                  "largestFetchDebugLineBytes": 1048591,
+                  "fetchDebugLineHeads": [
+                    "INFO 2026-12-31T07:15:24 +0ms service=fetch-debug provider_id=octo-bench model_id=bench-model headers={\"authorization\":\"",
+                    "INFO 2026-12-31T07:15:24 +1ms service=fetch-debug seq=3 provider_id=octo-bench npm=@ai-sdk/openai-compatible base_url=ht",
+                    "INFO 2026-12-31T07:15:24 +3ms service=fetch-debug seq=3 provider_id=octo-bench url=http://127.0.0.1:59421/v1/chat/comple",
+                    "INFO 2026-12-31T07:15:24 +14ms service=fetch-debug seq=3 provider_id=octo-bench url=http://127.0.0.1:59421/v1/chat/compl",
+                    "INFO 2026-12-31T07:15:24 +1ms service=fetch-debug seq=3 dispatcher_active=true fetch #3 wrapped SSE",
+                    "INFO 2026-12-31T07:15:24 +0ms service=fetch-debug seq=3 reason=ended pull_count=2 chunk_count=1 received_bytes=400 first"
+                  ],
+                  "logStats": {
+                    "queue": 0,
+                    "queueBytes": 0,
+                    "dropped": 0,
+                    "written": 128,
+                    "rotated": 0,
+                    "truncated": 2,
+                    "failures": 0,
+                    "rotationFailures": 0,
+                    "fileBytes": 2142335,
+                    "degraded": false,
+                    "loggers": 101
+                  }
+                },
+                {
+                  "requestStatus": 200,
+                  "responseBytes": 334,
+                  "responseHasFinish": true,
+                  "requestMs": 87.368,
+                  "upstreamBodyBytes": 1624109,
+                  "upstreamBodySha256": "d05fd77f9a7ea01ed15473fefdb42d7d8b97e024c7f1332dc1de295bcb57d2c0",
+                  "upstreamPayloadSha256": "0ffaa4bd82f597512babe9bd95f07c04e763c354f61f23f6ef8d8c8ff0621045",
+                  "upstreamSystemMessages": 2,
+                  "upstreamTopLevelKeys": [
+                    "model",
+                    "max_tokens",
+                    "messages",
+                    "stream",
+                    "stream_options",
+                    "isExternal"
+                  ],
+                  "logTotalBytes": 1050249,
+                  "fetchDebugBytes": 1049889,
+                  "fetchDebugLines": 6,
+                  "largestFetchDebugLineBytes": 1048591,
+                  "fetchDebugLineHeads": [
+                    "INFO 2026-12-31T07:15:24 +0ms service=fetch-debug provider_id=octo-bench model_id=bench-model headers={\"authorization\":\"",
+                    "INFO 2026-12-31T07:15:24 +2ms service=fetch-debug seq=4 provider_id=octo-bench npm=@ai-sdk/openai-compatible base_url=ht",
+                    "INFO 2026-12-31T07:15:24 +2ms service=fetch-debug seq=4 provider_id=octo-bench url=http://127.0.0.1:59421/v1/chat/comple",
+                    "INFO 2026-12-31T07:15:24 +17ms service=fetch-debug seq=4 provider_id=octo-bench url=http://127.0.0.1:59421/v1/chat/compl",
+                    "INFO 2026-12-31T07:15:24 +0ms service=fetch-debug seq=4 dispatcher_active=true fetch #4 wrapped SSE",
+                    "INFO 2026-12-31T07:15:24 +0ms service=fetch-debug seq=4 reason=ended pull_count=2 chunk_count=1 received_bytes=400 first"
+                  ],
+                  "logStats": {
+                    "queue": 0,
+                    "queueBytes": 0,
+                    "dropped": 0,
+                    "written": 136,
+                    "rotated": 0,
+                    "truncated": 3,
+                    "failures": 0,
+                    "rotationFailures": 0,
+                    "fileBytes": 3192584,
+                    "degraded": false,
+                    "loggers": 101
+                  }
+                },
+                {
+                  "requestStatus": 200,
+                  "responseBytes": 334,
+                  "responseHasFinish": true,
+                  "requestMs": 85.266,
+                  "upstreamBodyBytes": 1624109,
+                  "upstreamBodySha256": "d05fd77f9a7ea01ed15473fefdb42d7d8b97e024c7f1332dc1de295bcb57d2c0",
+                  "upstreamPayloadSha256": "0ffaa4bd82f597512babe9bd95f07c04e763c354f61f23f6ef8d8c8ff0621045",
+                  "upstreamSystemMessages": 2,
+                  "upstreamTopLevelKeys": [
+                    "model",
+                    "max_tokens",
+                    "messages",
+                    "stream",
+                    "stream_options",
+                    "isExternal"
+                  ],
+                  "logTotalBytes": 1050469,
+                  "fetchDebugBytes": 1049889,
+                  "fetchDebugLines": 6,
+                  "largestFetchDebugLineBytes": 1048591,
+                  "fetchDebugLineHeads": [
+                    "INFO 2026-12-31T07:15:24 +1ms service=fetch-debug provider_id=octo-bench model_id=bench-model headers={\"authorization\":\"",
+                    "INFO 2026-12-31T07:15:24 +1ms service=fetch-debug seq=5 provider_id=octo-bench npm=@ai-sdk/openai-compatible base_url=ht",
+                    "INFO 2026-12-31T07:15:24 +2ms service=fetch-debug seq=5 provider_id=octo-bench url=http://127.0.0.1:59421/v1/chat/comple",
+                    "INFO 2026-12-31T07:15:24 +16ms service=fetch-debug seq=5 provider_id=octo-bench url=http://127.0.0.1:59421/v1/chat/compl",
+                    "INFO 2026-12-31T07:15:24 +0ms service=fetch-debug seq=5 dispatcher_active=true fetch #5 wrapped SSE",
+                    "INFO 2026-12-31T07:15:24 +0ms service=fetch-debug seq=5 reason=ended pull_count=2 chunk_count=1 received_bytes=400 first"
+                  ],
+                  "logStats": {
+                    "queue": 0,
+                    "queueBytes": 0,
+                    "dropped": 0,
+                    "written": 145,
+                    "rotated": 0,
+                    "truncated": 4,
+                    "failures": 0,
+                    "rotationFailures": 0,
+                    "fileBytes": 4243053,
+                    "degraded": false,
+                    "loggers": 101
+                  }
+                },
+                {
+                  "requestStatus": 200,
+                  "responseBytes": 334,
+                  "responseHasFinish": true,
+                  "requestMs": 84.067,
+                  "upstreamBodyBytes": 1624109,
+                  "upstreamBodySha256": "d05fd77f9a7ea01ed15473fefdb42d7d8b97e024c7f1332dc1de295bcb57d2c0",
+                  "upstreamPayloadSha256": "0ffaa4bd82f597512babe9bd95f07c04e763c354f61f23f6ef8d8c8ff0621045",
+                  "upstreamSystemMessages": 2,
+                  "upstreamTopLevelKeys": [
+                    "model",
+                    "max_tokens",
+                    "messages",
+                    "stream",
+                    "stream_options",
+                    "isExternal"
+                  ],
+                  "logTotalBytes": 1050249,
+                  "fetchDebugBytes": 1049889,
+                  "fetchDebugLines": 6,
+                  "largestFetchDebugLineBytes": 1048591,
+                  "fetchDebugLineHeads": [
+                    "INFO 2026-12-31T07:15:25 +0ms service=fetch-debug provider_id=octo-bench model_id=bench-model headers={\"authorization\":\"",
+                    "INFO 2026-12-31T07:15:25 +1ms service=fetch-debug seq=6 provider_id=octo-bench npm=@ai-sdk/openai-compatible base_url=ht",
+                    "INFO 2026-12-31T07:15:25 +2ms service=fetch-debug seq=6 provider_id=octo-bench url=http://127.0.0.1:59421/v1/chat/comple",
+                    "INFO 2026-12-31T07:15:25 +15ms service=fetch-debug seq=6 provider_id=octo-bench url=http://127.0.0.1:59421/v1/chat/compl",
+                    "INFO 2026-12-31T07:15:25 +0ms service=fetch-debug seq=6 dispatcher_active=true fetch #6 wrapped SSE",
+                    "INFO 2026-12-31T07:15:25 +1ms service=fetch-debug seq=6 reason=ended pull_count=2 chunk_count=1 received_bytes=400 first"
+                  ],
+                  "logStats": {
+                    "queue": 0,
+                    "queueBytes": 0,
+                    "dropped": 0,
+                    "written": 153,
+                    "rotated": 0,
+                    "truncated": 5,
+                    "failures": 0,
+                    "rotationFailures": 0,
+                    "fileBytes": 5293302,
+                    "degraded": false,
+                    "loggers": 101
+                  }
+                }
+              ],
+              "summary": {
+                "fetchDebugBytes": {
+                  "n": 5,
+                  "median": 1049889,
+                  "p95": 1049889,
+                  "min": 1049889,
+                  "max": 1049889,
+                  "samples": [
+                    1049889,
+                    1049889,
+                    1049889,
+                    1049889,
+                    1049889
+                  ]
+                },
+                "logTotalBytes": {
+                  "n": 5,
+                  "median": 1050249,
+                  "p95": 1050469,
+                  "min": 1050249,
+                  "max": 1050469,
+                  "samples": [
+                    1050249,
+                    1050249,
+                    1050249,
+                    1050469,
+                    1050249
+                  ]
+                },
+                "largestFetchDebugLineBytes": {
+                  "n": 5,
+                  "median": 1048591,
+                  "p95": 1048591,
+                  "min": 1048591,
+                  "max": 1048591,
+                  "samples": [
+                    1048591,
+                    1048591,
+                    1048591,
+                    1048591,
+                    1048591
+                  ]
+                },
+                "upstreamBodyBytes": {
+                  "n": 5,
+                  "median": 1624109,
+                  "p95": 1624109,
+                  "min": 1624109,
+                  "max": 1624109,
+                  "samples": [
+                    1624109,
+                    1624109,
+                    1624109,
+                    1624109,
+                    1624109
+                  ]
+                },
+                "requestMs": {
+                  "n": 5,
+                  "median": 85.699,
+                  "p95": 108.364,
+                  "min": 84.067,
+                  "max": 108.364,
+                  "samples": [
+                    108.364,
+                    85.699,
+                    87.368,
+                    85.266,
+                    84.067
+                  ]
+                },
+                "upstreamBodySha256": [
+                  "d05fd77f9a7ea01ed15473fefdb42d7d8b97e024c7f1332dc1de295bcb57d2c0"
+                ],
+                "upstreamPayloadSha256": [
+                  "0ffaa4bd82f597512babe9bd95f07c04e763c354f61f23f6ef8d8c8ff0621045"
+                ],
+                "truncatedEntries": 5
+              }
+            },
+            "fetchDebugOff": {
+              "case": "fetchDebugOff",
+              "fetchDebugEnv": null,
+              "environment": {
+                "platform": "darwin-x64",
+                "os": "Darwin 25.6.0",
+                "cpu": "Intel(R) Core(TM) i7-10700K CPU @ 3.80GHz",
+                "bun": "1.3.13",
+                "logSink": "file (Log.init print=false；单条 1MB 截断、单文件 20MB 滚动)"
+              },
+              "input": {
+                "targetBodyBytes": 1600000,
+                "messages": 400,
+                "repeats": 5
+              },
+              "samples": [
+                {
+                  "requestStatus": 200,
+                  "responseBytes": 334,
+                  "responseHasFinish": true,
+                  "requestMs": 107.522,
+                  "upstreamBodyBytes": 1624109,
+                  "upstreamBodySha256": "af940f0c5ff57233b00668ed1e6bf98fe837193aa52e04e580c3e757a532f660",
+                  "upstreamPayloadSha256": "0ffaa4bd82f597512babe9bd95f07c04e763c354f61f23f6ef8d8c8ff0621045",
+                  "upstreamSystemMessages": 2,
+                  "upstreamTopLevelKeys": [
+                    "model",
+                    "max_tokens",
+                    "messages",
+                    "stream",
+                    "stream_options",
+                    "isExternal"
+                  ],
+                  "logTotalBytes": 1050249,
+                  "fetchDebugBytes": 1049889,
+                  "fetchDebugLines": 6,
+                  "largestFetchDebugLineBytes": 1048591,
+                  "fetchDebugLineHeads": [
+                    "INFO 2026-12-31T07:15:27 +0ms service=fetch-debug provider_id=octo-bench model_id=bench-model headers={\"authorization\":\"",
+                    "INFO 2026-12-31T07:15:27 +6ms service=fetch-debug seq=2 provider_id=octo-bench npm=@ai-sdk/openai-compatible base_url=ht",
+                    "INFO 2026-12-31T07:15:27 +6ms service=fetch-debug seq=2 provider_id=octo-bench url=http://127.0.0.1:59429/v1/chat/comple",
+                    "INFO 2026-12-31T07:15:27 +19ms service=fetch-debug seq=2 provider_id=octo-bench url=http://127.0.0.1:59429/v1/chat/compl",
+                    "INFO 2026-12-31T07:15:27 +0ms service=fetch-debug seq=2 dispatcher_active=true fetch #2 wrapped SSE",
+                    "INFO 2026-12-31T07:15:27 +1ms service=fetch-debug seq=2 reason=ended pull_count=2 chunk_count=1 received_bytes=400 first"
+                  ],
+                  "logStats": {
+                    "queue": 0,
+                    "queueBytes": 0,
+                    "dropped": 0,
+                    "written": 120,
+                    "rotated": 0,
+                    "truncated": 1,
+                    "failures": 0,
+                    "rotationFailures": 0,
+                    "fileBytes": 1092089,
+                    "degraded": false,
+                    "loggers": 101
+                  }
+                },
+                {
+                  "requestStatus": 200,
+                  "responseBytes": 334,
+                  "responseHasFinish": true,
+                  "requestMs": 86.299,
+                  "upstreamBodyBytes": 1624109,
+                  "upstreamBodySha256": "af940f0c5ff57233b00668ed1e6bf98fe837193aa52e04e580c3e757a532f660",
+                  "upstreamPayloadSha256": "0ffaa4bd82f597512babe9bd95f07c04e763c354f61f23f6ef8d8c8ff0621045",
+                  "upstreamSystemMessages": 2,
+                  "upstreamTopLevelKeys": [
+                    "model",
+                    "max_tokens",
+                    "messages",
+                    "stream",
+                    "stream_options",
+                    "isExternal"
+                  ],
+                  "logTotalBytes": 1050249,
+                  "fetchDebugBytes": 1049889,
+                  "fetchDebugLines": 6,
+                  "largestFetchDebugLineBytes": 1048591,
+                  "fetchDebugLineHeads": [
+                    "INFO 2026-12-31T07:15:27 +1ms service=fetch-debug provider_id=octo-bench model_id=bench-model headers={\"authorization\":\"",
+                    "INFO 2026-12-31T07:15:27 +1ms service=fetch-debug seq=3 provider_id=octo-bench npm=@ai-sdk/openai-compatible base_url=ht",
+                    "INFO 2026-12-31T07:15:27 +3ms service=fetch-debug seq=3 provider_id=octo-bench url=http://127.0.0.1:59429/v1/chat/comple",
+                    "INFO 2026-12-31T07:15:27 +15ms service=fetch-debug seq=3 provider_id=octo-bench url=http://127.0.0.1:59429/v1/chat/compl",
+                    "INFO 2026-12-31T07:15:27 +0ms service=fetch-debug seq=3 dispatcher_active=true fetch #3 wrapped SSE",
+                    "INFO 2026-12-31T07:15:27 +0ms service=fetch-debug seq=3 reason=ended pull_count=2 chunk_count=1 received_bytes=400 first"
+                  ],
+                  "logStats": {
+                    "queue": 0,
+                    "queueBytes": 0,
+                    "dropped": 0,
+                    "written": 128,
+                    "rotated": 0,
+                    "truncated": 2,
+                    "failures": 0,
+                    "rotationFailures": 0,
+                    "fileBytes": 2142338,
+                    "degraded": false,
+                    "loggers": 101
+                  }
+                },
+                {
+                  "requestStatus": 200,
+                  "responseBytes": 334,
+                  "responseHasFinish": true,
+                  "requestMs": 87.993,
+                  "upstreamBodyBytes": 1624109,
+                  "upstreamBodySha256": "af940f0c5ff57233b00668ed1e6bf98fe837193aa52e04e580c3e757a532f660",
+                  "upstreamPayloadSha256": "0ffaa4bd82f597512babe9bd95f07c04e763c354f61f23f6ef8d8c8ff0621045",
+                  "upstreamSystemMessages": 2,
+                  "upstreamTopLevelKeys": [
+                    "model",
+                    "max_tokens",
+                    "messages",
+                    "stream",
+                    "stream_options",
+                    "isExternal"
+                  ],
+                  "logTotalBytes": 1050249,
+                  "fetchDebugBytes": 1049889,
+                  "fetchDebugLines": 6,
+                  "largestFetchDebugLineBytes": 1048591,
+                  "fetchDebugLineHeads": [
+                    "INFO 2026-12-31T07:15:28 +0ms service=fetch-debug provider_id=octo-bench model_id=bench-model headers={\"authorization\":\"",
+                    "INFO 2026-12-31T07:15:28 +2ms service=fetch-debug seq=4 provider_id=octo-bench npm=@ai-sdk/openai-compatible base_url=ht",
+                    "INFO 2026-12-31T07:15:28 +2ms service=fetch-debug seq=4 provider_id=octo-bench url=http://127.0.0.1:59429/v1/chat/comple",
+                    "INFO 2026-12-31T07:15:28 +17ms service=fetch-debug seq=4 provider_id=octo-bench url=http://127.0.0.1:59429/v1/chat/compl",
+                    "INFO 2026-12-31T07:15:28 +0ms service=fetch-debug seq=4 dispatcher_active=true fetch #4 wrapped SSE",
+                    "INFO 2026-12-31T07:15:28 +0ms service=fetch-debug seq=4 reason=ended pull_count=2 chunk_count=1 received_bytes=400 first"
+                  ],
+                  "logStats": {
+                    "queue": 0,
+                    "queueBytes": 0,
+                    "dropped": 0,
+                    "written": 136,
+                    "rotated": 0,
+                    "truncated": 3,
+                    "failures": 0,
+                    "rotationFailures": 0,
+                    "fileBytes": 3192587,
+                    "degraded": false,
+                    "loggers": 101
+                  }
+                },
+                {
+                  "requestStatus": 200,
+                  "responseBytes": 334,
+                  "responseHasFinish": true,
+                  "requestMs": 84.718,
+                  "upstreamBodyBytes": 1624109,
+                  "upstreamBodySha256": "af940f0c5ff57233b00668ed1e6bf98fe837193aa52e04e580c3e757a532f660",
+                  "upstreamPayloadSha256": "0ffaa4bd82f597512babe9bd95f07c04e763c354f61f23f6ef8d8c8ff0621045",
+                  "upstreamSystemMessages": 2,
+                  "upstreamTopLevelKeys": [
+                    "model",
+                    "max_tokens",
+                    "messages",
+                    "stream",
+                    "stream_options",
+                    "isExternal"
+                  ],
+                  "logTotalBytes": 1050469,
+                  "fetchDebugBytes": 1049889,
+                  "fetchDebugLines": 6,
+                  "largestFetchDebugLineBytes": 1048591,
+                  "fetchDebugLineHeads": [
+                    "INFO 2026-12-31T07:15:28 +0ms service=fetch-debug provider_id=octo-bench model_id=bench-model headers={\"authorization\":\"",
+                    "INFO 2026-12-31T07:15:28 +2ms service=fetch-debug seq=5 provider_id=octo-bench npm=@ai-sdk/openai-compatible base_url=ht",
+                    "INFO 2026-12-31T07:15:28 +3ms service=fetch-debug seq=5 provider_id=octo-bench url=http://127.0.0.1:59429/v1/chat/comple",
+                    "INFO 2026-12-31T07:15:28 +14ms service=fetch-debug seq=5 provider_id=octo-bench url=http://127.0.0.1:59429/v1/chat/compl",
+                    "INFO 2026-12-31T07:15:28 +0ms service=fetch-debug seq=5 dispatcher_active=true fetch #5 wrapped SSE",
+                    "INFO 2026-12-31T07:15:28 +0ms service=fetch-debug seq=5 reason=ended pull_count=2 chunk_count=1 received_bytes=400 first"
+                  ],
+                  "logStats": {
+                    "queue": 0,
+                    "queueBytes": 0,
+                    "dropped": 0,
+                    "written": 145,
+                    "rotated": 0,
+                    "truncated": 4,
+                    "failures": 0,
+                    "rotationFailures": 0,
+                    "fileBytes": 4243056,
+                    "degraded": false,
+                    "loggers": 101
+                  }
+                },
+                {
+                  "requestStatus": 200,
+                  "responseBytes": 334,
+                  "responseHasFinish": true,
+                  "requestMs": 84.55,
+                  "upstreamBodyBytes": 1624109,
+                  "upstreamBodySha256": "af940f0c5ff57233b00668ed1e6bf98fe837193aa52e04e580c3e757a532f660",
+                  "upstreamPayloadSha256": "0ffaa4bd82f597512babe9bd95f07c04e763c354f61f23f6ef8d8c8ff0621045",
+                  "upstreamSystemMessages": 2,
+                  "upstreamTopLevelKeys": [
+                    "model",
+                    "max_tokens",
+                    "messages",
+                    "stream",
+                    "stream_options",
+                    "isExternal"
+                  ],
+                  "logTotalBytes": 1050249,
+                  "fetchDebugBytes": 1049889,
+                  "fetchDebugLines": 6,
+                  "largestFetchDebugLineBytes": 1048591,
+                  "fetchDebugLineHeads": [
+                    "INFO 2026-12-31T07:15:28 +1ms service=fetch-debug provider_id=octo-bench model_id=bench-model headers={\"authorization\":\"",
+                    "INFO 2026-12-31T07:15:28 +1ms service=fetch-debug seq=6 provider_id=octo-bench npm=@ai-sdk/openai-compatible base_url=ht",
+                    "INFO 2026-12-31T07:15:28 +3ms service=fetch-debug seq=6 provider_id=octo-bench url=http://127.0.0.1:59429/v1/chat/comple",
+                    "INFO 2026-12-31T07:15:28 +14ms service=fetch-debug seq=6 provider_id=octo-bench url=http://127.0.0.1:59429/v1/chat/compl",
+                    "INFO 2026-12-31T07:15:28 +0ms service=fetch-debug seq=6 dispatcher_active=true fetch #6 wrapped SSE",
+                    "INFO 2026-12-31T07:15:28 +1ms service=fetch-debug seq=6 reason=ended pull_count=2 chunk_count=1 received_bytes=400 first"
+                  ],
+                  "logStats": {
+                    "queue": 0,
+                    "queueBytes": 0,
+                    "dropped": 0,
+                    "written": 153,
+                    "rotated": 0,
+                    "truncated": 5,
+                    "failures": 0,
+                    "rotationFailures": 0,
+                    "fileBytes": 5293305,
+                    "degraded": false,
+                    "loggers": 101
+                  }
+                }
+              ],
+              "summary": {
+                "fetchDebugBytes": {
+                  "n": 5,
+                  "median": 1049889,
+                  "p95": 1049889,
+                  "min": 1049889,
+                  "max": 1049889,
+                  "samples": [
+                    1049889,
+                    1049889,
+                    1049889,
+                    1049889,
+                    1049889
+                  ]
+                },
+                "logTotalBytes": {
+                  "n": 5,
+                  "median": 1050249,
+                  "p95": 1050469,
+                  "min": 1050249,
+                  "max": 1050469,
+                  "samples": [
+                    1050249,
+                    1050249,
+                    1050249,
+                    1050469,
+                    1050249
+                  ]
+                },
+                "largestFetchDebugLineBytes": {
+                  "n": 5,
+                  "median": 1048591,
+                  "p95": 1048591,
+                  "min": 1048591,
+                  "max": 1048591,
+                  "samples": [
+                    1048591,
+                    1048591,
+                    1048591,
+                    1048591,
+                    1048591
+                  ]
+                },
+                "upstreamBodyBytes": {
+                  "n": 5,
+                  "median": 1624109,
+                  "p95": 1624109,
+                  "min": 1624109,
+                  "max": 1624109,
+                  "samples": [
+                    1624109,
+                    1624109,
+                    1624109,
+                    1624109,
+                    1624109
+                  ]
+                },
+                "requestMs": {
+                  "n": 5,
+                  "median": 86.299,
+                  "p95": 107.522,
+                  "min": 84.55,
+                  "max": 107.522,
+                  "samples": [
+                    107.522,
+                    86.299,
+                    87.993,
+                    84.718,
+                    84.55
+                  ]
+                },
+                "upstreamBodySha256": [
+                  "af940f0c5ff57233b00668ed1e6bf98fe837193aa52e04e580c3e757a532f660"
+                ],
+                "upstreamPayloadSha256": [
+                  "0ffaa4bd82f597512babe9bd95f07c04e763c354f61f23f6ef8d8c8ff0621045"
+                ],
+                "truncatedEntries": 5
+              }
+            }
+          },
+          "comparison": {
+            "fetchDebugBytesOnMedian": 1049889,
+            "fetchDebugBytesOffMedian": 1049889,
+            "upstreamPayloadIdentical": true
+          }
+        }
+      },
+      "agent-polling": {
+        "exitCode": 0,
+        "seconds": 92,
+        "json": {
+          "schema": "octo-perf-bench/agent-polling/v1",
+          "label": "before",
+          "generatedAt": "2026-12-31T07:16:59.906Z",
+          "git": {
+            "head": "5a7a159028e4bd7b887b22bedbf1c797e6a6b408",
+            "branch": "HEAD",
+            "dirty": false,
+            "tree": "/Users/ucd/Documents/GitHub/UXAI/.tmp/perf-compare-before"
+          },
+          "input": {
+            "idleSeconds": 60,
+            "warmupSeconds": 5,
+            "page": "/make/<session>",
+            "turns": 1
+          },
+          "environment": {
+            "platform": "darwin-x64",
+            "node": "v24.23.0",
+            "bun": "1.3.13",
+            "stagedNode": "24.23.0",
+            "dsh": "0.4.0-rc.2",
+            "pluginSdk": "1.14.41",
+            "playwright": "1.59.1",
+            "chrome": "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "headless": true,
+            "backend": "59436",
+            "frontend": "59437"
+          },
+          "method": {
+            "layer": "浏览器层：真实宿主服务 + Vite 前端 + 页面内请求（Playwright request 事件）",
+            "counted": "GET /experimental/runtime/session/:id/agent-instances 的请求次数；同时给出全部 API 请求分布",
+            "window": "一轮真实 turn 完成并静置 5s 后开始，统计 60s",
+            "notes": [
+              "轮询只在会话页（/make/<sessionID>）发生：入口没有 sessionID 时定时器直接返回。",
+              "页面保持前台可见（visibilityState 记录在 idleWindow 里）；隐藏时两版都会跳过轮询。",
+              "响应耗时是 request → requestfinished 的墙钟时间，仅作参考。",
+              "component 是静态核对：源码声明的轮询间隔与生产挂载点；mountedInProduct=false 时页面实测必然为 0。"
+            ]
+          },
+          "session": {
+            "url": "http://127.0.0.1:59437/make/ses_d350b7b59ffeUjYY2U2jjBvthw",
+            "sessionID": "ses_d350b7b59ffeUjYY2U2jjBvthw",
+            "turnCompleted": true,
+            "modelRequests": 3
+          },
+          "component": {
+            "file": "packages/app/octoapp/components/agent-task-center/agent-instances-entry.tsx",
+            "declaredIntervalMs": 2000,
+            "mountedInProduct": false,
+            "mountSites": [],
+            "expectedRequestsPerMinuteIfMounted": 30
+          },
+          "idleWindow": {
+            "visibility": "visible",
+            "visibilityEnd": "visible",
+            "seconds": 60.009,
+            "agentInstancesRequests": 0,
+            "agentInstancesPerMinute": 0,
+            "runtimeRequests": 0,
+            "allApiRequests": 1,
+            "agentInstancesOffsetsSeconds": [],
+            "byPath": [
+              {
+                "path": "/log",
+                "count": 1,
+                "perMinute": 1,
+                "medianMs": 3,
+                "p95Ms": 3
+              }
+            ]
+          },
+          "beforeWindow": {
+            "seconds": 22.607,
+            "agentInstancesRequests": 0,
+            "agentInstancesPerMinute": 0,
+            "runtimeRequests": 10,
+            "allApiRequests": 70,
+            "agentInstancesOffsetsSeconds": [],
+            "byPath": [
+              {
+                "path": "/path",
+                "count": 5,
+                "perMinute": 13.27,
+                "medianMs": 146,
+                "p95Ms": 247
+              },
+              {
+                "path": "/provider",
+                "count": 5,
+                "perMinute": 13.27,
+                "medianMs": 201,
+                "p95Ms": 274
+              },
+              {
+                "path": "/artifact/list",
+                "count": 3,
+                "perMinute": 7.962,
+                "medianMs": 230,
+                "p95Ms": 236
+              },
+              {
+                "path": "/experimental/session",
+                "count": 3,
+                "perMinute": 7.962,
+                "medianMs": 92,
+                "p95Ms": 93
+              },
+              {
+                "path": "/log",
+                "count": 3,
+                "perMinute": 7.962,
+                "medianMs": 5,
+                "p95Ms": 7
+              },
+              {
+                "path": "/mcp",
+                "count": 3,
+                "perMinute": 7.962,
+                "medianMs": 148,
+                "p95Ms": 257
+              },
+              {
+                "path": "/session",
+                "count": 3,
+                "perMinute": 7.962,
+                "medianMs": 85,
+                "p95Ms": 383
+              },
+              {
+                "path": "/session/ses_d350b7b59ffeUjYY2U2jjBvthw",
+                "count": 3,
+                "perMinute": 7.962,
+                "medianMs": 198,
+                "p95Ms": 2052
+              },
+              {
+                "path": "/agent",
+                "count": 2,
+                "perMinute": 5.308,
+                "medianMs": 79,
+                "p95Ms": 251
+              },
+              {
+                "path": "/command",
+                "count": 2,
+                "perMinute": 5.308,
+                "medianMs": 69,
+                "p95Ms": 257
+              },
+              {
+                "path": "/config",
+                "count": 2,
+                "perMinute": 5.308,
+                "medianMs": 28,
+                "p95Ms": 257
+              },
+              {
+                "path": "/experimental/runtime/session/ses_d350b7b59ffeUjYY2U2jjBvthw/goal",
+                "count": 2,
+                "perMinute": 5.308,
+                "medianMs": 73,
+                "p95Ms": 194
+              },
+              {
+                "path": "/experimental/runtime/session/ses_d350b7b59ffeUjYY2U2jjBvthw/projection",
+                "count": 2,
+                "perMinute": 5.308,
+                "medianMs": 128,
+                "p95Ms": 228
+              },
+              {
+                "path": "/experimental/runtime/session/ses_d350b7b59ffeUjYY2U2jjBvthw/queued-route",
+                "count": 2,
+                "perMinute": 5.308,
+                "medianMs": 141,
+                "p95Ms": 247
+              },
+              {
+                "path": "/global/config",
+                "count": 2,
+                "perMinute": 5.308,
+                "medianMs": 23,
+                "p95Ms": 44
+              },
+              {
+                "path": "/lsp",
+                "count": 2,
+                "perMinute": 5.308,
+                "medianMs": 149,
+                "p95Ms": 257
+              },
+              {
+                "path": "/model-status",
+                "count": 2,
+                "perMinute": 5.308,
+                "medianMs": 45,
+                "p95Ms": 90
+              },
+              {
+                "path": "/permission",
+                "count": 2,
+                "perMinute": 5.308,
+                "medianMs": 43,
+                "p95Ms": 258
+              },
+              {
+                "path": "/project",
+                "count": 2,
+                "perMinute": 5.308,
+                "medianMs": 43,
+                "p95Ms": 248
+              },
+              {
+                "path": "/question",
+                "count": 2,
+                "perMinute": 5.308,
+                "medianMs": 48,
+                "p95Ms": 267
+              },
+              {
+                "path": "/session/ses_d350b7b59ffeUjYY2U2jjBvthw/children",
+                "count": 2,
+                "perMinute": 5.308,
+                "medianMs": 463,
+                "p95Ms": 484
+              },
+              {
+                "path": "/session/ses_d350b7b59ffeUjYY2U2jjBvthw/message",
+                "count": 2,
+                "perMinute": 5.308,
+                "medianMs": 512,
+                "p95Ms": 2234
+              },
+              {
+                "path": "/session/status",
+                "count": 2,
+                "perMinute": 5.308,
+                "medianMs": 30,
+                "p95Ms": 257
+              },
+              {
+                "path": "/vcs",
+                "count": 2,
+                "perMinute": 5.308,
+                "medianMs": 39,
+                "p95Ms": 257
+              },
+              {
+                "path": "/experimental/runtime/plugins/events",
+                "count": 1,
+                "perMinute": 2.654,
+                "unfinished": 1
+              },
+              {
+                "path": "/experimental/runtime/session/ses_d350b7b59ffeUjYY2U2jjBvthw/commands",
+                "count": 1,
+                "perMinute": 2.654,
+                "medianMs": 1796,
+                "p95Ms": 1796
+              },
+              {
+                "path": "/experimental/runtime/session/ses_d350b7b59ffeUjYY2U2jjBvthw/events",
+                "count": 1,
+                "perMinute": 2.654,
+                "unfinished": 1
+              },
+              {
+                "path": "/experimental/runtime/warm",
+                "count": 1,
+                "perMinute": 2.654,
+                "medianMs": 2351,
+                "p95Ms": 2351
+              },
+              {
+                "path": "/global/event",
+                "count": 1,
+                "perMinute": 2.654,
+                "unfinished": 1
+              },
+              {
+                "path": "/project/current",
+                "count": 1,
+                "perMinute": 2.654,
+                "medianMs": 24,
+                "p95Ms": 24
+              },
+              {
+                "path": "/schedule",
+                "count": 1,
+                "perMinute": 2.654,
+                "medianMs": 90,
+                "p95Ms": 90
+              },
+              {
+                "path": "/schedule/history",
+                "count": 1,
+                "perMinute": 2.654,
+                "medianMs": 91,
+                "p95Ms": 91
+              },
+              {
+                "path": "/session-group",
+                "count": 1,
+                "perMinute": 2.654,
+                "medianMs": 93,
+                "p95Ms": 93
+              },
+              {
+                "path": "/session/ses_d350b7b59ffeUjYY2U2jjBvthw/todo",
+                "count": 1,
+                "perMinute": 2.654,
+                "medianMs": 482,
+                "p95Ms": 482
+              }
+            ]
+          }
+        }
+      }
+    },
+    "after": {
+      "session-view": {
+        "exitCode": 0,
+        "seconds": 455,
+        "json": {
+          "schema": "octo-perf-bench/session-view/v1",
+          "label": "after",
+          "generatedAt": "2026-12-31T07:24:35.515Z",
+          "git": {
+            "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+            "branch": "exp/harness-base-switch",
+            "dirty": false,
+            "tree": "/Users/ucd/Documents/GitHub/UXAI"
+          },
+          "input": {
+            "sessions": 100,
+            "longEvents": 20000,
+            "mediumEvents": 2000,
+            "sparseEvents": 1500,
+            "toolsPerTurn": 20,
+            "sparseToolsPerTurn": 150,
+            "pageLimit": 20,
+            "repeats": 30,
+            "warmup": 2,
+            "infoTarget": "rotate",
+            "walkRepeats": 3,
+            "fullReadRepeats": 3,
+            "promptRepeats": 5,
+            "noRuntimeRepeats": 5
+          },
+          "environment": {
+            "platform": "darwin-x64",
+            "os": "Darwin 25.6.0",
+            "cpu": "Intel(R) Core(TM) i7-10700K CPU @ 3.80GHz",
+            "cpus": 16,
+            "bun": "1.3.13",
+            "node": "24.23.0",
+            "dsh": "0.4.0-rc.2",
+            "dshBin": "/Users/ucd/Documents/GitHub/UXAI/packages/desktop/runtime/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js",
+            "nodeBin": "/Users/ucd/Documents/GitHub/UXAI/packages/desktop/runtime/node/bin/node",
+            "profile": "octo",
+            "dshPid": 60947,
+            "runtimeStarted": true
+          },
+          "method": {
+            "layer": "服务层（packages/opencode/src/runtime/session-view.ts / adapter.ts），不含 HTTP 路由、浏览器与渲染",
+            "timer": "performance.now() 包裹一次 await 完成的调用",
+            "statistics": "每个指标重复 repeats 次（前置 warmup 次不计入），报告中位数 / P95 / min / max / 全部样本",
+            "dataset": "真实 turn 灌入：stub 模型每轮发起 toolsPerTurn 个 read 工具调用，事件时间戳为 DSH 真实写入时间；填充会话用 control.migrate（3 轮）",
+            "probe": "控制面 events / listSessions / listAllSessions / state 的调用次数与读到的事件数（进程内包装实例方法）",
+            "variants": {
+              "sessionInfoWarm": "每个样本前把全部会话的投影刷新一遍（5s 新鲜窗口内）",
+              "sessionInfoCold": "每个样本前删除全部会话的投影行",
+              "sessionInfoStale": "每个样本前把全部投影行改成 updated_at=1、refreshed_at=60s 前（落后 DSH 且超出新鲜窗口）",
+              "sessionInfoNoLiveRuntime": "每个样本前刷新全部投影并 stopRuntime()，测量没有活 runtime 时的单行读"
+            },
+            "notes": [
+              "sessionInfo 的目标会话按 --info-target 选取（默认轮转 allSessions[i % N]）。",
+              "earliestCursorWalk 在 medium 与 long 两个会话上各走 walkRepeats 次；perPage 是所有页的样本。",
+              "sessionSwitch 每轮 A→B→A 三段，每段 = getRuntimeSessionInfo + pageRuntimeSessionMessages(limit)。",
+              "prompt 指标包含 DSH 整轮耗时（stub 模型），只用于观察 ensureLive 的控制面调用差异。"
+            ]
+          },
+          "dataset": {
+            "long": {
+              "id": "ses_d3509ff2cffeWlABKZ3gKRxmyD",
+              "title": "bench long",
+              "turns": 392,
+              "events": 20003,
+              "projectedMessageEvents": 1179,
+              "toolCalls": 7840,
+              "seedMs": 337904.483,
+              "referenceRows": 1176
+            },
+            "medium": {
+              "id": "ses_d350a4433ffeof5Z5rrcPBNqbi",
+              "title": "bench medium",
+              "turns": 39,
+              "events": 2000,
+              "projectedMessageEvents": 120,
+              "toolCalls": 780,
+              "seedMs": 17583.809,
+              "referenceRows": 117
+            },
+            "sparse": {
+              "id": "ses_d3504d6dbffedfkO8orKfXw3Mt",
+              "title": "bench sparse",
+              "turns": 5,
+              "events": 1566,
+              "projectedMessageEvents": 18,
+              "toolCalls": 750,
+              "seedMs": 6981.637,
+              "referenceRows": 15
+            },
+            "prompt": {
+              "id": "ses_d3504bb3cffepLeZ9Rl387ZDpe",
+              "title": "bench prompt",
+              "turns": 1,
+              "events": 19,
+              "projectedMessageEvents": 5,
+              "toolCalls": 0,
+              "seedMs": 362.714
+            },
+            "fillers": {
+              "count": 96,
+              "eventsEach": 3,
+              "seedMs": 6531.476
+            },
+            "coexistingSessions": 100
+          },
+          "metrics": {
+            "sessionInfoWarm": {
+              "n": 30,
+              "medianMs": 78.004,
+              "p95Ms": 104.383,
+              "minMs": 73.943,
+              "maxMs": 119.21,
+              "meanMs": 81.107,
+              "samplesMs": [
+                75.602,
+                74.923,
+                80.335,
+                78.677,
+                77.539,
+                78.099,
+                74.738,
+                87.766,
+                104.383,
+                74.35,
+                81.058,
+                81.376,
+                76.287,
+                76.937,
+                75.506,
+                86.77,
+                119.21,
+                75.271,
+                80.571,
+                76.225,
+                78.004,
+                77.573,
+                80.274,
+                88.245,
+                91.973,
+                75.778,
+                78.337,
+                79.446,
+                74.014,
+                73.943
+              ],
+              "controlPlanePerSample": {
+                "eventsCalls": 0,
+                "eventsRead": 0,
+                "listCalls": 1,
+                "listPages": 1,
+                "stateCalls": 0
+              }
+            },
+            "sessionInfoCold": {
+              "n": 30,
+              "medianMs": 84.75,
+              "p95Ms": 121.812,
+              "minMs": 78.904,
+              "maxMs": 401.659,
+              "meanMs": 97.383,
+              "samplesMs": [
+                401.659,
+                102.846,
+                121.812,
+                81.891,
+                84.75,
+                83.811,
+                85.779,
+                88.543,
+                85.68,
+                82.056,
+                102.055,
+                80.655,
+                82.693,
+                84.642,
+                78.904,
+                81.421,
+                87.679,
+                86.592,
+                84.941,
+                87.58,
+                81.392,
+                85.55,
+                85.16,
+                82.104,
+                91.62,
+                86.378,
+                84.081,
+                83.691,
+                83.398,
+                82.117
+              ],
+              "controlPlanePerSample": {
+                "eventsCalls": 1.133,
+                "eventsRead": 805.6,
+                "listCalls": 1,
+                "listPages": 1,
+                "stateCalls": 1
+              }
+            },
+            "sessionInfoStale": {
+              "n": 30,
+              "medianMs": 85.143,
+              "p95Ms": 150.387,
+              "minMs": 73.899,
+              "maxMs": 394.418,
+              "meanMs": 98.138,
+              "samplesMs": [
+                394.418,
+                79.066,
+                150.387,
+                85.143,
+                86.706,
+                84.59,
+                89.368,
+                85.175,
+                86.862,
+                85.129,
+                81.616,
+                87.963,
+                85.181,
+                88.368,
+                82.251,
+                80.283,
+                85.821,
+                83.662,
+                83.363,
+                119.854,
+                83.302,
+                87.472,
+                85.3,
+                85.966,
+                83.624,
+                89.898,
+                83.807,
+                81.348,
+                84.32,
+                73.899
+              ],
+              "controlPlanePerSample": {
+                "eventsCalls": 1.1,
+                "eventsRead": 738.2,
+                "listCalls": 1,
+                "listPages": 1,
+                "stateCalls": 0.967
+              }
+            },
+            "sessionInfoNoLiveRuntime": {
+              "n": 5,
+              "medianMs": 64.183,
+              "p95Ms": 65.742,
+              "minMs": 61.967,
+              "maxMs": 65.742,
+              "meanMs": 63.959,
+              "samplesMs": [
+                63.035,
+                61.967,
+                65.742,
+                64.869,
+                64.183
+              ],
+              "controlPlanePerSample": {
+                "eventsCalls": 0,
+                "eventsRead": 0,
+                "listCalls": 0,
+                "listPages": 0,
+                "stateCalls": 0
+              }
+            },
+            "longFirstPage": {
+              "n": 30,
+              "medianMs": 12.663,
+              "p95Ms": 16.444,
+              "minMs": 9.599,
+              "maxMs": 46.47,
+              "meanMs": 13.961,
+              "samplesMs": [
+                11.927,
+                46.47,
+                12.427,
+                10.429,
+                15.877,
+                12.368,
+                10.167,
+                15.494,
+                10.062,
+                14.336,
+                11.385,
+                13.291,
+                13.681,
+                9.599,
+                16.444,
+                13.659,
+                11.997,
+                14.886,
+                9.715,
+                12.165,
+                10.064,
+                13.751,
+                15.611,
+                9.611,
+                14.801,
+                13.084,
+                11.386,
+                16.416,
+                12.663,
+                15.07
+              ],
+              "controlPlanePerSample": {
+                "eventsCalls": 3,
+                "eventsRead": 603,
+                "listCalls": 0,
+                "listPages": 0,
+                "stateCalls": 1
+              }
+            },
+            "tailMessage": {
+              "n": 30,
+              "medianMs": 5.806,
+              "p95Ms": 10.126,
+              "minMs": 4.991,
+              "maxMs": 11.529,
+              "meanMs": 6.93,
+              "samplesMs": [
+                10.126,
+                7.369,
+                5.013,
+                11.529,
+                7.066,
+                5.303,
+                8.694,
+                5.467,
+                8.445,
+                5.349,
+                5.679,
+                8.011,
+                5.473,
+                5.137,
+                7.912,
+                7.486,
+                5.158,
+                8.296,
+                8.885,
+                8.641,
+                5.429,
+                5.053,
+                8.003,
+                5.476,
+                4.991,
+                5.495,
+                9.505,
+                5.806,
+                7.78,
+                5.313
+              ],
+              "controlPlanePerSample": {
+                "eventsCalls": 2,
+                "eventsRead": 202,
+                "listCalls": 0,
+                "listPages": 0,
+                "stateCalls": 1
+              }
+            },
+            "earliestCursorWalk": {
+              "medium": {
+                "total": {
+                  "n": 3,
+                  "medianMs": 160.486,
+                  "p95Ms": 179.992,
+                  "minMs": 152.483,
+                  "maxMs": 179.992,
+                  "meanMs": 164.32,
+                  "samplesMs": [
+                    179.992,
+                    160.486,
+                    152.483
+                  ]
+                },
+                "perPage": {
+                  "n": 18,
+                  "medianMs": 27.836,
+                  "p95Ms": 36.977,
+                  "minMs": 13.022,
+                  "maxMs": 36.977,
+                  "meanMs": 27.371,
+                  "samplesMs": [
+                    32.23,
+                    27.73,
+                    32.711,
+                    30.339,
+                    30.248,
+                    26.627,
+                    14.681,
+                    22.998,
+                    27.779,
+                    29.903,
+                    28.073,
+                    36.977,
+                    13.022,
+                    26.316,
+                    27.836,
+                    29.072,
+                    31.418,
+                    24.711
+                  ]
+                },
+                "controlPlanePerWalk": {
+                  "eventsCalls": 13,
+                  "eventsRead": 10613,
+                  "listCalls": 0,
+                  "listPages": 0,
+                  "stateCalls": 6
+                },
+                "result": {
+                  "pages": 6,
+                  "rowsSeen": 117,
+                  "syntheticBoundaryRows": 0,
+                  "duplicates": 0,
+                  "extras": 0,
+                  "missing": 0,
+                  "reachedEarliest": true,
+                  "coveredRows": 117,
+                  "totalRows": 117,
+                  "truncatedByPageCap": false,
+                  "sample": {
+                    "oldestSeen": "msg_a3c9c78d-64c8-41c0-94bd-cb8adec389ce",
+                    "earliest": "msg_a3c9c78d-64c8-41c0-94bd-cb8adec389ce"
+                  }
+                }
+              },
+              "long": {
+                "total": {
+                  "n": 3,
+                  "medianMs": 664.761,
+                  "p95Ms": 731.646,
+                  "minMs": 655.277,
+                  "maxMs": 731.646,
+                  "meanMs": 683.895,
+                  "samplesMs": [
+                    731.646,
+                    655.277,
+                    664.761
+                  ]
+                },
+                "perPage": {
+                  "n": 45,
+                  "medianMs": 44.529,
+                  "p95Ms": 60.654,
+                  "minMs": 15.338,
+                  "maxMs": 60.997,
+                  "meanMs": 45.585,
+                  "samplesMs": [
+                    55.141,
+                    50.541,
+                    44.128,
+                    43.162,
+                    60.654,
+                    48.494,
+                    42.969,
+                    45.111,
+                    53.493,
+                    60.997,
+                    46.762,
+                    43.883,
+                    42.727,
+                    44.529,
+                    48.935,
+                    15.338,
+                    36.782,
+                    58.3,
+                    42.981,
+                    43.3,
+                    45.172,
+                    42.707,
+                    41.42,
+                    43.167,
+                    49.772,
+                    42.829,
+                    42.433,
+                    45.586,
+                    44.395,
+                    60.981,
+                    17.98,
+                    38.438,
+                    44.378,
+                    44.67,
+                    58.668,
+                    45.393,
+                    47.761,
+                    45.692,
+                    44.806,
+                    42.832,
+                    41.999,
+                    44.461,
+                    57.473,
+                    46.524,
+                    43.576
+                  ]
+                },
+                "controlPlanePerWalk": {
+                  "eventsCalls": 31,
+                  "eventsRead": 70631,
+                  "listCalls": 0,
+                  "listPages": 0,
+                  "stateCalls": 15
+                },
+                "result": {
+                  "pages": 15,
+                  "rowsSeen": 295,
+                  "syntheticBoundaryRows": 0,
+                  "duplicates": 0,
+                  "extras": 0,
+                  "missing": 0,
+                  "reachedEarliest": false,
+                  "coveredRows": 295,
+                  "totalRows": 1176,
+                  "truncatedByPageCap": false,
+                  "sample": {
+                    "oldestSeen": "msg_e59a2711-f67d-4168-942a-1b6a1a5042ab",
+                    "earliest": "msg_bd7fbcc6-0028-41ae-b0e3-f5b9b5ba15fd"
+                  }
+                }
+              }
+            },
+            "sessionSwitch": {
+              "leg": {
+                "n": 90,
+                "medianMs": 89.96,
+                "p95Ms": 194.753,
+                "minMs": 82.781,
+                "maxMs": 219.84,
+                "meanMs": 121.941,
+                "samplesMs": [
+                  219.84,
+                  169.845,
+                  89.035,
+                  177.562,
+                  87.954,
+                  88.74,
+                  185.485,
+                  88.069,
+                  86.966,
+                  179.548,
+                  84.588,
+                  88.516,
+                  181.406,
+                  83.429,
+                  91.725,
+                  176.78,
+                  84.253,
+                  88.565,
+                  218.265,
+                  88.536,
+                  88.356,
+                  188.394,
+                  85.923,
+                  90.487,
+                  184.722,
+                  85.977,
+                  89.363,
+                  177.151,
+                  83.49,
+                  84.714,
+                  175.106,
+                  107.784,
+                  83.197,
+                  177.115,
+                  89.96,
+                  83.713,
+                  194.753,
+                  99.13,
+                  93.266,
+                  185.514,
+                  86.414,
+                  85.927,
+                  175.154,
+                  88.273,
+                  122.837,
+                  176.837,
+                  86.238,
+                  83.906,
+                  181.061,
+                  85.853,
+                  88.628,
+                  215.692,
+                  97.683,
+                  88.927,
+                  173.102,
+                  82.781,
+                  92.029,
+                  180.308,
+                  87.203,
+                  93.229,
+                  177.662,
+                  87.247,
+                  84.264,
+                  174.286,
+                  83.163,
+                  86.371,
+                  173.988,
+                  83.366,
+                  87.682,
+                  172.971,
+                  86.925,
+                  85.844,
+                  176.271,
+                  83.816,
+                  90.409,
+                  174.194,
+                  86.527,
+                  84.005,
+                  185.746,
+                  89.433,
+                  83.589,
+                  194.208,
+                  87.208,
+                  84.722,
+                  176.951,
+                  94.661,
+                  127.141,
+                  199.575,
+                  97.125,
+                  96.061
+                ]
+              },
+              "round": {
+                "n": 30,
+                "medianMs": 356.561,
+                "p95Ms": 402.302,
+                "minMs": 343.82,
+                "maxMs": 478.72,
+                "meanMs": 365.824,
+                "samplesMs": [
+                  478.72,
+                  354.256,
+                  360.519,
+                  352.653,
+                  356.561,
+                  349.598,
+                  395.157,
+                  364.804,
+                  360.062,
+                  345.356,
+                  366.087,
+                  350.788,
+                  387.149,
+                  357.854,
+                  386.264,
+                  346.981,
+                  355.541,
+                  402.302,
+                  347.912,
+                  360.74,
+                  349.172,
+                  343.82,
+                  345.036,
+                  345.739,
+                  350.495,
+                  344.725,
+                  358.768,
+                  366.138,
+                  398.753,
+                  392.76
+                ]
+              },
+              "controlPlanePerRound": {
+                "eventsCalls": 11,
+                "eventsRead": 1811,
+                "listCalls": 3,
+                "listPages": 3,
+                "stateCalls": 5
+              }
+            },
+            "longFullRead": {
+              "n": 3,
+              "medianMs": 163.083,
+              "p95Ms": 185.549,
+              "minMs": 160.068,
+              "maxMs": 185.549,
+              "meanMs": 169.567,
+              "samplesMs": [
+                163.083,
+                160.068,
+                185.549
+              ],
+              "controlPlanePerSample": {
+                "eventsCalls": 5,
+                "eventsRead": 20004,
+                "listCalls": 0,
+                "listPages": 0,
+                "stateCalls": 0
+              }
+            },
+            "promptWithCoexistingSessions": {
+              "n": 5,
+              "medianMs": 143.082,
+              "p95Ms": 146.67,
+              "minMs": 139.814,
+              "maxMs": 146.67,
+              "meanMs": 143.44,
+              "samplesMs": [
+                145.208,
+                143.082,
+                142.424,
+                146.67,
+                139.814
+              ],
+              "controlPlanePerSample": {
+                "eventsCalls": 0,
+                "eventsRead": 0,
+                "listCalls": 0,
+                "listPages": 0,
+                "stateCalls": 0
+              }
+            }
+          },
+          "correctness": {
+            "checks": [
+              {
+                "name": "long: first page is the newest 20 rows",
+                "ok": true,
+                "detail": "expected 20 rows, got 20"
+              },
+              {
+                "name": "medium: first page is the newest 20 rows",
+                "ok": true,
+                "detail": "expected 20 rows, got 20"
+              },
+              {
+                "name": "sparse: first page is the newest 15 rows",
+                "ok": true,
+                "detail": "expected 15 rows, got 15"
+              },
+              {
+                "name": "tail: limit=1 answers the newest message",
+                "ok": true,
+                "detail": "tail=msg_53af697d-2dfe-4153-a523-1df81addb0ff newest=msg_53af697d-2dfe-4153-a523-1df81addb0ff"
+              },
+              {
+                "name": "long session has the requested event count",
+                "ok": true,
+                "detail": "events=20003 (target 20000)"
+              },
+              {
+                "name": "long session has >= 20000 events",
+                "ok": true,
+                "detail": "events=20003"
+              },
+              {
+                "name": "many tool events: tool results are attached to their assistant rows",
+                "ok": true,
+                "detail": "projection toolCalls=7840, full read tool parts=7840, first page tool parts=140"
+              },
+              {
+                "name": "sparse messages: every row is returned and no cursor is offered",
+                "ok": true,
+                "detail": "rows=15, events=1566, cursor=none"
+              },
+              {
+                "name": "history window doubling terminates at seq 0 with the whole sparse history",
+                "ok": true,
+                "detail": "eventsCalls=5, eventsRead=2971, events=1566"
+              },
+              {
+                "name": "cursor walk (medium): no duplicates, no omissions, reaches the earliest row",
+                "ok": true,
+                "detail": "{\"pages\":6,\"rowsSeen\":117,\"syntheticBoundaryRows\":0,\"duplicates\":0,\"extras\":0,\"missing\":0,\"reachedEarliest\":true,\"coveredRows\":117,\"totalRows\":117,\"truncatedByPageCap\":false,\"sample\":{\"oldestSeen\":\"msg_a3c9c78d-64c8-41c0-94bd-cb8adec389ce\",\"earliest\":\"msg_a3c9c78d-64c8-41c0-94bd-cb8adec389ce\"}}"
+              },
+              {
+                "name": "cursor walk (long): no duplicates and no omissions inside the covered range",
+                "ok": true,
+                "detail": "{\"pages\":15,\"rowsSeen\":295,\"syntheticBoundaryRows\":0,\"duplicates\":0,\"extras\":0,\"missing\":0,\"reachedEarliest\":false,\"coveredRows\":295,\"totalRows\":1176,\"truncatedByPageCap\":false,\"sample\":{\"oldestSeen\":\"msg_e59a2711-f67d-4168-942a-1b6a1a5042ab\",\"earliest\":\"msg_bd7fbcc6-0028-41ae-b0e3-f5b9b5ba15fd\"}}"
+              },
+              {
+                "name": "single-row read equals the list row field by field",
+                "ok": true,
+                "detail": "compared 7 sessions"
+              },
+              {
+                "name": "single-row read carries product metadata (pin)",
+                "ok": true,
+                "detail": "pinned=true unpinned=false"
+              }
+            ],
+            "observations": [
+              {
+                "name": "noLiveRuntimeRead",
+                "value": {
+                  "runtimeStartedByRead": false,
+                  "dshPidAfterRead": 60947
+                },
+                "note": "优化前单行读在没有活 runtime 时会同步拉起 DSH 子进程（runtimeStartedByRead=true）；优化后不拉起。"
+              },
+              {
+                "name": "windowDoubling",
+                "value": {
+                  "sparse": {
+                    "eventsCalls": 5,
+                    "eventsRead": 2971
+                  },
+                  "long": {
+                    "eventsCalls": 3,
+                    "eventsRead": 603
+                  },
+                  "medium": {
+                    "eventsCalls": 3,
+                    "eventsRead": 603
+                  }
+                },
+                "note": "首页读取时控制面 events 调用次数与读到的事件数；sparse 行数 ≤ limit 时窗口必须翻倍到 seq 0。"
+              },
+              {
+                "name": "longEarliestReachable",
+                "value": {
+                  "reachedEarliest": false,
+                  "coveredRows": 295,
+                  "totalRows": 1176,
+                  "pages": 15,
+                  "syntheticBoundaryRows": 0
+                },
+                "note": "游标页的窗口固定为尾部 max(5000, limit*8) 个事件（前后版本一致）。limit=20 时窗口为 5000 事件，事件数超过窗口的长会话翻不到最早一页：最后一页 more=false，界面会认为没有更早的消息。这是尾窗设计的既有边界，不是本次优化引入的回归；完整规模（≥20000 事件）会在这里给出实测值。"
+              },
+              {
+                "name": "longCursorWalkStopsAtWindowBoundary",
+                "value": {
+                  "oldestSeen": "msg_e59a2711-f67d-4168-942a-1b6a1a5042ab",
+                  "earliest": "msg_bd7fbcc6-0028-41ae-b0e3-f5b9b5ba15fd"
+                },
+                "note": "游标走到尾窗下界即结束；未覆盖的行数 = totalRows - coveredRows。"
+              }
+            ],
+            "allPassed": true
+          },
+          "timing": {
+            "totalMs": 452888.701,
+            "upstreamModelRequests": 883,
+            "upstreamRequestBytes": 1418109163
+          }
+        }
+      },
+      "provider-log": {
+        "exitCode": 0,
+        "seconds": 7,
+        "json": {
+          "schema": "octo-perf-bench/provider-log/v1",
+          "label": "after",
+          "generatedAt": "2026-12-31T07:24:43.799Z",
+          "git": {
+            "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+            "branch": "exp/harness-base-switch",
+            "dirty": false,
+            "tree": "/Users/ucd/Documents/GitHub/UXAI"
+          },
+          "input": {
+            "targetBodyBytes": 1600000,
+            "messages": 400,
+            "repeats": 5
+          },
+          "environment": {
+            "platform": "darwin-x64",
+            "os": "Darwin 25.6.0",
+            "cpu": "Intel(R) Core(TM) i7-10700K CPU @ 3.80GHz",
+            "bun": "1.3.13",
+            "logSink": "file (Log.init print=false；单条 1MB 截断、单文件 20MB 滚动)"
+          },
+          "method": {
+            "path": "model bridge POST /runtime/model/stream → Provider.getLanguage → options.fetch 包装器（fetch-debug）→ 本地 stub 上游",
+            "measured": "一次请求新增的日志行中 service=fetch-debug 的 UTF-8 字节数（文件 sink，等队列落盘后统计）",
+            "statistics": "每个用例重复 repeats 次，报告中位数 / P95 / min / max / 全部样本",
+            "upstream": "stub 记录实际收到的请求体字节数、整体 sha256 与「顶层标量字段 + 非系统消息」的 payload sha256；后者跨进程可比，用于核对前后版本线上 body 是否等价",
+            "cases": {
+              "fetchDebugOn": "OPENCODE_FETCH_DEBUG=1",
+              "fetchDebugOff": "不设置 OPENCODE_FETCH_DEBUG（优化前仍常开，优化后不写）"
+            },
+            "notes": [
+              "文件 sink 对单条日志有 1MB 硬截断（log.ts MAX_ENTRY_BYTES），truncatedEntries 记录被截断的条数。",
+              "requestMs 含 stub 往返与 SDK 序列化，只作辅助参考；主指标是 fetchDebugBytes。",
+              "系统提示含工作目录与时间，跨进程不可比，因此等价性只比较顶层标量字段与非系统消息。"
+            ]
+          },
+          "cases": {
+            "fetchDebugOn": {
+              "case": "fetchDebugOn",
+              "fetchDebugEnv": "1",
+              "environment": {
+                "platform": "darwin-x64",
+                "os": "Darwin 25.6.0",
+                "cpu": "Intel(R) Core(TM) i7-10700K CPU @ 3.80GHz",
+                "bun": "1.3.13",
+                "logSink": "file (Log.init print=false；单条 1MB 截断、单文件 20MB 滚动)"
+              },
+              "input": {
+                "targetBodyBytes": 1600000,
+                "messages": 400,
+                "repeats": 5
+              },
+              "samples": [
+                {
+                  "requestStatus": 200,
+                  "responseBytes": 334,
+                  "responseHasFinish": true,
+                  "requestMs": 97.62,
+                  "upstreamBodyBytes": 1624109,
+                  "upstreamBodySha256": "944550db7f9fbc882afb42802223fb5816f42f2a1b84ff5aa98a29e0df8b1b49",
+                  "upstreamPayloadSha256": "0ffaa4bd82f597512babe9bd95f07c04e763c354f61f23f6ef8d8c8ff0621045",
+                  "upstreamSystemMessages": 2,
+                  "upstreamTopLevelKeys": [
+                    "model",
+                    "max_tokens",
+                    "messages",
+                    "stream",
+                    "stream_options",
+                    "isExternal"
+                  ],
+                  "logTotalBytes": 3208,
+                  "fetchDebugBytes": 2144,
+                  "fetchDebugLines": 6,
+                  "largestFetchDebugLineBytes": 846,
+                  "fetchDebugLineHeads": [
+                    "INFO 2026-12-31T07:24:38 +0ms service=fetch-debug provider_id=octo-bench model_id=bench-model headers={\"authorization\":\"",
+                    "INFO 2026-12-31T07:24:38 +2ms service=fetch-debug seq=2 provider_id=octo-bench npm=@ai-sdk/openai-compatible base_url=ht",
+                    "INFO 2026-12-31T07:24:38 +0ms service=fetch-debug seq=2 provider_id=octo-bench url=http://127.0.0.1:60477/v1/chat/comple",
+                    "INFO 2026-12-31T07:24:38 +19ms service=fetch-debug seq=2 provider_id=octo-bench url=http://127.0.0.1:60477/v1/chat/compl",
+                    "INFO 2026-12-31T07:24:38 +0ms service=fetch-debug seq=2 dispatcher_active=true fetch #2 wrapped SSE",
+                    "INFO 2026-12-31T07:24:38 +0ms service=fetch-debug seq=2 reason=ended pull_count=2 chunk_count=1 received_bytes=400 first"
+                  ],
+                  "logStats": {
+                    "queue": 0,
+                    "queueBytes": 0,
+                    "dropped": 0,
+                    "written": 122,
+                    "rotated": 0,
+                    "truncated": 0,
+                    "failures": 0,
+                    "rotationFailures": 0,
+                    "fileBytes": 27904,
+                    "degraded": false,
+                    "loggers": 101
+                  }
+                },
+                {
+                  "requestStatus": 200,
+                  "responseBytes": 334,
+                  "responseHasFinish": true,
+                  "requestMs": 83.017,
+                  "upstreamBodyBytes": 1624109,
+                  "upstreamBodySha256": "944550db7f9fbc882afb42802223fb5816f42f2a1b84ff5aa98a29e0df8b1b49",
+                  "upstreamPayloadSha256": "0ffaa4bd82f597512babe9bd95f07c04e763c354f61f23f6ef8d8c8ff0621045",
+                  "upstreamSystemMessages": 2,
+                  "upstreamTopLevelKeys": [
+                    "model",
+                    "max_tokens",
+                    "messages",
+                    "stream",
+                    "stream_options",
+                    "isExternal"
+                  ],
+                  "logTotalBytes": 3208,
+                  "fetchDebugBytes": 2144,
+                  "fetchDebugLines": 6,
+                  "largestFetchDebugLineBytes": 846,
+                  "fetchDebugLineHeads": [
+                    "INFO 2026-12-31T07:24:38 +0ms service=fetch-debug provider_id=octo-bench model_id=bench-model headers={\"authorization\":\"",
+                    "INFO 2026-12-31T07:24:38 +0ms service=fetch-debug seq=3 provider_id=octo-bench npm=@ai-sdk/openai-compatible base_url=ht",
+                    "INFO 2026-12-31T07:24:38 +0ms service=fetch-debug seq=3 provider_id=octo-bench url=http://127.0.0.1:60477/v1/chat/comple",
+                    "INFO 2026-12-31T07:24:39 +15ms service=fetch-debug seq=3 provider_id=octo-bench url=http://127.0.0.1:60477/v1/chat/compl",
+                    "INFO 2026-12-31T07:24:39 +0ms service=fetch-debug seq=3 dispatcher_active=true fetch #3 wrapped SSE",
+                    "INFO 2026-12-31T07:24:39 +0ms service=fetch-debug seq=3 reason=ended pull_count=2 chunk_count=1 received_bytes=400 first"
+                  ],
+                  "logStats": {
+                    "queue": 0,
+                    "queueBytes": 0,
+                    "dropped": 0,
+                    "written": 130,
+                    "rotated": 0,
+                    "truncated": 0,
+                    "failures": 0,
+                    "rotationFailures": 0,
+                    "fileBytes": 31112,
+                    "degraded": false,
+                    "loggers": 101
+                  }
+                },
+                {
+                  "requestStatus": 200,
+                  "responseBytes": 334,
+                  "responseHasFinish": true,
+                  "requestMs": 84.457,
+                  "upstreamBodyBytes": 1624109,
+                  "upstreamBodySha256": "944550db7f9fbc882afb42802223fb5816f42f2a1b84ff5aa98a29e0df8b1b49",
+                  "upstreamPayloadSha256": "0ffaa4bd82f597512babe9bd95f07c04e763c354f61f23f6ef8d8c8ff0621045",
+                  "upstreamSystemMessages": 2,
+                  "upstreamTopLevelKeys": [
+                    "model",
+                    "max_tokens",
+                    "messages",
+                    "stream",
+                    "stream_options",
+                    "isExternal"
+                  ],
+                  "logTotalBytes": 3208,
+                  "fetchDebugBytes": 2144,
+                  "fetchDebugLines": 6,
+                  "largestFetchDebugLineBytes": 846,
+                  "fetchDebugLineHeads": [
+                    "INFO 2026-12-31T07:24:39 +0ms service=fetch-debug provider_id=octo-bench model_id=bench-model headers={\"authorization\":\"",
+                    "INFO 2026-12-31T07:24:39 +1ms service=fetch-debug seq=4 provider_id=octo-bench npm=@ai-sdk/openai-compatible base_url=ht",
+                    "INFO 2026-12-31T07:24:39 +0ms service=fetch-debug seq=4 provider_id=octo-bench url=http://127.0.0.1:60477/v1/chat/comple",
+                    "INFO 2026-12-31T07:24:39 +17ms service=fetch-debug seq=4 provider_id=octo-bench url=http://127.0.0.1:60477/v1/chat/compl",
+                    "INFO 2026-12-31T07:24:39 +0ms service=fetch-debug seq=4 dispatcher_active=true fetch #4 wrapped SSE",
+                    "INFO 2026-12-31T07:24:39 +0ms service=fetch-debug seq=4 reason=ended pull_count=2 chunk_count=1 received_bytes=400 first"
+                  ],
+                  "logStats": {
+                    "queue": 0,
+                    "queueBytes": 0,
+                    "dropped": 0,
+                    "written": 138,
+                    "rotated": 0,
+                    "truncated": 0,
+                    "failures": 0,
+                    "rotationFailures": 0,
+                    "fileBytes": 34320,
+                    "degraded": false,
+                    "loggers": 101
+                  }
+                },
+                {
+                  "requestStatus": 200,
+                  "responseBytes": 334,
+                  "responseHasFinish": true,
+                  "requestMs": 83.315,
+                  "upstreamBodyBytes": 1624109,
+                  "upstreamBodySha256": "944550db7f9fbc882afb42802223fb5816f42f2a1b84ff5aa98a29e0df8b1b49",
+                  "upstreamPayloadSha256": "0ffaa4bd82f597512babe9bd95f07c04e763c354f61f23f6ef8d8c8ff0621045",
+                  "upstreamSystemMessages": 2,
+                  "upstreamTopLevelKeys": [
+                    "model",
+                    "max_tokens",
+                    "messages",
+                    "stream",
+                    "stream_options",
+                    "isExternal"
+                  ],
+                  "logTotalBytes": 3438,
+                  "fetchDebugBytes": 2144,
+                  "fetchDebugLines": 6,
+                  "largestFetchDebugLineBytes": 846,
+                  "fetchDebugLineHeads": [
+                    "INFO 2026-12-31T07:24:39 +0ms service=fetch-debug provider_id=octo-bench model_id=bench-model headers={\"authorization\":\"",
+                    "INFO 2026-12-31T07:24:39 +1ms service=fetch-debug seq=5 provider_id=octo-bench npm=@ai-sdk/openai-compatible base_url=ht",
+                    "INFO 2026-12-31T07:24:39 +0ms service=fetch-debug seq=5 provider_id=octo-bench url=http://127.0.0.1:60477/v1/chat/comple",
+                    "INFO 2026-12-31T07:24:39 +15ms service=fetch-debug seq=5 provider_id=octo-bench url=http://127.0.0.1:60477/v1/chat/compl",
+                    "INFO 2026-12-31T07:24:39 +1ms service=fetch-debug seq=5 dispatcher_active=true fetch #5 wrapped SSE",
+                    "INFO 2026-12-31T07:24:39 +0ms service=fetch-debug seq=5 reason=ended pull_count=2 chunk_count=1 received_bytes=400 first"
+                  ],
+                  "logStats": {
+                    "queue": 0,
+                    "queueBytes": 0,
+                    "dropped": 0,
+                    "written": 147,
+                    "rotated": 0,
+                    "truncated": 0,
+                    "failures": 0,
+                    "rotationFailures": 0,
+                    "fileBytes": 37758,
+                    "degraded": false,
+                    "loggers": 101
+                  }
+                },
+                {
+                  "requestStatus": 200,
+                  "responseBytes": 334,
+                  "responseHasFinish": true,
+                  "requestMs": 88.651,
+                  "upstreamBodyBytes": 1624109,
+                  "upstreamBodySha256": "944550db7f9fbc882afb42802223fb5816f42f2a1b84ff5aa98a29e0df8b1b49",
+                  "upstreamPayloadSha256": "0ffaa4bd82f597512babe9bd95f07c04e763c354f61f23f6ef8d8c8ff0621045",
+                  "upstreamSystemMessages": 2,
+                  "upstreamTopLevelKeys": [
+                    "model",
+                    "max_tokens",
+                    "messages",
+                    "stream",
+                    "stream_options",
+                    "isExternal"
+                  ],
+                  "logTotalBytes": 3208,
+                  "fetchDebugBytes": 2144,
+                  "fetchDebugLines": 6,
+                  "largestFetchDebugLineBytes": 846,
+                  "fetchDebugLineHeads": [
+                    "INFO 2026-12-31T07:24:39 +0ms service=fetch-debug provider_id=octo-bench model_id=bench-model headers={\"authorization\":\"",
+                    "INFO 2026-12-31T07:24:39 +1ms service=fetch-debug seq=6 provider_id=octo-bench npm=@ai-sdk/openai-compatible base_url=ht",
+                    "INFO 2026-12-31T07:24:39 +0ms service=fetch-debug seq=6 provider_id=octo-bench url=http://127.0.0.1:60477/v1/chat/comple",
+                    "INFO 2026-12-31T07:24:39 +16ms service=fetch-debug seq=6 provider_id=octo-bench url=http://127.0.0.1:60477/v1/chat/compl",
+                    "INFO 2026-12-31T07:24:39 +0ms service=fetch-debug seq=6 dispatcher_active=true fetch #6 wrapped SSE",
+                    "INFO 2026-12-31T07:24:39 +0ms service=fetch-debug seq=6 reason=ended pull_count=2 chunk_count=1 received_bytes=400 first"
+                  ],
+                  "logStats": {
+                    "queue": 0,
+                    "queueBytes": 0,
+                    "dropped": 0,
+                    "written": 155,
+                    "rotated": 0,
+                    "truncated": 0,
+                    "failures": 0,
+                    "rotationFailures": 0,
+                    "fileBytes": 40966,
+                    "degraded": false,
+                    "loggers": 101
+                  }
+                }
+              ],
+              "summary": {
+                "fetchDebugBytes": {
+                  "n": 5,
+                  "median": 2144,
+                  "p95": 2144,
+                  "min": 2144,
+                  "max": 2144,
+                  "samples": [
+                    2144,
+                    2144,
+                    2144,
+                    2144,
+                    2144
+                  ]
+                },
+                "logTotalBytes": {
+                  "n": 5,
+                  "median": 3208,
+                  "p95": 3438,
+                  "min": 3208,
+                  "max": 3438,
+                  "samples": [
+                    3208,
+                    3208,
+                    3208,
+                    3438,
+                    3208
+                  ]
+                },
+                "largestFetchDebugLineBytes": {
+                  "n": 5,
+                  "median": 846,
+                  "p95": 846,
+                  "min": 846,
+                  "max": 846,
+                  "samples": [
+                    846,
+                    846,
+                    846,
+                    846,
+                    846
+                  ]
+                },
+                "upstreamBodyBytes": {
+                  "n": 5,
+                  "median": 1624109,
+                  "p95": 1624109,
+                  "min": 1624109,
+                  "max": 1624109,
+                  "samples": [
+                    1624109,
+                    1624109,
+                    1624109,
+                    1624109,
+                    1624109
+                  ]
+                },
+                "requestMs": {
+                  "n": 5,
+                  "median": 84.457,
+                  "p95": 97.62,
+                  "min": 83.017,
+                  "max": 97.62,
+                  "samples": [
+                    97.62,
+                    83.017,
+                    84.457,
+                    83.315,
+                    88.651
+                  ]
+                },
+                "upstreamBodySha256": [
+                  "944550db7f9fbc882afb42802223fb5816f42f2a1b84ff5aa98a29e0df8b1b49"
+                ],
+                "upstreamPayloadSha256": [
+                  "0ffaa4bd82f597512babe9bd95f07c04e763c354f61f23f6ef8d8c8ff0621045"
+                ],
+                "truncatedEntries": 0
+              }
+            },
+            "fetchDebugOff": {
+              "case": "fetchDebugOff",
+              "fetchDebugEnv": null,
+              "environment": {
+                "platform": "darwin-x64",
+                "os": "Darwin 25.6.0",
+                "cpu": "Intel(R) Core(TM) i7-10700K CPU @ 3.80GHz",
+                "bun": "1.3.13",
+                "logSink": "file (Log.init print=false；单条 1MB 截断、单文件 20MB 滚动)"
+              },
+              "input": {
+                "targetBodyBytes": 1600000,
+                "messages": 400,
+                "repeats": 5
+              },
+              "samples": [
+                {
+                  "requestStatus": 200,
+                  "responseBytes": 334,
+                  "responseHasFinish": true,
+                  "requestMs": 95.014,
+                  "upstreamBodyBytes": 1624109,
+                  "upstreamBodySha256": "e3bda087669441e35b13ba65d64e3b310854ac3c8420688fbcfe106e1089ef68",
+                  "upstreamPayloadSha256": "0ffaa4bd82f597512babe9bd95f07c04e763c354f61f23f6ef8d8c8ff0621045",
+                  "upstreamSystemMessages": 2,
+                  "upstreamTopLevelKeys": [
+                    "model",
+                    "max_tokens",
+                    "messages",
+                    "stream",
+                    "stream_options",
+                    "isExternal"
+                  ],
+                  "logTotalBytes": 361,
+                  "fetchDebugBytes": 0,
+                  "fetchDebugLines": 0,
+                  "largestFetchDebugLineBytes": 0,
+                  "fetchDebugLineHeads": [],
+                  "logStats": {
+                    "queue": 0,
+                    "queueBytes": 0,
+                    "dropped": 0,
+                    "written": 110,
+                    "rotated": 0,
+                    "truncated": 0,
+                    "failures": 0,
+                    "rotationFailures": 0,
+                    "fileBytes": 22210,
+                    "degraded": false,
+                    "loggers": 100
+                  }
+                },
+                {
+                  "requestStatus": 200,
+                  "responseBytes": 334,
+                  "responseHasFinish": true,
+                  "requestMs": 82.5,
+                  "upstreamBodyBytes": 1624109,
+                  "upstreamBodySha256": "e3bda087669441e35b13ba65d64e3b310854ac3c8420688fbcfe106e1089ef68",
+                  "upstreamPayloadSha256": "0ffaa4bd82f597512babe9bd95f07c04e763c354f61f23f6ef8d8c8ff0621045",
+                  "upstreamSystemMessages": 2,
+                  "upstreamTopLevelKeys": [
+                    "model",
+                    "max_tokens",
+                    "messages",
+                    "stream",
+                    "stream_options",
+                    "isExternal"
+                  ],
+                  "logTotalBytes": 361,
+                  "fetchDebugBytes": 0,
+                  "fetchDebugLines": 0,
+                  "largestFetchDebugLineBytes": 0,
+                  "fetchDebugLineHeads": [],
+                  "logStats": {
+                    "queue": 0,
+                    "queueBytes": 0,
+                    "dropped": 0,
+                    "written": 112,
+                    "rotated": 0,
+                    "truncated": 0,
+                    "failures": 0,
+                    "rotationFailures": 0,
+                    "fileBytes": 22571,
+                    "degraded": false,
+                    "loggers": 100
+                  }
+                },
+                {
+                  "requestStatus": 200,
+                  "responseBytes": 334,
+                  "responseHasFinish": true,
+                  "requestMs": 82.738,
+                  "upstreamBodyBytes": 1624109,
+                  "upstreamBodySha256": "e3bda087669441e35b13ba65d64e3b310854ac3c8420688fbcfe106e1089ef68",
+                  "upstreamPayloadSha256": "0ffaa4bd82f597512babe9bd95f07c04e763c354f61f23f6ef8d8c8ff0621045",
+                  "upstreamSystemMessages": 2,
+                  "upstreamTopLevelKeys": [
+                    "model",
+                    "max_tokens",
+                    "messages",
+                    "stream",
+                    "stream_options",
+                    "isExternal"
+                  ],
+                  "logTotalBytes": 361,
+                  "fetchDebugBytes": 0,
+                  "fetchDebugLines": 0,
+                  "largestFetchDebugLineBytes": 0,
+                  "fetchDebugLineHeads": [],
+                  "logStats": {
+                    "queue": 0,
+                    "queueBytes": 0,
+                    "dropped": 0,
+                    "written": 114,
+                    "rotated": 0,
+                    "truncated": 0,
+                    "failures": 0,
+                    "rotationFailures": 0,
+                    "fileBytes": 22932,
+                    "degraded": false,
+                    "loggers": 100
+                  }
+                },
+                {
+                  "requestStatus": 200,
+                  "responseBytes": 334,
+                  "responseHasFinish": true,
+                  "requestMs": 82.809,
+                  "upstreamBodyBytes": 1624109,
+                  "upstreamBodySha256": "e3bda087669441e35b13ba65d64e3b310854ac3c8420688fbcfe106e1089ef68",
+                  "upstreamPayloadSha256": "0ffaa4bd82f597512babe9bd95f07c04e763c354f61f23f6ef8d8c8ff0621045",
+                  "upstreamSystemMessages": 2,
+                  "upstreamTopLevelKeys": [
+                    "model",
+                    "max_tokens",
+                    "messages",
+                    "stream",
+                    "stream_options",
+                    "isExternal"
+                  ],
+                  "logTotalBytes": 591,
+                  "fetchDebugBytes": 0,
+                  "fetchDebugLines": 0,
+                  "largestFetchDebugLineBytes": 0,
+                  "fetchDebugLineHeads": [],
+                  "logStats": {
+                    "queue": 0,
+                    "queueBytes": 0,
+                    "dropped": 0,
+                    "written": 117,
+                    "rotated": 0,
+                    "truncated": 0,
+                    "failures": 0,
+                    "rotationFailures": 0,
+                    "fileBytes": 23523,
+                    "degraded": false,
+                    "loggers": 100
+                  }
+                },
+                {
+                  "requestStatus": 200,
+                  "responseBytes": 334,
+                  "responseHasFinish": true,
+                  "requestMs": 82.161,
+                  "upstreamBodyBytes": 1624109,
+                  "upstreamBodySha256": "e3bda087669441e35b13ba65d64e3b310854ac3c8420688fbcfe106e1089ef68",
+                  "upstreamPayloadSha256": "0ffaa4bd82f597512babe9bd95f07c04e763c354f61f23f6ef8d8c8ff0621045",
+                  "upstreamSystemMessages": 2,
+                  "upstreamTopLevelKeys": [
+                    "model",
+                    "max_tokens",
+                    "messages",
+                    "stream",
+                    "stream_options",
+                    "isExternal"
+                  ],
+                  "logTotalBytes": 361,
+                  "fetchDebugBytes": 0,
+                  "fetchDebugLines": 0,
+                  "largestFetchDebugLineBytes": 0,
+                  "fetchDebugLineHeads": [],
+                  "logStats": {
+                    "queue": 0,
+                    "queueBytes": 0,
+                    "dropped": 0,
+                    "written": 119,
+                    "rotated": 0,
+                    "truncated": 0,
+                    "failures": 0,
+                    "rotationFailures": 0,
+                    "fileBytes": 23884,
+                    "degraded": false,
+                    "loggers": 100
+                  }
+                }
+              ],
+              "summary": {
+                "fetchDebugBytes": {
+                  "n": 5,
+                  "median": 0,
+                  "p95": 0,
+                  "min": 0,
+                  "max": 0,
+                  "samples": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0
+                  ]
+                },
+                "logTotalBytes": {
+                  "n": 5,
+                  "median": 361,
+                  "p95": 591,
+                  "min": 361,
+                  "max": 591,
+                  "samples": [
+                    361,
+                    361,
+                    361,
+                    591,
+                    361
+                  ]
+                },
+                "largestFetchDebugLineBytes": {
+                  "n": 5,
+                  "median": 0,
+                  "p95": 0,
+                  "min": 0,
+                  "max": 0,
+                  "samples": [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0
+                  ]
+                },
+                "upstreamBodyBytes": {
+                  "n": 5,
+                  "median": 1624109,
+                  "p95": 1624109,
+                  "min": 1624109,
+                  "max": 1624109,
+                  "samples": [
+                    1624109,
+                    1624109,
+                    1624109,
+                    1624109,
+                    1624109
+                  ]
+                },
+                "requestMs": {
+                  "n": 5,
+                  "median": 82.738,
+                  "p95": 95.014,
+                  "min": 82.161,
+                  "max": 95.014,
+                  "samples": [
+                    95.014,
+                    82.5,
+                    82.738,
+                    82.809,
+                    82.161
+                  ]
+                },
+                "upstreamBodySha256": [
+                  "e3bda087669441e35b13ba65d64e3b310854ac3c8420688fbcfe106e1089ef68"
+                ],
+                "upstreamPayloadSha256": [
+                  "0ffaa4bd82f597512babe9bd95f07c04e763c354f61f23f6ef8d8c8ff0621045"
+                ],
+                "truncatedEntries": 0
+              }
+            }
+          },
+          "comparison": {
+            "fetchDebugBytesOnMedian": 2144,
+            "fetchDebugBytesOffMedian": 0,
+            "upstreamPayloadIdentical": true
+          }
+        }
+      },
+      "agent-polling": {
+        "exitCode": 0,
+        "seconds": 89,
+        "json": {
+          "schema": "octo-perf-bench/agent-polling/v1",
+          "label": "after",
+          "generatedAt": "2026-12-31T07:26:10.791Z",
+          "git": {
+            "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+            "branch": "exp/harness-base-switch",
+            "dirty": false,
+            "tree": "/Users/ucd/Documents/GitHub/UXAI"
+          },
+          "input": {
+            "idleSeconds": 60,
+            "warmupSeconds": 5,
+            "page": "/make/<session>",
+            "turns": 1
+          },
+          "environment": {
+            "platform": "darwin-x64",
+            "node": "v24.23.0",
+            "bun": "1.3.13",
+            "stagedNode": "24.23.0",
+            "dsh": "0.4.0-rc.2",
+            "pluginSdk": "1.14.41",
+            "playwright": "1.59.1",
+            "chrome": "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "headless": true,
+            "backend": "60497",
+            "frontend": "60498"
+          },
+          "method": {
+            "layer": "浏览器层：真实宿主服务 + Vite 前端 + 页面内请求（Playwright request 事件）",
+            "counted": "GET /experimental/runtime/session/:id/agent-instances 的请求次数；同时给出全部 API 请求分布",
+            "window": "一轮真实 turn 完成并静置 5s 后开始，统计 60s",
+            "notes": [
+              "轮询只在会话页（/make/<sessionID>）发生：入口没有 sessionID 时定时器直接返回。",
+              "页面保持前台可见（visibilityState 记录在 idleWindow 里）；隐藏时两版都会跳过轮询。",
+              "响应耗时是 request → requestfinished 的墙钟时间，仅作参考。",
+              "component 是静态核对：源码声明的轮询间隔与生产挂载点；mountedInProduct=false 时页面实测必然为 0。"
+            ]
+          },
+          "session": {
+            "url": "http://127.0.0.1:60498/make/ses_d35031390ffe4EUqaGKy7wpYIo",
+            "sessionID": "ses_d35031390ffe4EUqaGKy7wpYIo",
+            "turnCompleted": true,
+            "modelRequests": 3
+          },
+          "component": {
+            "file": "packages/app/octoapp/components/agent-task-center/agent-instances-entry.tsx",
+            "declaredIntervalMs": 15000,
+            "mountedInProduct": false,
+            "mountSites": [],
+            "expectedRequestsPerMinuteIfMounted": 4
+          },
+          "idleWindow": {
+            "visibility": "visible",
+            "visibilityEnd": "visible",
+            "seconds": 60.005,
+            "agentInstancesRequests": 0,
+            "agentInstancesPerMinute": 0,
+            "runtimeRequests": 0,
+            "allApiRequests": 1,
+            "agentInstancesOffsetsSeconds": [],
+            "byPath": [
+              {
+                "path": "/log",
+                "count": 1,
+                "perMinute": 1,
+                "medianMs": 6,
+                "p95Ms": 6
+              }
+            ]
+          },
+          "beforeWindow": {
+            "seconds": 21.036,
+            "agentInstancesRequests": 0,
+            "agentInstancesPerMinute": 0,
+            "runtimeRequests": 10,
+            "allApiRequests": 72,
+            "agentInstancesOffsetsSeconds": [],
+            "byPath": [
+              {
+                "path": "/path",
+                "count": 5,
+                "perMinute": 14.261,
+                "medianMs": 144,
+                "p95Ms": 412
+              },
+              {
+                "path": "/provider",
+                "count": 5,
+                "perMinute": 14.261,
+                "medianMs": 198,
+                "p95Ms": 417
+              },
+              {
+                "path": "/session/ses_d35031390ffe4EUqaGKy7wpYIo",
+                "count": 4,
+                "perMinute": 11.409,
+                "medianMs": 158,
+                "p95Ms": 213
+              },
+              {
+                "path": "/artifact/list",
+                "count": 3,
+                "perMinute": 8.557,
+                "medianMs": 200,
+                "p95Ms": 202
+              },
+              {
+                "path": "/experimental/session",
+                "count": 3,
+                "perMinute": 8.557,
+                "medianMs": 88,
+                "p95Ms": 88
+              },
+              {
+                "path": "/log",
+                "count": 3,
+                "perMinute": 8.557,
+                "medianMs": 6,
+                "p95Ms": 6
+              },
+              {
+                "path": "/mcp",
+                "count": 3,
+                "perMinute": 8.557,
+                "medianMs": 146,
+                "p95Ms": 412
+              },
+              {
+                "path": "/session",
+                "count": 3,
+                "perMinute": 8.557,
+                "medianMs": 80,
+                "p95Ms": 542
+              },
+              {
+                "path": "/session/ses_d35031390ffe4EUqaGKy7wpYIo/message",
+                "count": 3,
+                "perMinute": 8.557,
+                "medianMs": 437,
+                "p95Ms": 2358
+              },
+              {
+                "path": "/agent",
+                "count": 2,
+                "perMinute": 5.705,
+                "medianMs": 72,
+                "p95Ms": 411
+              },
+              {
+                "path": "/command",
+                "count": 2,
+                "perMinute": 5.705,
+                "medianMs": 61,
+                "p95Ms": 426
+              },
+              {
+                "path": "/config",
+                "count": 2,
+                "perMinute": 5.705,
+                "medianMs": 14,
+                "p95Ms": 419
+              },
+              {
+                "path": "/experimental/runtime/session/ses_d35031390ffe4EUqaGKy7wpYIo/goal",
+                "count": 2,
+                "perMinute": 5.705,
+                "medianMs": 74,
+                "p95Ms": 143
+              },
+              {
+                "path": "/experimental/runtime/session/ses_d35031390ffe4EUqaGKy7wpYIo/projection",
+                "count": 2,
+                "perMinute": 5.705,
+                "medianMs": 74,
+                "p95Ms": 192
+              },
+              {
+                "path": "/experimental/runtime/session/ses_d35031390ffe4EUqaGKy7wpYIo/queued-route",
+                "count": 2,
+                "perMinute": 5.705,
+                "medianMs": 3,
+                "p95Ms": 81
+              },
+              {
+                "path": "/global/config",
+                "count": 2,
+                "perMinute": 5.705,
+                "medianMs": 25,
+                "p95Ms": 42
+              },
+              {
+                "path": "/lsp",
+                "count": 2,
+                "perMinute": 5.705,
+                "medianMs": 147,
+                "p95Ms": 415
+              },
+              {
+                "path": "/model-status",
+                "count": 2,
+                "perMinute": 5.705,
+                "medianMs": 36,
+                "p95Ms": 85
+              },
+              {
+                "path": "/permission",
+                "count": 2,
+                "perMinute": 5.705,
+                "medianMs": 33,
+                "p95Ms": 426
+              },
+              {
+                "path": "/project",
+                "count": 2,
+                "perMinute": 5.705,
+                "medianMs": 41,
+                "p95Ms": 249
+              },
+              {
+                "path": "/question",
+                "count": 2,
+                "perMinute": 5.705,
+                "medianMs": 35,
+                "p95Ms": 429
+              },
+              {
+                "path": "/session/ses_d35031390ffe4EUqaGKy7wpYIo/children",
+                "count": 2,
+                "perMinute": 5.705,
+                "medianMs": 368,
+                "p95Ms": 390
+              },
+              {
+                "path": "/session/status",
+                "count": 2,
+                "perMinute": 5.705,
+                "medianMs": 25,
+                "p95Ms": 419
+              },
+              {
+                "path": "/vcs",
+                "count": 2,
+                "perMinute": 5.705,
+                "medianMs": 26,
+                "p95Ms": 427
+              },
+              {
+                "path": "/experimental/runtime/plugins/events",
+                "count": 1,
+                "perMinute": 2.852,
+                "unfinished": 1
+              },
+              {
+                "path": "/experimental/runtime/session/ses_d35031390ffe4EUqaGKy7wpYIo/commands",
+                "count": 1,
+                "perMinute": 2.852,
+                "medianMs": 1927,
+                "p95Ms": 1927
+              },
+              {
+                "path": "/experimental/runtime/session/ses_d35031390ffe4EUqaGKy7wpYIo/events",
+                "count": 1,
+                "perMinute": 2.852,
+                "unfinished": 1
+              },
+              {
+                "path": "/experimental/runtime/warm",
+                "count": 1,
+                "perMinute": 2.852,
+                "medianMs": 2478,
+                "p95Ms": 2478
+              },
+              {
+                "path": "/global/event",
+                "count": 1,
+                "perMinute": 2.852,
+                "unfinished": 1
+              },
+              {
+                "path": "/project/current",
+                "count": 1,
+                "perMinute": 2.852,
+                "medianMs": 27,
+                "p95Ms": 27
+              },
+              {
+                "path": "/schedule",
+                "count": 1,
+                "perMinute": 2.852,
+                "medianMs": 86,
+                "p95Ms": 86
+              },
+              {
+                "path": "/schedule/history",
+                "count": 1,
+                "perMinute": 2.852,
+                "medianMs": 86,
+                "p95Ms": 86
+              },
+              {
+                "path": "/session-group",
+                "count": 1,
+                "perMinute": 2.852,
+                "medianMs": 89,
+                "p95Ms": 89
+              },
+              {
+                "path": "/session/ses_d35031390ffe4EUqaGKy7wpYIo/todo",
+                "count": 1,
+                "perMinute": 2.852,
+                "medianMs": 443,
+                "p95Ms": 443
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  "notes": [
+    "ratio = after / before（<1 表示优化后更小/更快）；ms 类指标取中位数。",
+    "每个 bench 的 method / 样本 / 正确性核对在 runs.<label>.<bench>.json 里。",
+    "957e3fa24 早于 DSH 0.4.0-rc.2 升级提交 94d2cfb36：它的 profile 仍写 0.3 的 compactionRetries，octo-runtime 等插件也没有 0.4 隔离层适配。"
+  ]
+}

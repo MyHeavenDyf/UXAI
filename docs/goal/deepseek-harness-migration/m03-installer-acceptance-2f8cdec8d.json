@@ -1,0 +1,224 @@
+{
+  "installer": {
+    "path": "/Users/ucd/Documents/GitHub/UXAI/packages/desktop/dist/octo-desktop-mac-x64.dmg",
+    "size": 472954221,
+    "sha256": "f9f422048556237c6070cd180e9cd32bb2602816d3a389ad886dee4af76be978"
+  },
+  "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+  "steps": [
+    {
+      "name": "安装包身份与包内资源",
+      "status": "passed",
+      "detail": "",
+      "ms": 565
+    },
+    {
+      "name": "首次启动与三类进程",
+      "status": "passed",
+      "detail": "",
+      "ms": 4780
+    },
+    {
+      "name": "本地服务地址与鉴权",
+      "status": "passed",
+      "detail": "",
+      "ms": 37
+    },
+    {
+      "name": "Make 页面与从界面创建会话",
+      "status": "passed",
+      "detail": "",
+      "ms": 4143
+    },
+    {
+      "name": "真实模型请求与只读工具",
+      "status": "passed",
+      "detail": "",
+      "ms": 1206
+    },
+    {
+      "name": "受控文件写入与权限弹窗",
+      "status": "passed",
+      "detail": "",
+      "ms": 584
+    },
+    {
+      "name": "拒绝生效",
+      "status": "passed",
+      "detail": "",
+      "ms": 1667
+    },
+    {
+      "name": "会话历史重新打开",
+      "status": "passed",
+      "detail": "",
+      "ms": 263
+    },
+    {
+      "name": "退出并重启后仍然存在",
+      "status": "passed",
+      "detail": "",
+      "ms": 25776
+    },
+    {
+      "name": "服务进程故障恢复",
+      "status": "passed",
+      "detail": "",
+      "ms": 6657
+    },
+    {
+      "name": "日志与错误提示可定位",
+      "status": "passed",
+      "detail": "",
+      "ms": 16
+    },
+    {
+      "name": "清理与残留检查",
+      "status": "passed",
+      "detail": "",
+      "ms": 20252
+    }
+  ],
+  "app": {
+    "exe": "/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m3-14rDpa/Octo Agent Dev.app/Contents/MacOS/Octo Agent Dev",
+    "resources": "/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m3-14rDpa/Octo Agent Dev.app/Contents/Resources",
+    "dsh": "0.4.0-rc.2",
+    "node": "24.23.0",
+    "asarSha256": "e1b0f15cf9e96a2919276eb4d602d074fc505d0a782916f4fdd893660b92ebfc"
+  },
+  "userData": "/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-p9KeRC/profile",
+  "appVersion": "1.14.41",
+  "processes": {
+    "main": 50900,
+    "service": 50911,
+    "serviceCommand": "/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m3-14rDpa/Octo Agent Dev.app/Contents/Frameworks/Octo Agent Dev Helper.app/Contents/MacOS/Octo Agent Dev Helper --type=utility --utility-sub-type=node.mojom.NodeService --lang=zh-CN --service-sandbox-type=none --max-old-space-size=2048 --user-data-dir=/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-p9KeRC/profile --standard-schemes=oc,local --secure-schemes=oc,local --cors-schemes=local --fetch-schemes=oc,local --streaming-schemes=oc --shared-files --field-trial-handle=1718379636,r,8170507928111137749,214236245453052194,262144 --enable-features=PdfUseShowSaveFilePicker,ScreenCaptureKitPickerScreen,ScreenCaptureKitStreamPickerSonoma --disable-features=DropInputEventsWhilePaintHolding,LocalNetworkAccessChecks,ScreenAIOCREnabled,SpareRendererForSitePerProcess,TimeoutHangingVideoCaptureStarts,TraceSiteInstanceGetProcessCreation --variations-seed-version --pseudonymization-salt-handle=1935764596,r,1268062433446898633,15787343687344024995,4 --trace-process-track-uuid=3190708990060038890"
+  },
+  "server": {
+    "url": "http://127.0.0.1:61164",
+    "username": "opencode"
+  },
+  "preparedSession": "ses_d352706b7ffeaUQ0hTmxjo2MVk",
+  "session": "ses_d3526fb3affe32JPGZ5gfTaQcL",
+  "dshProcess": "/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m3-14rDpa/Octo Agent Dev.app/Contents/Resources/node/bin/node /private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m3-14rDpa/Octo Agent Dev.app/Contents/Resources/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js --profile octo",
+  "workspace": [
+    ".git",
+    ".octo",
+    "append.sh",
+    "change.sh",
+    "input.txt",
+    "result.md",
+    "verify.sh",
+    "writes"
+  ],
+  "permissionDialog": "需要权限\n运行 shell 命令\nsh append.sh\n拒绝\n始终允许\n允许一次",
+  "partTypes": [
+    [
+      "text"
+    ],
+    [
+      "tool"
+    ],
+    [
+      "text"
+    ],
+    [
+      "text"
+    ],
+    [
+      "tool"
+    ],
+    [
+      "text"
+    ],
+    [
+      "text"
+    ],
+    [
+      "tool"
+    ],
+    [
+      "text"
+    ]
+  ],
+  "assistantSample": "{\"info\":{\"id\":\"msg_1e65cf72-0ada-4a7d-a83d-deb5ecce9ff3\",\"sessionID\":\"ses_d3526fb3affe32JPGZ5gfTaQcL\",\"role\":\"assistant\",\"time\":{\"created\":1798699550344,\"completed\":1798699550513},\"parentID\":\"msg_387e0eae-043b-4bd5-85b3-b002a673b55c\",\"providerID\":\"octo-test\",\"modelID\":\"test-model\",\"mode\":\"dsh\",\"agent\":\"octo_make\",\"path\":{\"cwd\":\"/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-p9KeRC/project-accbd317-a\",\"root\":\"/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-p9KeRC/project-accbd317-a\"},\"cost\":0,\"tokens\":{\"total\":0,\"input\":0,\"output\":0,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}},\"parts\":[{\"id\":\"prt_msg_1e65cf72-0ada-4a7d-a83d-deb5ecce9ff3_tool_h03_initial_accbd317-a\",\"sessionID\":\"ses_d3526fb3affe32JPGZ5gfTaQcL\",\"messageID\":\"msg_1e65cf72-0ada-4a7d-a83d-deb5ecce9ff3\",\"type\":\"tool\",\"callID\":\"h03_initial_accbd317-a\",\"tool\":\"bash\",\"state\":{\"status\":\"completed\",\"input\":{\"command\":\"sh append.sh\",\"description\":\"initial\"},\"output\":\"recorded-accbd317-a\\n\",\"title\":\"bash\",\"metadata\":{\"cwd\":\"/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-p9KeRC/project-accbd317-a\",\"command\":\"sh append.sh\"},\"time\":{\"start\":1798699550515,\"end\":1798699551020}}}]}",
+  "toolStates": [
+    "{\"id\":\"prt_msg_1e65cf72-0ada-4a7d-a83d-deb5ecce9ff3_tool_h03_initial_accbd317-a\",\"sessionID\":\"ses_d3526fb3affe32JPGZ5gfTaQcL\",\"messageID\":\"msg_1e65cf72-0ada-4a7d-a83d-deb5ecce9ff3\",\"type\":\"tool\",\"callID\":\"h03_initial_accbd317-a\",\"tool\":\"bash\",\"state\":{\"status\":\"completed\",\"input\":{\"command\":\"sh append.sh\",\"description\":\"initial\"},\"output\":\"recorded-accbd317-a\\n\",\"title\":\"bash\",\"metadata\":{\"cwd\":\"/",
+    "{\"id\":\"prt_msg_4ee774fb-8c45-424e-9cbe-8015ec7e5d8d_tool_h03_check_accbd317-a\",\"sessionID\":\"ses_d3526fb3affe32JPGZ5gfTaQcL\",\"messageID\":\"msg_4ee774fb-8c45-424e-9cbe-8015ec7e5d8d\",\"type\":\"tool\",\"callID\":\"h03_check_accbd317-a\",\"tool\":\"bash\",\"state\":{\"status\":\"completed\",\"input\":{\"command\":\"cat result.md\",\"description\":\"check\"},\"output\":\"RUN-accbd317-a\\n\",\"title\":\"bash\",\"metadata\":{\"cwd\":\"/private/va",
+    "{\"id\":\"prt_msg_abdea297-8701-492a-90e3-9fbf78316703_tool_h03_stop_accbd317-a\",\"sessionID\":\"ses_d3526fb3affe32JPGZ5gfTaQcL\",\"messageID\":\"msg_abdea297-8701-492a-90e3-9fbf78316703\",\"type\":\"tool\",\"callID\":\"h03_stop_accbd317-a\",\"tool\":\"bash\",\"state\":{\"status\":\"error\",\"input\":{\"command\":\"sh append.sh\",\"description\":\"stop\"},\"error\":\"Command not authorized. Do not retry.\",\"metadata\":{\"command\":\"sh append."
+  ],
+  "deniedTool": "{\"id\":\"prt_msg_abdea297-8701-492a-90e3-9fbf78316703_tool_h03_stop_accbd317-a\",\"sessionID\":\"ses_d3526fb3affe32JPGZ5gfTaQcL\",\"messageID\":\"msg_abdea297-8701-492a-90e3-9fbf78316703\",\"type\":\"tool\",\"callID\":\"h03_stop_accbd317-a\",\"tool\":\"bash\",\"state\":{\"status\":\"error\",\"input\":{\"command\":\"sh append.sh\",\"description\":\"stop\"},\"error\":\"Command not authorized. Do not retry.\",\"metadata\":{\"command\":\"sh append.",
+  "userTexts": [
+    "[Workspace]: /private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-p9KeRC/project-accbd317-a\n这是一个代码工作区，用户的代码项目就在此目录中。请直接在本工作区内工作：用 read / write / edit / bash 等工具读写、创建与修改项目文件，相对路径相对工作区根目录解析。本工作区的产物目录（artifact folder）即本工作区目录本身——需要落盘的文件在项目内选择合适位置写入，不要写入 .octo 会话目录，也不要用 <artifact> 标签直接输出产物内容（",
+    "[Workspace]: /private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-p9KeRC/project-accbd317-a\n这是一个代码工作区，用户的代码项目就在此目录中。请直接在本工作区内工作：用 read / write / edit / bash 等工具读写、创建与修改项目文件，相对路径相对工作区根目录解析。本工作区的产物目录（artifact folder）即本工作区目录本身——需要落盘的文件在项目内选择合适位置写入，不要写入 .octo 会话目录，也不要用 <artifact> 标签直接输出产物内容（",
+    "[Workspace]: /private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-p9KeRC/project-accbd317-a\n这是一个代码工作区，用户的代码项目就在此目录中。请直接在本工作区内工作：用 read / write / edit / bash 等工具读写、创建与修改项目文件，相对路径相对工作区根目录解析。本工作区的产物目录（artifact folder）即本工作区目录本身——需要落盘的文件在项目内选择合适位置写入，不要写入 .octo 会话目录，也不要用 <artifact> 标签直接输出产物内容（"
+  ],
+  "workspaceContext": "[Workspace]: /private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-p9KeRC/project-accbd317-a\n这是一个代码工作区，用户的代码项目就在此目录中。请直接在本工作区内工作：用 read / write / edit / bash 等工具读写、创建与修改项目文件，相对路径相对工作区根目录解析。本工作区的产物目录（artifact folder）即本工作区目录本身——需要落盘的文件在项目内选择合适位置写入，不要写入 .octo 会话目录，也不要用 <artifact> 标签直接输出产物内容（write / edit 成功后用 <artifact type=\"text/link\"> 返回文件路径除外）。\n---\n\n",
+  "uiAfterRestart": {
+    "initial": false,
+    "check": false,
+    "stop": false
+  },
+  "serviceFault": {
+    "killed": 51247,
+    "servicesAfter": 12,
+    "writes": "write\nwrite\n"
+  },
+  "logs": {
+    "defaultDir": "/Users/ucd/Library/Logs/Octo AI Dev",
+    "capturedBytes": 34879,
+    "tail": "  message: '[auth.all] from file {\\n' +\n    \"  file: '/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-p9KeRC/data/opencode/auth.json',\\n\" +\n    '  raw_keys: [],\\n' +\n    '  t: 1798699584044\\n' +\n    '}'\n}\n14:46:24.046 › sidecar stdout {\n  message: '[auth.all] from file {\\n' +\n    \"  file: '/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-p9KeRC/data/opencode/auth.json',\\n\" +\n    '  raw_keys: [],\\n' +\n    '  t: 1798699584046\\n' +\n    '}'\n}\n14:46:24.047 › sidecar stdout {\n  message: '[auth.all] from file {\\n' +\n    \"  file: '/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-p9KeRC/data/opencode/auth.json',\\n\" +\n    '  raw_keys: [],\\n' +\n    '  t: 1798699584047\\n' +\n    '}'\n}\n14:46:24.049 › sidecar stdout {\n  message: '[auth.all] from file {\\n' +\n    \"  file: '/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-p9KeRC/data/opencode/auth.json',\\n\" +\n    '  raw_keys: [],\\n' +\n    '  t: 1798699584049\\n' +\n    '}'\n}\n14:46:24.051 › sidecar stdout {\n  message: '[auth.all] from file {\\n' +\n    \"  file: '/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-p9KeRC/data/opencode/auth.json',\\n\" +\n    '  raw_keys: [],\\n' +\n    '  t: 1798699584050\\n' +\n    '}'\n}\n14:46:24.051 › sidecar stdout {\n  message: '[auth.all] from file {\\n' +\n    \"  file: '/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-p9KeRC/data/opencode/auth.json',\\n\" +\n    '  raw_keys: [],\\n' +\n    '  t: 1798699584051\\n' +\n    '}'\n}\n14:46:24.053 › sidecar stdout {\n  message: '[auth.all] from file {\\n' +\n    \"  file: '/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-p9KeRC/data/opencode/auth.json',\\n\" +\n    '  raw_keys: [],\\n' +\n    '  t: 1798699584052\\n' +\n    '}'\n}\n14:46:24.054 › sidecar stdout {\n  message: '[auth.all] from file {\\n' +\n    \"  file: '/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-p9KeRC/data/opencode/auth.json',\\n\" +\n    '  raw_keys: [],\\n' +\n    '  t: 1798699584054\\n' +\n    '}'\n}\n"
+  },
+  "deniedVisible": false,
+  "cleanup": {
+    "releasedPort": "61373",
+    "removedRoot": "/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-p9KeRC",
+    "tracked": {}
+  },
+  "failure": null,
+  "events": [
+    {
+      "model": "test-model",
+      "action": "sh append.sh",
+      "callID": "h03_initial_accbd317-a"
+    },
+    {
+      "model": "test-model",
+      "action": "done",
+      "result": "recorded-accbd317-a\n"
+    },
+    {
+      "model": "test-model",
+      "action": "cat result.md",
+      "callID": "h03_check_accbd317-a",
+      "result": "recorded-accbd317-a\n"
+    },
+    {
+      "model": "test-model",
+      "action": "done",
+      "result": "RUN-accbd317-a\n"
+    },
+    {
+      "model": "test-model",
+      "action": "sh append.sh",
+      "callID": "h03_stop_accbd317-a",
+      "result": "RUN-accbd317-a\n"
+    },
+    {
+      "model": "test-model",
+      "action": "done",
+      "result": "Command not authorized. Do not retry."
+    },
+    {
+      "model": "test-model",
+      "action": "sh append.sh",
+      "callID": "h03_again_accbd317-a",
+      "result": "Command not authorized. Do not retry."
+    },
+    {
+      "model": "test-model",
+      "action": "done",
+      "result": "recorded-accbd317-a\n"
+    }
+  ],
+  "writes": ""
+}

@@ -1,0 +1,4487 @@
+{
+  "schema": "octo-summary/1",
+  "generatedAt": "2026-12-31T06:46:51.481Z",
+  "run": {
+    "id": "eaead516-fe6d-4cd1-8e81-6d94d7de7e01",
+    "branch": "exp/harness-base-switch",
+    "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+    "headEnd": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+    "dirty": false,
+    "dirtyFiles": [],
+    "formal": true,
+    "requireClean": true,
+    "baselineAncestor": true,
+    "startedAt": "2026-12-31T06:32:10.945Z",
+    "endedAt": "2026-12-31T06:46:51.461Z",
+    "scope": [
+      "browser:H01",
+      "browser:H02",
+      "browser:H03",
+      "browser:H04",
+      "browser:H06",
+      "browser:H07",
+      "browser:H08",
+      "browser:H09",
+      "browser:H18:running",
+      "browser:H18:before-ack",
+      "packaged:H18:dsh:running",
+      "packaged:H18:dsh:before-ack",
+      "packaged:H18:service:running",
+      "packaged:H18:service:before-ack",
+      "packaged:H18:desktop:running",
+      "packaged:H18:desktop:before-ack"
+    ],
+    "environment": {
+      "platform": "darwin-x64",
+      "os": "darwin",
+      "cpu": "Intel(R) Core(TM) i7-10700K CPU @ 3.80GHz",
+      "bun": "1.3.13",
+      "node": "24.23.0",
+      "dsh": "0.4.0-rc.2",
+      "playwright": "1.59.1",
+      "chrome": "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    },
+    "runs": [
+      {
+        "executor": "browser:H01",
+        "command": "bun run test:octo:m1",
+        "exitCode": 0,
+        "startedAt": "2026-12-31T06:32:11.090Z",
+        "endedAt": "2026-12-31T06:32:59.722Z",
+        "reason": null
+      },
+      {
+        "executor": "browser:H02",
+        "command": "bun run test:octo:h02",
+        "exitCode": 0,
+        "startedAt": "2026-12-31T06:32:59.722Z",
+        "endedAt": "2026-12-31T06:33:47.089Z",
+        "reason": null
+      },
+      {
+        "executor": "browser:H03",
+        "command": "bun run test:octo:h03",
+        "exitCode": 0,
+        "startedAt": "2026-12-31T06:33:47.089Z",
+        "endedAt": "2026-12-31T06:34:34.178Z",
+        "reason": null
+      },
+      {
+        "executor": "browser:H04",
+        "command": "bun run test:octo:h04",
+        "exitCode": 0,
+        "startedAt": "2026-12-31T06:34:34.178Z",
+        "endedAt": "2026-12-31T06:35:23.024Z",
+        "reason": null
+      },
+      {
+        "executor": "browser:H06",
+        "command": "bun run test:octo:h06",
+        "exitCode": 0,
+        "startedAt": "2026-12-31T06:35:23.024Z",
+        "endedAt": "2026-12-31T06:36:10.687Z",
+        "reason": null
+      },
+      {
+        "executor": "browser:H07",
+        "command": "bun run test:octo:h07",
+        "exitCode": 0,
+        "startedAt": "2026-12-31T06:36:10.687Z",
+        "endedAt": "2026-12-31T06:36:58.571Z",
+        "reason": null
+      },
+      {
+        "executor": "browser:H08",
+        "command": "bun run test:octo:h08",
+        "exitCode": 0,
+        "startedAt": "2026-12-31T06:36:58.571Z",
+        "endedAt": "2026-12-31T06:37:56.934Z",
+        "reason": null
+      },
+      {
+        "executor": "browser:H09",
+        "command": "bun run test:octo:h09",
+        "exitCode": 0,
+        "startedAt": "2026-12-31T06:37:56.934Z",
+        "endedAt": "2026-12-31T06:38:44.332Z",
+        "reason": null
+      },
+      {
+        "executor": "browser:H18:running",
+        "command": "OCTO_H18_RUNNING=1 bun run test:octo:h18",
+        "exitCode": 0,
+        "startedAt": "2026-12-31T06:38:44.332Z",
+        "endedAt": "2026-12-31T06:39:31.366Z",
+        "reason": null
+      },
+      {
+        "executor": "browser:H18:before-ack",
+        "command": "bun run test:octo:h18",
+        "exitCode": 0,
+        "startedAt": "2026-12-31T06:39:31.366Z",
+        "endedAt": "2026-12-31T06:40:18.897Z",
+        "reason": null
+      },
+      {
+        "executor": "packaged:H18:dsh:running",
+        "command": "OCTO_H18_TARGET=dsh OCTO_H18_RUNNING=1 bun run test:octo:h18:desktop",
+        "exitCode": 0,
+        "startedAt": "2026-12-31T06:40:18.897Z",
+        "endedAt": "2026-12-31T06:41:20.340Z",
+        "reason": null
+      },
+      {
+        "executor": "packaged:H18:dsh:before-ack",
+        "command": "OCTO_H18_TARGET=dsh bun run test:octo:h18:desktop",
+        "exitCode": 0,
+        "startedAt": "2026-12-31T06:41:20.340Z",
+        "endedAt": "2026-12-31T06:41:57.326Z",
+        "reason": null
+      },
+      {
+        "executor": "packaged:H18:service:running",
+        "command": "OCTO_H18_TARGET=service OCTO_H18_RUNNING=1 bun run test:octo:h18:desktop",
+        "exitCode": 0,
+        "startedAt": "2026-12-31T06:41:57.326Z",
+        "endedAt": "2026-12-31T06:42:36.502Z",
+        "reason": null
+      },
+      {
+        "executor": "packaged:H18:service:before-ack",
+        "command": "OCTO_H18_TARGET=service bun run test:octo:h18:desktop",
+        "exitCode": 0,
+        "startedAt": "2026-12-31T06:42:36.502Z",
+        "endedAt": "2026-12-31T06:43:16.234Z",
+        "reason": null
+      },
+      {
+        "executor": "packaged:H18:desktop:running",
+        "command": "OCTO_H18_TARGET=desktop OCTO_H18_RUNNING=1 bun run test:octo:h18:desktop",
+        "exitCode": 0,
+        "startedAt": "2026-12-31T06:43:16.234Z",
+        "endedAt": "2026-12-31T06:43:56.655Z",
+        "reason": null
+      },
+      {
+        "executor": "packaged:H18:desktop:before-ack",
+        "command": "OCTO_H18_TARGET=desktop bun run test:octo:h18:desktop",
+        "exitCode": 0,
+        "startedAt": "2026-12-31T06:43:56.655Z",
+        "endedAt": "2026-12-31T06:44:37.177Z",
+        "reason": null
+      }
+    ]
+  },
+  "counts": {
+    "passed": 41,
+    "failed": 0,
+    "skipped": 0,
+    "blocked": 0,
+    "not_run": 0,
+    "not_applicable": 242
+  },
+  "metrics": {
+    "manifestRows": 279,
+    "applicableUnits": 41,
+    "plannedUnits": 41,
+    "withResult": 41,
+    "executed": 41,
+    "coverage": {
+      "withResult": 41,
+      "applicable": 41,
+      "ratio": 1
+    },
+    "scopedCoverage": {
+      "withResult": 41,
+      "planned": 41,
+      "ratio": 1
+    },
+    "manifestCoverage": {
+      "withResult": 41,
+      "rows": 279,
+      "ratio": 0.147
+    },
+    "passRate": {
+      "passed": 41,
+      "executed": 41,
+      "ratio": 1
+    },
+    "blockedRate": {
+      "blocked": 0,
+      "applicable": 41,
+      "ratio": 0
+    }
+  },
+  "integrity": {
+    "ok": true,
+    "violations": []
+  },
+  "results": [
+    {
+      "scenarioId": "H01",
+      "variant": "edit-and-test",
+      "layer": "U1",
+      "worker": "A",
+      "checks": [
+        "git diff 仅 input.txt 与 writes",
+        "input.txt 由 before 改为 after",
+        "写入计数为 1",
+        "重开原会话可见 completed 答复且不含对端标记",
+        "工具序列 cat/change/verify 各一次，模型均为 test-model",
+        "负向对照（缺记录、重复写入、运行时版本不符）均被判拒绝"
+      ],
+      "platform": "darwin-x64",
+      "executor": "browser:H01",
+      "note": null,
+      "status": "passed",
+      "reason": null,
+      "evidence": [
+        "browser-H01/h01.octo.ts-H01-isolated-Make-workspaces/A.json",
+        "browser-H01/h01.octo.ts-H01-isolated-Make-workspaces/negative-controls.json"
+      ],
+      "junit": "browser-H01/junit.xml",
+      "testcase": "H01 isolated Make workspaces",
+      "startedAt": "2026-12-31T06:32:13.164Z",
+      "endedAt": "2026-12-31T06:32:45.229Z",
+      "durationMs": 32065,
+      "exitCode": 0,
+      "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+      "key": "H01/edit-and-test/U1/darwin-x64/A"
+    },
+    {
+      "scenarioId": "H01",
+      "variant": "edit-and-test",
+      "layer": "U1",
+      "worker": "B",
+      "checks": [
+        "git diff 仅 input.txt 与 writes",
+        "input.txt 由 before 改为 after",
+        "写入计数为 1",
+        "重开原会话可见 completed 答复且不含对端标记",
+        "工具序列 cat/change/verify 各一次，模型均为 test-model",
+        "负向对照（缺记录、重复写入、运行时版本不符）均被判拒绝"
+      ],
+      "platform": "darwin-x64",
+      "executor": "browser:H01",
+      "note": null,
+      "status": "passed",
+      "reason": null,
+      "evidence": [
+        "browser-H01/h01.octo.ts-H01-isolated-Make-workspaces/B.json",
+        "browser-H01/h01.octo.ts-H01-isolated-Make-workspaces/negative-controls.json"
+      ],
+      "junit": "browser-H01/junit.xml",
+      "testcase": "H01 isolated Make workspaces",
+      "startedAt": "2026-12-31T06:32:13.178Z",
+      "endedAt": "2026-12-31T06:32:45.510Z",
+      "durationMs": 32332,
+      "exitCode": 0,
+      "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+      "key": "H01/edit-and-test/U1/darwin-x64/B"
+    },
+    {
+      "scenarioId": "H02",
+      "variant": "switch-stream",
+      "layer": "U1",
+      "worker": "A",
+      "checks": [
+        "切到另一项目后旧会话流式前缀不出现在新项目页",
+        "旧项目待审批绑定原会话，新项目待审批为 0",
+        "新项目批准后只写入新项目文件，旧项目文件不变",
+        "两侧会话历史互不串入对方答复"
+      ],
+      "platform": "darwin-x64",
+      "executor": "browser:H02",
+      "note": null,
+      "status": "passed",
+      "reason": null,
+      "evidence": [
+        "browser-H02/h01.octo.ts-H02-switch-while-streaming/A.json"
+      ],
+      "junit": "browser-H02/junit.xml",
+      "testcase": "H02 switch while streaming",
+      "startedAt": "2026-12-31T06:33:01.644Z",
+      "endedAt": "2026-12-31T06:33:33.007Z",
+      "durationMs": 31363,
+      "exitCode": 0,
+      "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+      "key": "H02/switch-stream/U1/darwin-x64/A"
+    },
+    {
+      "scenarioId": "H02",
+      "variant": "late-reply",
+      "layer": "U1",
+      "worker": "A",
+      "checks": [
+        "迟到批准返回 200",
+        "旧项目在迟到批准后写入一行 before 标记"
+      ],
+      "platform": "darwin-x64",
+      "executor": "browser:H02",
+      "note": null,
+      "status": "passed",
+      "reason": null,
+      "evidence": [
+        "browser-H02/h01.octo.ts-H02-switch-while-streaming/A.json"
+      ],
+      "junit": "browser-H02/junit.xml",
+      "testcase": "H02 switch while streaming",
+      "startedAt": "2026-12-31T06:33:01.644Z",
+      "endedAt": "2026-12-31T06:33:33.007Z",
+      "durationMs": 31363,
+      "exitCode": 0,
+      "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+      "key": "H02/late-reply/U1/darwin-x64/A"
+    },
+    {
+      "scenarioId": "H02",
+      "variant": "switch-stream",
+      "layer": "U1",
+      "worker": "B",
+      "checks": [
+        "切到另一项目后旧会话流式前缀不出现在新项目页",
+        "旧项目待审批绑定原会话，新项目待审批为 0",
+        "新项目批准后只写入新项目文件，旧项目文件不变",
+        "两侧会话历史互不串入对方答复"
+      ],
+      "platform": "darwin-x64",
+      "executor": "browser:H02",
+      "note": null,
+      "status": "passed",
+      "reason": null,
+      "evidence": [
+        "browser-H02/h01.octo.ts-H02-switch-while-streaming/B.json"
+      ],
+      "junit": "browser-H02/junit.xml",
+      "testcase": "H02 switch while streaming",
+      "startedAt": "2026-12-31T06:33:01.659Z",
+      "endedAt": "2026-12-31T06:33:32.833Z",
+      "durationMs": 31174,
+      "exitCode": 0,
+      "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+      "key": "H02/switch-stream/U1/darwin-x64/B"
+    },
+    {
+      "scenarioId": "H02",
+      "variant": "late-reply",
+      "layer": "U1",
+      "worker": "B",
+      "checks": [
+        "迟到拒绝返回 200",
+        "旧项目写入保持为空"
+      ],
+      "platform": "darwin-x64",
+      "executor": "browser:H02",
+      "note": null,
+      "status": "passed",
+      "reason": null,
+      "evidence": [
+        "browser-H02/h01.octo.ts-H02-switch-while-streaming/B.json"
+      ],
+      "junit": "browser-H02/junit.xml",
+      "testcase": "H02 switch while streaming",
+      "startedAt": "2026-12-31T06:33:01.659Z",
+      "endedAt": "2026-12-31T06:33:32.833Z",
+      "durationMs": 31174,
+      "exitCode": 0,
+      "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+      "key": "H02/late-reply/U1/darwin-x64/B"
+    },
+    {
+      "scenarioId": "H03",
+      "variant": "allow",
+      "layer": "U1",
+      "worker": "A",
+      "checks": [
+        "批准前刷新后审批仍待处理且文件为空",
+        "允许一次后文件与写入计数均为 1",
+        "重开后答复出现一次且计数仍为 1"
+      ],
+      "platform": "darwin-x64",
+      "executor": "browser:H03",
+      "note": null,
+      "status": "passed",
+      "reason": null,
+      "evidence": [
+        "browser-H03/h01.octo.ts-H03-Make-permission/A.json"
+      ],
+      "junit": "browser-H03/junit.xml",
+      "testcase": "H03 Make permission",
+      "startedAt": "2026-12-31T06:33:48.912Z",
+      "endedAt": "2026-12-31T06:34:21.665Z",
+      "durationMs": 32753,
+      "exitCode": 0,
+      "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+      "key": "H03/allow/U1/darwin-x64/A"
+    },
+    {
+      "scenarioId": "H03",
+      "variant": "deny",
+      "layer": "U1",
+      "worker": "B",
+      "checks": [
+        "拒绝后文件为空、写入 0 次",
+        "重开后答复出现且仍为 0 次"
+      ],
+      "platform": "darwin-x64",
+      "executor": "browser:H03",
+      "note": null,
+      "status": "passed",
+      "reason": null,
+      "evidence": [
+        "browser-H03/h01.octo.ts-H03-Make-permission/B.json"
+      ],
+      "junit": "browser-H03/junit.xml",
+      "testcase": "H03 Make permission",
+      "startedAt": "2026-12-31T06:33:48.926Z",
+      "endedAt": "2026-12-31T06:34:21.759Z",
+      "durationMs": 32833,
+      "exitCode": 0,
+      "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+      "key": "H03/deny/U1/darwin-x64/B"
+    },
+    {
+      "scenarioId": "H03",
+      "variant": "stop-pending",
+      "layer": "U1",
+      "worker": "B",
+      "checks": [
+        "再次发起写入时弹窗可见且待处理为 1",
+        "停止后待处理清空、弹窗消失",
+        "重开仍为 0 次"
+      ],
+      "platform": "darwin-x64",
+      "executor": "browser:H03",
+      "note": null,
+      "status": "passed",
+      "reason": null,
+      "evidence": [
+        "browser-H03/h01.octo.ts-H03-Make-permission/B.json"
+      ],
+      "junit": "browser-H03/junit.xml",
+      "testcase": "H03 Make permission",
+      "startedAt": "2026-12-31T06:33:48.926Z",
+      "endedAt": "2026-12-31T06:34:21.759Z",
+      "durationMs": 32833,
+      "exitCode": 0,
+      "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+      "key": "H03/stop-pending/U1/darwin-x64/B"
+    },
+    {
+      "scenarioId": "H03",
+      "variant": "late-approval",
+      "layer": "U1",
+      "worker": "B",
+      "checks": [
+        "失效票据的迟到批准返回 404"
+      ],
+      "platform": "darwin-x64",
+      "executor": "browser:H03",
+      "note": null,
+      "status": "passed",
+      "reason": null,
+      "evidence": [
+        "browser-H03/h01.octo.ts-H03-Make-permission/B.json"
+      ],
+      "junit": "browser-H03/junit.xml",
+      "testcase": "H03 Make permission",
+      "startedAt": "2026-12-31T06:33:48.926Z",
+      "endedAt": "2026-12-31T06:34:21.759Z",
+      "durationMs": 32833,
+      "exitCode": 0,
+      "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+      "key": "H03/late-approval/U1/darwin-x64/B"
+    },
+    {
+      "scenarioId": "H04",
+      "variant": "make-first",
+      "layer": "U1",
+      "worker": "A",
+      "checks": [
+        "Make 页首条消息前开启 Teams，首轮即生效",
+        "派发两个子任务且负责人不同",
+        "最终汇总答复唯一"
+      ],
+      "platform": "darwin-x64",
+      "executor": "browser:H04",
+      "note": null,
+      "status": "passed",
+      "reason": null,
+      "evidence": [
+        "browser-H04/h01.octo.ts-H04-Teams-first-turn/A.json"
+      ],
+      "junit": "browser-H04/junit.xml",
+      "testcase": "H04 Teams first turn",
+      "startedAt": "2026-12-31T06:34:36.030Z",
+      "endedAt": "2026-12-31T06:35:06.994Z",
+      "durationMs": 30964,
+      "exitCode": 0,
+      "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+      "key": "H04/make-first/U1/darwin-x64/A"
+    },
+    {
+      "scenarioId": "H04",
+      "variant": "reversed-children",
+      "layer": "U1",
+      "worker": "A",
+      "checks": [
+        "子任务完成顺序为 child-b 先于 child-a",
+        "任务板两项均为 completed"
+      ],
+      "platform": "darwin-x64",
+      "executor": "browser:H04",
+      "note": null,
+      "status": "passed",
+      "reason": null,
+      "evidence": [
+        "browser-H04/h01.octo.ts-H04-Teams-first-turn/A.json"
+      ],
+      "junit": "browser-H04/junit.xml",
+      "testcase": "H04 Teams first turn",
+      "startedAt": "2026-12-31T06:34:36.030Z",
+      "endedAt": "2026-12-31T06:35:06.994Z",
+      "durationMs": 30964,
+      "exitCode": 0,
+      "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+      "key": "H04/reversed-children/U1/darwin-x64/A"
+    },
+    {
+      "scenarioId": "H04",
+      "variant": "insight-first",
+      "layer": "U1",
+      "worker": "B",
+      "checks": [
+        "Insight 页首条消息前开启 Teams，首轮即生效",
+        "派发两个子任务且负责人不同",
+        "最终汇总答复唯一"
+      ],
+      "platform": "darwin-x64",
+      "executor": "browser:H04",
+      "note": null,
+      "status": "passed",
+      "reason": null,
+      "evidence": [
+        "browser-H04/h01.octo.ts-H04-Teams-first-turn/B.json"
+      ],
+      "junit": "browser-H04/junit.xml",
+      "testcase": "H04 Teams first turn",
+      "startedAt": "2026-12-31T06:34:36.045Z",
+      "endedAt": "2026-12-31T06:35:04.352Z",
+      "durationMs": 28307,
+      "exitCode": 0,
+      "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+      "key": "H04/insight-first/U1/darwin-x64/B"
+    },
+    {
+      "scenarioId": "H04",
+      "variant": "reversed-children",
+      "layer": "U1",
+      "worker": "B",
+      "checks": [
+        "子任务完成顺序为 child-b 先于 child-a",
+        "任务板两项均为 completed"
+      ],
+      "platform": "darwin-x64",
+      "executor": "browser:H04",
+      "note": null,
+      "status": "passed",
+      "reason": null,
+      "evidence": [
+        "browser-H04/h01.octo.ts-H04-Teams-first-turn/B.json"
+      ],
+      "junit": "browser-H04/junit.xml",
+      "testcase": "H04 Teams first turn",
+      "startedAt": "2026-12-31T06:34:36.045Z",
+      "endedAt": "2026-12-31T06:35:04.352Z",
+      "durationMs": 28307,
+      "exitCode": 0,
+      "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+      "key": "H04/reversed-children/U1/darwin-x64/B"
+    },
+    {
+      "scenarioId": "H06",
+      "variant": "before-first",
+      "layer": "U1",
+      "worker": "A",
+      "checks": [
+        "首帧前断开不误报完成",
+        "重试一次后答复出现一次且无残留前缀",
+        "写入为 0"
+      ],
+      "platform": "darwin-x64",
+      "executor": "browser:H06",
+      "note": null,
+      "status": "passed",
+      "reason": null,
+      "evidence": [
+        "browser-H06/h01.octo.ts-H06-model-faults/A.json"
+      ],
+      "junit": "browser-H06/junit.xml",
+      "testcase": "H06 model faults",
+      "startedAt": "2026-12-31T06:35:24.778Z",
+      "endedAt": "2026-12-31T06:35:51.504Z",
+      "durationMs": 26726,
+      "exitCode": 0,
+      "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+      "key": "H06/before-first/U1/darwin-x64/A"
+    },
+    {
+      "scenarioId": "H06",
+      "variant": "missing-finish",
+      "layer": "U1",
+      "worker": "A",
+      "checks": [
+        "正文后缺少结束帧按错误结尾，只保留首个终止块",
+        "重试一次后答复出现一次",
+        "写入为 0"
+      ],
+      "platform": "darwin-x64",
+      "executor": "browser:H06",
+      "note": null,
+      "status": "passed",
+      "reason": null,
+      "evidence": [
+        "browser-H06/h01.octo.ts-H06-model-faults/A.json"
+      ],
+      "junit": "browser-H06/junit.xml",
+      "testcase": "H06 model faults",
+      "startedAt": "2026-12-31T06:35:24.778Z",
+      "endedAt": "2026-12-31T06:35:51.504Z",
+      "durationMs": 26726,
+      "exitCode": 0,
+      "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+      "key": "H06/missing-finish/U1/darwin-x64/A"
+    },
+    {
+      "scenarioId": "H06",
+      "variant": "after-prefix",
+      "layer": "U1",
+      "worker": "B",
+      "checks": [
+        "正文前缀可恢复且只出现一次",
+        "重试一次后答复出现一次",
+        "写入为 0"
+      ],
+      "platform": "darwin-x64",
+      "executor": "browser:H06",
+      "note": null,
+      "status": "passed",
+      "reason": null,
+      "evidence": [
+        "browser-H06/h01.octo.ts-H06-model-faults/B.json"
+      ],
+      "junit": "browser-H06/junit.xml",
+      "testcase": "H06 model faults",
+      "startedAt": "2026-12-31T06:35:24.792Z",
+      "endedAt": "2026-12-31T06:35:50.053Z",
+      "durationMs": 25261,
+      "exitCode": 0,
+      "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+      "key": "H06/after-prefix/U1/darwin-x64/B"
+    },
+    {
+      "scenarioId": "H07",
+      "variant": "A",
+      "layer": "U1",
+      "worker": "A",
+      "checks": [
+        "工具结果已送达后输出前缀并断流",
+        "恢复后前缀与答复各出现一次",
+        "写入 1 行"
+      ],
+      "platform": "darwin-x64",
+      "executor": "browser:H07",
+      "note": null,
+      "status": "passed",
+      "reason": null,
+      "evidence": [
+        "browser-H07/h01.octo.ts-H07-Make-recovery/A.json"
+      ],
+      "junit": "browser-H07/junit.xml",
+      "testcase": "H07 Make recovery",
+      "startedAt": "2026-12-31T06:36:12.439Z",
+      "endedAt": "2026-12-31T06:36:43.931Z",
+      "durationMs": 31492,
+      "exitCode": 0,
+      "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+      "key": "H07/A/U1/darwin-x64/A"
+    },
+    {
+      "scenarioId": "H07",
+      "variant": "B-unknown",
+      "layer": "U1",
+      "worker": "B",
+      "checks": [
+        "回执前终止 DSH，重开后可见上次操作中断提示",
+        "拒绝重试后写入计数保持 1"
+      ],
+      "platform": "darwin-x64",
+      "executor": "browser:H07",
+      "note": null,
+      "status": "passed",
+      "reason": null,
+      "evidence": [
+        "browser-H07/h01.octo.ts-H07-Make-recovery/B.json"
+      ],
+      "junit": "browser-H07/junit.xml",
+      "testcase": "H07 Make recovery",
+      "startedAt": "2026-12-31T06:36:12.454Z",
+      "endedAt": "2026-12-31T06:36:48.572Z",
+      "durationMs": 36118,
+      "exitCode": 0,
+      "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+      "key": "H07/B-unknown/U1/darwin-x64/B"
+    },
+    {
+      "scenarioId": "H07",
+      "variant": "C",
+      "layer": "U1",
+      "worker": "B",
+      "checks": [
+        "同一调用标识重投被拦截",
+        "工具结果为 Interrupted operation already submitted",
+        "写入计数仍为 1"
+      ],
+      "platform": "darwin-x64",
+      "executor": "browser:H07",
+      "note": null,
+      "status": "passed",
+      "reason": null,
+      "evidence": [
+        "browser-H07/h01.octo.ts-H07-Make-recovery/B.json"
+      ],
+      "junit": "browser-H07/junit.xml",
+      "testcase": "H07 Make recovery",
+      "startedAt": "2026-12-31T06:36:12.454Z",
+      "endedAt": "2026-12-31T06:36:48.572Z",
+      "durationMs": 36118,
+      "exitCode": 0,
+      "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+      "key": "H07/C/U1/darwin-x64/B"
+    },
+    {
+      "scenarioId": "H07",
+      "variant": "D",
+      "layer": "U1",
+      "worker": "B",
+      "checks": [
+        "换新标识的相同操作被拦截或要求确认",
+        "无人值守返回 Previous outcome unknown",
+        "写入计数仍为 1"
+      ],
+      "platform": "darwin-x64",
+      "executor": "browser:H07",
+      "note": null,
+      "status": "passed",
+      "reason": null,
+      "evidence": [
+        "browser-H07/h01.octo.ts-H07-Make-recovery/B.json"
+      ],
+      "junit": "browser-H07/junit.xml",
+      "testcase": "H07 Make recovery",
+      "startedAt": "2026-12-31T06:36:12.454Z",
+      "endedAt": "2026-12-31T06:36:48.572Z",
+      "durationMs": 36118,
+      "exitCode": 0,
+      "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+      "key": "H07/D/U1/darwin-x64/B"
+    },
+    {
+      "scenarioId": "H07",
+      "variant": "E",
+      "layer": "U1",
+      "worker": "B",
+      "checks": [
+        "明确再做并允许一次后写入计数与文件均为 2",
+        "重开原会话后两次答复各出现一次"
+      ],
+      "platform": "darwin-x64",
+      "executor": "browser:H07",
+      "note": null,
+      "status": "passed",
+      "reason": null,
+      "evidence": [
+        "browser-H07/h01.octo.ts-H07-Make-recovery/B.json"
+      ],
+      "junit": "browser-H07/junit.xml",
+      "testcase": "H07 Make recovery",
+      "startedAt": "2026-12-31T06:36:12.454Z",
+      "endedAt": "2026-12-31T06:36:48.572Z",
+      "durationMs": 36118,
+      "exitCode": 0,
+      "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+      "key": "H07/E/U1/darwin-x64/B"
+    },
+    {
+      "scenarioId": "H08",
+      "variant": "truncated",
+      "layer": "H2",
+      "worker": "A",
+      "checks": [
+        "截断 JSON 返回 400 且工具账本为空",
+        "重试有界"
+      ],
+      "platform": "darwin-x64",
+      "executor": "browser:H08",
+      "note": "页面发起发送、页面与接口观察的开发栈执行器；Manifest 未声明该场景的 U1 行，按 H2 行登记，页面层证据为附加",
+      "status": "passed",
+      "reason": null,
+      "evidence": [
+        "browser-H08/h01.octo.ts-H08-model-faults/A.json"
+      ],
+      "junit": "browser-H08/junit.xml",
+      "testcase": "H08 model faults",
+      "startedAt": "2026-12-31T06:37:00.423Z",
+      "endedAt": "2026-12-31T06:37:43.152Z",
+      "durationMs": 42729,
+      "exitCode": 0,
+      "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+      "key": "H08/truncated/H2/darwin-x64/A"
+    },
+    {
+      "scenarioId": "H08",
+      "variant": "missing-required",
+      "layer": "H2",
+      "worker": "B",
+      "checks": [
+        "缺必填字段返回 400 且零执行",
+        "重试有界"
+      ],
+      "platform": "darwin-x64",
+      "executor": "browser:H08",
+      "note": "页面发起发送、页面与接口观察的开发栈执行器；Manifest 未声明该场景的 U1 行，按 H2 行登记，页面层证据为附加",
+      "status": "passed",
+      "reason": null,
+      "evidence": [
+        "browser-H08/h01.octo.ts-H08-model-faults/B.json"
+      ],
+      "junit": "browser-H08/junit.xml",
+      "testcase": "H08 model faults",
+      "startedAt": "2026-12-31T06:37:00.439Z",
+      "endedAt": "2026-12-31T06:37:56.744Z",
+      "durationMs": 56305,
+      "exitCode": 0,
+      "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+      "key": "H08/missing-required/H2/darwin-x64/B"
+    },
+    {
+      "scenarioId": "H08",
+      "variant": "wrong-type",
+      "layer": "H2",
+      "worker": "B",
+      "checks": [
+        "类型错误返回 400 且零执行",
+        "重试有界"
+      ],
+      "platform": "darwin-x64",
+      "executor": "browser:H08",
+      "note": "页面发起发送、页面与接口观察的开发栈执行器；Manifest 未声明该场景的 U1 行，按 H2 行登记，页面层证据为附加",
+      "status": "passed",
+      "reason": null,
+      "evidence": [
+        "browser-H08/h01.octo.ts-H08-model-faults/B.json"
+      ],
+      "junit": "browser-H08/junit.xml",
+      "testcase": "H08 model faults",
+      "startedAt": "2026-12-31T06:37:00.439Z",
+      "endedAt": "2026-12-31T06:37:56.744Z",
+      "durationMs": 56305,
+      "exitCode": 0,
+      "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+      "key": "H08/wrong-type/H2/darwin-x64/B"
+    },
+    {
+      "scenarioId": "H08",
+      "variant": "valid-empty",
+      "layer": "H2",
+      "worker": "B",
+      "checks": [
+        "合法空对象的无参工具执行一次且状态 completed"
+      ],
+      "platform": "darwin-x64",
+      "executor": "browser:H08",
+      "note": "页面发起发送、页面与接口观察的开发栈执行器；Manifest 未声明该场景的 U1 行，按 H2 行登记，页面层证据为附加",
+      "status": "passed",
+      "reason": null,
+      "evidence": [
+        "browser-H08/h01.octo.ts-H08-model-faults/B.json"
+      ],
+      "junit": "browser-H08/junit.xml",
+      "testcase": "H08 model faults",
+      "startedAt": "2026-12-31T06:37:00.439Z",
+      "endedAt": "2026-12-31T06:37:56.744Z",
+      "durationMs": 56305,
+      "exitCode": 0,
+      "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+      "key": "H08/valid-empty/H2/darwin-x64/B"
+    },
+    {
+      "scenarioId": "H09",
+      "variant": "embedded-429",
+      "layer": "H2",
+      "worker": "A",
+      "checks": [
+        "200 内嵌 429 保留真实原因",
+        "页面显示频率限制提示",
+        "重试有界"
+      ],
+      "platform": "darwin-x64",
+      "executor": "browser:H09",
+      "note": "页面发起发送、页面与接口观察的开发栈执行器；Manifest 未声明该场景的 U1 行，按 H2 行登记，页面层证据为附加",
+      "status": "passed",
+      "reason": null,
+      "evidence": [
+        "browser-H09/h01.octo.ts-H09-model-faults/A.json"
+      ],
+      "junit": "browser-H09/junit.xml",
+      "testcase": "H09 model faults",
+      "startedAt": "2026-12-31T06:37:58.750Z",
+      "endedAt": "2026-12-31T06:38:43.750Z",
+      "durationMs": 45000,
+      "exitCode": 0,
+      "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+      "key": "H09/embedded-429/H2/darwin-x64/A"
+    },
+    {
+      "scenarioId": "H09",
+      "variant": "unauthorized",
+      "layer": "H2",
+      "worker": "A",
+      "checks": [
+        "401 为 ProviderAuthError 且只请求 1 次",
+        "页面显示真实原因"
+      ],
+      "platform": "darwin-x64",
+      "executor": "browser:H09",
+      "note": "页面发起发送、页面与接口观察的开发栈执行器；Manifest 未声明该场景的 U1 行，按 H2 行登记，页面层证据为附加",
+      "status": "passed",
+      "reason": null,
+      "evidence": [
+        "browser-H09/h01.octo.ts-H09-model-faults/A.json"
+      ],
+      "junit": "browser-H09/junit.xml",
+      "testcase": "H09 model faults",
+      "startedAt": "2026-12-31T06:37:58.750Z",
+      "endedAt": "2026-12-31T06:38:43.750Z",
+      "durationMs": 45000,
+      "exitCode": 0,
+      "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+      "key": "H09/unauthorized/H2/darwin-x64/A"
+    },
+    {
+      "scenarioId": "H09",
+      "variant": "cancel",
+      "layer": "H2",
+      "worker": "A",
+      "checks": [
+        "取消后为 MessageAbortedError 且不再重试",
+        "只请求 1 次"
+      ],
+      "platform": "darwin-x64",
+      "executor": "browser:H09",
+      "note": "页面发起发送、页面与接口观察的开发栈执行器；Manifest 未声明该场景的 U1 行，按 H2 行登记，页面层证据为附加",
+      "status": "passed",
+      "reason": null,
+      "evidence": [
+        "browser-H09/h01.octo.ts-H09-model-faults/A.json"
+      ],
+      "junit": "browser-H09/junit.xml",
+      "testcase": "H09 model faults",
+      "startedAt": "2026-12-31T06:37:58.750Z",
+      "endedAt": "2026-12-31T06:38:43.750Z",
+      "durationMs": 45000,
+      "exitCode": 0,
+      "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+      "key": "H09/cancel/H2/darwin-x64/A"
+    },
+    {
+      "scenarioId": "H09",
+      "variant": "forbidden",
+      "layer": "H2",
+      "worker": "B",
+      "checks": [
+        "403 为 ProviderAuthError 且只请求 1 次",
+        "页面显示真实原因"
+      ],
+      "platform": "darwin-x64",
+      "executor": "browser:H09",
+      "note": "页面发起发送、页面与接口观察的开发栈执行器；Manifest 未声明该场景的 U1 行，按 H2 行登记，页面层证据为附加",
+      "status": "passed",
+      "reason": null,
+      "evidence": [
+        "browser-H09/h01.octo.ts-H09-model-faults/B.json"
+      ],
+      "junit": "browser-H09/junit.xml",
+      "testcase": "H09 model faults",
+      "startedAt": "2026-12-31T06:37:58.764Z",
+      "endedAt": "2026-12-31T06:38:41.976Z",
+      "durationMs": 43212,
+      "exitCode": 0,
+      "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+      "key": "H09/forbidden/H2/darwin-x64/B"
+    },
+    {
+      "scenarioId": "H09",
+      "variant": "overload",
+      "layer": "H2",
+      "worker": "B",
+      "checks": [
+        "503 保留繁忙提示",
+        "重试有界"
+      ],
+      "platform": "darwin-x64",
+      "executor": "browser:H09",
+      "note": "页面发起发送、页面与接口观察的开发栈执行器；Manifest 未声明该场景的 U1 行，按 H2 行登记，页面层证据为附加",
+      "status": "passed",
+      "reason": null,
+      "evidence": [
+        "browser-H09/h01.octo.ts-H09-model-faults/B.json"
+      ],
+      "junit": "browser-H09/junit.xml",
+      "testcase": "H09 model faults",
+      "startedAt": "2026-12-31T06:37:58.764Z",
+      "endedAt": "2026-12-31T06:38:41.976Z",
+      "durationMs": 43212,
+      "exitCode": 0,
+      "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+      "key": "H09/overload/H2/darwin-x64/B"
+    },
+    {
+      "scenarioId": "H18",
+      "variant": "dsh-running",
+      "layer": "H2",
+      "worker": "A",
+      "checks": [
+        "命中的是本测试被阻塞 shell 的 DSH 祖先（命令行与父进程核对）",
+        "被终止的旧执行者及其子进程全部退出",
+        "恢复后同一 profile 仅 1 个执行者",
+        "同调用标识重投被拦截，工具结果为 Interrupted operation already submitted",
+        "外部写入计数保持 0，未发生重复副作用"
+      ],
+      "platform": "darwin-x64",
+      "executor": "browser:H18:running",
+      "note": "页面发起发送、页面与接口观察的开发栈执行器；Manifest 未声明该场景的 U1 行，按 H2 行登记，页面层证据为附加",
+      "status": "passed",
+      "reason": null,
+      "evidence": [
+        "browser-H18-running/h01.octo.ts-H18-executor-recovery/A.json"
+      ],
+      "junit": "browser-H18-running/junit.xml",
+      "testcase": "H18 executor recovery",
+      "startedAt": "2026-12-31T06:38:46.068Z",
+      "endedAt": "2026-12-31T06:39:16.998Z",
+      "durationMs": 30930,
+      "exitCode": 0,
+      "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+      "key": "H18/dsh-running/H2/darwin-x64/A"
+    },
+    {
+      "scenarioId": "H18",
+      "variant": "service-running",
+      "layer": "H2",
+      "worker": "B",
+      "checks": [
+        "服务终止后以原端口、原数据目录重启",
+        "原会话可重开且答复唯一",
+        "被终止的旧执行者及其子进程全部退出",
+        "恢复后同一 profile 仅 1 个执行者",
+        "同调用标识重投被拦截，工具结果为 Interrupted operation already submitted",
+        "外部写入计数保持 0，未发生重复副作用"
+      ],
+      "platform": "darwin-x64",
+      "executor": "browser:H18:running",
+      "note": "页面发起发送、页面与接口观察的开发栈执行器；Manifest 未声明该场景的 U1 行，按 H2 行登记，页面层证据为附加",
+      "status": "passed",
+      "reason": null,
+      "evidence": [
+        "browser-H18-running/h01.octo.ts-H18-executor-recovery/B.json"
+      ],
+      "junit": "browser-H18-running/junit.xml",
+      "testcase": "H18 executor recovery",
+      "startedAt": "2026-12-31T06:38:46.082Z",
+      "endedAt": "2026-12-31T06:39:24.616Z",
+      "durationMs": 38534,
+      "exitCode": 0,
+      "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+      "key": "H18/service-running/H2/darwin-x64/B"
+    },
+    {
+      "scenarioId": "H18",
+      "variant": "dsh-before-ack",
+      "layer": "H2",
+      "worker": "A",
+      "checks": [
+        "命中的是本测试被阻塞 shell 的 DSH 祖先（命令行与父进程核对）",
+        "被终止的旧执行者及其子进程全部退出",
+        "恢复后同一 profile 仅 1 个执行者",
+        "同调用标识重投被拦截，工具结果为 Interrupted operation already submitted",
+        "外部写入计数保持 1，未发生重复副作用"
+      ],
+      "platform": "darwin-x64",
+      "executor": "browser:H18:before-ack",
+      "note": "页面发起发送、页面与接口观察的开发栈执行器；Manifest 未声明该场景的 U1 行，按 H2 行登记，页面层证据为附加",
+      "status": "passed",
+      "reason": null,
+      "evidence": [
+        "browser-H18-before-ack/h01.octo.ts-H18-executor-recovery/A.json"
+      ],
+      "junit": "browser-H18-before-ack/junit.xml",
+      "testcase": "H18 executor recovery",
+      "startedAt": "2026-12-31T06:39:33.123Z",
+      "endedAt": "2026-12-31T06:40:01.816Z",
+      "durationMs": 28693,
+      "exitCode": 0,
+      "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+      "key": "H18/dsh-before-ack/H2/darwin-x64/A"
+    },
+    {
+      "scenarioId": "H18",
+      "variant": "service-before-ack",
+      "layer": "H2",
+      "worker": "B",
+      "checks": [
+        "服务终止后以原端口、原数据目录重启",
+        "原会话可重开且答复唯一",
+        "被终止的旧执行者及其子进程全部退出",
+        "恢复后同一 profile 仅 1 个执行者",
+        "同调用标识重投被拦截，工具结果为 Interrupted operation already submitted",
+        "外部写入计数保持 1，未发生重复副作用"
+      ],
+      "platform": "darwin-x64",
+      "executor": "browser:H18:before-ack",
+      "note": "页面发起发送、页面与接口观察的开发栈执行器；Manifest 未声明该场景的 U1 行，按 H2 行登记，页面层证据为附加",
+      "status": "passed",
+      "reason": null,
+      "evidence": [
+        "browser-H18-before-ack/h01.octo.ts-H18-executor-recovery/B.json"
+      ],
+      "junit": "browser-H18-before-ack/junit.xml",
+      "testcase": "H18 executor recovery",
+      "startedAt": "2026-12-31T06:39:33.137Z",
+      "endedAt": "2026-12-31T06:40:13.100Z",
+      "durationMs": 39963,
+      "exitCode": 0,
+      "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+      "key": "H18/service-before-ack/H2/darwin-x64/B"
+    },
+    {
+      "scenarioId": "H18",
+      "variant": "dsh-running",
+      "layer": "U2",
+      "checks": [
+        "故障注入命中目标进程（命令行、父子关系与进程树核对），未误杀测试进程或其他服务",
+        "被终止的旧进程及其子进程全部退出",
+        "恢复后同一任务仅 1 个有效执行者，无双 DSH",
+        "原会话可重新打开，历史连续且无重复消息",
+        "同调用标识重投被拦截，未盲目重放",
+        "外部副作用计数为 0，未发生未授权重复副作用",
+        "保留进程树、调用记录、副作用计数、会话消息、恢复耗时与 Playwright trace"
+      ],
+      "platform": "darwin-x64",
+      "executor": "packaged:H18:dsh:running",
+      "note": null,
+      "status": "passed",
+      "reason": null,
+      "evidence": [
+        "packaged-H18-dsh-running/h18.desktop.ts-H18-dsh-running/h18.json",
+        "packaged-H18-dsh-running/h18.desktop.ts-H18-dsh-running/trace*.zip"
+      ],
+      "junit": "packaged-H18-dsh-running/junit.xml",
+      "testcase": "H18 dsh running",
+      "startedAt": "2026-12-31T06:40:46.570Z",
+      "endedAt": "2026-12-31T06:41:20.254Z",
+      "durationMs": 33684,
+      "exitCode": 0,
+      "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+      "key": "H18/dsh-running/U2/darwin-x64/-"
+    },
+    {
+      "scenarioId": "H18",
+      "variant": "dsh-before-ack",
+      "layer": "U2",
+      "checks": [
+        "故障注入命中目标进程（命令行、父子关系与进程树核对），未误杀测试进程或其他服务",
+        "被终止的旧进程及其子进程全部退出",
+        "恢复后同一任务仅 1 个有效执行者，无双 DSH",
+        "原会话可重新打开，历史连续且无重复消息",
+        "同调用标识重投被拦截，未盲目重放",
+        "外部副作用计数为 1，未发生未授权重复副作用",
+        "保留进程树、调用记录、副作用计数、会话消息、恢复耗时与 Playwright trace"
+      ],
+      "platform": "darwin-x64",
+      "executor": "packaged:H18:dsh:before-ack",
+      "note": null,
+      "status": "passed",
+      "reason": null,
+      "evidence": [
+        "packaged-H18-dsh-before-ack/h18.desktop.ts-H18-dsh-before-ack/h18.json",
+        "packaged-H18-dsh-before-ack/h18.desktop.ts-H18-dsh-before-ack/trace*.zip"
+      ],
+      "junit": "packaged-H18-dsh-before-ack/junit.xml",
+      "testcase": "H18 dsh before-ack",
+      "startedAt": "2026-12-31T06:41:23.531Z",
+      "endedAt": "2026-12-31T06:41:57.222Z",
+      "durationMs": 33691,
+      "exitCode": 0,
+      "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+      "key": "H18/dsh-before-ack/U2/darwin-x64/-"
+    },
+    {
+      "scenarioId": "H18",
+      "variant": "service-running",
+      "layer": "U2",
+      "checks": [
+        "故障注入命中目标进程（命令行、父子关系与进程树核对），未误杀测试进程或其他服务",
+        "被终止的旧进程及其子进程全部退出",
+        "恢复后同一任务仅 1 个有效执行者，无双 DSH",
+        "原会话可重新打开，历史连续且无重复消息",
+        "同调用标识重投被拦截，未盲目重放",
+        "外部副作用计数为 0，未发生未授权重复副作用",
+        "保留进程树、调用记录、副作用计数、会话消息、恢复耗时与 Playwright trace"
+      ],
+      "platform": "darwin-x64",
+      "executor": "packaged:H18:service:running",
+      "note": null,
+      "status": "passed",
+      "reason": null,
+      "evidence": [
+        "packaged-H18-service-running/h18.desktop.ts-H18-service-running/h18.json",
+        "packaged-H18-service-running/h18.desktop.ts-H18-service-running/trace*.zip"
+      ],
+      "junit": "packaged-H18-service-running/junit.xml",
+      "testcase": "H18 service running",
+      "startedAt": "2026-12-31T06:42:00.611Z",
+      "endedAt": "2026-12-31T06:42:36.423Z",
+      "durationMs": 35812,
+      "exitCode": 0,
+      "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+      "key": "H18/service-running/U2/darwin-x64/-"
+    },
+    {
+      "scenarioId": "H18",
+      "variant": "service-before-ack",
+      "layer": "U2",
+      "checks": [
+        "故障注入命中目标进程（命令行、父子关系与进程树核对），未误杀测试进程或其他服务",
+        "被终止的旧进程及其子进程全部退出",
+        "恢复后同一任务仅 1 个有效执行者，无双 DSH",
+        "原会话可重新打开，历史连续且无重复消息",
+        "同调用标识重投被拦截，未盲目重放",
+        "外部副作用计数为 1，未发生未授权重复副作用",
+        "保留进程树、调用记录、副作用计数、会话消息、恢复耗时与 Playwright trace"
+      ],
+      "platform": "darwin-x64",
+      "executor": "packaged:H18:service:before-ack",
+      "note": null,
+      "status": "passed",
+      "reason": null,
+      "evidence": [
+        "packaged-H18-service-before-ack/h18.desktop.ts-H18-service-before-ack/h18.json",
+        "packaged-H18-service-before-ack/h18.desktop.ts-H18-service-before-ack/trace*.zip"
+      ],
+      "junit": "packaged-H18-service-before-ack/junit.xml",
+      "testcase": "H18 service before-ack",
+      "startedAt": "2026-12-31T06:42:39.656Z",
+      "endedAt": "2026-12-31T06:43:16.156Z",
+      "durationMs": 36500,
+      "exitCode": 0,
+      "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+      "key": "H18/service-before-ack/U2/darwin-x64/-"
+    },
+    {
+      "scenarioId": "H18",
+      "variant": "desktop-running",
+      "layer": "U2",
+      "checks": [
+        "故障注入命中目标进程（命令行、父子关系与进程树核对），未误杀测试进程或其他服务",
+        "被终止的旧进程及其子进程全部退出",
+        "恢复后同一任务仅 1 个有效执行者，无双 DSH",
+        "原会话可重新打开，历史连续且无重复消息",
+        "同调用标识重投被拦截，未盲目重放",
+        "外部副作用计数为 0，未发生未授权重复副作用",
+        "保留进程树、调用记录、副作用计数、会话消息、恢复耗时与 Playwright trace"
+      ],
+      "platform": "darwin-x64",
+      "executor": "packaged:H18:desktop:running",
+      "note": null,
+      "status": "passed",
+      "reason": null,
+      "evidence": [
+        "packaged-H18-desktop-running/h18.desktop.ts-H18-desktop-running/h18.json",
+        "packaged-H18-desktop-running/h18.desktop.ts-H18-desktop-running/trace*.zip"
+      ],
+      "junit": "packaged-H18-desktop-running/junit.xml",
+      "testcase": "H18 desktop running",
+      "startedAt": "2026-12-31T06:43:19.371Z",
+      "endedAt": "2026-12-31T06:43:56.569Z",
+      "durationMs": 37198,
+      "exitCode": 0,
+      "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+      "key": "H18/desktop-running/U2/darwin-x64/-"
+    },
+    {
+      "scenarioId": "H18",
+      "variant": "desktop-before-ack",
+      "layer": "U2",
+      "checks": [
+        "故障注入命中目标进程（命令行、父子关系与进程树核对），未误杀测试进程或其他服务",
+        "被终止的旧进程及其子进程全部退出",
+        "恢复后同一任务仅 1 个有效执行者，无双 DSH",
+        "原会话可重新打开，历史连续且无重复消息",
+        "同调用标识重投被拦截，未盲目重放",
+        "外部副作用计数为 1，未发生未授权重复副作用",
+        "保留进程树、调用记录、副作用计数、会话消息、恢复耗时与 Playwright trace"
+      ],
+      "platform": "darwin-x64",
+      "executor": "packaged:H18:desktop:before-ack",
+      "note": null,
+      "status": "passed",
+      "reason": null,
+      "evidence": [
+        "packaged-H18-desktop-before-ack/h18.desktop.ts-H18-desktop-before-ack/h18.json",
+        "packaged-H18-desktop-before-ack/h18.desktop.ts-H18-desktop-before-ack/trace*.zip"
+      ],
+      "junit": "packaged-H18-desktop-before-ack/junit.xml",
+      "testcase": "H18 desktop before-ack",
+      "startedAt": "2026-12-31T06:43:59.813Z",
+      "endedAt": "2026-12-31T06:44:37.043Z",
+      "durationMs": 37230,
+      "exitCode": 0,
+      "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+      "key": "H18/desktop-before-ack/U2/darwin-x64/-"
+    }
+  ],
+  "rows": [
+    {
+      "scenarioId": "H01",
+      "variant": "edit-and-test",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H01/edit-and-test/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H01",
+      "variant": "edit-and-test",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H01/edit-and-test/U1/darwin-x64/-",
+      "status": "passed",
+      "reason": null,
+      "units": [
+        {
+          "key": "H01/edit-and-test/U1/darwin-x64/A",
+          "worker": "A",
+          "executor": "browser:H01",
+          "status": "passed",
+          "reason": null
+        },
+        {
+          "key": "H01/edit-and-test/U1/darwin-x64/B",
+          "worker": "B",
+          "executor": "browser:H01",
+          "status": "passed",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "scenarioId": "H01",
+      "variant": "edit-and-test",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "H01/edit-and-test/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H02",
+      "variant": "switch-stream",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H02/switch-stream/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H02",
+      "variant": "late-reply",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H02/late-reply/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H02",
+      "variant": "switch-stream",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "H02/switch-stream/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H02",
+      "variant": "late-reply",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "H02/late-reply/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H02",
+      "variant": "switch-stream",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H02/switch-stream/U1/darwin-x64/-",
+      "status": "passed",
+      "reason": null,
+      "units": [
+        {
+          "key": "H02/switch-stream/U1/darwin-x64/A",
+          "worker": "A",
+          "executor": "browser:H02",
+          "status": "passed",
+          "reason": null
+        },
+        {
+          "key": "H02/switch-stream/U1/darwin-x64/B",
+          "worker": "B",
+          "executor": "browser:H02",
+          "status": "passed",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "scenarioId": "H02",
+      "variant": "late-reply",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H02/late-reply/U1/darwin-x64/-",
+      "status": "passed",
+      "reason": null,
+      "units": [
+        {
+          "key": "H02/late-reply/U1/darwin-x64/A",
+          "worker": "A",
+          "executor": "browser:H02",
+          "status": "passed",
+          "reason": null
+        },
+        {
+          "key": "H02/late-reply/U1/darwin-x64/B",
+          "worker": "B",
+          "executor": "browser:H02",
+          "status": "passed",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "scenarioId": "H03",
+      "variant": "allow",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H03/allow/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H03",
+      "variant": "deny",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H03/deny/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H03",
+      "variant": "stop-pending",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H03/stop-pending/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H03",
+      "variant": "late-approval",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H03/late-approval/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H03",
+      "variant": "allow",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H03/allow/U1/darwin-x64/-",
+      "status": "passed",
+      "reason": null,
+      "units": [
+        {
+          "key": "H03/allow/U1/darwin-x64/A",
+          "worker": "A",
+          "executor": "browser:H03",
+          "status": "passed",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "scenarioId": "H03",
+      "variant": "deny",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H03/deny/U1/darwin-x64/-",
+      "status": "passed",
+      "reason": null,
+      "units": [
+        {
+          "key": "H03/deny/U1/darwin-x64/B",
+          "worker": "B",
+          "executor": "browser:H03",
+          "status": "passed",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "scenarioId": "H03",
+      "variant": "stop-pending",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H03/stop-pending/U1/darwin-x64/-",
+      "status": "passed",
+      "reason": null,
+      "units": [
+        {
+          "key": "H03/stop-pending/U1/darwin-x64/B",
+          "worker": "B",
+          "executor": "browser:H03",
+          "status": "passed",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "scenarioId": "H03",
+      "variant": "late-approval",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H03/late-approval/U1/darwin-x64/-",
+      "status": "passed",
+      "reason": null,
+      "units": [
+        {
+          "key": "H03/late-approval/U1/darwin-x64/B",
+          "worker": "B",
+          "executor": "browser:H03",
+          "status": "passed",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "scenarioId": "H03",
+      "variant": "allow",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "H03/allow/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H03",
+      "variant": "deny",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "H03/deny/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H03",
+      "variant": "stop-pending",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "H03/stop-pending/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H03",
+      "variant": "late-approval",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "H03/late-approval/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H04",
+      "variant": "make-first",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H04/make-first/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H04",
+      "variant": "insight-first",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H04/insight-first/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H04",
+      "variant": "reversed-children",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H04/reversed-children/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H04",
+      "variant": "make-first",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "H04/make-first/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H04",
+      "variant": "insight-first",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "H04/insight-first/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H04",
+      "variant": "reversed-children",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "H04/reversed-children/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H04",
+      "variant": "make-first",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H04/make-first/U1/darwin-x64/-",
+      "status": "passed",
+      "reason": null,
+      "units": [
+        {
+          "key": "H04/make-first/U1/darwin-x64/A",
+          "worker": "A",
+          "executor": "browser:H04",
+          "status": "passed",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "scenarioId": "H04",
+      "variant": "insight-first",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H04/insight-first/U1/darwin-x64/-",
+      "status": "passed",
+      "reason": null,
+      "units": [
+        {
+          "key": "H04/insight-first/U1/darwin-x64/B",
+          "worker": "B",
+          "executor": "browser:H04",
+          "status": "passed",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "scenarioId": "H04",
+      "variant": "reversed-children",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H04/reversed-children/U1/darwin-x64/-",
+      "status": "passed",
+      "reason": null,
+      "units": [
+        {
+          "key": "H04/reversed-children/U1/darwin-x64/A",
+          "worker": "A",
+          "executor": "browser:H04",
+          "status": "passed",
+          "reason": null
+        },
+        {
+          "key": "H04/reversed-children/U1/darwin-x64/B",
+          "worker": "B",
+          "executor": "browser:H04",
+          "status": "passed",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "scenarioId": "H05",
+      "variant": "partial-failure",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H05/partial-failure/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H05",
+      "variant": "stop-while-waiting",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H05/stop-while-waiting/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H06",
+      "variant": "before-first",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H06/before-first/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H06",
+      "variant": "after-prefix",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H06/after-prefix/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H06",
+      "variant": "missing-finish",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H06/missing-finish/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H06",
+      "variant": "before-first",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "H06/before-first/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H06",
+      "variant": "after-prefix",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "H06/after-prefix/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H06",
+      "variant": "missing-finish",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "H06/missing-finish/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H06",
+      "variant": "before-first",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H06/before-first/U1/darwin-x64/-",
+      "status": "passed",
+      "reason": null,
+      "units": [
+        {
+          "key": "H06/before-first/U1/darwin-x64/A",
+          "worker": "A",
+          "executor": "browser:H06",
+          "status": "passed",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "scenarioId": "H06",
+      "variant": "after-prefix",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H06/after-prefix/U1/darwin-x64/-",
+      "status": "passed",
+      "reason": null,
+      "units": [
+        {
+          "key": "H06/after-prefix/U1/darwin-x64/B",
+          "worker": "B",
+          "executor": "browser:H06",
+          "status": "passed",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "scenarioId": "H06",
+      "variant": "missing-finish",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H06/missing-finish/U1/darwin-x64/-",
+      "status": "passed",
+      "reason": null,
+      "units": [
+        {
+          "key": "H06/missing-finish/U1/darwin-x64/A",
+          "worker": "A",
+          "executor": "browser:H06",
+          "status": "passed",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "scenarioId": "H07",
+      "variant": "A",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H07/A/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H07",
+      "variant": "B-query",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H07/B-query/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H07",
+      "variant": "B-unknown",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H07/B-unknown/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H07",
+      "variant": "C",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H07/C/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H07",
+      "variant": "D",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H07/D/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H07",
+      "variant": "E",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H07/E/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H07",
+      "variant": "A",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H07/A/U1/darwin-x64/-",
+      "status": "passed",
+      "reason": null,
+      "units": [
+        {
+          "key": "H07/A/U1/darwin-x64/A",
+          "worker": "A",
+          "executor": "browser:H07",
+          "status": "passed",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "scenarioId": "H07",
+      "variant": "B-query",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H07/B-query/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H07",
+      "variant": "B-unknown",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H07/B-unknown/U1/darwin-x64/-",
+      "status": "passed",
+      "reason": null,
+      "units": [
+        {
+          "key": "H07/B-unknown/U1/darwin-x64/B",
+          "worker": "B",
+          "executor": "browser:H07",
+          "status": "passed",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "scenarioId": "H07",
+      "variant": "C",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H07/C/U1/darwin-x64/-",
+      "status": "passed",
+      "reason": null,
+      "units": [
+        {
+          "key": "H07/C/U1/darwin-x64/B",
+          "worker": "B",
+          "executor": "browser:H07",
+          "status": "passed",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "scenarioId": "H07",
+      "variant": "D",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H07/D/U1/darwin-x64/-",
+      "status": "passed",
+      "reason": null,
+      "units": [
+        {
+          "key": "H07/D/U1/darwin-x64/B",
+          "worker": "B",
+          "executor": "browser:H07",
+          "status": "passed",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "scenarioId": "H07",
+      "variant": "E",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H07/E/U1/darwin-x64/-",
+      "status": "passed",
+      "reason": null,
+      "units": [
+        {
+          "key": "H07/E/U1/darwin-x64/B",
+          "worker": "B",
+          "executor": "browser:H07",
+          "status": "passed",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "scenarioId": "H07",
+      "variant": "A",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "H07/A/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H07",
+      "variant": "B-query",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "H07/B-query/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H07",
+      "variant": "B-unknown",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "H07/B-unknown/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H07",
+      "variant": "C",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "H07/C/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H07",
+      "variant": "D",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "H07/D/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H07",
+      "variant": "E",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "H07/E/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H08",
+      "variant": "truncated",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H08/truncated/H2/darwin-x64/-",
+      "status": "passed",
+      "reason": null,
+      "units": [
+        {
+          "key": "H08/truncated/H2/darwin-x64/A",
+          "worker": "A",
+          "executor": "browser:H08",
+          "status": "passed",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "scenarioId": "H08",
+      "variant": "missing-required",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H08/missing-required/H2/darwin-x64/-",
+      "status": "passed",
+      "reason": null,
+      "units": [
+        {
+          "key": "H08/missing-required/H2/darwin-x64/B",
+          "worker": "B",
+          "executor": "browser:H08",
+          "status": "passed",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "scenarioId": "H08",
+      "variant": "wrong-type",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H08/wrong-type/H2/darwin-x64/-",
+      "status": "passed",
+      "reason": null,
+      "units": [
+        {
+          "key": "H08/wrong-type/H2/darwin-x64/B",
+          "worker": "B",
+          "executor": "browser:H08",
+          "status": "passed",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "scenarioId": "H08",
+      "variant": "valid-empty",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H08/valid-empty/H2/darwin-x64/-",
+      "status": "passed",
+      "reason": null,
+      "units": [
+        {
+          "key": "H08/valid-empty/H2/darwin-x64/B",
+          "worker": "B",
+          "executor": "browser:H08",
+          "status": "passed",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "scenarioId": "H09",
+      "variant": "embedded-429",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H09/embedded-429/H2/darwin-x64/-",
+      "status": "passed",
+      "reason": null,
+      "units": [
+        {
+          "key": "H09/embedded-429/H2/darwin-x64/A",
+          "worker": "A",
+          "executor": "browser:H09",
+          "status": "passed",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "scenarioId": "H09",
+      "variant": "unauthorized",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H09/unauthorized/H2/darwin-x64/-",
+      "status": "passed",
+      "reason": null,
+      "units": [
+        {
+          "key": "H09/unauthorized/H2/darwin-x64/A",
+          "worker": "A",
+          "executor": "browser:H09",
+          "status": "passed",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "scenarioId": "H09",
+      "variant": "forbidden",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H09/forbidden/H2/darwin-x64/-",
+      "status": "passed",
+      "reason": null,
+      "units": [
+        {
+          "key": "H09/forbidden/H2/darwin-x64/B",
+          "worker": "B",
+          "executor": "browser:H09",
+          "status": "passed",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "scenarioId": "H09",
+      "variant": "overload",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H09/overload/H2/darwin-x64/-",
+      "status": "passed",
+      "reason": null,
+      "units": [
+        {
+          "key": "H09/overload/H2/darwin-x64/B",
+          "worker": "B",
+          "executor": "browser:H09",
+          "status": "passed",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "scenarioId": "H09",
+      "variant": "cancel",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H09/cancel/H2/darwin-x64/-",
+      "status": "passed",
+      "reason": null,
+      "units": [
+        {
+          "key": "H09/cancel/H2/darwin-x64/A",
+          "worker": "A",
+          "executor": "browser:H09",
+          "status": "passed",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "scenarioId": "H10",
+      "variant": "pause",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H10/pause/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H10",
+      "variant": "restart",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H10/restart/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H10",
+      "variant": "continue",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H10/continue/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H10",
+      "variant": "disarmed",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H10/disarmed/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H10",
+      "variant": "make-timeout",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H10/make-timeout/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H10",
+      "variant": "insight-timeout",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H10/insight-timeout/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H10",
+      "variant": "clear",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H10/clear/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H10",
+      "variant": "pause",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H10/pause/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H10",
+      "variant": "restart",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H10/restart/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H10",
+      "variant": "continue",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H10/continue/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H10",
+      "variant": "disarmed",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H10/disarmed/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H10",
+      "variant": "make-timeout",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H10/make-timeout/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H10",
+      "variant": "insight-timeout",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H10/insight-timeout/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H10",
+      "variant": "clear",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H10/clear/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H11",
+      "variant": "upload",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H11/upload/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H11",
+      "variant": "next-empty",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H11/next-empty/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H11",
+      "variant": "interleaved",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H11/interleaved/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H11",
+      "variant": "invalid",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H11/invalid/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H11",
+      "variant": "cancel",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H11/cancel/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H11",
+      "variant": "queued",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H11/queued/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H11",
+      "variant": "goal-resume",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H11/goal-resume/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H11",
+      "variant": "upload",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "H11/upload/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H11",
+      "variant": "next-empty",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "H11/next-empty/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H11",
+      "variant": "interleaved",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "H11/interleaved/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H11",
+      "variant": "invalid",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "H11/invalid/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H11",
+      "variant": "cancel",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "H11/cancel/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H11",
+      "variant": "queued",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "H11/queued/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H11",
+      "variant": "goal-resume",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "H11/goal-resume/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H11",
+      "variant": "upload",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H11/upload/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H11",
+      "variant": "next-empty",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H11/next-empty/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H11",
+      "variant": "interleaved",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H11/interleaved/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H11",
+      "variant": "invalid",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H11/invalid/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H11",
+      "variant": "cancel",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H11/cancel/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H11",
+      "variant": "queued",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H11/queued/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H11",
+      "variant": "goal-resume",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H11/goal-resume/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H12",
+      "variant": "compact",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H12/compact/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H12",
+      "variant": "first",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H12/first/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H12",
+      "variant": "middle",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H12/middle/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H12",
+      "variant": "last",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H12/last/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H12",
+      "variant": "failed",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H12/failed/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H12",
+      "variant": "cancel",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H12/cancel/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H12",
+      "variant": "rollback-confirm",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H12/rollback-confirm/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H12",
+      "variant": "rollback-cancel",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H12/rollback-cancel/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H12",
+      "variant": "compact",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H12/compact/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H12",
+      "variant": "first",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H12/first/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H12",
+      "variant": "middle",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H12/middle/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H12",
+      "variant": "last",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H12/last/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H12",
+      "variant": "failed",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H12/failed/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H12",
+      "variant": "cancel",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H12/cancel/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H12",
+      "variant": "rollback-confirm",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H12/rollback-confirm/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H12",
+      "variant": "rollback-cancel",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H12/rollback-cancel/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H13",
+      "variant": "late-A",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H13/late-A/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H13",
+      "variant": "direct-B",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H13/direct-B/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H13",
+      "variant": "checked-B",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H13/checked-B/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H13",
+      "variant": "double-click",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H13/double-click/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H13",
+      "variant": "same-name",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H13/same-name/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H13",
+      "variant": "directory",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H13/directory/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H13",
+      "variant": "profile",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H13/profile/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H13",
+      "variant": "reject",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H13/reject/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H13",
+      "variant": "reopen",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H13/reopen/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H13",
+      "variant": "late-A",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "H13/late-A/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H13",
+      "variant": "direct-B",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "H13/direct-B/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H13",
+      "variant": "checked-B",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "H13/checked-B/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H13",
+      "variant": "double-click",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "H13/double-click/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H13",
+      "variant": "same-name",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "H13/same-name/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H13",
+      "variant": "directory",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "H13/directory/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H13",
+      "variant": "profile",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "H13/profile/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H13",
+      "variant": "reject",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "H13/reject/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H13",
+      "variant": "reopen",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "H13/reopen/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H13",
+      "variant": "late-A",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H13/late-A/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H13",
+      "variant": "direct-B",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H13/direct-B/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H13",
+      "variant": "checked-B",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H13/checked-B/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H13",
+      "variant": "double-click",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H13/double-click/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H13",
+      "variant": "same-name",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H13/same-name/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H13",
+      "variant": "directory",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H13/directory/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H13",
+      "variant": "profile",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H13/profile/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H13",
+      "variant": "reject",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H13/reject/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H13",
+      "variant": "reopen",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H13/reopen/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H14",
+      "variant": "mcp-reconnect",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H14/mcp-reconnect/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H14",
+      "variant": "disable",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H14/disable/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H14",
+      "variant": "reload",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H14/reload/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H14",
+      "variant": "ptc",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H14/ptc/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H14",
+      "variant": "cancel",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H14/cancel/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H15",
+      "variant": "initial",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H15/initial/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H15",
+      "variant": "restart-second",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H15/restart-second/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H15",
+      "variant": "cleanup",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H15/cleanup/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H16",
+      "variant": "manual",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H16/manual/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H16",
+      "variant": "auto",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H16/auto/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H16",
+      "variant": "image",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H16/image/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H16",
+      "variant": "small-context",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H16/small-context/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H18",
+      "variant": "dsh-running",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H18/dsh-running/H2/darwin-x64/-",
+      "status": "passed",
+      "reason": null,
+      "units": [
+        {
+          "key": "H18/dsh-running/H2/darwin-x64/A",
+          "worker": "A",
+          "executor": "browser:H18:running",
+          "status": "passed",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "scenarioId": "H18",
+      "variant": "dsh-before-ack",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H18/dsh-before-ack/H2/darwin-x64/-",
+      "status": "passed",
+      "reason": null,
+      "units": [
+        {
+          "key": "H18/dsh-before-ack/H2/darwin-x64/A",
+          "worker": "A",
+          "executor": "browser:H18:before-ack",
+          "status": "passed",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "scenarioId": "H18",
+      "variant": "service-running",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H18/service-running/H2/darwin-x64/-",
+      "status": "passed",
+      "reason": null,
+      "units": [
+        {
+          "key": "H18/service-running/H2/darwin-x64/B",
+          "worker": "B",
+          "executor": "browser:H18:running",
+          "status": "passed",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "scenarioId": "H18",
+      "variant": "service-before-ack",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H18/service-before-ack/H2/darwin-x64/-",
+      "status": "passed",
+      "reason": null,
+      "units": [
+        {
+          "key": "H18/service-before-ack/H2/darwin-x64/B",
+          "worker": "B",
+          "executor": "browser:H18:before-ack",
+          "status": "passed",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "scenarioId": "H18",
+      "variant": "dsh-running",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "H18/dsh-running/U2/darwin-x64/-",
+      "status": "passed",
+      "reason": null,
+      "units": [
+        {
+          "key": "H18/dsh-running/U2/darwin-x64/-",
+          "worker": null,
+          "executor": "packaged:H18:dsh:running",
+          "status": "passed",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "scenarioId": "H18",
+      "variant": "dsh-before-ack",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "H18/dsh-before-ack/U2/darwin-x64/-",
+      "status": "passed",
+      "reason": null,
+      "units": [
+        {
+          "key": "H18/dsh-before-ack/U2/darwin-x64/-",
+          "worker": null,
+          "executor": "packaged:H18:dsh:before-ack",
+          "status": "passed",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "scenarioId": "H18",
+      "variant": "service-running",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "H18/service-running/U2/darwin-x64/-",
+      "status": "passed",
+      "reason": null,
+      "units": [
+        {
+          "key": "H18/service-running/U2/darwin-x64/-",
+          "worker": null,
+          "executor": "packaged:H18:service:running",
+          "status": "passed",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "scenarioId": "H18",
+      "variant": "service-before-ack",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "H18/service-before-ack/U2/darwin-x64/-",
+      "status": "passed",
+      "reason": null,
+      "units": [
+        {
+          "key": "H18/service-before-ack/U2/darwin-x64/-",
+          "worker": null,
+          "executor": "packaged:H18:service:before-ack",
+          "status": "passed",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "scenarioId": "H18",
+      "variant": "desktop-running",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "H18/desktop-running/U2/darwin-x64/-",
+      "status": "passed",
+      "reason": null,
+      "units": [
+        {
+          "key": "H18/desktop-running/U2/darwin-x64/-",
+          "worker": null,
+          "executor": "packaged:H18:desktop:running",
+          "status": "passed",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "scenarioId": "H18",
+      "variant": "desktop-before-ack",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "H18/desktop-before-ack/U2/darwin-x64/-",
+      "status": "passed",
+      "reason": null,
+      "units": [
+        {
+          "key": "H18/desktop-before-ack/U2/darwin-x64/-",
+          "worker": null,
+          "executor": "packaged:H18:desktop:before-ack",
+          "status": "passed",
+          "reason": null
+        }
+      ]
+    },
+    {
+      "scenarioId": "H19",
+      "variant": "double-click",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H19/double-click/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H19",
+      "variant": "resubmit",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H19/resubmit/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H19",
+      "variant": "independent-identical",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H19/independent-identical/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H19",
+      "variant": "double-click",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H19/double-click/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H19",
+      "variant": "resubmit",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H19/resubmit/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H19",
+      "variant": "independent-identical",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H19/independent-identical/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H20",
+      "variant": "switch",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H20/switch/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H20",
+      "variant": "close",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H20/close/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H20",
+      "variant": "restart",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H20/restart/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H20",
+      "variant": "late-approval",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H20/late-approval/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H20",
+      "variant": "switch",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "H20/switch/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H20",
+      "variant": "close",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "H20/close/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H20",
+      "variant": "restart",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "H20/restart/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H20",
+      "variant": "late-approval",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "H20/late-approval/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H20",
+      "variant": "switch",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H20/switch/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H20",
+      "variant": "close",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H20/close/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H20",
+      "variant": "restart",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H20/restart/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H20",
+      "variant": "late-approval",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "H20/late-approval/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "H21",
+      "variant": "quota",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H21/quota/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H21",
+      "variant": "readonly",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H21/readonly/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "H21",
+      "variant": "partial",
+      "layer": "H2",
+      "platform": "darwin-x64",
+      "key": "H21/partial/H2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "本清单未绑定 H2 执行器；packages/opencode/test/runtime 的单测结果记录在 suites，不折算为变体结果",
+      "units": []
+    },
+    {
+      "scenarioId": "U01",
+      "variant": "signed-in",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "U01/signed-in/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U01",
+      "variant": "signed-out",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "U01/signed-out/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U01",
+      "variant": "reload",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "U01/reload/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U01",
+      "variant": "untrusted-origin",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "U01/untrusted-origin/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U02",
+      "variant": "background",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "U02/background/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U02",
+      "variant": "foreground",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "U02/foreground/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U02",
+      "variant": "guide",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "U02/guide/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U02",
+      "variant": "cancel",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "U02/cancel/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U02",
+      "variant": "reject",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "U02/reject/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U02",
+      "variant": "switch-directory",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "U02/switch-directory/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U02",
+      "variant": "make-control",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "U02/make-control/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U02",
+      "variant": "background",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "U02/background/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U02",
+      "variant": "foreground",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "U02/foreground/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U02",
+      "variant": "guide",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "U02/guide/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U02",
+      "variant": "cancel",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "U02/cancel/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U02",
+      "variant": "reject",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "U02/reject/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U02",
+      "variant": "switch-directory",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "U02/switch-directory/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U02",
+      "variant": "make-control",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "U02/make-control/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U02",
+      "variant": "background",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "U02/background/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U02",
+      "variant": "foreground",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "U02/foreground/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U02",
+      "variant": "guide",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "U02/guide/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U02",
+      "variant": "cancel",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "U02/cancel/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U02",
+      "variant": "reject",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "U02/reject/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U02",
+      "variant": "switch-directory",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "U02/switch-directory/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U02",
+      "variant": "make-control",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "U02/make-control/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U03",
+      "variant": "cross-page",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "U03/cross-page/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U03",
+      "variant": "end-only",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "U03/end-only/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U03",
+      "variant": "tail-boundary",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "U03/tail-boundary/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U03",
+      "variant": "out-of-window",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "U03/out-of-window/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U03",
+      "variant": "same-name",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "U03/same-name/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U03",
+      "variant": "reconnect",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "U03/reconnect/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U03",
+      "variant": "cross-page",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "U03/cross-page/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U03",
+      "variant": "end-only",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "U03/end-only/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U03",
+      "variant": "tail-boundary",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "U03/tail-boundary/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U03",
+      "variant": "out-of-window",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "U03/out-of-window/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U03",
+      "variant": "same-name",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "U03/same-name/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U03",
+      "variant": "reconnect",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "U03/reconnect/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U04",
+      "variant": "single",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "U04/single/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U04",
+      "variant": "long",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "U04/long/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U04",
+      "variant": "identical",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "U04/identical/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U04",
+      "variant": "over-100k",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "U04/over-100k/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U04",
+      "variant": "reconnect",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "U04/reconnect/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U04",
+      "variant": "single",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "U04/single/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U04",
+      "variant": "long",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "U04/long/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U04",
+      "variant": "identical",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "U04/identical/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U04",
+      "variant": "over-100k",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "U04/over-100k/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U04",
+      "variant": "reconnect",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "U04/reconnect/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U05",
+      "variant": "partial-failure",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "U05/partial-failure/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U05",
+      "variant": "retry",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "U05/retry/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U06",
+      "variant": "preview",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "U06/preview/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U06",
+      "variant": "refresh",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "U06/refresh/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U06",
+      "variant": "restart",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "U06/restart/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U06",
+      "variant": "preview",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "U06/preview/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U06",
+      "variant": "refresh",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "U06/refresh/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U06",
+      "variant": "restart",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "U06/restart/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U07",
+      "variant": "large-tree",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "U07/large-tree/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U07",
+      "variant": "hidden",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "U07/hidden/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U07",
+      "variant": "cancel",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "U07/cancel/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U07",
+      "variant": "denied",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "U07/denied/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U07",
+      "variant": "granted",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "U07/granted/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U07",
+      "variant": "regrant",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "U07/regrant/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U07",
+      "variant": "exhausted",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "U07/exhausted/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U07",
+      "variant": "transient",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "U07/transient/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U08",
+      "variant": "stop",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "U08/stop/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U08",
+      "variant": "resend",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "U08/resend/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U08",
+      "variant": "refresh",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "U08/refresh/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U08",
+      "variant": "reopen",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "U08/reopen/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U08",
+      "variant": "stop",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "U08/stop/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U08",
+      "variant": "resend",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "U08/resend/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U08",
+      "variant": "refresh",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "U08/refresh/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U08",
+      "variant": "reopen",
+      "layer": "H1",
+      "platform": "darwin-x64",
+      "key": "U08/reopen/H1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "无录制回放夹具，当前没有 H1 执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U08",
+      "variant": "stop",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "U08/stop/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U08",
+      "variant": "resend",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "U08/resend/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U08",
+      "variant": "refresh",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "U08/refresh/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U08",
+      "variant": "reopen",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "U08/reopen/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U09",
+      "variant": "upgrade",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "U09/upgrade/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U09",
+      "variant": "restore",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "U09/restore/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U10",
+      "variant": "review",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "U10/review/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U10",
+      "variant": "revise",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "U10/revise/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U10",
+      "variant": "reject",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "U10/reject/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U10",
+      "variant": "confirm",
+      "layer": "U1",
+      "platform": "darwin-x64",
+      "key": "U10/confirm/U1/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现页面执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U11",
+      "variant": "expired",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "U11/expired/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U11",
+      "variant": "renew",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "U11/renew/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U11",
+      "variant": "switch",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "U11/switch/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U12",
+      "variant": "wake",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "U12/wake/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U12",
+      "variant": "network",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "U12/network/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U12",
+      "variant": "proxy",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "U12/proxy/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U13",
+      "variant": "reading",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "U13/reading/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U13",
+      "variant": "writing",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "U13/writing/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    },
+    {
+      "scenarioId": "U13",
+      "variant": "committed",
+      "layer": "U2",
+      "platform": "darwin-x64",
+      "key": "U13/committed/U2/darwin-x64/-",
+      "status": "not_applicable",
+      "reason": "未实现安装包执行器",
+      "units": []
+    }
+  ],
+  "suites": [
+    {
+      "name": "M3 本机安装包验收",
+      "command": "bun ./e2e/octo/run.ts --m3",
+      "exitCode": 0,
+      "junit": "packaged-M3/junit.xml",
+      "counts": {
+        "total": 12,
+        "passed": 12,
+        "failed": 0,
+        "skipped": 0
+      },
+      "evidence": [
+        "packaged-M3/m3.installer.ts-M3-installer-acceptance/m3.json"
+      ]
+    }
+  ]
+}

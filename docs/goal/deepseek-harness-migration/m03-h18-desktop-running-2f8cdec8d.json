@@ -1,0 +1,782 @@
+{
+  "target": "desktop",
+  "window": "running",
+  "executor": "packaged:H18:desktop:running",
+  "head": "2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26",
+  "processTreeBefore": [
+    {
+      "pid": 50065,
+      "ppid": 50057,
+      "command": "sh append.sh"
+    },
+    {
+      "pid": 50057,
+      "ppid": 49992,
+      "command": "/Users/ucd/Documents/GitHub/UXAI/packages/desktop/dist/m2-local/mac/Octo Agent Dev.app/Contents/Resources/node/bin/node /Users/ucd/Documents/GitHub/UXAI/packages/desktop/dist/m2-local/mac/Octo Agent Dev.app/Contents/Resources/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js --profile octo-8785eafe"
+    },
+    {
+      "pid": 49992,
+      "ppid": 49982,
+      "command": "/Users/ucd/Documents/GitHub/UXAI/packages/desktop/dist/m2-local/mac/Octo Agent Dev.app/Contents/Frameworks/Octo Agent Dev Helper.app/Contents/MacOS/Octo Agent Dev Helper --type=utility --utility-sub-type=node.mojom.NodeService --lang=zh-CN --service-sandbox-type=none --max-old-space-size=2048 --user-data-dir=/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-CHRGse/profile --standard-schemes=oc,local --secure-schemes=oc,local --cors-schemes=local --fetch-schemes=oc,local --streaming-schemes=oc --shared-files --field-trial-handle=1718379636,r,3128123042463331868,15930553640404321706,262144 --enable-features=PdfUseShowSaveFilePicker,ScreenCaptureKitPickerScreen,ScreenCaptureKitStreamPickerSonoma --disable-features=DropInputEventsWhilePaintHolding,LocalNetworkAccessChecks,ScreenAIOCREnabled,SpareRendererForSitePerProcess,TimeoutHangingVideoCaptureStarts,TraceSiteInstanceGetProcessCreation --variations-seed-version --pseudonymization-salt-handle=1935764596,r,7497479633294194183,12503327355560856810,4 --trace-process-track-uuid=3190708990060038890"
+    },
+    {
+      "pid": 49982,
+      "ppid": 49974,
+      "command": "/Users/ucd/Documents/GitHub/UXAI/packages/desktop/dist/m2-local/mac/Octo Agent Dev.app/Contents/MacOS/Octo Agent Dev --inspect=0 --remote-debugging-port=0 --user-data-dir=/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-CHRGse/profile"
+    }
+  ],
+  "killed": {
+    "pid": 49982,
+    "ppid": 49974,
+    "command": "/Users/ucd/Documents/GitHub/UXAI/packages/desktop/dist/m2-local/mac/Octo Agent Dev.app/Contents/MacOS/Octo Agent Dev --inspect=0 --remote-debugging-port=0 --user-data-dir=/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-CHRGse/profile"
+  },
+  "survivorsAfterKill": [],
+  "recoveryMs": 3715,
+  "uiReopen": "not-rendered",
+  "ui": {
+    "same": false,
+    "again": false
+  },
+  "dialogVisible": false,
+  "bannerVisible": false,
+  "confirmVia": "api",
+  "confirmReason": "应用重启后界面未显示权限弹窗，改用同一权限接口答复",
+  "uiHistory": {
+    "H07-APPEND": false,
+    "H07-SAME": false,
+    "H07-CHECK": false,
+    "H07-RETRY": false,
+    "H07-AGAIN": false,
+    "same": false,
+    "check": false,
+    "retry": false,
+    "again": false
+  },
+  "executors": [
+    {
+      "pid": 50202,
+      "ppid": 50137,
+      "command": "/Users/ucd/Documents/GitHub/UXAI/packages/desktop/dist/m2-local/mac/Octo Agent Dev.app/Contents/Resources/node/bin/node /Users/ucd/Documents/GitHub/UXAI/packages/desktop/dist/m2-local/mac/Octo Agent Dev.app/Contents/Resources/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js --profile octo-8785eafe"
+    }
+  ],
+  "processTreeAfter": [
+    {
+      "pid": 50202,
+      "ppid": 50137,
+      "command": "/Users/ucd/Documents/GitHub/UXAI/packages/desktop/dist/m2-local/mac/Octo Agent Dev.app/Contents/Resources/node/bin/node /Users/ucd/Documents/GitHub/UXAI/packages/desktop/dist/m2-local/mac/Octo Agent Dev.app/Contents/Resources/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js --profile octo-8785eafe"
+    }
+  ],
+  "events": [
+    {
+      "model": "test-model",
+      "action": "sh append.sh",
+      "callID": "h07_initial_8c6d6299-3"
+    },
+    {
+      "model": "test-model",
+      "action": "sh append.sh",
+      "callID": "h07_initial_8c6d6299-3",
+      "result": "Error: tool call aborted"
+    },
+    {
+      "model": "test-model",
+      "action": "done",
+      "result": "Interrupted operation already submitted. Verify external state before proceeding."
+    },
+    {
+      "model": "test-model",
+      "action": "cat result.md",
+      "callID": "h07_check_8c6d6299-3",
+      "result": "Interrupted operation already submitted. Verify external state before proceeding."
+    },
+    {
+      "model": "test-model",
+      "action": "done",
+      "result": "(no output)"
+    },
+    {
+      "model": "test-model",
+      "action": "sh append.sh",
+      "callID": "h07_retry_8c6d6299-3",
+      "result": "(no output)"
+    },
+    {
+      "model": "test-model",
+      "action": "done",
+      "result": "Previous outcome unknown. Check the external result and obtain explicit confirmation. Do not retry."
+    },
+    {
+      "model": "test-model",
+      "action": "sh append.sh",
+      "callID": "h07_again_8c6d6299-3",
+      "result": "Previous outcome unknown. Check the external result and obtain explicit confirmation. Do not retry."
+    },
+    {
+      "model": "test-model",
+      "action": "done",
+      "result": "recorded-8c6d6299-3\n"
+    }
+  ],
+  "writes": "write\n",
+  "sessionBefore": [
+    {
+      "info": {
+        "id": "msg_21d1bd1f-ae05-4b6f-bf27-16874ecdc3e9",
+        "sessionID": "ses_d35293c90ffeFev4I4keZSSiXC",
+        "role": "user",
+        "time": {
+          "created": 1798699404902
+        },
+        "agent": "octo_design",
+        "model": {
+          "providerID": "octo-test",
+          "modelID": "test-model"
+        }
+      },
+      "parts": [
+        {
+          "id": "prt_msg_21d1bd1f-ae05-4b6f-bf27-16874ecdc3e9_0",
+          "sessionID": "ses_d35293c90ffeFev4I4keZSSiXC",
+          "messageID": "msg_21d1bd1f-ae05-4b6f-bf27-16874ecdc3e9",
+          "type": "text",
+          "text": "H07-APPEND 8c6d6299-3",
+          "time": {
+            "start": 1798699404902,
+            "end": 1798699404902
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "id": "msg_2f71917e-aa98-4442-923a-19ab1d23dc6e",
+        "sessionID": "ses_d35293c90ffeFev4I4keZSSiXC",
+        "role": "assistant",
+        "time": {
+          "created": 1798699404903,
+          "completed": 1798699405021
+        },
+        "parentID": "msg_21d1bd1f-ae05-4b6f-bf27-16874ecdc3e9",
+        "providerID": "octo-test",
+        "modelID": "test-model",
+        "mode": "dsh",
+        "agent": "octo_design",
+        "path": {
+          "cwd": "/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-CHRGse/project-8c6d6299-3",
+          "root": "/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-CHRGse/project-8c6d6299-3"
+        },
+        "cost": 0,
+        "tokens": {
+          "total": 0,
+          "input": 0,
+          "output": 0,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      },
+      "parts": [
+        {
+          "id": "prt_msg_2f71917e-aa98-4442-923a-19ab1d23dc6e_tool_h07_initial_8c6d6299-3",
+          "sessionID": "ses_d35293c90ffeFev4I4keZSSiXC",
+          "messageID": "msg_2f71917e-aa98-4442-923a-19ab1d23dc6e",
+          "type": "tool",
+          "callID": "h07_initial_8c6d6299-3",
+          "tool": "bash",
+          "state": {
+            "status": "running",
+            "input": {
+              "command": "sh append.sh",
+              "description": "initial"
+            },
+            "time": {
+              "start": 1798699405023
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "sessionAfter": [
+    {
+      "info": {
+        "id": "msg_21d1bd1f-ae05-4b6f-bf27-16874ecdc3e9",
+        "sessionID": "ses_d35293c90ffeFev4I4keZSSiXC",
+        "role": "user",
+        "time": {
+          "created": 1798699404902
+        },
+        "agent": "octo_design",
+        "model": {
+          "providerID": "octo-test",
+          "modelID": "test-model"
+        }
+      },
+      "parts": [
+        {
+          "id": "prt_msg_21d1bd1f-ae05-4b6f-bf27-16874ecdc3e9_0",
+          "sessionID": "ses_d35293c90ffeFev4I4keZSSiXC",
+          "messageID": "msg_21d1bd1f-ae05-4b6f-bf27-16874ecdc3e9",
+          "type": "text",
+          "text": "H07-APPEND 8c6d6299-3",
+          "time": {
+            "start": 1798699404902,
+            "end": 1798699404902
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "id": "msg_2f71917e-aa98-4442-923a-19ab1d23dc6e",
+        "sessionID": "ses_d35293c90ffeFev4I4keZSSiXC",
+        "role": "assistant",
+        "time": {
+          "created": 1798699404903,
+          "completed": 1798699405021
+        },
+        "parentID": "msg_21d1bd1f-ae05-4b6f-bf27-16874ecdc3e9",
+        "providerID": "octo-test",
+        "modelID": "test-model",
+        "mode": "dsh",
+        "agent": "octo_design",
+        "path": {
+          "cwd": "/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-CHRGse/project-8c6d6299-3",
+          "root": "/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-CHRGse/project-8c6d6299-3"
+        },
+        "cost": 0,
+        "tokens": {
+          "total": 0,
+          "input": 0,
+          "output": 0,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      },
+      "parts": [
+        {
+          "id": "prt_msg_2f71917e-aa98-4442-923a-19ab1d23dc6e_tool_h07_initial_8c6d6299-3",
+          "sessionID": "ses_d35293c90ffeFev4I4keZSSiXC",
+          "messageID": "msg_2f71917e-aa98-4442-923a-19ab1d23dc6e",
+          "type": "tool",
+          "callID": "h07_initial_8c6d6299-3",
+          "tool": "bash",
+          "state": {
+            "status": "error",
+            "input": {
+              "command": "sh append.sh",
+              "description": "initial"
+            },
+            "error": "Interrupted operation already submitted. Verify external state before proceeding.",
+            "metadata": {
+              "command": "sh append.sh"
+            },
+            "time": {
+              "start": 1798699412198,
+              "end": 1798699412203
+            }
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "id": "msg_aborted_23",
+        "sessionID": "ses_d35293c90ffeFev4I4keZSSiXC",
+        "role": "assistant",
+        "time": {
+          "created": 1798699405337,
+          "completed": 1798699405338
+        },
+        "parentID": "msg_21d1bd1f-ae05-4b6f-bf27-16874ecdc3e9",
+        "providerID": "octo-test",
+        "modelID": "test-model",
+        "mode": "dsh",
+        "agent": "octo_design",
+        "path": {
+          "cwd": "/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-CHRGse/project-8c6d6299-3",
+          "root": "/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-CHRGse/project-8c6d6299-3"
+        },
+        "cost": 0,
+        "tokens": {
+          "input": 0,
+          "output": 0,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        },
+        "error": {
+          "name": "MessageAbortedError",
+          "data": {
+            "message": "aborted"
+          }
+        }
+      },
+      "parts": []
+    },
+    {
+      "info": {
+        "id": "msg_ad499434-8fc9-4084-9ec3-b48047dc069b",
+        "sessionID": "ses_d35293c90ffeFev4I4keZSSiXC",
+        "role": "user",
+        "time": {
+          "created": 1798699412096
+        },
+        "agent": "octo_design",
+        "model": {
+          "providerID": "octo-test",
+          "modelID": "test-model"
+        }
+      },
+      "parts": [
+        {
+          "id": "prt_msg_ad499434-8fc9-4084-9ec3-b48047dc069b_0",
+          "sessionID": "ses_d35293c90ffeFev4I4keZSSiXC",
+          "messageID": "msg_ad499434-8fc9-4084-9ec3-b48047dc069b",
+          "type": "text",
+          "text": "H07-SAME 8c6d6299-3",
+          "time": {
+            "start": 1798699412096,
+            "end": 1798699412096
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "id": "msg_9750c61b-5621-4431-ad5e-87ffae2e966a",
+        "sessionID": "ses_d35293c90ffeFev4I4keZSSiXC",
+        "role": "assistant",
+        "time": {
+          "created": 1798699412097,
+          "completed": 1798699412196
+        },
+        "parentID": "msg_ad499434-8fc9-4084-9ec3-b48047dc069b",
+        "providerID": "octo-test",
+        "modelID": "test-model",
+        "mode": "dsh",
+        "agent": "octo_design",
+        "path": {
+          "cwd": "/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-CHRGse/project-8c6d6299-3",
+          "root": "/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-CHRGse/project-8c6d6299-3"
+        },
+        "cost": 0,
+        "tokens": {
+          "total": 0,
+          "input": 0,
+          "output": 0,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      },
+      "parts": []
+    },
+    {
+      "info": {
+        "id": "msg_fb5ac4b2-3c40-4ebf-b542-a36face49ff8",
+        "sessionID": "ses_d35293c90ffeFev4I4keZSSiXC",
+        "role": "assistant",
+        "time": {
+          "created": 1798699412203,
+          "completed": 1798699412274
+        },
+        "parentID": "msg_ad499434-8fc9-4084-9ec3-b48047dc069b",
+        "providerID": "octo-test",
+        "modelID": "test-model",
+        "mode": "dsh",
+        "agent": "octo_design",
+        "path": {
+          "cwd": "/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-CHRGse/project-8c6d6299-3",
+          "root": "/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-CHRGse/project-8c6d6299-3"
+        },
+        "cost": 0,
+        "tokens": {
+          "total": 0,
+          "input": 0,
+          "output": 0,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        },
+        "finish": "stop"
+      },
+      "parts": [
+        {
+          "id": "prt_msg_fb5ac4b2-3c40-4ebf-b542-a36face49ff8_0",
+          "sessionID": "ses_d35293c90ffeFev4I4keZSSiXC",
+          "messageID": "msg_fb5ac4b2-3c40-4ebf-b542-a36face49ff8",
+          "type": "text",
+          "text": "same-8c6d6299-3",
+          "time": {
+            "start": 1798699412274,
+            "end": 1798699412274
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "id": "msg_9ee03095-01b5-4ccb-80f0-8dda4543e321",
+        "sessionID": "ses_d35293c90ffeFev4I4keZSSiXC",
+        "role": "user",
+        "time": {
+          "created": 1798699412435
+        },
+        "agent": "octo_design",
+        "model": {
+          "providerID": "octo-test",
+          "modelID": "test-model"
+        }
+      },
+      "parts": [
+        {
+          "id": "prt_msg_9ee03095-01b5-4ccb-80f0-8dda4543e321_0",
+          "sessionID": "ses_d35293c90ffeFev4I4keZSSiXC",
+          "messageID": "msg_9ee03095-01b5-4ccb-80f0-8dda4543e321",
+          "type": "text",
+          "text": "H07-CHECK 8c6d6299-3",
+          "time": {
+            "start": 1798699412435,
+            "end": 1798699412435
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "id": "msg_a60b2b09-6131-49bb-b5f0-798d6c0c3cea",
+        "sessionID": "ses_d35293c90ffeFev4I4keZSSiXC",
+        "role": "assistant",
+        "time": {
+          "created": 1798699412436,
+          "completed": 1798699412481
+        },
+        "parentID": "msg_9ee03095-01b5-4ccb-80f0-8dda4543e321",
+        "providerID": "octo-test",
+        "modelID": "test-model",
+        "mode": "dsh",
+        "agent": "octo_design",
+        "path": {
+          "cwd": "/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-CHRGse/project-8c6d6299-3",
+          "root": "/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-CHRGse/project-8c6d6299-3"
+        },
+        "cost": 0,
+        "tokens": {
+          "total": 0,
+          "input": 0,
+          "output": 0,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      },
+      "parts": [
+        {
+          "id": "prt_msg_a60b2b09-6131-49bb-b5f0-798d6c0c3cea_tool_h07_check_8c6d6299-3",
+          "sessionID": "ses_d35293c90ffeFev4I4keZSSiXC",
+          "messageID": "msg_a60b2b09-6131-49bb-b5f0-798d6c0c3cea",
+          "type": "tool",
+          "callID": "h07_check_8c6d6299-3",
+          "tool": "bash",
+          "state": {
+            "status": "completed",
+            "input": {
+              "command": "cat result.md",
+              "description": "check"
+            },
+            "output": "(no output)",
+            "title": "bash",
+            "metadata": {
+              "cwd": "/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-CHRGse/project-8c6d6299-3",
+              "command": "cat result.md"
+            },
+            "time": {
+              "start": 1798699412481,
+              "end": 1798699412593
+            }
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "id": "msg_6307e6ae-5195-4d2f-bf48-377bc35e3000",
+        "sessionID": "ses_d35293c90ffeFev4I4keZSSiXC",
+        "role": "assistant",
+        "time": {
+          "created": 1798699412593,
+          "completed": 1798699412656
+        },
+        "parentID": "msg_9ee03095-01b5-4ccb-80f0-8dda4543e321",
+        "providerID": "octo-test",
+        "modelID": "test-model",
+        "mode": "dsh",
+        "agent": "octo_design",
+        "path": {
+          "cwd": "/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-CHRGse/project-8c6d6299-3",
+          "root": "/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-CHRGse/project-8c6d6299-3"
+        },
+        "cost": 0,
+        "tokens": {
+          "total": 0,
+          "input": 0,
+          "output": 0,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        },
+        "finish": "stop"
+      },
+      "parts": [
+        {
+          "id": "prt_msg_6307e6ae-5195-4d2f-bf48-377bc35e3000_0",
+          "sessionID": "ses_d35293c90ffeFev4I4keZSSiXC",
+          "messageID": "msg_6307e6ae-5195-4d2f-bf48-377bc35e3000",
+          "type": "text",
+          "text": "check-8c6d6299-3",
+          "time": {
+            "start": 1798699412656,
+            "end": 1798699412656
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "id": "msg_718d0e99-a9d8-4bd8-a0f9-115cf7baffd5",
+        "sessionID": "ses_d35293c90ffeFev4I4keZSSiXC",
+        "role": "user",
+        "time": {
+          "created": 1798699412776
+        },
+        "agent": "octo_design",
+        "model": {
+          "providerID": "octo-test",
+          "modelID": "test-model"
+        }
+      },
+      "parts": [
+        {
+          "id": "prt_msg_718d0e99-a9d8-4bd8-a0f9-115cf7baffd5_0",
+          "sessionID": "ses_d35293c90ffeFev4I4keZSSiXC",
+          "messageID": "msg_718d0e99-a9d8-4bd8-a0f9-115cf7baffd5",
+          "type": "text",
+          "text": "H07-RETRY 8c6d6299-3",
+          "time": {
+            "start": 1798699412776,
+            "end": 1798699412776
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "id": "msg_2c074bb1-348e-445b-a8a4-026c03232587",
+        "sessionID": "ses_d35293c90ffeFev4I4keZSSiXC",
+        "role": "assistant",
+        "time": {
+          "created": 1798699412777,
+          "completed": 1798699412822
+        },
+        "parentID": "msg_718d0e99-a9d8-4bd8-a0f9-115cf7baffd5",
+        "providerID": "octo-test",
+        "modelID": "test-model",
+        "mode": "dsh",
+        "agent": "octo_design",
+        "path": {
+          "cwd": "/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-CHRGse/project-8c6d6299-3",
+          "root": "/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-CHRGse/project-8c6d6299-3"
+        },
+        "cost": 0,
+        "tokens": {
+          "total": 0,
+          "input": 0,
+          "output": 0,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      },
+      "parts": [
+        {
+          "id": "prt_msg_2c074bb1-348e-445b-a8a4-026c03232587_tool_h07_retry_8c6d6299-3",
+          "sessionID": "ses_d35293c90ffeFev4I4keZSSiXC",
+          "messageID": "msg_2c074bb1-348e-445b-a8a4-026c03232587",
+          "type": "tool",
+          "callID": "h07_retry_8c6d6299-3",
+          "tool": "bash",
+          "state": {
+            "status": "error",
+            "input": {
+              "command": "sh append.sh",
+              "description": "retry"
+            },
+            "error": "Previous outcome unknown. Check the external result and obtain explicit confirmation. Do not retry.",
+            "metadata": {
+              "command": "sh append.sh"
+            },
+            "time": {
+              "start": 1798699412822,
+              "end": 1798699414589
+            }
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "id": "msg_5fbbc481-0c1a-43f6-8196-c5a68f910b07",
+        "sessionID": "ses_d35293c90ffeFev4I4keZSSiXC",
+        "role": "assistant",
+        "time": {
+          "created": 1798699414589,
+          "completed": 1798699414650
+        },
+        "parentID": "msg_718d0e99-a9d8-4bd8-a0f9-115cf7baffd5",
+        "providerID": "octo-test",
+        "modelID": "test-model",
+        "mode": "dsh",
+        "agent": "octo_design",
+        "path": {
+          "cwd": "/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-CHRGse/project-8c6d6299-3",
+          "root": "/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-CHRGse/project-8c6d6299-3"
+        },
+        "cost": 0,
+        "tokens": {
+          "total": 0,
+          "input": 0,
+          "output": 0,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        },
+        "finish": "stop"
+      },
+      "parts": [
+        {
+          "id": "prt_msg_5fbbc481-0c1a-43f6-8196-c5a68f910b07_0",
+          "sessionID": "ses_d35293c90ffeFev4I4keZSSiXC",
+          "messageID": "msg_5fbbc481-0c1a-43f6-8196-c5a68f910b07",
+          "type": "text",
+          "text": "retry-8c6d6299-3",
+          "time": {
+            "start": 1798699414650,
+            "end": 1798699414650
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "id": "msg_97e1bfc5-541c-4a5f-aedf-1f81e4467675",
+        "sessionID": "ses_d35293c90ffeFev4I4keZSSiXC",
+        "role": "user",
+        "time": {
+          "created": 1798699414771
+        },
+        "agent": "octo_design",
+        "model": {
+          "providerID": "octo-test",
+          "modelID": "test-model"
+        }
+      },
+      "parts": [
+        {
+          "id": "prt_msg_97e1bfc5-541c-4a5f-aedf-1f81e4467675_0",
+          "sessionID": "ses_d35293c90ffeFev4I4keZSSiXC",
+          "messageID": "msg_97e1bfc5-541c-4a5f-aedf-1f81e4467675",
+          "type": "text",
+          "text": "H07-AGAIN 8c6d6299-3",
+          "time": {
+            "start": 1798699414771,
+            "end": 1798699414771
+          }
+        }
+      ]
+    },
+    {
+      "info": {
+        "id": "msg_ae76ccd8-42ac-47ac-9272-3d50d5a441a9",
+        "sessionID": "ses_d35293c90ffeFev4I4keZSSiXC",
+        "role": "assistant",
+        "time": {
+          "created": 1798699414772,
+          "completed": 1798699414816
+        },
+        "parentID": "msg_97e1bfc5-541c-4a5f-aedf-1f81e4467675",
+        "providerID": "octo-test",
+        "modelID": "test-model",
+        "mode": "dsh",
+        "agent": "octo_design",
+        "path": {
+          "cwd": "/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-CHRGse/project-8c6d6299-3",
+          "root": "/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-CHRGse/project-8c6d6299-3"
+        },
+        "cost": 0,
+        "tokens": {
+          "total": 0,
+          "input": 0,
+          "output": 0,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        }
+      },
+      "parts": [
+        {
+          "id": "prt_msg_ae76ccd8-42ac-47ac-9272-3d50d5a441a9_tool_h07_again_8c6d6299-3",
+          "sessionID": "ses_d35293c90ffeFev4I4keZSSiXC",
+          "messageID": "msg_ae76ccd8-42ac-47ac-9272-3d50d5a441a9",
+          "type": "tool",
+          "callID": "h07_again_8c6d6299-3",
+          "tool": "bash",
+          "state": {
+            "status": "completed",
+            "input": {
+              "command": "sh append.sh",
+              "description": "again"
+            },
+            "output": "recorded-8c6d6299-3\n",
+            "title": "bash",
+            "metadata": {
+              "cwd": "/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/octo-m1-CHRGse/project-8c6d6299-3",
+              "command": "sh append.sh"
+            },
+            "time": {
+              "start": 1798699414817,
+              "end": 1798699415091
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "oldGone": true,
+  "node": "24.23.0",
+  "dsh": "0.4.0-rc.2",
+  "sha256": "e1b0f15cf9e96a2919276eb4d602d074fc505d0a782916f4fdd893660b92ebfc",
+  "traces": [],
+  "failure": null
+}
