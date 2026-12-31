@@ -1,6 +1,6 @@
 import type { Message, Part } from "@opencode-ai/sdk/v2/client"
 import type { StudioAspectRatio, StudioCapability, StudioGenerationLayer, StudioGenerationResult, StudioImage, StudioInputImage } from "./types"
-import { getDefaultDimensions, isPromptExpansionGeneration, STUDIO_VIDEO_RESOLUTION_KEY, studioGenerationLabel, studioGenerationTitle, type StudioPendingResult, type StudioVideoQualityMode } from "./studio-shared"
+import { getDefaultDimensions, hasStudioGenerationOutput, isPromptExpansionGeneration, STUDIO_VIDEO_RESOLUTION_KEY, studioGenerationLabel, studioGenerationTitle, type StudioPendingResult, type StudioVideoQualityMode } from "./studio-shared"
 import { expansionPreviewParts, previewMetadata, promptMetadata } from "./studio-prompt-state"
 
 const SKIP_PART_TYPES = new Set(["patch", "step-start", "step-finish"])
@@ -207,6 +207,32 @@ function parseToolOutput(output?: string) {
   } catch {
     return {}
   }
+}
+
+// 图层分离首图展示上传的原图（与「我的资产」一致），会话缩略图也使用这张图。
+export function layerSeparationOriginalImage(input: unknown) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return undefined
+  const record = input as Record<string, unknown>
+  const candidates = [
+    Array.isArray(record.referenceImages) ? record.referenceImages[0] : undefined,
+    record.sourceImage,
+  ]
+  return candidates.find(
+    (item): item is string =>
+      typeof item === "string" &&
+      item.trim().length > 0 &&
+      // 数据地址体积大，不能作为会话缩略图持久化；只接受文件路径或可访问的图片地址
+      !/^(data|blob):/i.test(item.trim()),
+  )
+}
+
+export function extractToolLayerSeparationOriginal(part: Extract<Part, { type: "tool" }>) {
+  const input = toolInput(part)
+  const outputCapability =
+    part.state.status === "completed" ? stringField(parseToolOutput(part.state.output), "capability") : undefined
+  const capability = outputCapability ?? stringField(input, "capability")
+  if (capability !== "image.layer-separation") return undefined
+  return layerSeparationOriginalImage(input)
 }
 
 // 解析工具输出里的图层分离素材（图层顺序按 zIndex 从小到大）
@@ -518,7 +544,7 @@ function buildResult(input: {
   const completed = [...input.tools]
     .reverse()
     .find((part): part is Extract<Part, { type: "tool" }> & { state: Extract<Extract<Part, { type: "tool" }>["state"], { status: "completed" }> } =>
-      part.state.status === "completed" && (parseToolMedia(part.state.output).length > 0 || parseToolAttachments(part).length > 0 || parseToolImages(part.state.output).length > 0 || parseToolVideos(part.state.output).length > 0),
+      part.state.status === "completed" && (parseToolMedia(part.state.output).length > 0 || parseToolAttachments(part).length > 0 || parseToolImages(part.state.output).length > 0 || parseToolVideos(part.state.output).length > 0 || parseToolLayers(part.state.output).length > 0),
     )
   const running = [...input.tools]
     .reverse()
@@ -542,6 +568,7 @@ function buildResult(input: {
       : []
   const output = parseToolOutput(completed?.state.output)
   const layers = parseToolLayers(completed?.state.output)
+  const hasResultMedia = media.length > 0 || layers.length > 0
   const activeTool = completed ?? running ?? errored
   const inputRecord = toolInput(activeTool)
   const requestRecord = toolRequest(activeTool)
@@ -600,7 +627,7 @@ function buildResult(input: {
     inputImages,
     mentionImages,
     doodleEdit: extra?.doodleEdit === true,
-    toolTitle: media.length > 0
+    toolTitle: hasResultMedia
       ? studioGenerationTitle(capability, "succeeded")
       : running
         ? studioGenerationTitle(capability, "running")
@@ -612,7 +639,7 @@ function buildResult(input: {
     toolError: errored?.state.error,
     toolName: activeTool?.tool ?? input.tools[0]?.tool,
     toolRunning: Boolean(running),
-    result: media.length
+    result: hasResultMedia
       ? {
           id: completedGenerationID ?? `studio_${completed?.id ?? input.messageID}`,
           status: "succeeded",
@@ -852,7 +879,7 @@ export function buildStudioConversationContext(input: {
   fallback?: StudioTurnFallback
 }) {
   const turns = buildStudioTurns(input)
-  const lastSuccessful = [...turns].reverse().find((turn) => (turn.result?.images.length ?? 0) > 0)
+  const lastSuccessful = [...turns].reverse().find((turn) => hasStudioGenerationOutput(turn.result))
   if (!lastSuccessful) return ""
   return buildStudioTurnSummary(lastSuccessful)
 }

@@ -183,7 +183,7 @@ export function layerSeparationOriginalImage(
   if (!input || typeof input !== "object" || Array.isArray(input)) return undefined
   const record = input as Record<string, unknown>
   const candidates = [Array.isArray(record.referenceImages) ? record.referenceImages[0] : undefined, record.sourceImage]
-  const value = candidates.find((item): item is string => typeof item === "string" && Boolean(item) && !item.startsWith("data:"))
+  const value = candidates.find((item): item is string => typeof item === "string" && Boolean(item) && !/^(data|blob):/i.test(item))
   if (!value) return undefined
   if (path.isAbsolute(value) || path.win32.isAbsolute(value)) return fileExists(value) ? value : undefined
   // 只接受可访问的本机绝对路径或远程 HTTP(S) 地址：相对路径/未知协议（如失效的分享引用）不作为展示来源
@@ -208,6 +208,29 @@ function extractMediaFromResult(
   const resultHeight = typeof result.height === "number" ? result.height : undefined
   const text = historyTextFields(result, input)
   const originalImage = capability === "image.layer-separation" ? layerSeparationOriginalImage(input, fileExists) : undefined
+  // 图层分离偶发只返回拆分图层（images 为空）：仍应按上传原图物化一条历史，详情再展示图层合成
+  if (images.length === 0) {
+    if (capability !== "image.layer-separation" || !originalImage || !Array.isArray(result.layers) || result.layers.length === 0)
+      return []
+    return [{
+      id: `${generationID}-0`,
+      sessionID: sessionId,
+      generationID,
+      mediaIndex: 0,
+      kind: "image",
+      url: originalImage,
+      thumbnailUrl: undefined,
+      thumbnailStatus: "pending",
+      preserveThumbnailWhenUrlMatches: true,
+      width: resultWidth,
+      height: resultHeight,
+      aspectRatio,
+      capability,
+      duration,
+      createdAt,
+      ...text,
+    }]
+  }
 
   return images.flatMap((image, mediaIndex): StudioHistoryMediaItem[] => {
     if (!image || typeof image !== "object") return []

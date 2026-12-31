@@ -12,6 +12,7 @@ function message(
   created = 1,
   attachments?: Array<{ url: string; kind?: "image" | "video"; mime?: string }>,
   completed = created + 1,
+  input: Record<string, unknown> = {},
 ) {
   return {
     info: {
@@ -29,7 +30,7 @@ function message(
       state: {
         status: "completed",
         title: "图片生成",
-        input: {},
+        input,
         output: JSON.stringify(output),
         attachments,
         time: { start: created, end: completed },
@@ -140,6 +141,44 @@ describe("Studio session thumbnail extraction", () => {
     expect(extractFirstImageFromMessages([
       message({ media: [{ kind: "video", url: "https://example.com/video.mp4", thumbnailStatus: "ready", thumbnailUrl: ".octo/ses_1/thumbnails/video.webp" }] }),
     ])).toBe(".octo/ses_1/thumbnails/video.webp")
+  })
+
+  test("uses the uploaded original image as the layer separation thumbnail when only layers are returned", () => {
+    expect(extractFirstImageFromMessages([
+      message(
+        {
+          capability: "image.layer-separation",
+          media: [],
+          layers: [{ image: "https://example.com/layer-1.png", zIndex: 1 }],
+        },
+        1,
+        undefined,
+        2,
+        {
+          capability: "image.layer-separation",
+          referenceImages: [".octo/ses_1/uploads/reference-1.png"],
+        },
+      ),
+    ])).toBe(".octo/ses_1/uploads/reference-1.png")
+  })
+
+  test("prefers the uploaded original image over the separated base image for layer separation", () => {
+    expect(extractFirstImageFromMessages([
+      message(
+        {
+          capability: "image.layer-separation",
+          media: [{ kind: "image", url: "https://example.com/base.png", thumbnailStatus: "pending" }],
+          layers: [{ image: "https://example.com/layer-1.png", zIndex: 1 }],
+        },
+        1,
+        undefined,
+        2,
+        {
+          capability: "image.layer-separation",
+          referenceImages: [".octo/ses_1/uploads/reference-1.png"],
+        },
+      ),
+    ])).toBe(".octo/ses_1/uploads/reference-1.png")
   })
 })
 

@@ -306,6 +306,7 @@ const StudioGenerationResult = Schema.Struct({
   videoQualityMode: Schema.optional(Schema.Union([Schema.Literal("480"), Schema.Literal("720"), Schema.Literal("1080"), Schema.Literal("4k")])),
   images: Schema.Array(StudioGenerationImage),
   layers: Schema.optional(Schema.Array(StudioGenerationLayer)),
+  referenceImageUrls: Schema.optional(Schema.Array(Schema.String)),
   progress: Schema.Number,
   order: Schema.optional(Schema.Number),
   rawStatus: Schema.optional(Schema.Union([Schema.Number, Schema.String])),
