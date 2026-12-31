@@ -245,7 +245,12 @@
   margin-right: 2px;
 }
 
+.studio-composer-toolbar-more-audio .studio-composer-audio-badge {
+  order: 2;
+}
+
 .studio-composer-toolbar-more-audio .studio-composer-audio-track {
+  order: 1;
   margin-left: auto;
 }
 

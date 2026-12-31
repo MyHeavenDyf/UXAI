@@ -14,7 +14,16 @@ import { StudioBoardRecent } from "./studio/board/studio-board-recent"
 import { StudioBoardGallery } from "./studio/board/studio-board-gallery"
 import { StudioSessionGallery } from "./studio/studio-session-gallery"
 import { StudioCollection } from "./studio/studio-assets"
-import { studioCollection, studioCollectionReturn, studioCollectionURL, studioNewBoard, startStudioBoard } from "./studio/studio-navigation"
+import {
+  exitStudioBoard,
+  rememberStudioHome,
+  studioCollection,
+  studioCollectionReturn,
+  studioCollectionURL,
+  studioHomeTab,
+  studioNewBoard,
+  startStudioBoard,
+} from "./studio/studio-navigation"
 import "./studio/studio-assets.css"
 import { tracker } from "@/utils/tracker"
 import { createSkillUsageTracker } from "@/utils/skill-usage-tracker"
@@ -599,8 +608,18 @@ function StudioPageContent() {
   const [showStudioCanvas, setShowStudioCanvas] = createSignal(true)
   const [showStudioDetails, setShowStudioDetails] = createSignal(false)
   const [canvasView, setCanvasView] = createSignal<StudioCanvasView>("file-manager")
-  const [boardEntry, setBoardEntry] = createStore({ tab: "conversation" as "conversation" | "board", open: false, editorID: 1,
-    initialCard: undefined as BoardCard | undefined })
+  const homeDirectory = () => decode64(params.dir) || projectDir()
+  const homeTab = () => params.id ? "conversation" : studioHomeTab(homeDirectory(), location.search)
+  const [boardEntry, setBoardEntry] = createStore({
+    tab: homeTab(),
+    open: false,
+    editorID: 1,
+    initialCard: undefined as BoardCard | undefined,
+  })
+  function selectHomeTab(tab: "conversation" | "board") {
+    setBoardEntry("tab", tab)
+    rememberStudioHome(homeDirectory(), tab, layout.lastSessionPerTab.setStudio)
+  }
   let pendingBoardSessionID: string | undefined
   const boardSessionIDs = new Set<string>()
   const boardDeletionListeners = new Set<(session: Session) => void>()
@@ -629,7 +648,7 @@ function StudioPageContent() {
           return
         }
         setBoardEntry({
-          tab: studioNewBoard(location.search) && !params.id ? "board" : "conversation",
+          tab: homeTab(),
           open: studioNewBoard(location.search) && !params.id,
           initialCard: undefined,
         })
@@ -5723,6 +5742,13 @@ function StudioPageContent() {
       Boolean(workspaceModeForCapability(capability()))
   })
 
+  // 切换能力可能需要等待任务结束，画布首页先隐藏对话中保留的图层分离模式。
+  const needsBoardFallback = () => boardEntry.tab === "board" && capability() === "image.layer-separation"
+  createEffect(() => {
+    if (!needsBoardFallback() || boardEntry.open || historyOpen() || hasStudioConversation() || recommendationMode.taskBlocked()) return
+    untrack(() => applyStudioCapability("image.generate"))
+  })
+
   const [hintVisible, setHintVisible] = createSignal(false)
 
   createEffect(() => {
@@ -5745,8 +5771,11 @@ function StudioPageContent() {
       ([id, hinted]) => {
         if (id || hinted === null) return
         resetStudioConversationState()
-        if (new URLSearchParams(location.search).get("entry") === "board")
-          setBoardEntry({ tab: "board", open: studioNewBoard(location.search) })
+        if (studioNewBoard(location.search)) {
+          setBoardEntry({ tab: "board", open: true })
+          return
+        }
+        if (!historyOpen()) selectHomeTab(homeTab())
       },
     ),
   )
@@ -5889,13 +5918,13 @@ function StudioPageContent() {
                 if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return
                 event.preventDefault()
                 const tab = event.key === "Home" ? "conversation" : event.key === "End" ? "board" : boardEntry.tab === "conversation" ? "board" : "conversation"
-                setBoardEntry("tab", tab)
+                selectHomeTab(tab)
                 event.currentTarget.querySelector<HTMLButtonElement>(`[aria-selected="true"]`)?.focus()
               }}>
-                <button type="button" id="studio-conversation-tab" role="tab" aria-selected={boardEntry.tab === "conversation"} aria-controls="studio-conversation-entry" tabIndex={boardEntry.tab === "conversation" ? 0 : -1} onClick={() => setBoardEntry("tab", "conversation")}>
+                <button type="button" id="studio-conversation-tab" role="tab" aria-selected={boardEntry.tab === "conversation"} aria-controls="studio-conversation-entry" tabIndex={boardEntry.tab === "conversation" ? 0 : -1} onClick={() => selectHomeTab("conversation")}>
                   <span class="studio-entry-tab-icon studio-entry-tab-conversation" aria-hidden="true" />对话
                 </button>
-                <button type="button" id="studio-board-tab" role="tab" aria-selected={boardEntry.tab === "board"} aria-controls="studio-board-entry" tabIndex={boardEntry.tab === "board" ? 0 : -1} onClick={() => setBoardEntry("tab", "board")}>
+                <button type="button" id="studio-board-tab" role="tab" aria-selected={boardEntry.tab === "board"} aria-controls="studio-board-entry" tabIndex={boardEntry.tab === "board" ? 0 : -1} onClick={() => selectHomeTab("board")}>
                   <span class="studio-entry-tab-icon studio-entry-tab-canvas" aria-hidden="true" />画布
                 </button>
               </div>
@@ -5904,7 +5933,7 @@ function StudioPageContent() {
                 <StudioComposer
                   entryMode={boardEntry.tab}
                   prompt={prompt()}
-                  capability={capability()}
+                  capability={needsBoardFallback() ? "image.generate" : capability()}
                   canGenerateVideo={canGenerateVideo()}
                   canUseSeedream={canUseSeedream()}
                   canCreateStyleTemplate={canCreateStyleTemplate()}
@@ -5935,7 +5964,7 @@ function StudioPageContent() {
                   onRecoverRecommendation={recoverRecommendation}
                   actionsBlocked={recommendationMode.taskBlocked()}
                   openMenu={openMenu()}
-                  canSubmit={canSubmit() && (boardEntry.tab !== "board" || !!prompt().trim())}
+                  canSubmit={!needsBoardFallback() && canSubmit() && (boardEntry.tab !== "board" || !!prompt().trim())}
                   selectedStyleTemplate={boardEntry.tab === "board" ? undefined : selectedStyleTemplate()}
                   styleTemplateEditorOpen={styleTemplateEditorOpen()}
                   styleTemplateDescription={styleTemplateDescriptionDraft()}
@@ -6746,6 +6775,10 @@ function StudioPageContent() {
             }
           >
             <StudioBoard
+              audioBadge={{
+                get show() { return !videoAudioSettingStore.seen },
+                dismiss: () => setVideoAudioSettingStore("seen", true),
+              }}
               onListStyleTemplates={listStudioStyleTemplates}
               styleTemplateListRevision={styleTemplateListRevision()}
               directory={projectDir()}
@@ -6788,15 +6821,17 @@ function StudioPageContent() {
               onRetryPermission={retryPermission}
               onBusy={(id, busy) => setStudioSessionGenerating(id, busy, "board")}
               onExit={() => {
-                clearPendingGroup("studio")
                 const fromAssets = boardFromAssets()
+                const target = exitStudioBoard({
+                  base: `/${routeSlug()}/studio`,
+                  directory: homeDirectory(),
+                  search: location.search,
+                  sessionID: params.id,
+                  setStudio: layout.lastSessionPerTab.setStudio,
+                })
                 setBoardEntry({ tab: "board", open: false, initialCard: undefined })
-                if (fromAssets) {
-                  if (collection()) return
-                  navigate(studioCollectionReturn(`/${routeSlug()}/studio`, location.search))
-                  return
-                }
-                if (params.id || studioNewBoard(location.search)) navigate(`/${routeSlug()}/studio?hint=${Date.now()}&entry=board`)
+                if (target) navigate(target)
+                if (fromAssets) return
                 requestAnimationFrame(() => studioPageRef.querySelector<HTMLButtonElement>("#studio-board-tab")?.focus())
               }}
             />

@@ -102,6 +102,7 @@ async function setup(
     reject?: number | "save" | "network"
     seedream?: boolean
     video?: boolean
+    audioBadge?: Parameters<typeof StudioBoard>[0]["audioBadge"]
     backup?: boolean
     accepted?: boolean
     acceptedResult?: StudioGenerationResult
@@ -130,7 +131,7 @@ async function setup(
     backupValue?: string
     backupReadFailures?: number
     uploadResponses?: Promise<Response>[]
-    historyPages?: { items: { id: string; url: string; generationID?: string; kind?: "image" | "video"; sessionID?: string; mediaIndex?: number; createdAt?: number }[]; nextCursor?: string }[]
+    historyPages?: { items: { id: string; url: string; capability?: string; generationID?: string; kind?: "image" | "video"; sessionID?: string; mediaIndex?: number; createdAt?: number }[]; nextCursor?: string }[]
     historyFailures?: number
     failSecondPageOnce?: boolean
     importFailure?: "reject" | "lost" | "network" | "empty"
@@ -418,6 +419,7 @@ async function setup(
         get children() {
           return createComponent(StudioBoard, {
             ...options.header,
+            audioBadge: options.audioBadge,
             onListStyleTemplates: options.templates,
             directory: "/test",
             http: { url: "http://board.test" },
@@ -3258,6 +3260,48 @@ test("video-only permission exposes separate frame uploads and submits them with
   }
 })
 
+test.each(["first-last-frame", "multi-reference"] as const)("video audio presets and submission use the selected %s card", async (videoInputMode) => {
+  const card = newBoardCard("audio-video", "video")
+  card.draft.prompt = "雨夜。"
+  card.draft.settings.videoInputMode = videoInputMode
+  const other = newBoardCard("other-video", "video", { x: 500, y: 100 })
+  const [badge, setBadge] = createStore({ show: true })
+  const value = await setup({
+    document: { ...emptyBoard(), cards: [card, other] },
+    audioBadge: { get show() { return badge.show }, dismiss: () => setBadge("show", false) },
+  })
+  try {
+    const select = (id: string) => {
+      const node = value.container.querySelector(`[data-cell-id="${id}"]`)!
+      node.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
+      node.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
+    }
+    select(card.id)
+    const toggle = () => button(value.container, "音频生成")
+    expect(toggle().getAttribute("aria-checked")).toBe("false")
+    expect(toggle().querySelector(".studio-composer-audio-badge")).not.toBeNull()
+    toggle().click()
+    expect(toggle().getAttribute("aria-checked")).toBe("true")
+    toggle().querySelector(".studio-composer-audio-info")!.dispatchEvent(new MouseEvent("mouseenter"))
+    const presets = value.container.querySelectorAll<HTMLButtonElement>(".studio-composer-audio-chip")
+    expect(presets).toHaveLength(4)
+    presets[1]!.click()
+    expect(value.container.querySelector("textarea")!.value).toBe("雨夜，只有雨声，无背景音乐。")
+    select(other.id)
+    expect(toggle().getAttribute("aria-checked")).toBe("false")
+    expect(toggle().querySelector(".studio-composer-audio-badge")).toBeNull()
+    select(card.id)
+    expect(toggle().getAttribute("aria-checked")).toBe("true")
+    button(value.container, "发送新任务").click()
+    const deadline = Date.now() + 2000
+    while (!value.requests.length && Date.now() < deadline) await Bun.sleep(10)
+    expect(value.requests[0]?.board.snapshot).toMatchObject({
+      prompt: "雨夜，只有雨声，无背景音乐。",
+      settings: { generateAudio: true, videoInputMode },
+    })
+  } finally { value.dispose() }
+})
+
 test("video input modes convert current material in order and discard overflow instead of hiding it", async () => {
   const card = newBoardCard("video-modes", "video")
   card.draft.settings.styleModel = "portrait"
@@ -4744,7 +4788,13 @@ test.each(["first-last-frame", "multi-reference"] as const)("image video shortcu
     const node = value.container.querySelector('[data-cell-id="recent-video-source"]')!
     node.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
     node.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
+    expect(value.container.querySelector(".studio-composer-audio-toggle")).toBeNull()
     button(value.container, "视频生成").click()
+    const audio = button(value.container, "音频生成")
+    expect(audio.getAttribute("aria-checked")).toBe("true")
+    audio.click()
+    expect(audio.getAttribute("aria-checked")).toBe("false")
+    audio.click()
     const input = value.container.querySelector<HTMLElement>("textarea, .studio-board-prompt")!
     expect(promptText(input)).toBe("")
     expect(value.container.querySelectorAll(videoInputMode === "multi-reference" ? ".studio-composer-ref-image" : ".studio-composer-video-image")).toHaveLength(1)
@@ -7180,6 +7230,21 @@ test("NC-076 asset library retries paginates deduplicates and cancels without cr
   expect(value.container.querySelector(".studio-board-assets")).toBeNull()
   expect(value.container.querySelectorAll(".studio-board-card")).toHaveLength(2)
   expect(value.requests).toEqual([])
+})
+
+test("asset library skips a full page of layer separations and filters subsequent pages", async () => {
+  const layer = { id: "layer", url: "https://example.test/layer.png", capability: "image.layer-separation" }
+  using value = await canvasReview({
+    historyPages: [
+      { items: [layer], nextCursor: "page-2" },
+      { items: [{ ...layer, id: "another" }, { id: "one", url: "https://example.test/one.png", capability: "image.generate" }] },
+    ],
+  })
+  button(value.container, "素材库").click()
+  const viewport = value.container.querySelector<HTMLElement>(".studio-board-assets .scroll-view__viewport")!
+  Object.defineProperties(viewport, { clientHeight: { value: 400 }, scrollHeight: { value: 400 } })
+  await Bun.sleep(50)
+  expect(Array.from(viewport.querySelectorAll("button img"), (img) => img.getAttribute("src"))).toEqual(["https://example.test/one.png"])
 })
 
 test("asset library fills a short viewport and retries only the failed page", async () => {
