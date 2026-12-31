@@ -29,6 +29,9 @@ const STATIC_ALLOWED_HEADERS = [
   "uiplustoken",
   "X-Auth-Token",
   "x-opencode-w3-account",
+  "x-opencode-w3-user-id",
+  "x-opencode-w3-user-name",
+  "x-opencode-auth-generation",
   "x-opencode-models-api-source",
   "x-opencode-models-api-url",
 ]
@@ -46,6 +49,9 @@ const SDK_REQUEST_HEADERS = [
   "uiplustoken",
   "x-auth-token",
   "x-opencode-w3-account",
+  "x-opencode-w3-user-id",
+  "x-opencode-w3-user-name",
+  "x-opencode-auth-generation",
   "x-opencode-models-api-source",
   "x-opencode-models-api-url",
 ]
