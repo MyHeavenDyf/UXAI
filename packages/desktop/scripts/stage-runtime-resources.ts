@@ -34,7 +34,7 @@ const NOTICES = ["THIRD_PARTY_NOTICES.md", "THIRD_PARTY_PACKAGES.md"]
 const dshSourceInput = process.env.OCTO_DSH_SOURCE
 if (!dshSourceInput) {
   console.error(
-    "stage-runtime: set OCTO_DSH_SOURCE to the extracted node_modules containing @deepseek-ai/dsh (DSH 0.3.0-rc.2)",
+    "stage-runtime: set OCTO_DSH_SOURCE to the extracted node_modules containing @deepseek-ai/dsh (DSH 0.4.0-rc.2)",
   )
   process.exit(1)
 }
@@ -85,7 +85,7 @@ const dshPkg = JSON.parse(readFileSync(join(dshSource, "@deepseek-ai", "dsh", "p
 }
 // Pin the runtime version/arch so a build machine cannot silently ship a
 // different DSH or a Node built for another architecture (sixth review P0-02).
-const EXPECTED_DSH = process.env.OCTO_DSH_VERSION ?? "0.3.0-rc.2"
+const EXPECTED_DSH = process.env.OCTO_DSH_VERSION ?? "0.4.0-rc.2"
 if (dshPkg.version !== EXPECTED_DSH) {
   console.error(`stage-runtime: expected DSH ${EXPECTED_DSH}, found ${dshPkg.version} (set OCTO_DSH_VERSION to override)`)
   process.exit(1)

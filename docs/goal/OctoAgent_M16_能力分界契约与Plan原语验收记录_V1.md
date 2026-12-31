@@ -145,3 +145,20 @@
 - typecheck(opencode)exit 0;httpapi 双栈 parity 测试套件的失败集经基线对照为机器时序抖动(同一测试三次运行失败集不同、单跑全过),非本补丁引入。
 
 **连接面终审**:全页面+全部设置标签+会话创建/发送一趟巡游,采集全部请求——**24 个端点全部 2xx/3xx,零失败**(已知环境项除外:dev 渠道 Studio 图像服务指向未运行的 localhost:3000 mock)。
+
+### 第十三批(DSH 升级 0.3.0-rc.2 → 0.4.0-rc.2 执行:三方向适配 + 双版本矩阵)
+
+按第七批演练结论执行真实升级(npm latest = 0.4.0-rc.2,比演练的 rc.1 新一个 rc)。零 DSH 改动约束全程保持。
+
+**双版本精确差集(本机,各 20 分钟级全量 878+ 用例)**:0.4 失败 80 − 本机基线 73(0.3 同跑 86,含 10 个两版各自抖动项)= **0.4 专属 7 项**,与演练完全一致:能力面 ×2、市场 ×1、workflow ×3、manifest 按设计拒绝 ×1。另 0.4 顺带修好 0.3 上 10 个偶发失败。
+
+**三项适配(全部落在隔离层)**:
+1. **compaction 纤维崩溃(根因,新发现)**:0.4 的 BasicCompactionConfig 删除了 `compactionRetries` 键,我们按 D-035 传递的该键使 `compaction-basic` 纤维启动失败("unknown key"),压缩服务整体下线(能力探针 compaction:false)——这正是演练"能力面变化"两用例的真实根因(演练归因为"默认挂载集变化",实为配置键不兼容)。修复:profile 组合按 `isDsh04` 省略该键(≤0.3 照旧),新增单元测试锁定双版本行为。
+2. **workflow 家族整体移除**:0.4 删了 `dsh-workflow`/`dsh-tool-workflow`/`dsh-workflow-ptc`/`dsh-client-ui-workflow-run`(官方文档:`tool-workflow/*` 事件保留为 log-only 供旧日志)。隔离层的 workflowTraceWindow 读旧日志天然降级;M15 T3 三个驱动已移除工具的集成测试按版本门控整组跳过(≤0.3 照跑)。**能力缺口已登记**:工作流编排在 0.4 上无 DSH 依托,产品侧需另行决策(接管或下线该入口)。
+3. **测试版本钉**:m15-t1 的 `readDshVersion === "0.3.0-rc.2"` 硬钉改为受支持集断言 + workflow 工具断言按版本分支(市场组合本体在 rc.2 上无恙——演练 rc.1 的"market 不在 passthrough preset"实际是版本钉先行失败);首用例补 240s 超时(0.4 冷组合 149 插件,5s 默认超时截断启动)。
+
+**钉子与清单**:CI `test.yml`(npm install + OCTO_DSH_VERSION 默认)、desktop `stage-runtime-resources.ts` EXPECTED_DSH、迁移 README 版本行,全部 0.4.0-rc.2;`dsh-manifest.json` 经 `OCTO_BOUNDARY_MANIFEST_UPDATE=1` 重签(949 文件,sha256 `47466b77e0b4…`),守卫对 0.4 安装转绿。
+
+**验证**:0.4 上边界四件套+M16 冻结/board 守卫 20 pass、M16 集成(计划审批/团队事件)4 pass、能力面两用例转绿、市场 2 pass、workflow 组按设计 skip;opencode/app/desktop 三包 typecheck exit 0;**桌面端实机切 0.4 冒烟**(dev 指向 0.4 安装):DSH 进程、发送→模型回复全通、零 pageerror。
+
+**第十三批补遗(存量 home 原位升级缺口,已修)**:自审发现 merge 语义只增改键、从不删除存量键——≤0.3 时代生成的 profile 里 `compactionRetries: 1` 会在升级后残留,0.4 的严格 schema 照样打死压缩纤维(新装 home 无恙、**存量 home 静默降级**;此前实机冒烟只测了发送链路,未测能力探针,属覆盖缺口)。修复:`mergeProfilePatch` 新增 `obsoleteConfigKeys` 定向剥离参数(仅按行+键名精确删,不做通用键清扫,用户/DSH 对无关键的编辑不动),`ensureProfile` 在 0.4+ 时传 `{compaction-basic: [compactionRetries]}`。验证:单元测试模拟 0.3 老 home 升 0.4(键被剥离、策略其余键保留)11 pass;**实机复制当前 dev 应用的存量 home 原位升级**:脏键 1→0、`compaction: true`、压缩全家挂载。
