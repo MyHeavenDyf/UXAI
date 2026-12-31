@@ -324,7 +324,7 @@ export const layer = Layer.effect(
         const firstUser = messages.find(isRealTitleMessage)
         if (firstUser) {
           const turn = design?.preview?.messageID === firstUser.info.id ? design : undefined
-          const used = turn?.sourceCode || messages.some((msg) => msg.info.role === "assistant" && msg.info.parentID === firstUser.info.id &&
+          const used = turn?.sourceCodes?.size || messages.some((msg) => msg.info.role === "assistant" && msg.info.parentID === firstUser.info.id &&
             msg.parts.some((part) => part.type === "tool" && part.tool === OctoDesignImport.DESIGN_TOOL))
           const local = used && OctoDesignImport.localTitle(turn, firstUser.parts)
           yield* applyTitle(sessionID, local ? local.slice(0, TITLE_MAX) : fallbackTitle(firstUser))
@@ -608,10 +608,10 @@ export const layer = Layer.effect(
       if (!firstUser || firstUser.info.role !== "user") return
       const turn = designTurns.get(firstUser.info.id)
       // 只有候选标题等待工具调用或本轮结束，不阻塞主回复。
-      if (turn && !turn.sourceCode && OctoDesignImport.mayContainCode(turn, firstUser.parts)) {
+      if (turn && !turn.delivered && OctoDesignImport.mayContainCode(turn, firstUser.parts)) {
         yield* (turn.titleGate ??= Latch.makeUnsafe()).await
       }
-      const local = turn?.sourceCode && OctoDesignImport.localTitle(turn, firstUser.parts)?.slice(0, TITLE_MAX)
+      const local = turn?.sourceCodes?.size && OctoDesignImport.localTitle(turn, firstUser.parts)?.slice(0, TITLE_MAX)
       if (local) {
         yield* applyTitle(input.session.id, local)
         return
@@ -1073,8 +1073,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             ? OctoDesignImport.prepareToolArgs(transfer, requestedArgs, design?.directory ?? input.session.directory)
             : artifactTracking ? structuredClone(requestedArgs) : requestedArgs
           if (turn && designTool && typeof args.input === "string" && !args.file && !args.task) {
-            turn.sourceCode ??= OctoDesignImport.inputCode(args.input.trim())
-            if (turn.sourceCode) turn.titleGate?.openUnsafe()
+            const code = OctoDesignImport.inputCode(args.input.trim())
+            if (code) (turn.sourceCodes ??= new Set()).add(code)
           }
           input.processor.observeTool(opts.toolCallId, { executionStartedAt: Date.now() })
           return runTool(
@@ -1157,14 +1157,19 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 : undefined
               if (turn && ready && local?.preview && !turn.delivered) {
                 turn.delivered = local.preview
-                turn.sourceCode = local.code
+                if (local.code) (turn.sourceCodes ??= new Set()).add(local.code)
+                turn.titleGate?.openUnsafe()
                 if (ctx.sessionID !== local.preview.sessionID) turn.completedChildSessionID = ctx.sessionID
                 yield* ready.open
               }
-              const truncated = yield* truncate.output(local?.text ?? text, {}, input.agent)
+              // 并发完成的下载可保留副本，但只有交接给下一轮的那一份能触发自动预览。
+              const preview = local && local.preview === turn?.delivered ? local.preview : undefined
+              const notice = local && !preview ? "已导入另一份设计副本，当前预览保持不变。" : undefined
+              if (notice && design) design.completed.add(notice)
+              const truncated = yield* truncate.output(notice ?? local?.text ?? text, {}, input.agent)
               const metadata = {
                 ...result.metadata,
-                ...(designTool ? { octoDesignPreview: local?.preview } : {}),
+                ...(designTool ? { octoDesignPreview: preview } : {}),
                 ...(designTool && result.isError === true ? { mcpIsError: true } : {}),
                 ...(artifactDelivery ? { artifactDelivery } : {}),
                 truncated: truncated.truncated,

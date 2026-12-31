@@ -52,7 +52,7 @@ export type DesignTurn = {
   preview?: Context & { completed: Set<string> }
   transfer?: DesignTransfer
   delivered?: OctoDesignPreview
-  sourceCode?: string
+  sourceCodes?: Set<string>
   completedChildSessionID?: string
   handoff?: DesignHandoff | null
 }
@@ -170,11 +170,12 @@ export function canStopDirectly(turn: DesignTurn | undefined) {
 }
 
 // Keep the actual MCP source in memory only. Commands and delegated downloads may have no detected transfer.
-function redact(turn: DesignTurn, text: string) {
-  const masked = text.replace(/##[\w-]{8}##/g, "设计稿")
+function redact(turn: DesignTurn, text: string, replacement = "设计稿") {
+  let masked = text.replace(/##[\w-]{8}##/g, replacement)
     .replace(/(?:[^\s，。；、"'`]*[/\\])?\.octo\b(?:[/\\][^\s，。；、"'`]*)?/gi, (file) =>
       /\.octo[/\\][\w-]+[/\\](?:uploads|outputs)[/\\]/i.test(file) ? path.win32.basename(file) : "设计稿")
-  return turn.sourceCode ? masked.replace(new RegExp(turn.sourceCode, "gi"), "设计稿") : masked
+  for (const code of turn.sourceCodes ?? []) masked = masked.replace(new RegExp(code, "gi"), replacement)
+  return masked
 }
 
 function requestText(turn: DesignTurn | undefined, parts: readonly PromptPartLike[]) {
@@ -192,10 +193,10 @@ export function mayContainCode(turn: DesignTurn, parts: readonly PromptPartLike[
 
 export function localTitle(turn: DesignTurn | undefined, parts: readonly PromptPartLike[]) {
   const text = requestText(turn, parts)
-  const input = turn?.sourceCode ?? detectDesignInput(text)?.input
-  if (!input && !/##[\w-]{8}##/.test(text)) return
-  const code = inputCode(input ?? "")
-  const title = redact({ sourceCode: code }, code ? text.replaceAll(`##${code}##`, "").replaceAll(code, "") : text)
+  const code = inputCode(detectDesignInput(text)?.input ?? "")
+  const sourceCodes = turn?.sourceCodes ?? new Set(code ? [code] : [])
+  if (!sourceCodes.size && !/##[\w-]{8}##/.test(text)) return
+  const title = redact({ sourceCodes }, text, "")
   return title.replace(/\s+/g, " ").trim() || "设计稿预览"
 }
 

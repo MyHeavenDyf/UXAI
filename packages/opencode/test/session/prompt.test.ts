@@ -3650,6 +3650,36 @@ itDesign.live(
 )
 
 itDesign.live(
+  "Octo parallel imports announce only the preview handed off to the next turn",
+  () => provideTmpdirServer(
+    Effect.fnUntraced(function* ({ dir, llm }) {
+      const { prompt, chat, request } = yield* designSession("Parallel imports", "octo_design")
+      for (const page of ["AbCd1234", "订单详情"]) {
+        yield* Effect.promise(() => Bun.write(path.join(dir, ".octo", page, "index.html"), page))
+      }
+      const tool_calls = ["AbCd1234", "d4Sc9e87"].map((input, index) => ({
+        index, type: "function", id: "call_" + index,
+        function: { name: designTool, arguments: JSON.stringify({ input, projectRoot: dir }) },
+      }))
+      yield* llm.push(raw({ chunks: [{ choices: [{ delta: { role: "assistant", tool_calls }, finish_reason: "tool_calls" }] }] }))
+      yield* llm.text("预览已就绪")
+      const response = yield* prompt.prompt({
+        ...request,
+        parts: [{ type: "text", text: "导入两份设计稿 AbCd1234 和 d4Sc9e87", metadata: { octoDesignScope: "project" } }],
+      })
+      const done = yield* designTools(chat.id)
+      expect(done).toHaveLength(2)
+      const previews = done.map((p) => p.state.metadata.octoDesignPreview).filter(Boolean)
+      expect(previews).toHaveLength(1)
+      expect(response.parts[0]).toMatchObject({ metadata: { octo: { designPending: { preview: previews[0] } } } })
+      expect(JSON.stringify((yield* llm.inputs)[1].messages)).not.toMatch(/AbCd1234|d4Sc9e87/)
+    }),
+    { git: true, config: providerCfg },
+  ),
+  30_000,
+)
+
+itDesign.live(
   "Octo preview stops after HTML import for multi-requirement prompts, summarizes without tools, and hands off copy on next turn",
   () =>
     provideTmpdirServer(
