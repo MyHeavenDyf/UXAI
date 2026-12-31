@@ -8,7 +8,13 @@ import { DesignStrategyIcon } from "./components/addon-menu/icons"
 import { encodeAssetUrl, getAssetDisplayName, hasAssetParseSource, isAssetArchiveDocPath, joinUrl } from "./components/addon-menu/asset-library"
 import { showOctoToast } from "./components/octo-toast"
 import { abortSessionRequest } from "@/context/global-sync/abort-active-sessions"
-import { collectStopSessionIDs, isActiveSessionStatus } from "@/utils/session-abort"
+import {
+  beginSendRound,
+  collectStopSessionIDs,
+  invalidateSendRound,
+  isActiveSessionStatus,
+  isSendRoundStale,
+} from "@/utils/session-abort"
 import { createVoiceInput, VoiceInputButton, VoiceWave } from "./components/voice-input"
 import { type PanelSkill, type SkillConfig, lookupDisplayName } from "./components/skill-config-types"
 import { loadSkillsFromPanel } from "@/utils/skill-config"
@@ -1040,14 +1046,14 @@ const sessionMessagesLoaded = createMemo(() => {
               setPrompt(messageText)
               return
             }
-            await sendMessage(sessionId, messageText, modelKey)
+            await sendMessage(sessionId, messageText, modelKey, undefined, undefined, undefined, sessionId)
             setAttachments([])
             setPrompt("")
           } else {
             await new Promise(resolve => setTimeout(resolve, 100))
             const att = attachments().find(a => a.id === filesById.keys().next().value)
             if (att?.status === 'done' || attachments().length === 0) {
-              await sendMessage(sessionId, messageText, modelKey)
+              await sendMessage(sessionId, messageText, modelKey, undefined, undefined, undefined, sessionId)
               setAttachments([])
               setPrompt("")
             }
@@ -1112,7 +1118,7 @@ const sessionMessagesLoaded = createMemo(() => {
       const isModelEditSource = detail.source === 'asset-confirm' || detail.source === 'icon-confirm' || detail.source === 'model-edit'
       if (isModelEditSource) userActionPending = true
 
-      const ok = await sendMessage(sessionId, detail.text, modelKey, detail.mentions)
+      const ok = await sendMessage(sessionId, detail.text, modelKey, detail.mentions, undefined, undefined, sessionId)
       if (!ok) {
         detail.ack?.({ ok: false, message: '发送失败' })
         if (isModelEditSource) userActionPending = false
@@ -2893,8 +2899,8 @@ const sessionMessagesLoaded = createMemo(() => {
   const [prompt, setPrompt] = createSignal("")
   const [composing, setComposing] = createSignal(false)
   const [sending, setSending] = createSignal(false)
-  /** 停止时递增:使仍在准备阶段、尚未真正发送的 sendMessage 流程失效 */
-  let sendEpoch = 0
+  /** 按主会话隔离的发送取消代次:停止当前会话只影响它自己正在准备的发送流程 */
+  const sendEpochs = new Map<string, number>()
   const hasContent = () => !!(params.id && userMessages().length > 0)
   const hasSessionView = () => !!params.id
   // During session transition, keep split layout to avoid flash (messages not yet loaded)
@@ -3541,7 +3547,7 @@ const sessionMessagesLoaded = createMemo(() => {
 
     const mentions = extractMentionsFromDoc(docFromJSON(draft.docJSON))
     setAttachments(draft.attachments)
-    const ok = await sendMessage(sid, text, modelKey, mentions)
+    const ok = await sendMessage(sid, text, modelKey, mentions, undefined, undefined, sid)
     if (!ok) {
       // 真实发送失败（sendMessage 内部已 toast；slash 命令路径已返回 true 不落此处）：草稿落回输入框，不丢消息
       const ref = proseMirrorRef2?.isAlive() ? proseMirrorRef2 : (proseMirrorRef1?.isAlive() ? proseMirrorRef1 : undefined)
@@ -4517,7 +4523,8 @@ const sessionMessagesLoaded = createMemo(() => {
     const prompt = `[strategy-complete]\n\n以下是已填写的设计策略信息：\n\n## 设计需求\n- 需求背景：${data.需求背景 || "（未填写）"}\n- 设计目标：${data.设计目标 || "（未填写）"}\n- 设计方法：${data.设计方法 || "（未填写）"}\n- 其他：${data.其他 || "（未填写）"}\n\n## 洞察&研究\n- 用户画像：${data.用户画像 || "（未填写）"}\n- 用户旅程：${data.用户旅程 || "（未填写）"}\n- 研究报告：${data.研究报告 || "（未填写）"}\n\n请根据以上信息输出完整的设计策略文档。`
     setUserChangedPhase(false)  // 重置手动切换标记
     setPlanPhaseMap(prev => ({ ...prev, [params.id!]: "generate" }))
-    const ok = await sendMessage(planSid, prompt, key)
+    const planMainSid = planParentSessionId() ?? params.id ?? planSid
+    const ok = await sendMessage(planSid, prompt, key, undefined, undefined, undefined, planMainSid)
     if (!ok) {
       setIsGenerating(false)  // 失败时恢复
       setPlanPhaseMap(prev => ({ ...prev, [params.id!]: "strategy" }))  // 失败时回滚到策略准备阶段
@@ -4533,7 +4540,7 @@ const sessionMessagesLoaded = createMemo(() => {
     setIsGenerating(false)  // 复位生成状态，让按钮可点击、表单可填写
     // 通知子 agent 回到策略准备阶段，让后续对话上下文正确
     if (planSid && key) {
-      sendMessage(planSid, "[back-to-strategy]\n\n我们已回到策略准备阶段，之前的策略生成已取消，请忽略之前生成的设计规划文档，继续帮助用户填写策略表单字段。", key).catch(() => {})
+      sendMessage(planSid, "[back-to-strategy]\n\n我们已回到策略准备阶段，之前的策略生成已取消，请忽略之前生成的设计规划文档，继续帮助用户填写策略表单字段。", key, undefined, undefined, undefined, planParentSessionId() ?? params.id ?? planSid).catch(() => {})
     }
   }
 
@@ -4731,7 +4738,9 @@ const sessionMessagesLoaded = createMemo(() => {
     const subSid = activePatternSessionId()
     const mk = activeModelKey()
     if (!subSid || !mk) return
-    const round = sendEpoch
+    // 捕获所属主会话,后续即使切换 params.id 也按原会话判断停止
+    const mainSessionID = patternSubParentSessionId() ?? params.id ?? subSid
+    const round = beginSendRound(sendEpochs, mainSessionID)
     setPatternSubPhase("module")
     setPatternBlockMatching(true)
     setPatternBlockMatchError(false)
@@ -4740,7 +4749,7 @@ const sessionMessagesLoaded = createMemo(() => {
     if (selectedItem?.file) {
       const mdResult = await readPagePatternMd(selectedItem.file)
       // 等待读取规范期间用户已点击停止:本轮待发送流程失效,不再继续发送
-      if (round !== sendEpoch) return
+      if (isSendRoundStale(sendEpochs, round)) return
       if (mdResult.success && mdResult.content) {
         // 输入完整数据
         const sepIdx = mdResult.content.indexOf('\n---\n');
@@ -4753,11 +4762,11 @@ const sessionMessagesLoaded = createMemo(() => {
         }
       } 
     }
-    if (round !== sendEpoch) return
+    if (isSendRoundStale(sendEpochs, round)) return
     const ui = patternUserInput() || selectedItem?.name || ""
     const prompt = `[模块匹配]\n\nPattern: ${selectedItem?.name ?? ""} (ID: ${selectedItem?.id ?? ""})\n\n【1.典型页面规范】\n${pageSpecMd || "（未获取到页面规范，请基于 Pattern 名称自行推演）"}\n\n【2.用户业务需求描述】\n${ui}`
-    const ok = await sendMessage(subSid, prompt, mk)
-    if (round !== sendEpoch) return
+    const ok = await sendMessage(subSid, prompt, mk, undefined, undefined, undefined, mainSessionID)
+    if (isSendRoundStale(sendEpochs, round)) return
     if (!ok) {
       console.error("[MakePage] select pattern sub failed")
       setPatternBlockMatching(false)
@@ -5757,9 +5766,10 @@ const sessionMessagesLoaded = createMemo(() => {
   }
 
   /** 发送消息：组装上下文前缀（[Artifact Folder] 等），调用 session.prompt */
-  async function sendMessage(sessionId: string, text: string, modelKey: { providerID: string; modelID: string; variant?: string; candidates?: string[]; autoCandidates?: string[] }, mentions?: MentionAttrs[], designSystem?: string, attachmentSnapshot?: Attachment[]) {
-    const round = sendEpoch
-    const cancelled = () => round !== sendEpoch
+  async function sendMessage(sessionId: string, text: string, modelKey: { providerID: string; modelID: string; variant?: string; candidates?: string[]; autoCandidates?: string[] }, mentions?: MentionAttrs[], designSystem?: string, attachmentSnapshot?: Attachment[], ownerSessionID?: string) {
+    const mainSessionID = ownerSessionID ?? params.id ?? sessionId
+    const round = beginSendRound(sendEpochs, mainSessionID)
+    const cancelled = () => isSendRoundStale(sendEpochs, round)
     try {
       // For file chips whose path is in tmps (new-conversation pending downloads), rename the
       // local file into the session's uploads directory and update the chip path before processing.
@@ -6264,6 +6274,7 @@ const sessionMessagesLoaded = createMemo(() => {
     const planSid = activePlanSessionId() && planParentSessionId() === params.id ? activePlanSessionId() : null
     const patternSubSid = activePatternSessionId() && patternSubParentSessionId() === params.id ? activePatternSessionId() : null
     const submitSessionId = planSid || patternSubSid || params.id
+    let ownerMainSessionID = params.id ?? submitSessionId ?? undefined
     // patternPage 模式：记录用户输入用于后续 Phase 2 拼装
     if (patternSubSid) {
       setPatternUserInput(text)
@@ -6440,6 +6451,7 @@ const sessionMessagesLoaded = createMemo(() => {
       local.session.promote(sdk.directory, session.id)
         navigate(`/make/${session.id}`)
         sid = session.id
+        if (!ownerMainSessionID) ownerMainSessionID = sid
       }
       // 有 session + PatternPage 胶囊：优先复用上一次已结束的 ict_pattern 子 session，
       // 保留会话上下文不清空历史，继续在下面输入输出；首次进入才创建新子 session。
@@ -6461,7 +6473,7 @@ const sessionMessagesLoaded = createMemo(() => {
             setPatternBlockMatching(false)
             // 不清空 lastEnriched*MsgId：跳过历史中已处理过的旧 <pattern-match>/<module-list>，
             // 仅当 agent 本轮输出新的 match/module-list 时才重新触发匹配弹窗
-            await sendMessage(existingChildId, text, capturedModelKey, mentions, designSystem)
+            await sendMessage(existingChildId, text, capturedModelKey, mentions, designSystem, undefined, ownerMainSessionID)
           } else {
             // 首次进入：创建新的 ict_pattern 子 session
             lastEnrichedPatternMatchMsgId = null
@@ -6477,12 +6489,12 @@ const sessionMessagesLoaded = createMemo(() => {
               setPatternSubPhase("match")
               setPatternMatches(null)
               void syncChildSessionOnce(patternChildSession.id, "pattern-create")
-              await sendMessage(patternChildSession.id, text, capturedModelKey, mentions, designSystem)
+              await sendMessage(patternChildSession.id, text, capturedModelKey, mentions, designSystem, undefined, ownerMainSessionID)
             }
           }
         }
       } else {
-        await sendMessage(sid, text, capturedModelKey, mentions, designSystem, attachmentSnapshot)
+        await sendMessage(sid, text, capturedModelKey, mentions, designSystem, attachmentSnapshot, ownerMainSessionID)
       }
     } catch (err) {
       console.error("[MakePage] handleSubmit failed", err)
@@ -6533,8 +6545,8 @@ const sessionMessagesLoaded = createMemo(() => {
   async function halt() {
     const sid = params.id
     if (!sid) return
-    // 使仍在异步准备、尚未发送的流程立即失效;下一轮发送会拿到新的 sendEpoch
-    sendEpoch += 1
+    // 使当前主会话仍在异步准备、尚未发送的流程立即失效;其他会话不受影响
+    invalidateSendRound(sendEpochs, sid)
     if (patternBlockMatching()) {
       setPatternBlockMatching(false)
       setPatternSubPhase("match")

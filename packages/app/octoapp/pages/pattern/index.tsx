@@ -1,6 +1,12 @@
 import { octoLog } from "@/utils/octo-log"
 import { abortSessionRequest } from "@/context/global-sync/abort-active-sessions"
-import { isActiveSessionStatus } from "@/utils/session-abort"
+import {
+  claimStopSessions,
+  isActiveSessionStatus,
+  isPatternSessionBusy,
+  isSessionStopping,
+  releaseStopSessions,
+} from "@/utils/session-abort"
 import "./assets/style/pattern-tokens.css"
 import type { Message, Session, SessionStatus, UserMessage, FilePartInput } from "@opencode-ai/sdk/v2/client"
 import { DataProvider } from "@opencode-ai/ui/context/data"
@@ -132,6 +138,12 @@ function PatternContent() {
 
   const [childSessionIDs, setChildSessionIDs] = createSignal<string[]>([])
   const abortingSessions = new Set<string>()
+  // Set 本身非响应式,用版本号驱动 isBusy/输入禁用等依赖重新计算
+  const [abortingRevision, setAbortingRevision] = createSignal(0)
+  const isStopping = (sid?: string | null) => {
+    abortingRevision()
+    return isSessionStopping(abortingSessions, sid)
+  }
   const [sessionSynced, setSessionSynced] = createSignal(false)
   let discoverVersion = 0
 
@@ -406,19 +418,14 @@ function PatternContent() {
   const isBusy = createMemo(() => {
     const id = params.id
     if (!id) return false
-    // 当前工作流仍在推进(包括子会话刚创建、后端尚未进入 busy 的阶段)
-    if (sending() || isWorkflowActive(id)) return true
-    // 以后端执行状态为准:与 halt 的取消范围保持一致
-    for (const sessionID of [id, ...childSessionIDs()]) {
-      if (isActiveSessionStatus(sync.data.session_status[sessionID])) return true
-    }
-    // 状态事件丢失兜底:未完成 assistant 才说明仍在执行;只有 user 消息不代表运行中(可能已被取消)
-    for (const sessionID of [id, ...childSessionIDs()]) {
-      const msgs = (sync.data.message[sessionID] ?? []) as Message[]
-      const lastAssistant = msgs.findLast((m) => m.role === "assistant")
-      if (lastAssistant && typeof lastAssistant.time.completed !== "number") return true
-    }
-    return false
+    return isPatternSessionBusy({
+      stopping: isStopping(id),
+      sending: sending(),
+      workflowActive: isWorkflowActive(id),
+      sessionIDs: [id, ...childSessionIDs()],
+      statusOf: (sessionID) => sync.data.session_status[sessionID],
+      messagesOf: (sessionID) => (sync.data.message[sessionID] ?? []) as Message[],
+    })
   })
 
   const needsConfirm = createMemo(() => {
@@ -566,6 +573,7 @@ function PatternContent() {
   async function handleRetry() {
     const sid = params.id
     if (!sid) return
+    if (isStopping(sid)) return
     const mk = activeModelKey()
     if (!mk) return
     const dir = patternHistoryDir()
@@ -710,7 +718,7 @@ function PatternContent() {
   // 用户提交输入
   async function handleSubmit() {
     const text = prompt().trim()
-    if (!text || sending() || !activeModelKey()) return
+    if (!text || sending() || isStopping(params.id) || !activeModelKey()) return
     const genStartTime = performance.now()
     octoLog("[Pattern] 开始生成页面:", text)
     const submitSessionId = params.id
@@ -891,6 +899,7 @@ function PatternContent() {
   async function handleMatchPatternInCard(selectedItem: IntentConfirmDimension | null) {
     const sid = params.id
     if (!sid) return
+    if (isStopping(sid)) return
     const mk = activeModelKey()
     if (!mk) return
     const workflow = beginWorkflow(sid)
@@ -940,6 +949,7 @@ function PatternContent() {
     debugger
     const sid = params.id
     if (!sid) return
+    if (isStopping(sid)) return
     const mk = activeModelKey()
     if (!mk) return
     const workflow = beginWorkflow(sid)
@@ -1054,10 +1064,8 @@ function PatternContent() {
   async function halt() {
     const sid = params.id
     if (!sid) return
-    // 先使当前工作流失效,阻止仍在等待的阶段继续派发后续子任务
     const workflowAtStop = currentWorkflow(sid)
     const workflowRunning = isWorkflowActive(sid)
-    cancelWorkflow(sid)
     const childIDs = childSessionIDs().filter((childID) => {
       if (workflowRunning) return true
       if (isActiveSessionStatus(sync.data.session_status[childID])) return true
@@ -1065,48 +1073,51 @@ function PatternContent() {
       const msgs = (sync.data.message[childID] ?? []) as Message[]
       return !!msgs.findLast((m) => m.role === "assistant" && typeof m.time.completed !== "number")
     })
-    const targets = [sid, ...childIDs].filter((id) => !abortingSessions.has(id))
+    const targets = claimStopSessions(abortingSessions, [sid, ...childIDs])
     if (targets.length === 0) return
+    // 先使当前工作流失效,阻止仍在等待的阶段继续派发后续子任务
+    cancelWorkflow(sid)
+    setAbortingRevision((value) => value + 1)
     tracker.interaction({ module: "prototype", name: "stop-generation" })
-    for (const id of targets) abortingSessions.add(id)
-    let failed = false
-    await Promise.all(
-      targets.map(async (id) => {
-        try {
+    try {
+      let failed = false
+      await Promise.all(
+        targets.map(async (id) => {
           const ok = await abortSessionRequest(sdk.client, id)
           if (!ok) failed = true
-        } finally {
-          abortingSessions.delete(id)
-        }
-      }),
-    )
-    if (failed) {
-      // 取消失败时保留当前 workflow/checkpoint 状态,避免界面假停止
-      showToast({ title: "停止失败", description: "取消失败，请重试" })
-      return
-    }
-    // 停止期间如果用户已经发起新一轮工作流,不要清理新任务的本地状态
-    const activeAfter = currentWorkflow(sid)
-    if (!!activeAfter && activeAfter !== workflowAtStop) return
-    setSendingSids((prev) => {
-      if (!prev.has(sid)) return prev
-      const next = new Set(prev)
-      next.delete(sid)
-      return next
-    })
-    // 清理该 session 的 workflow 状态
-    sessionMap.set(setBlockMatching, sid, false)
-    sessionMap.set(setIsGenerating, sid, false)
-    sessionMap.set(setIsGeneratingReview, sid, false)
-    sessionMap.set(setIsModifying, sid, false)
-    sessionMap.set(setIntentConfirm, sid, null)
-    // 取消时保留已累计的 pauseMs（扣除暂停时间），只停止实时暂停
-    endPause(sid)
-    setSessionErrors((prev) => { const next = { ...prev }; delete next[sid]; return next })
-    const haltDir = patternHistoryDir()
-    if (haltDir) {
-      void clearProtoError(haltDir, sid)
-      void clearCheckpoint(haltDir, sid)
+        }),
+      )
+      if (failed) {
+        // 取消失败时保留当前 workflow/checkpoint 状态,避免界面假停止
+        showToast({ title: "停止失败", description: "取消失败，请重试" })
+        return
+      }
+      // 停止期间如果用户已经发起新一轮工作流,不要清理新任务的本地状态
+      const activeAfter = currentWorkflow(sid)
+      if (!!activeAfter && activeAfter !== workflowAtStop) return
+      setSendingSids((prev) => {
+        if (!prev.has(sid)) return prev
+        const next = new Set(prev)
+        next.delete(sid)
+        return next
+      })
+      // 清理该 session 的 workflow 状态
+      sessionMap.set(setBlockMatching, sid, false)
+      sessionMap.set(setIsGenerating, sid, false)
+      sessionMap.set(setIsGeneratingReview, sid, false)
+      sessionMap.set(setIsModifying, sid, false)
+      sessionMap.set(setIntentConfirm, sid, null)
+      // 取消时保留已累计的 pauseMs（扣除暂停时间），只停止实时暂停
+      endPause(sid)
+      setSessionErrors((prev) => { const next = { ...prev }; delete next[sid]; return next })
+      const haltDir = patternHistoryDir()
+      if (haltDir) {
+        void clearProtoError(haltDir, sid)
+        void clearCheckpoint(haltDir, sid)
+      }
+    } finally {
+      releaseStopSessions(abortingSessions, targets)
+      setAbortingRevision((value) => value + 1)
     }
   }
 
@@ -1206,6 +1217,7 @@ function PatternContent() {
   async function handleDownload() {
     const sid = params.id
     if (!sid) return
+    if (isStopping(sid)) return
     tracker.interaction({ module: "prototype", name: "download-result" })
     const mk = activeModelKey()
     if (!mk) {

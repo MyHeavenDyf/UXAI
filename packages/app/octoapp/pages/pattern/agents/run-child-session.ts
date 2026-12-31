@@ -6,6 +6,7 @@ import { getResultFromMessages, extractJson } from '../utils/json-parser'
 import { logAgentCall } from "../utils/debug-log"
 import { validateSchema } from "../utils/schema-validator"
 import { type AgentError, throwIfAborted } from "../utils/error-msg"
+import { abortSessionRequest } from "@/context/global-sync/abort-active-sessions"
 
 export type RunChildSessionInput = {
   sync?: any
@@ -129,6 +130,12 @@ async function processAgentResult(params: {
     sessionID: childSessionID,
     parts: [{ type: "text", text: promptText }, ...(fileParts ?? [])],
   })
+  // promptAsync 已发出但返回前用户停止: 之前的 abort 可能先于 prompt 被服务端处理,
+  // prompt 返回后再按本次会话补偿取消一次,避免旧任务在取消之后启动。
+  if (signal?.aborted) {
+    await abortSessionRequest(client, childSessionID)
+    throw new Error("aborted")
+  }
 
   const stopWatch = watchRetryStatus(sync, childSessionID)
   try {
