@@ -159,7 +159,8 @@ export async function businessFixture(input: {
     const tail = textOf([...messages].reverse().find((message) => message.role === "user")?.content)
     if (/只输出 JSON 数组/.test(tail)) return reply("[]")
     if (tail.includes("CONTEXT CHECKPOINT COMPACTION")) return reply("## 摘要\n\n已保留的目标、文件与约束。")
-    const match = TAG.exec(userText)
+    // The run id is written at the end of the prompt; a file name may contain an earlier one.
+    const match = [...userText.matchAll(new RegExp(TAG.source, "g"))].at(-1) ?? null
     const script = match ? scripts.get(match[1]!) : undefined
     if (!match || !script || !body.tools?.length) {
       aux("unmatched", userText.slice(0, 120))

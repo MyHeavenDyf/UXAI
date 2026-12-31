@@ -688,9 +688,21 @@ export function checkUnchanged(input: { before: { path: string; sha256: string }
   })
 }
 
+const RECEIPT_NOTICE = /自动对账已达上限|提交结果未知|auto-?reconcil|receipt unknown/i
+
+/** A submission the product could not confirm and asks the user to handle by hand. */
+export function checkReceiptNotice(frames: Frame[]): Finding[] {
+  return frames.flatMap((frame) =>
+    frame.nodes
+      .filter((node) => shown(node) && RECEIPT_NOTICE.test(node.text))
+      .map((node) => finding("U08", "review", `出现提交回执对账提示：${node.text.replace(/\s+/g, " ").slice(0, 60)}`, frame.at, [node.id])),
+  )
+}
+
 /** Runs every frame-level rule over one captured sequence. */
 export function checkFrames(frames: Frame[]): Finding[] {
   return [
+    ...checkReceiptNotice(frames),
     ...checkSingleEcho(frames),
     ...checkSubtaskReceipts(frames),
     ...checkReasoningDuplicates(frames),

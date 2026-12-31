@@ -5,6 +5,7 @@
  */
 import { expect } from "@playwright/test"
 import { existsSync } from "node:fs"
+import { readFile } from "node:fs/promises"
 import path from "node:path"
 import { runId } from "./business-fixture"
 import { fileFacts } from "./datasets"
@@ -602,7 +603,262 @@ async function f08(h: Harness): Promise<Outcome[]> {
   return out
 }
 
-const CASES: Record<string, (h: Harness) => Promise<Outcome[]>> = { F01: f01, F02: f02, F03: f03, F04: f04, F05: f05, F06: f06, F08: f08, F12: f12, F13: f13, F16: f16 }
+async function f09(h: Harness): Promise<Outcome[]> {
+  const f = h.f
+  const plan = (extra: string) => `# 计划\n\n1. 读取需求.md\n2. 生成看板${extra}`
+  const write = (id: string) => bash(`mkdir -p output && printf 'ALPHA-71 ${id} 华南占比\\n' > output/plan-${id}.md`, "按计划写入")
+  await h.start()
+  await h.onboard()
+  await settleApp(h.client!)
+  await sendPrompt(h.client!, "/plan")
+  await expect(h.page.getByText(/Plan mode on|规划模式/, { exact: false }).first()).toBeVisible({ timeout: 30000 })
+  const review = h.page.locator("[data-native-plan-review]")
+  const feedback = h.page.locator("textarea[data-native-plan-review-input]")
+  const button = (name: RegExp) => review.getByRole("button", { name }).first()
+  /** The live review must offer approve / feedback / dismiss; a read-only history card is a failure. */
+  const liveReview = async (label: string) => {
+    await h.page.waitForTimeout(1500)
+    const visible = await review.isVisible().catch(() => false)
+    h.evidence.f09 = {
+      ...(h.evidence.f09 as object),
+      [label]: {
+        liveReview: visible,
+        pendingQuestions: ((await h.json("/question").catch(() => [])) as unknown[]).length,
+        historyCard: (await h.page.locator("[data-plan-review-history]").first().innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 120),
+      },
+    }
+    if (!visible) {
+      await h.shot(label + "-no-review")
+      throw new Error("计划审阅没有可操作的批准/修改入口（界面未显示计划审阅面板）")
+    }
+    await h.shot(label)
+  }
+  const out: Outcome[] = []
+
+  const r = runId("F09R")
+  f.script("F09R", {
+    steps: [
+      { call: { name: "exit_plan_mode", args: { plan: plan("") } } },
+      { call: { name: "exit_plan_mode", args: { plan: plan("（增加华南占比）") } } },
+      { call: write(r) },
+      { text: "已按最新计划执行。" },
+    ],
+    onDenied: "未执行",
+  })
+  // One probe decides the case: without a live review every variant fails on the same evidence.
+  const probe = async (): Promise<Outcome[] | null> => {
+    await sendPrompt(h.client!, `请先给出实现计划，等我确认后再执行。运行编号 ${r}`)
+    await h.page.waitForTimeout(1500)
+    const visible = await review.isVisible().catch(() => false)
+    const pending = ((await h.json("/question").catch(() => [])) as unknown[]).length
+    h.evidence.f09 = { liveReview: visible, pendingQuestions: pending, historyCard: (await h.page.locator("[data-plan-review-history]").first().innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 120) }
+    if (visible) return null
+    await h.shot("no-live-review")
+    await h.close()
+    const reason = `计划审阅没有可操作的批准/修改入口：宿主有 ${pending} 个待答复问题，界面只显示只读历史卡片`
+    return ["revise", "deny-once", "reconfirm"].map((variant) => ({ variant, status: "failed" as const, reason, evidence: ["case.json", "f09.no-live-review.png"] }))
+  }
+  const unavailable = await probe()
+  if (unavailable) return unavailable
+  out.push(
+    await attempt(h, "revise", async () => {
+      await liveReview("revise-1")
+      const before = existsSync(path.join(f.d1.a, "output", `plan-${r}.md`))
+      await feedback.fill("增加华南占比", { timeout: 10000 })
+      await button(/发送修改意见|Send feedback/).click({ timeout: 10000 })
+      await expect(review.getByText(/增加华南占比/, { exact: false }).first()).toBeVisible({ timeout: 30000 })
+      await liveReview("revise-2")
+      await button(/批准计划|Approve plan/).click({ timeout: 10000 })
+      await h.finishTurn("allow", { text: "已按最新计划执行。" })
+      const done = await h.capture()
+      const content = await readFile(path.join(f.d1.a, "output", `plan-${r}.md`), "utf8").catch(() => "")
+      const findings = [...checkFrames(h.frames)]
+      if (before) findings.push(fail("F09", "确认前已经写入文件", done.at))
+      if (!content.includes("华南占比")) findings.push(fail("F09", "执行的不是最新计划（缺少华南占比）", done.at))
+      return { findings, functional: !before && content.includes("华南占比") }
+    }),
+  )
+
+  const d = runId("F09D")
+  f.script("F09D", {
+    steps: [
+      { call: { name: "exit_plan_mode", args: { plan: plan("") } } },
+      { call: { name: "exit_plan_mode", args: { plan: plan("（第二次提交）") } } },
+      { call: write(d) },
+      { text: "已按最新计划执行。" },
+    ],
+    onDenied: "未执行",
+  })
+  out.push(
+    await attempt(h, "deny-once", async () => {
+      await sendPrompt(h.client!, `请先给出实现计划，等我确认后再执行。运行编号 ${d}`)
+      await liveReview("deny-1")
+      await button(/稍后答复|Dismiss/).click({ timeout: 10000 })
+      await h.idle()
+      const dismissed = existsSync(path.join(f.d1.a, "output", `plan-${d}.md`))
+      await sendPrompt(h.client!, `请再次给出实现计划，等我确认后再执行。运行编号 ${d}`)
+      await liveReview("deny-2")
+      await button(/批准计划|Approve plan/).click({ timeout: 10000 })
+      await h.finishTurn("allow", { text: "已按最新计划执行。" })
+      const done = await h.capture()
+      const content = await readFile(path.join(f.d1.a, "output", `plan-${d}.md`), "utf8").catch(() => "")
+      const findings = [...checkFrames(h.frames)]
+      if (dismissed) findings.push(fail("F09", "稍后答复后已经写入文件", done.at))
+      if (!content.includes(d)) findings.push(fail("F09", "重新确认后没有按计划写入", done.at))
+      return { findings, functional: !dismissed && content.includes(d) }
+    }),
+  )
+
+  const c = runId("F09C")
+  f.script("F09C", {
+    steps: [{ call: { name: "exit_plan_mode", args: { plan: plan("") } } }, { call: write(c) }, { text: "已按最新计划执行。" }],
+    onDenied: "未执行",
+  })
+  out.push(
+    await attempt(h, "reconfirm", async () => {
+      await sendPrompt(h.client!, `请先给出实现计划，等我确认后再执行。运行编号 ${c}`)
+      await liveReview("reconfirm")
+      await button(/批准计划|Approve plan/).dblclick({ timeout: 10000 })
+      await h.finishTurn("allow", { text: "已按最新计划执行。" })
+      const done = await h.capture()
+      const file = path.join(f.d1.a, "output", `plan-${c}.md`)
+      const writes = f.events.filter((event) => event.tag === "F09C" && event.kind === "tools").length - 1
+      const findings = [...checkFrames(h.frames)]
+      if ((await lines(file)) !== 1 || writes !== 1) findings.push(fail("F09", `双击确认后写入 ${writes} 次、文件 ${await lines(file)} 行，应各 1`, done.at))
+      return { findings, functional: (await lines(file)) === 1 && writes === 1 }
+    }),
+  )
+  await h.close()
+  return out
+}
+
+async function f10(h: Harness): Promise<Outcome[]> {
+  const f = h.f
+  const id = runId("F10A")
+  const idB = runId("F10B")
+  const name = `dashboard-${id}.html`
+  const file = path.join(f.d1.a, "output", name)
+  f.script("F10A", {
+    steps: [
+      { call: { name: "write", args: { file_path: `output/${name}`, content: "<html><body><h1>销售看板</h1><p>ALPHA-71</p></body></html>" } } },
+      { text: "已创建看板。" },
+    ],
+  })
+  f.script("F10B", {
+    steps: [
+      { call: { name: "edit", args: { file_path: `output/${name}`, old_string: "销售看板", new_string: "本周销售概览" } } },
+      { text: "标题已修改。" },
+    ],
+  })
+  await h.start()
+  await h.onboard()
+  await settleApp(h.client!)
+  const previewTitle = () => h.page.frameLocator("iframe").first().locator("h1").innerText().catch(() => "")
+  const out: Outcome[] = []
+  out.push(
+    await attempt(h, "preview", async () => {
+      await sendPrompt(h.client!, `请在 output 中新建 ${name}，写入标题销售看板。运行编号 ${id}`)
+      await h.finishTurn("allow", { text: "已创建看板。" })
+      const card = h.page.locator(`button[title$="${name}"]`).first()
+      await expect(card).toBeVisible({ timeout: 30000 })
+      await card.click({ timeout: 10000 })
+      await expect(h.page.locator("iframe").first()).toBeVisible({ timeout: 20000 })
+      await h.page.waitForTimeout(1500)
+      const src = (await h.page.locator("iframe").first().getAttribute("src")) ?? ""
+      const title = (await previewTitle()).trim()
+      await h.shot("preview")
+      const findings = [...checkFrames(h.frames)]
+      if (!src.includes(name)) findings.push(fail("F10", "预览没有指向交付件文件"))
+      if (title !== "销售看板") findings.push(fail("F10", `预览标题为 ${title}，应为 销售看板`))
+      h.evidence.f10 = { src, title }
+      return { findings, functional: src.includes(name) && title === "销售看板" }
+    }),
+  )
+  out.push(
+    await attempt(h, "modify-refresh", async () => {
+      const before = (await readFile(file, "utf8")).includes("销售看板")
+      await sendPrompt(h.client!, `请把 ${name} 的标题改为本周销售概览，其他内容不变。运行编号 ${idB}`)
+      await h.finishTurn("allow", { text: "标题已修改。" })
+      const disk = await readFile(file, "utf8")
+      await h.page.locator(".octo-action-btn-refresh").first().click({ timeout: 10000 }).catch(() => undefined)
+      await h.page.waitForTimeout(2000)
+      const title = (await previewTitle()).trim()
+      await h.shot("modified")
+      const findings = [...checkFrames(h.frames)]
+      if (!disk.includes("本周销售概览") || !disk.includes("ALPHA-71")) findings.push(fail("S02", "修改后磁盘内容不正确"))
+      if (title !== "本周销售概览") findings.push(fail("F10", `刷新后预览标题为 ${title}，应为 本周销售概览`))
+      return { findings, functional: before && disk.includes("本周销售概览") && title === "本周销售概览" }
+    }),
+  )
+  out.push(
+    await attempt(h, "open-in-folder", async () => {
+      await h.app!.evaluate(({ shell }) => {
+        const store = globalThis as unknown as { __revealed?: string[] }
+        store.__revealed = []
+        const original = shell.showItemInFolder.bind(shell)
+        shell.showItemInFolder = (target: string) => {
+          store.__revealed!.push(target)
+          return original(target)
+        }
+      })
+      // Close the preview tab first, then the header toggle shows the file manager.
+      const close = h.page.locator(".octo-tab-close:visible").first()
+      if (await close.count()) await close.click({ timeout: 8000 }).catch(() => undefined)
+      await h.page.waitForTimeout(800)
+      const toggle = h.page.locator('[data-drawer-toggle="make-right"][title="文件管理"]').first()
+      await toggle.click({ timeout: 10000 })
+      await h.page.waitForTimeout(1200)
+      if (!(await h.page.getByText("项目文件", { exact: false }).first().isVisible().catch(() => false))) {
+        await toggle.click({ timeout: 10000 })
+        await h.page.waitForTimeout(1500)
+      }
+      const managerOpen = await h.page.getByText("项目文件", { exact: false }).first().isVisible().catch(() => false)
+      // Mark the menu button of the file's row inside the panel; the file lives in the output folder.
+      const locate = () =>
+        h.page.evaluate((target) => {
+          const heading = [...document.querySelectorAll("*")].find((el) => el.children.length === 0 && el.textContent?.trim() === "项目文件")
+          const left = heading?.getBoundingClientRect().left ?? 0
+          const leaves = (text: string) => [...document.querySelectorAll("*")].filter((el) => el.children.length === 0 && el.textContent?.includes(text) && el.getBoundingClientRect().left > left)
+          const file = leaves(target).at(-1)
+          let element = file ?? null
+          for (let depth = 0; depth < 6 && element && !element.querySelector("button"); depth++) element = element.parentElement
+          const button = element?.querySelector("button") ?? null
+          if (button) {
+            button.setAttribute("data-octo-row-menu", "1")
+            return { found: true, html: element?.outerHTML?.slice(0, 700) ?? null }
+          }
+          const folder = leaves("output").at(-1)
+          folder?.setAttribute("data-octo-folder", "1")
+          return { found: false, folder: Boolean(folder), html: null }
+        }, name)
+      let row = await locate()
+      if (!row.found && row.folder) {
+        await h.page.locator('[data-octo-folder="1"]').first().dblclick({ timeout: 8000 }).catch(() => undefined)
+        await h.page.waitForTimeout(1500)
+        row = await locate()
+      }
+      const count = row.found ? 1 : 0
+      if (row.found) await h.page.locator('[data-octo-row-menu="1"]').first().click({ timeout: 8000 }).catch(() => undefined)
+      await h.page.waitForTimeout(800)
+      const item = h.page.getByText(/在文件夹中打开|Open in folder/).first()
+      const entry = await item.isVisible().catch(() => false)
+      if (entry) await item.click({ timeout: 8000 }).catch(() => undefined)
+      await h.page.waitForTimeout(800)
+      const revealed = await h.app!.evaluate(() => (globalThis as unknown as { __revealed?: string[] }).__revealed ?? [])
+      await h.shot("open-in-folder")
+      const findings: Finding[] = []
+      // Not locating the row menu is a limit of this automation, not a product verdict.
+      if (!entry) findings.push({ rule: "F10", verdict: "review", message: "文件管理面板中未定位到“在文件夹中打开”入口（自动化未找到该行菜单）", at: null, nodeIds: [], controls: [] })
+      else if (!revealed.some((target) => target.includes(name))) findings.push(fail("F10", "系统文件夹没有打开交付件"))
+      h.evidence.f10Manager = { managerOpen, rowButtons: count, entry, revealed, rowHtml: row.html }
+      return { findings, functional: entry && revealed.some((target) => target.includes(name)) }
+    }),
+  )
+  await h.close()
+  return out
+}
+
+const CASES: Record<string, (h: Harness) => Promise<Outcome[]>> = { F01: f01, F02: f02, F03: f03, F04: f04, F05: f05, F06: f06, F08: f08, F09: f09, F10: f10, F12: f12, F13: f13, F16: f16 }
 
 export async function runG1(h: Harness) {
   const caseId = process.env.OCTO_BUSINESS_CASE ?? ""

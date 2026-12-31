@@ -132,7 +132,7 @@ export class Harness {
    * model keeps calling tools after the file exists, so the turn — not the file — decides when to stop.
    */
   async finishTurn(decision: "allow" | "deny", options: { text?: string; timeout?: number; onDialog?: () => Promise<void> } = {}) {
-    const deadline = Date.now() + (options.timeout ?? 900000)
+    const deadline = Date.now() + (options.timeout ?? (mode === "B" ? 240000 : 900000))
     const dialog = this.page.locator('[data-component="permission-dialog"]')
     const submit = this.page.locator('[data-action="prompt-submit"]:visible').first()
     const idleAfter = mode === "B" ? 2500 : 6000
