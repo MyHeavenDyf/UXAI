@@ -21,6 +21,8 @@ plugin({
 const taskWriteCalls: Array<{ sessionID: string; input: Record<string, unknown> }> = []
 const taskCreateCalls: Array<{ sessionID: string; input: Record<string, unknown> }> = []
 let taskWriteError: unknown
+let capabilitiesPayload: unknown
+let capabilitiesError: unknown
 const toasts: Array<{ title?: string; description?: string; variant?: string }> = []
 const jobReadCalls: Array<[string, string, number]> = []
 const jobKillCalls: Array<[string, string]> = []
@@ -206,6 +208,10 @@ if (process.env.OCTO_M13_UI_TEST) {
         if (taskWriteError !== undefined) throw taskWriteError
         return { live: true, task: { id: String(input.taskId), revision: Number(input.expectedRevision) + 1 } }
       },
+      capabilities: async () => {
+        if (capabilitiesError !== undefined) throw capabilitiesError
+        return capabilitiesPayload
+      },
       teamTaskCreate: async (sessionID: string, input: Record<string, unknown>) => {
         taskCreateCalls.push({ sessionID, input })
         if (taskWriteError !== undefined) throw taskWriteError
@@ -342,6 +348,46 @@ describeM13("M13 native collaboration panel", () => {
     menu.click()
     return waitFor(() => root.querySelector('[data-native-team-task-action="complete"]') !== null)
   }
+
+  test("C01 hides a section only when the host positively declares it closed", async () => {
+    capabilitiesPayload = {
+      subagents: true,
+      agentTeams: true,
+      jobs: true,
+      agentPresets: true,
+      mcpManager: true,
+      compaction: true,
+      toolResultPruner: true,
+      tokenMeter: true,
+      exposed: { jobs: true },
+      exposedDeclared: true,
+    }
+    const { root, dispose } = mountPanel()
+    try {
+      await openPanel(root)
+      expect(await waitFor(() => root.querySelector("[data-native-job]") !== null)).toBe(true)
+      expect(root.querySelector("[data-native-team-task]")).toBeNull()
+      expect(root.querySelector("[data-native-team-member]")).toBeNull()
+    } finally {
+      capabilitiesPayload = undefined
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("C01 a failed capability read never hides a working section", async () => {
+    capabilitiesError = new Error("offline")
+    const { root, dispose } = mountPanel()
+    try {
+      await openPanel(root)
+      expect(await waitFor(() => root.querySelector("[data-native-team-task]") !== null)).toBe(true)
+      expect(await waitFor(() => root.querySelector("[data-native-job]") !== null)).toBe(true)
+    } finally {
+      capabilitiesError = undefined
+      dispose()
+      root.remove()
+    }
+  })
 
   test("C10 a task write carries the revision the row was read at", async () => {
     taskWriteCalls.length = 0

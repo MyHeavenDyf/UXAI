@@ -1586,6 +1586,8 @@ export const dict = {
   "sidebar.canvas": "画布",
   "sidebar.conversation": "对话",
   "sidebar.untitled": "无标题",
+  "sidebar.attention.permission": "待授权",
+  "sidebar.attention.question": "待答复",
   "sidebar.moveGroupFailed": "移动分组失败",
   "sidebar.removeGroupFailed": "移出分组失败",
   "sidebar.renameFailed": "重命名失败",

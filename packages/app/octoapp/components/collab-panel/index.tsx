@@ -28,6 +28,7 @@ import { JobSection } from "./job-section"
 import { MemberSection } from "./member-section"
 import { TaskSection, type TaskWriteAction } from "./task-section"
 import { showOctoToast } from "@/pages/make/components/octo-toast"
+import type { RuntimeCapabilitiesPayload } from "@/utils/runtime-capability-state"
 import type {
   FileEntry,
   JobEntry,
@@ -779,6 +780,29 @@ export function NativeCollabPanel(props: {
     }
   }
 
+  // C01: a section is hidden only on positive evidence that the product does
+  // not open the capability. A pending, failed or unknown read keeps today's
+  // behaviour — a transient failure must never hide a working surface, and an
+  // un-upgraded host that declares nothing is not evidence either.
+  const [capabilities, setCapabilities] = createSignal<RuntimeCapabilitiesPayload>()
+  let capabilityEpoch = 0
+  createEffect(() => {
+    const sessionID = props.sessionID
+    if (typeof composition.capabilities !== "function") return
+    const epoch = ++capabilityEpoch
+    void composition
+      .capabilities()
+      .then((payload) => {
+        if (epoch === capabilityEpoch && sessionID === props.sessionID) setCapabilities(payload)
+      })
+      .catch(() => {})
+  })
+  const provenNotOpen = (key: "agentTeams" | "jobs") => {
+    const payload = capabilities()
+    if (!payload || payload.exposedDeclared !== true) return false
+    return payload.exposed?.[key] !== true
+  }
+
   const tasks = createMemo(() => state.team?.tasks ?? [])
   const taskCount = createMemo(() => tasks().length)
   const jobCount = createMemo(() => state.jobs.length)
@@ -1112,7 +1136,7 @@ export function NativeCollabPanel(props: {
               </div>
             </Show>
 
-            <Show when={teamVisible()}>
+            <Show when={teamVisible() && !provenNotOpen("agentTeams")}>
               <TaskSection
                 tasks={tasks()}
                 closed={state.team?.enabled === false}
@@ -1139,7 +1163,7 @@ export function NativeCollabPanel(props: {
               />
             </Show>
 
-            <Show when={childMembers().length > 0}>
+            <Show when={childMembers().length > 0 && !provenNotOpen("agentTeams")}>
               <MemberSection
                 members={childMembers()}
                 expanded={state.showAll.members === true}
@@ -1191,7 +1215,7 @@ export function NativeCollabPanel(props: {
               />
             </Show>
 
-            <Show when={state.jobs.length > 0}>
+            <Show when={state.jobs.length > 0 && !provenNotOpen("jobs")}>
               <JobSection
                 jobs={state.jobs}
                 expanded={state.showAll.jobs === true}

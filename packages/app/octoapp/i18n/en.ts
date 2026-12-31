@@ -1638,6 +1638,8 @@ export const dict = {
   "sidebar.canvas": "Canvas",
   "sidebar.conversation": "Conversation",
   "sidebar.untitled": "Untitled",
+  "sidebar.attention.permission": "Needs approval",
+  "sidebar.attention.question": "Needs an answer",
   "sidebar.moveGroupFailed": "Failed to move to group",
   "sidebar.removeGroupFailed": "Failed to remove from group",
   "sidebar.renameFailed": "Rename failed",
