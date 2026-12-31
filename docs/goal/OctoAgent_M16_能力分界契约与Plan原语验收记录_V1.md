@@ -215,3 +215,12 @@ R5 结果:PASS 3(看板渲染+实时更新 ≤2.4s 含容错改派实证;agent-i
 - 0.4 语义澄清(手册校正):团队启用为根会话级(agentTeams.setEnabled root-only,落 journal team/mode),非 profile 级;profile 只按引擎掩码工具暴露;启用是看板工具可见性的前置(启用前模型走 subagent 派发)。
 - 方案 V1.1 的"board SSE"表述与实际不符——更新机制=根会话事件流触发 REST 重拉(4s 轮询分辨率上界+300ms 去抖),无看板专用 SSE 事件类型。
 - 备查:成员行显示原始 dsh:uuid(agent 名未传播,R4 同源);开关失败残留空会话;子会话 events 404 console 噪音。
+
+### 第十八批(R6 Workflow 降级:2 PASS,无崩溃级缺陷)
+
+R6 结果:PASS 2/2(前端入口降级——崩溃口径;旧会话轨迹只读——含合成事件注入的正向验证)。**零 console error / pageerror / HTTP≥400,无 JS 崩溃**。
+
+- **前端入口行为**:addon 菜单"工作流"项、slash `/workflow`、WorkflowIntentChip 全部照常可见可点,chip 开关/清除/发送后自动清除均正常,NativeWorkflowPanel 不渲染。发送含工作流意图的消息:模型以 **subagent 并行派发自然降级**(两子代理+两文件落盘),journal 34 工具中 workflow 工具不存在(服务端证据)。
+- **旧会话轨迹**:全量 56 会话 journal 零 tool-workflow 事件(0.3 会话曾提供工具但从未调用)→ 无旧 workflow 会话。旧 0.3 会话 UI 加载零报错。合成事件注入验证:注入 6 个 log-only 事件→ workflow-trace 精确返回→ 注入后恢复干净。错误帧格式→500(不静默)。
+- **W-1(产品决策开口,未修)**:入口未隐藏/未禁用、无"已移除"提示,synthetic 文案仍引导模型使用已不存在的 workflow 工具。root:make/index.tsx 的 workflowAddonSlot(L5924)与 builtin.workflow(L2437)无版本/能力门控。与方案 §8.4 的产品决策对应——建议:决策前先加 0.4 能力门控或提示文案。
+- 方案 V1.1 §1.6 的"board SSE"表述已在 R5 校正(根会话事件流触发 REST 重拉);R6 补:workflow-trace API 读路径健康(shared-frozen 事件状态)。
