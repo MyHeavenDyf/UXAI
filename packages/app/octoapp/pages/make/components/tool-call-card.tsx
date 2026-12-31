@@ -1,4 +1,5 @@
 import { createMemo, createRoot, createSignal, For, Index, onCleanup, Show, type JSX } from "solid-js"
+import { designToolRedactor } from "../utils/design-preview"
 import type { ToolCallStatus } from "../utils/tool-interruption"
 
 export type { ToolCallStatus }
@@ -12,6 +13,7 @@ export type ToolCallInfo = {
   output?: string
   filePath?: string
   displayName?: string
+  error?: string
   exitCode?: number
 }
 
@@ -150,35 +152,41 @@ function GroupStatusBadge(props: { calls: readonly ToolCallInfo[] }): JSX.Elemen
   )
 }
 
-function SingleToolCard(props: { call: () => ToolCallInfo }): JSX.Element {
+type RedactText = (text: string) => string
+
+function SingleToolCard(props: { call: () => ToolCallInfo; redactText: RedactText }): JSX.Element {
   const family = createMemo(() => toolFamily(props.call().name))
   const label = createMemo(() => FAMILY_LABEL[family()])
+  // 脱敏后再取文件名或截断命令，悬浮提示也使用同一份文本。
+  const detail = createMemo(() => {
+    const call = props.call()
+    const text = call.filePath || call.input?.command
+    return typeof text === "string" ? props.redactText(text) : undefined
+  })
+  const missingFile = createMemo(() => {
+    const call = props.call()
+    if (call.status !== "error" || call.name !== "read" || typeof call.error !== "string") return undefined
+    if (!/^file not found[:：]/i.test(call.error)) return undefined
+    const summary = props.redactText(call.error).split("\n")[0]
+    return summary.startsWith("未找到设计") ? summary : undefined
+  })
   const summary = createMemo(() => {
-    const input = props.call().input
-    if (!input) return ""
-    if (props.call().filePath) return props.call().filePath!.split(/[/\\]/).pop() ?? props.call().filePath!
-    if (typeof input.command === "string") return input.command.length > 60 ? input.command.slice(0, 60) + "…" : input.command
-    if (typeof input.pattern === "string") return input.pattern
-    if (typeof input.query === "string") return input.query
-
-    // 技能调用：优先使用 displayName
-    if (props.call().displayName) return props.call().displayName!
-    if (typeof input.name === "string") return input.name
-
-    return ""
+    const missing = missingFile()
+    if (missing) return missing
+    const call = props.call()
+    const text = detail()
+    if (text && call.filePath) return text.split(/[/\\]/).pop()
+    if (text) return text.length > 60 ? text.slice(0, 60) + "…" : text
+    const value = [call.input?.pattern, call.input?.query, call.displayName, call.input?.name]
+      .find((item) => typeof item === "string")
+    return value ? props.redactText(value) : ""
   })
   const tooltipText = createMemo(() => {
-    const input = props.call().input
-    const base = props.call().filePath
-      ? props.call().filePath
-      : typeof input?.command === "string"
-        ? input.command
-        : undefined
     const exit =
       props.call().status === "error" && props.call().exitCode !== undefined
         ? `退出码 ${props.call().exitCode}`
         : undefined
-    return [base, exit].filter(Boolean).join("\n") || undefined
+    return [detail(), exit].filter(Boolean).join("\n") || undefined
   })
   return (
     <div
@@ -226,6 +234,7 @@ function groupByFamily(calls: ToolCallInfo[]): GroupedToolCalls[] {
 
 function ToolGroupCard(props: {
   group: GroupedToolCalls
+  redactText: RedactText
   expandedGroups?: Record<string, boolean>
   onGroupToggle?: (key: string, open: boolean) => void
 }): JSX.Element {
@@ -279,7 +288,7 @@ function ToolGroupCard(props: {
             <div class="mt-2 flex flex-col gap-2">
               {/* Index 按位置复用 DOM 节点：调用对象更新/追加时不会重建已展开的条目 */}
               <Index each={props.group.calls}>
-                {(call) => <SingleToolCard call={call} />}
+                {(call) => <SingleToolCard call={call} redactText={props.redactText} />}
               </Index>
             </div>
           </Show>
@@ -287,7 +296,7 @@ function ToolGroupCard(props: {
       }
     >
       <Index each={props.group.calls}>
-        {(call) => <SingleToolCard call={call} />}
+        {(call) => <SingleToolCard call={call} redactText={props.redactText} />}
       </Index>
     </Show>
   )
@@ -295,10 +304,12 @@ function ToolGroupCard(props: {
 
 export function ToolCallGroupCard(props: {
   calls: ToolCallInfo[]
+  redactText?: RedactText
   expandedGroups?: Record<string, boolean>
   onGroupToggle?: (key: string, open: boolean) => void
 }): JSX.Element {
   const specs = createMemo(() => groupByFamily(props.calls))
+  const redact = createMemo(() => props.redactText ?? designToolRedactor(props.calls))
   const specsByKey = createMemo(() => new Map(specs().map((spec) => [spec.key, spec])))
   // 稳定分组对象 + 独立响应式数据：同一 key 的分组只创建一次，工具状态/新增调用
   // 只更新该分组自己的 calls，<For> 不会重挂载分组组件、丢失展开状态。
@@ -337,6 +348,7 @@ export function ToolCallGroupCard(props: {
         {(group) => (
           <ToolGroupCard
             group={group}
+            redactText={redact()}
             expandedGroups={props.expandedGroups}
             onGroupToggle={props.onGroupToggle}
           />

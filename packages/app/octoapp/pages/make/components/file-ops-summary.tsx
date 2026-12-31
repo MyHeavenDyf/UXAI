@@ -1,4 +1,5 @@
 import { createMemo, createSignal, Show, For, type JSX } from "solid-js"
+import { designToolRedactor } from "../utils/design-preview"
 import type { ToolCallInfo } from "./tool-call-card"
 
 type FileOpKind = "read" | "write" | "edit"
@@ -17,7 +18,7 @@ function classifyOp(name: string): FileOpKind | null {
   return null
 }
 
-export function deriveFileOps(calls: ToolCallInfo[]): FileOpEntry[] {
+export function deriveFileOps(calls: ToolCallInfo[], redact = designToolRedactor(calls)): FileOpEntry[] {
   const map = new Map<string, FileOpEntry>()
   for (const call of calls) {
     const op = classifyOp(call.name)
@@ -28,9 +29,10 @@ export function deriveFileOps(calls: ToolCallInfo[]): FileOpEntry[] {
       if (call.status === "error" || call.status === "cancelled" || call.status === "interrupted" || call.status === "unknown") existing.status = "error"
       else if (call.status === "running" && existing.status !== "error") existing.status = "running"
     } else {
+      const path = redact(call.filePath)
       map.set(call.filePath, {
-        path: call.filePath,
-        name: call.filePath.split(/[/\\]/).pop() ?? call.filePath,
+        path,
+        name: path.split(/[/\\]/).pop() ?? path,
         ops: [op],
         status: call.status === "running" ? "running" : call.status === "done" ? "done" : "error",
       })
@@ -59,8 +61,8 @@ function OpBadge(props: { op: FileOpKind }): JSX.Element {
 
 const FILE_OPS_MAX_VISIBLE = 3
 
-export function FileOpsSummary(props: { calls: ToolCallInfo[] }): JSX.Element {
-  const entries = createMemo(() => deriveFileOps(props.calls))
+export function FileOpsSummary(props: { calls: ToolCallInfo[]; redactText?: (text: string) => string }): JSX.Element {
+  const entries = createMemo(() => deriveFileOps(props.calls, props.redactText))
   const [expanded, setExpanded] = createSignal(false)
   const hasOverflow = createMemo(() => entries().length > FILE_OPS_MAX_VISIBLE)
   const visibleEntries = createMemo(() =>

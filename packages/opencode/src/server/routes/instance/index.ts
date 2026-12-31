@@ -7,6 +7,7 @@ import { Flag } from "@opencode-ai/core/flag/flag"
 import z from "zod"
 import { Format } from "@/format"
 import { ArtifactRoutes } from "./artifact"
+import { DesignPreview } from "./design-preview"
 import { CommentRoutes } from "./comment"
 import { ScheduleRoutes } from "./schedule"
 import { TuiRoutes } from "./tui"
@@ -79,6 +80,7 @@ export const InstanceRoutes = (upgrade: UpgradeWebSocket, opts?: CorsOptions): H
   const context = Context.empty() as Context.Context<unknown>
 
   app.all("/api/*", (c) => handler(c.req.raw, context))
+  app.get(DesignPreview.route, (c) => DesignPreview.serve(c.req.url, c.req.header("Range"), c.req.header("Authorization")))
 
   if (Flag.OPENCODE_EXPERIMENTAL_HTTPAPI) {
     app.get(EventPaths.event, (c) => handler(c.req.raw, context))

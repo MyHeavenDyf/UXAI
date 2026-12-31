@@ -1,7 +1,7 @@
 import { createResource, Show, Switch, Match, createSignal, createEffect, createMemo, onCleanup } from "solid-js"
 import type { JSX } from "solid-js"
 import type { ArtifactFile, ArtifactScope } from "../../utils/artifact-file-api"
-import { fetchArtifactContent, getArtifactServeUrl, pathToLocalUrl, isElectronDesktop, formatFileSize, formatTimeAgo } from "../../utils/artifact-file-api"
+import { createDesignPreviewSource, designPreviewCandidate, fetchArtifactContent, getArtifactServeUrl, pathToLocalUrl, isElectronDesktop, formatFileSize, formatTimeAgo } from "../../utils/artifact-file-api"
 import { Icon } from "@opencode-ai/ui/icon"
 import { Button } from "@opencode-ai/ui/button"
 import { highlightCode, getLanguageFromFilename } from "../../utils/code-highlight"
@@ -56,6 +56,10 @@ export function PreviewPane(props: Props): JSX.Element {
   const isVideo = () => props.file.mime.startsWith("video/")
   const isAudio = () => props.file.mime.startsWith("audio/")
   const isHtml = () => props.file.mime === "text/html" || props.file.kind === "html"
+  const designSource = createDesignPreviewSource(
+    () => designPreviewCandidate(props.file.path, props.sdkUrl, props.sdkDirectory),
+    () => props.file.mtime,
+  )
   const isMarkdown = () => props.file.mime === "text/markdown" || props.file.kind === "markdown"
   const isCode = isCodeKind
 
@@ -148,40 +152,22 @@ export function PreviewPane(props: Props): JSX.Element {
             </Match>
 
             <Match when={isHtml()}>
-              <Show
-                when={isElectronDesktop()}
-                fallback={
-                  <iframe
-                    src={getArtifactServeUrl(props.sdkUrl, props.sdkDirectory, props.file.sessionId, props.file.relativePath, props.scope)}
-                    sandbox="allow-scripts"
-                    style={{
-                      position: "absolute",
-                      top: "0",
-                      left: "0",
-                      width: "1920px",
-                      height: "1080px",
-                      border: "0",
-                      transform: `scale(${htmlScale()})`,
-                      "transform-origin": "top left",
-                    }}
-                  />
-                }
-              >
-                <iframe
-                  src={`${pathToLocalUrl(props.file.path)}?v=${props.file.mtime}`}
-                  sandbox="allow-scripts"
-                  style={{
-                    position: "absolute",
-                    top: "0",
-                    left: "0",
-                    width: "1920px",
-                    height: "1080px",
-                    border: "0",
-                    transform: `scale(${htmlScale()})`,
-                    "transform-origin": "top left",
-                  }}
-                />
-              </Show>
+              <iframe
+                src={designSource() ?? (isElectronDesktop()
+                  ? `${pathToLocalUrl(props.file.path)}?v=${props.file.mtime}`
+                  : getArtifactServeUrl(props.sdkUrl, props.sdkDirectory, props.file.sessionId, props.file.relativePath, props.scope))}
+                sandbox="allow-scripts"
+                style={{
+                  position: "absolute",
+                  top: "0",
+                  left: "0",
+                  width: "1920px",
+                  height: "1080px",
+                  border: "0",
+                  transform: `scale(${htmlScale()})`,
+                  "transform-origin": "top left",
+                }}
+              />
             </Match>
 
             <Match when={isMarkdown()}>

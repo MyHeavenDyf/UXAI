@@ -33,7 +33,7 @@ export const BUILTIN_MCP_SERVERS: Record<string, ConfigMCP.Info> = {
     command: [
       "npx",
       "-y",
-      "https://cmc.centralrepo.rnd.huawei.com/artifactory/product_npm/@hui/octo-mcp/-/@hui/octo-mcp-1.0.9.tgz",
+      "https://cmc.centralrepo.rnd.huawei.com/artifactory/product_npm/@hui/octo-mcp/-/@hui/octo-mcp-1.0.12.tgz",
     ],
     environment: {
       NPM_CONFIG_REGISTRY: "https://cmc.centralrepo.rnd.huawei.com/artifactory/api/npm/npm-central-repo/",

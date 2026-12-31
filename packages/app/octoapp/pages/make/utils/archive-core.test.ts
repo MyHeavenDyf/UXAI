@@ -6,7 +6,7 @@
  *
  * 运行: bun test --preload ./happydom.ts ./octoapp/pages/make/utils/archive-core.test.ts（在 packages/app 下）
  */
-import { describe, expect, test } from "bun:test"
+import { describe, expect, spyOn, test } from "bun:test"
 import { archivableCodeWrite, archivableFolderWrite, archiveCodeHtmlFile, isArchivableHtmlWrite } from "./archive-core"
 
 describe("archivableCodeWrite（code 模式 html 产物判定）", () => {
@@ -89,5 +89,35 @@ describe("archiveCodeHtmlFile（管线门禁）", () => {
 
   test("enabled false → 不起管线（false，不登记追踪）", () => {
     expect(archiveCodeHtmlFile({ ...base, enabled: () => false, onSettled: () => {} })).toBe(false)
+  })
+
+  test("同名普通 HTML 可进入归档，已导入或校验失败的副本跳过且结束追踪", async () => {
+    const api = Object.getOwnPropertyDescriptor(window, "api")
+    Object.defineProperty(window, "api", { configurable: true, value: {} })
+    const fetcher = spyOn(globalThis, "fetch")
+    try {
+      for (const filePath of [
+        "/w/output/D2C_首页/index.html",
+        "/w/.octo/ses_123/outputs/D2C_首页 PC (2)/index.html",
+        "/w/output/D2C_首页/home.html",
+        "/w/归档/副本/step.HTM",
+        "/w/home.html",
+      ]) {
+        for (const kind of ["plain", "design", "invalid"]) {
+          fetcher.mockResolvedValueOnce(kind === "invalid" ? new Response(null, { status: 404 }) : Response.json({ kind }))
+          let checks = 0
+          await new Promise<void>((done) => {
+            // 普通文件重新检查归档开关时关闭它，避免实际上传。
+            const enabled = () => ++checks === 1
+            expect(archiveCodeHtmlFile({ ...base, filePath, enabled, onSettled: () => done() })).toBe(true)
+          })
+          expect(checks).toBe(kind === "plain" ? 2 : 1)
+        }
+      }
+    } finally {
+      fetcher.mockRestore()
+      if (api) Object.defineProperty(window, "api", api)
+      else Reflect.deleteProperty(window, "api")
+    }
   })
 })

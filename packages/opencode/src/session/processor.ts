@@ -118,6 +118,7 @@ type Input = {
   assistantMessage: MessageV2.Assistant
   sessionID: SessionID
   model: Provider.Model
+  isDelivered?: () => boolean
 }
 
 export interface Interface {
@@ -1811,6 +1812,11 @@ export const layer: Layer.Layer<
                 if (aborted) {
                   failureHandled = true
                   logFailureOutcome(error, "cancelled")
+                  return
+                }
+                // A completed delivery needs no continuation even if the transport closed before finish.
+                if (input.isDelivered?.() && SessionRecovery.isContinuationFailure(error)) {
+                  ctx.assistantMessage.finish ??= "tool-calls"
                   return
                 }
                 const result = yield* Effect.exit(

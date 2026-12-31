@@ -21,6 +21,8 @@ import { loadSkillsFromPanel } from "@/utils/skill-config"
 import { MANUAL_CONTINUE_HEADERS, MANUAL_INTERACTION } from "@/utils/manual-interaction"
 import { lastSessionUserMessage, syncSessionModel } from "@/pages/session/session-model-helpers"
 import {
+  checkDesignPreview,
+  designPreviewCandidate,
   fetchArtifactList,
   fetchArtifactContent,
   formatFileSize,
@@ -68,6 +70,7 @@ import { useGlobalSync } from "@/context/global-sync"
 import { dropSessionCaches } from "@/context/global-sync/session-cache"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { SDKProvider, useSDK } from "@/context/sdk"
+import { useServer } from "@/context/server"
 import { Identifier } from "@/utils/id"
 import { captureSourceSnapshot, redactDeliveryError, type SourceBaseline } from "./utils/fastui-delivery-notice"
 import { SyncProvider, useSync } from "@/context/sync"
@@ -202,6 +205,7 @@ import { autoSaveArtifact, inferArtifactFilePath, sanitizeFilename, extractFileC
 import { parseAllArtifactsFromText, dedupeArtifactCards } from "./utils/artifact-cards"
 import { getFileIcon as getFileKindIcon } from "./icons/file-type-icons"
 import { persistTabChanges, tabToOutputCard } from "./utils/tab-persistence"
+import { createDesignPreviewListener, designCommandPart, hasPendingDesign } from "./utils/design-preview"
 import { saveSessionTabs, loadSessionTabs } from "./utils/tab-state-store"
 import { keepMountedRowIndices } from "./utils/keep-mounted-rows"
 import { createExpandedTurnRows } from "./utils/expanded-turn-rows"
@@ -356,6 +360,7 @@ function MakeContent() {
   const globalSync = useGlobalSync()
   const globalSDK = useGlobalSDK()
   const sdk = useSDK()
+  const server = useServer()
   const providers = useProviders()
   const permission = usePermission()
   const approvalDraft = createPermissionApprovalDraft()
@@ -407,6 +412,7 @@ function MakeContent() {
   const projectSelection = useProjectSelection()
   // 代码类型工作区:session 只隔离对话不隔离产物 (统一文件树:产物/上传落项目根,标注走 .octo/comments)
   const isProjectScope = () => workspaceKind() === "code"
+  const designScope = () => isProjectScope() ? "project" : "session"
 
   // 评估状态上下文:assessment-state 按此推导评审文件路径与状态文件路径。
   
@@ -1326,11 +1332,26 @@ const sessionMessagesLoaded = createMemo(() => {
   // 切走了直接丢弃（基线已记录，用户可从文件面板手动打开）。
   const globalToolCallMap = new Map<string, { tool: string; path?: string }>()
   const pendingCodeArtifactTabs = new Map<string, Set<string>>()
+  const onDesignPreview = createDesignPreviewListener()
+  function openDesignPreview(part: unknown, submitted?: string) {
+    const card = onDesignPreview(part, params.id, sdk.directory, submitted)
+    if (!card) return false
+    setFilesRefreshKey((k) => k + 1)
+    void handleOpenResult(card)
+    return true
+  }
+  // 工具完成事件可能在 SSE 重连时丢失。只用刚发出的请求补开，切换会话后仍停止后续 Skill。
+  function finishDesign(sessionID: string, parts?: readonly unknown[]) {
+    if (!hasPendingDesign(parts)) return false
+    openDesignPreview(parts, sessionID)
+    return true
+  }
   const doneToolPaths = new Map<string, Set<string>>()
   createEffect(() => {
     const unsub = sdk.event.listen((evt) => {
       const e = evt.details
       const props = e.properties as Record<string, unknown> | undefined
+      if (e.type === "message.part.updated" && openDesignPreview(props?.part)) return
       const eventSessionID = props?.sessionID as string | undefined
       if (!eventSessionID) return
 
@@ -2664,7 +2685,9 @@ const sessionMessagesLoaded = createMemo(() => {
   async function executeSessionCommand(input: Parameters<typeof sdk.client.session.command>[0]) {
     try {
       const result = await sdk.client.session.command(input)
-      if (input.command !== "compact" && input.command !== "summarize") return true
+      if (input.command !== "compact" && input.command !== "summarize") {
+        return finishDesign(input.sessionID, result.data?.parts) ? "design-stopped" : true
+      }
 
       const info = result.data?.info
       if (info && info.summary === true && info.finish && !info.error) {
@@ -4574,40 +4597,42 @@ const sessionMessagesLoaded = createMemo(() => {
     try {
       if (handoff && handoff.childSessionId === planSid && handoff.skills.length > 0) {
         const commandRequest = getCommandRequest(getModelRequest(modelKey))
-        const skillPrompt = `${message}\n\n用户选择的 Skill：\n${handoff.skills.map((skill) => `/${skill.name}`).join("\n")}\n\n请执行并应用上述 Skill，同时严格遵循已确认的设计方案。`
+        const names = handoff.skills.map((skill) => skill.name)
+        const skillPrompt = `${message}\n\n用户选择的 Skill：\n${names.map((name) => `/${name}`).join("\n")}\n\n请执行并应用上述 Skill，同时严格遵循已确认的设计方案。`
         // 与 sendMessage 命令路径同款：前缀作为 synthetic part，服务端排在模板 parts 之后，
         // 渲染端只取第一个 text part（skill 模板文本），前缀不会显示。
-        let prefixInjected = false
-        for (const skill of handoff.skills) {
+        for (const [index, name] of names.entries()) {
           // 记录发送开始时间（每次 skill 命令前重新设置，支持多 skill 逐条追踪）
           messageTimingMap.set(mainSid, {
             startTime: Date.now(),
             inputText: cmd.slice(0, 30)
           })
-          await sdk.client.session.command({
+          const result = await sdk.client.session.command({
             sessionID: mainSid,
-            command: skill.name,
+            command: name,
             arguments: skillPrompt,
             agent: "octo_make",
             ...commandRequest,
-            parts: !prefixInjected && artifactFolderPrefix
-              ? [{ type: "text" as const, text: artifactFolderPrefix, synthetic: true }]
-              : undefined,
+            parts: [designCommandPart(artifactFolderPrefix, designScope(), names, index)],
           })
-          prefixInjected = true
+          if (finishDesign(mainSid, result.data?.parts)) break
         }
       } else {
         // 无 Skill 时走普通 prompt；避免确认消息被 command 分支误拆。
         // displayText 已写入 part metadata，渲染端从同步回来的 part 读取——
         // 产物目录前缀拼进 text 与方案内容走同一条隐藏通道，气泡仍只显示 [confirm-plan xxx]。
         const promptText = artifactFolderPrefix ? artifactFolderPrefix + "\n" + message : message
-        await sdk.client.session.prompt({
+        const result = await sdk.client.session.prompt({
           sessionID: mainSid,
           agent: "octo_make",
           ...getModelRequest(modelKey),
           extra: MANUAL_INTERACTION,
-          parts: [{ type: "text", text: promptText, metadata: { displayText: cmd } }],
+          parts: [{
+            type: "text", text: promptText,
+            metadata: { displayText: cmd, octoDesignScope: designScope(), octoPlanLength: planContent.length },
+          }],
         })
+        finishDesign(mainSid, result.data?.parts)
       }
     } catch (err) {
       console.error("[MakePage] confirm plan to main session failed", err)
@@ -5614,6 +5639,27 @@ const sessionMessagesLoaded = createMemo(() => {
     setResultViewMode("plan")
   }
 
+  async function saveResultTab(tab: ResultTab) {
+    const options = {
+      sessionId: params.id!,
+      projectDir: projectDir(),
+      sdkUrl: sdk.url,
+      sdkDirectory: sdk.directory || "",
+      snapshotStore,
+      refreshSnapshots,
+      skipSnapshot: tab.type !== "design-plan",
+      workspaceKind: workspaceKind(),
+    }
+    const url = designPreviewCandidate(tab.filePath, options.sdkUrl, options.sdkDirectory)
+    if (url) {
+      const kind = await checkDesignPreview(url, server.current?.http)
+      if (kind === "blocked") throw new Error("无法验证设计稿预览文件")
+      // 只写回导入副本，避免按标题另存一份。
+      if (kind === "design") return persistTabChanges(tab, { ...options, projectDir: undefined })
+    }
+    return persistTabChanges(tab, options)
+  }
+
   /** 处理 ResultViewer 内容编辑保存 */
   async function handleContentChange(tabId: string, content: string) {
     // design-plan 在 plan 模式下渲染时,tab 可能未通过 openTab 注册到 tabStore,
@@ -5632,16 +5678,7 @@ const sessionMessagesLoaded = createMemo(() => {
       const isDesignPlan = tab.type === "design-plan"
       historyController.beginWrite(tab.id)
       try {
-        await persistTabChanges(tab, {
-          sessionId: params.id!,
-          projectDir: projectDir(),
-          sdkUrl: sdk.url,
-          sdkDirectory: sdk.directory || "",
-          snapshotStore: snapshotStore,
-          refreshSnapshots: refreshSnapshots,
-          skipSnapshot: !isDesignPlan,
-          workspaceKind: workspaceKind(),
-        })
+        await saveResultTab(tab)
         if (!isDesignPlan) {
           await historyController.onUserEdit(tab)
         }
@@ -6019,7 +6056,7 @@ const sessionMessagesLoaded = createMemo(() => {
         // Save full display text (contains all text and @mentions)
         const fullDisplayText = displayText
         let isFirstSkillCommand = true
-        let artifactFolderInjected = false
+        const names = cmdSegments.map((seg) => seg.cmd)
         
         // 添加本地文件清单
         const manifestPart = localManifest.length > 0 
@@ -6027,7 +6064,7 @@ const sessionMessagesLoaded = createMemo(() => {
           : null
 
         const failedCmds: string[] = []
-        for (const seg of cmdSegments) {
+        for (const [index, seg] of cmdSegments.entries()) {
           if (!seg.cmd) continue
           if (cancelled()) return false
 
@@ -6036,9 +6073,8 @@ const sessionMessagesLoaded = createMemo(() => {
           if (manifestPart) cmdParts.push(manifestPart)
 
           // 注入 artifact folder context（仅注入一次）
-          if (artifactFolderPrefix && !artifactFolderInjected) {
-            cmdParts.unshift({ type: "text", text: artifactFolderPrefix, synthetic: true })
-            artifactFolderInjected = true
+          if (artifactFolderPrefix) {
+            cmdParts.unshift(designCommandPart(artifactFolderPrefix, designScope(), names, index))
           }
           
           // If this command is a skill from @mention, add metadata for chip display
@@ -6077,6 +6113,7 @@ const sessionMessagesLoaded = createMemo(() => {
           })
           if (cancelled()) return false
           if (!ok) failedCmds.push(seg.cmd)
+          if (ok === "design-stopped") break
         }
 
         setAttachments([])
@@ -6116,7 +6153,11 @@ const sessionMessagesLoaded = createMemo(() => {
       const textPart: TextPartInput = {
         type: "text",
         text: promptText,
-        ...(displayText || designSystem ? { metadata: { ...(displayText ? { displayText } : {}), ...(designSystem ? { designSystem } : {}) } } : {}),
+        metadata: {
+          ...(artifactFolderPrefix ? { octoDesignScope: designScope() } : {}),
+          ...(displayText ? { displayText } : {}),
+          ...(designSystem ? { designSystem } : {}),
+        },
       }
       
       octoLog("[sendMessage] textPart:", textPart)
@@ -6167,7 +6208,7 @@ const sessionMessagesLoaded = createMemo(() => {
         ...getModelRequest(modelKey),
         extra: MANUAL_INTERACTION,
         parts,
-      }).catch(err => {
+      }).then(result => finishDesign(sessionId, result.data?.parts)).catch(err => {
         console.error("[MakePage] prompt failed", err)
         showOctoToast({ title: "发送失败", description: err instanceof Error ? err.message : String(err), variant: "error" })
       }).finally(() => {
@@ -7759,6 +7800,7 @@ const sessionMessagesLoaded = createMemo(() => {
       tabStore.openTab({
         id: tabId,
         title: card.title,
+        sessionId: card.sessionId,
         type: inferredType,
         subtype: card.subtype,
         content: "",
@@ -7977,16 +8019,7 @@ const sessionMessagesLoaded = createMemo(() => {
       const shouldPersist = !["image", "video", "audio", "pdf", "text"].includes(tab.type)
       // 跳过从文件加载的内容（已存在于文件中，无需重复持久化）
       if (shouldPersist && !isUrl && tab.content && !contentLoadedFromFile) {
-        await persistTabChanges(tab, {
-          sessionId: params.id!,
-          projectDir: projectDir(),
-          sdkUrl: sdk.url,
-          sdkDirectory: sdk.directory || "",
-          snapshotStore: snapshotStore,
-          refreshSnapshots: refreshSnapshots,
-          skipSnapshot: !isDesignPlan,
-          workspaceKind: workspaceKind(),
-        })
+        await saveResultTab(tab)
       }
       if (!isDesignPlan) {
         await historyController.onTabOpen(tab, existingBefore)

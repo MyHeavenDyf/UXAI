@@ -4,6 +4,7 @@ import { HttpServerResponse } from "effect/unstable/http"
 import { InstanceHttpApi } from "../api"
 import { AppFileSystem } from "@opencode-ai/core/filesystem"
 import { File } from "@/file"
+import { inDesignImport } from "@opencode-ai/core/util/design-import"
 import { Config } from "@/config/config"
 import * as InstanceState from "@/effect/instance-state"
 import path from "path"
@@ -625,10 +626,14 @@ export const artifactHandlers = HttpApiBuilder.group(InstanceHttpApi, "artifact"
         yield* Effect.fail(new HttpApiError.NotFound({}))
       }
 
+      const mimeType = getMime(relativePath)
+      if (mimeType === "text/html" || mimeType === "image/svg+xml") {
+        const marked = yield* Effect.promise(() => inDesignImport(resolvedPath))
+        if (marked) return yield* Effect.fail(new HttpApiError.NotFound({}))
+      }
       const content = yield* fs.readFile(filePath).pipe(
         Effect.mapError(() => new HttpApiError.NotFound({}))
       )
-      const mimeType = getMime(relativePath)
 
       if (mimeType === "text/html") {
         const htmlStr = decodeHtmlBytes(content)
