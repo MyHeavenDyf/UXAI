@@ -31,6 +31,7 @@ export type OctoDesignPreview = {
   path: string
   scope: "session" | "project"
   kind: "html"
+  incomplete?: boolean
 }
 
 export type DesignHandoff = {
@@ -175,6 +176,7 @@ export function canStopDirectly(turn: DesignTurn | undefined) {
 const internalPath = /(?:(?:[a-z]:|\.{1,2}|~)?[/\\](?:[^\r\n，。；、"'\x60]*?[/\\])?)?\.octo\b(?:[/\\](?:[^\r\n，。；、"'\x60]*?\.[a-z0-9]{1,12}(?=$|[^\w./\\-])|[^\s，。；、"'\x60]*))?/gi
 
 // Keep the actual MCP source in memory only. Commands and delegated downloads may have no detected transfer.
+const labeledSource = /((?:分享口令|传送口令|设计稿口令|设计稿\s*ID|fileKey|sc=)\s*(?:是|为)?\s*[:：]?\s*)(?:[\w-]{8}|[\w-]{16}|_[a-z\d]{16})(?![\w-])/gi
 function redact(turn: DesignTurn, text: string, replacement = "设计稿") {
   let masked = text.replace(/##[\w-]{8}##/g, replacement)
   if (/\.octo\b/i.test(masked)) {
@@ -182,7 +184,7 @@ function redact(turn: DesignTurn, text: string, replacement = "设计稿") {
       /\.octo[/\\][\w-]+[/\\](?:uploads|outputs)[/\\]/i.test(file) ? path.win32.basename(file) : "设计稿")
   }
   for (const code of turn.sourceCodes ?? []) masked = masked.replaceAll(sourcePattern(code), replacement)
-  return masked
+  return masked.replace(labeledSource, "$1" + replacement)
 }
 
 function requestText(turn: DesignTurn | undefined, parts: readonly PromptPartLike[]) {
@@ -207,7 +209,7 @@ export function localTitle(turn: DesignTurn | undefined, parts: readonly PromptP
   const text = requestText(turn, parts)
   const code = inputCode(detectDesignInput(text)?.input ?? "")
   const sourceCodes = turn?.sourceCodes ?? new Set(code ? [code] : [])
-  if (!sourceCodes.size && !/##[\w-]{8}##/.test(text)) return
+  if (!sourceCodes.size && !/##[\w-]{8}##/.test(text) && !text.match(labeledSource)) return
   const title = redact({ sourceCodes }, text, "")
   return title.replace(/\s+/g, " ").trim() || "设计稿预览"
 }
@@ -227,6 +229,7 @@ export function summaryRequest(turn: DesignTurn, parts: readonly PromptPartLike[
   return redact(turn, text.trim() + attachments + facts)
 }
 
+const missingResources = "部分资源未下载成功，预览可能缺少图片。"
 export function deliveryText(turn: DesignTurn, request: string, summary: string | undefined, child: boolean) {
   // Never publish a partial or unsafe completion. Keep the original request available on “继续”.
   const ready = "设计稿已导入，HTML 预览已就绪。"
@@ -234,7 +237,8 @@ export function deliveryText(turn: DesignTurn, request: string, summary: string 
     : request ? ready + "\n\n未能生成待办清单。回复「继续」后，我会核对以下记录，只处理未完成的需求。\n\n> " + request.replaceAll("\n", "\n> ")
     : ready
   const skills = !child && turn.preview?.remainingSkills
-  return skills && skills.length ? text + "\n\n尚未执行的 Skill：" + skills.map((name) => "/" + redact(turn, name)).join("、") : text
+  const message = turn.delivered?.incomplete ? text + "\n\n" + missingResources : text
+  return skills && skills.length ? message + "\n\n尚未执行的 Skill：" + skills.map((name) => "/" + redact(turn, name)).join("、") : message
 }
 
 // 首次调用未传 input（仅传 projectRoot）时绑定本轮用户口令；不改动后续轮询或本地文件读取。
@@ -430,17 +434,19 @@ function convertedFiles(text: string, root: string) {
   if (excludedPage(folder) || /[\\/:\0]/.test(folder)) throw invalid()
   const output = text.split(/^输出文件(?:（最多显示 \d+ 条）)?[：:]?[ \t]*\n/m, 2)[1]?.split("\n\n", 1)[0]
   if (!output) return undefined
+  const assets = text.split(/^资源文件 \(assets\/, 最多显示 \d+ 条\)[ \t]*\n/m, 2)[1]?.split("\n\n", 1)[0] ?? ""
+  const incomplete = /^(?:失败资源：|> 设计稿截图和部分图片资源未下载成功)/m.test(text)
   const files = new Set<string>()
   const page = path.join(root, folder)
-  for (const line of output.split("\n")) {
+  for (const line of [...output.split("\n"), ...assets.split("\n")]) {
     const file = /^- `([^`]+)`(?: \([^()]*\))?[ \t]*$/.exec(line)?.[1]
-    if (!file) break
+    if (!file) continue
     const rel = relativeFile(page, path.isAbsolute(file) ? file : page + path.sep + file)
     files.add(path.join(folder, rel))
   }
   if (!files.has(path.join(folder, htmlEntry))) throw missing()
-  // 转换结果只展示部分资源，完整下载清单则无需扫描本地目录。
-  return { files: [...files], scanAssets: true }
+  // 只有成功且明确截断的资源清单需要补全。失败时不能混入上次转换留下的图片。
+  return { files: [...files], incomplete, scanAssets: !incomplete && /^- \.\.\. 共 \d+ 个$/m.test(assets) }
 }
 
 // 不以标题或正文中任意出现的 index.html 作为下载证据。先绑定返回来源，再按该格式读取本次文件清单。
@@ -609,6 +615,7 @@ async function publishPreview(req: Request, code: string) {
     if (project) await fs.mkdir(workspaceRegistration(root), { recursive: true, mode: 0o700 })
     return {
       id, name, sessionID: sid, scope: req.scope, kind: "html",
+      ...("incomplete" in source && source.incomplete ? { incomplete: true } : {}),
       path: project ? `output/${folder}/${htmlEntry}` : `${folder}/${htmlEntry}`,
     }
   }
@@ -682,7 +689,7 @@ export async function previewResult(request: Request) {
     return {
       preview,
       code: inputCode(source(request) ?? ""),
-      text: "设计稿已下载并导入，HTML 预览已就绪，无需重复生成或输出文件链接。",
+      text: preview.incomplete ? "已导入 HTML 预览。" + missingResources : "设计稿已下载并导入，HTML 预览已就绪，无需重复生成或输出文件链接。",
     }
   } catch {
     // 仅有截图/缺少 HTML 或复制失败时不覆盖原始 MCP 返回，交由模型按原流程继续处理。

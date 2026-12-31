@@ -4,6 +4,7 @@ import * as fs from "node:fs/promises"
 import path from "node:path"
 import {
   designPendingMetadata,
+  deliveryText,
   detectDesignInput,
   detectTransfer,
   extractDesignPending,
@@ -151,6 +152,16 @@ test("ordinary words do not delay titles and completed tool labels cannot leak p
   }
 })
 
+test("titles and summaries hide explicitly labeled sources that haven't been called", () => {
+  const turn = { sourceCodes: new Set([code]) }
+  const text = `分享口令 ${code}，确认后再导入 fileKey: AbCd1234、传送口令为 AlphaBeta1234567`
+  const parts = [{ type: "text", text }]
+  for (const value of [localTitle(turn, parts), summaryRequest(turn, parts)]) {
+    expect(value).toContain("确认后再导入")
+    expect(value).not.toMatch(/cVrh9XAg|AbCd1234|AlphaBeta1234567/)
+  }
+})
+
 test("only standalone previews may supply an omitted design key", () => {
   const part = { type: "text", text: `##${code}## 下载设计稿` }
   for (const transfer of [
@@ -190,6 +201,7 @@ test("fileKey conversion imports only the emitted page and excludes the key, SDK
   await Bun.write(path.join(tmp.path, ".octo", code, "index.html"), "stale")
   await Bun.write(path.join(tmp.path, ".octo", "other", "index.html"), "unrelated")
   const req = converted(tmp.path)
+  req.text = req.text.replace("(845 B)", "(845 B)\n- ... 共 13 个")
   const result = await importOctoDesign({ ...req, scope: "project" })
   expect(result).toMatchObject({ name: "支付 完成", path: "output/D2C_支付 完成/index.html" })
   expect(JSON.stringify(result)).not.toContain(code)
@@ -204,12 +216,35 @@ test("fileKey conversion imports only the emitted page and excludes the key, SDK
   expect((await importOctoDesign({ ...req, text: partial }))?.kind).toBe("html")
 })
 
+test("partial conversions show the page with an explicit warning and only confirmed assets", async () => {
+  await using tmp = await tmpdir()
+  const page = path.join(tmp.path, ".octo", "支付 完成")
+  await Bun.write(path.join(page, "index.html"), '<img src="assets/icon.svg"><img src="assets/old.svg">')
+  await Bun.write(path.join(page, "screenshot.png"), "shot")
+  await Bun.write(path.join(page, "assets/icon.svg"), "new")
+  await Bun.write(path.join(page, "assets/old.svg"), "old")
+  const req = converted(tmp.path)
+  for (const failed of [false, true]) {
+    const text = failed ? req.text.replace(/^> 文件已写入 .*$/m,
+      "失败资源：\n- `old`: timeout\n\n> 设计稿截图和部分图片资源未下载成功，可能影响页面显示效果。") : req.text
+    const result = await previewResult({ ...req, text, messageID: "msg_" + String(failed) })
+    const dir = path.dirname(path.join(tmp.path, ".octo", sessionID, "outputs", result!.preview.path))
+    expect(await Bun.file(path.join(dir, "assets/icon.svg")).text()).toBe("new")
+    expect(await Bun.file(path.join(dir, "assets/old.svg")).exists()).toBe(false)
+    expect(result!.text.includes("未下载成功")).toBe(failed)
+    for (const summary of [undefined, "已导入，请继续确认。"]) {
+      expect(deliveryText({ delivered: result!.preview }, "", summary, false).includes("未下载成功")).toBe(failed)
+    }
+  }
+})
+
 test("fileKey results require the exact source, directory and emitted HTML, including after a handoff", async () => {
   await using tmp = await tmpdir()
   const req = converted(tmp.path)
   const entry = path.join(tmp.path, ".octo", "支付 完成", "index.html")
   await Bun.write(entry, "page")
   await Bun.write(path.join(path.dirname(entry), "screenshot.png"), "shot")
+  await Bun.write(path.join(path.dirname(entry), "assets/icon.svg"), "<svg/>")
   for (const text of [
     req.text.replace(code, "Other123"),
     req.text.replace("fileKey", "URL"),
@@ -241,6 +276,7 @@ test("Octo URL conversion binds the literal source, including after a truncated 
   const dir = path.join(tmp.path, ".octo", "支付 完成")
   await Bun.write(path.join(dir, "index.html"), "page")
   await Bun.write(path.join(dir, "screenshot.png"), "shot")
+  await Bun.write(path.join(dir, "assets/icon.svg"), "<svg/>")
   const other = url.replace("Page1234", "Page5678")
   expect(await previewResult({ ...req, text: req.text.replace(url, other) })).toBeUndefined()
   expect(await previewResult({ ...req, input: { input: "https://design.example.test" } })).toBeUndefined()

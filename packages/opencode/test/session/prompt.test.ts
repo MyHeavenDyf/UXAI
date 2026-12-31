@@ -189,6 +189,9 @@ const fixtureDesignTool = (pending = 0) =>
           "输出文件（最多显示 12 条）",
           "- `index.html` (1.2 KB)",
           "",
+          ...(await Bun.file(path.join(args.projectRoot, ".octo/订单详情/assets/icon.svg")).exists()
+            ? ["资源文件 (assets/, 最多显示 12 条)", "- `assets/icon.svg` (6 B)", ""]
+            : []),
           "> 文件已写入 .octo/订单详情/ 目录，可直接使用。",
         ].join("\n")
         return { content: [{ type: "text" as const, text }] }
