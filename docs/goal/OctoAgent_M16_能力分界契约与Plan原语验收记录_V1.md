@@ -224,3 +224,13 @@ R6 结果:PASS 2/2(前端入口降级——崩溃口径;旧会话轨迹只读—
 - **旧会话轨迹**:全量 56 会话 journal 零 tool-workflow 事件(0.3 会话曾提供工具但从未调用)→ 无旧 workflow 会话。旧 0.3 会话 UI 加载零报错。合成事件注入验证:注入 6 个 log-only 事件→ workflow-trace 精确返回→ 注入后恢复干净。错误帧格式→500(不静默)。
 - **W-1(产品决策开口,未修)**:入口未隐藏/未禁用、无"已移除"提示,synthetic 文案仍引导模型使用已不存在的 workflow 工具。root:make/index.tsx 的 workflowAddonSlot(L5924)与 builtin.workflow(L2437)无版本/能力门控。与方案 §8.4 的产品决策对应——建议:决策前先加 0.4 能力门控或提示文案。
 - 方案 V1.1 §1.6 的"board SSE"表述已在 R5 校正(根会话事件流触发 REST 重拉);R6 补:workflow-trace API 读路径健康(shared-frozen 事件状态)。
+
+### 第十九批(R7 Jobs 定时任务:2 PASS + 1 FAIL(双调度断链)+ 1 PASS 带开口)
+
+R7 结果:PASS 2(列表/历史/刷新——双 surface+事件驱动刷新+审计行保留;启用/禁用/编辑/删除全环——禁用 76s 零执行/编辑 run_at 生效/过期 400 设计内 D-5)、PASS 带开口 1(模型解析链——model=NULL 时两次执行均 glm-5.3 与主会话一致)、FAIL 1(NL 创建全环)。
+
+- **D-1(严重,未修):双调度系统断链**——模型 `schedule_create` 走 DSH 原生调度存储(schedule.json/rrule),不写产品 schedule_task 表:定时任务页不可见;DSH 调度器到点只预建会话但 prompt 从未投递(27 分钟 0 delivery),**NL 创建的任务"成功"却永不执行**。产品版工具未桥接到 DSH 会话,隔离层需要将产品 schedule 工具暴露给模型(或桥接 DSH 调度回产品)。UI 手动创建路径全环 PASS(到点→执行→落盘→journal)。修复面大(工具桥接+调度统一),留专项。
+- **D-2(开口,未修):会话头部闹钟编辑入口仅整页 reload 后渲染,SPA 内导航不出现**(5 次探测 0 个,reload 后 1 个)。前端条件渲染 bug。
+- D-3(UX):滞留 toast 数分钟,z 序盖住模态按钮吞真实鼠标点击(elementFromPoint 实证)。
+- D-4(执行事故,已恢复披露):R7 子代理因行匹配自动化+D-3 叠加误删两个既有任务(行业资讯周报-重命名测试、repro-from-design-测试),已按原字段 API 重建;不可复原差异仅任务 ID 与创建时间戳。
+- 方案 V1.1 §1.7 四用例回写:1⚠(D-1)+ 2✅ + 1✅。
