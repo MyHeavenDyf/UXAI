@@ -245,12 +245,22 @@ jobs:
             echo "DSH_BIN=$RUNNER_TEMP/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js" >> "$GITHUB_ENV"
           fi
 
+      - name: Resolve the Node binary for DSH
+        # 裸 `node` 在 `bunx --bun` 的进程解析里会命中 runner 默认 Node(22.x)或
+        # Bun 的 node shim,而不是 setup-node 装好的 v24——把绝对路径显式写入
+        # OCTO_NODE_BIN(仓库变量 OCTO_DSH_NODE_BIN 仍可覆盖)。
+        run: |
+          if [ -n "${{ vars.OCTO_DSH_NODE_BIN }}" ]; then
+            echo "OCTO_NODE_BIN=${{ vars.OCTO_DSH_NODE_BIN }}" >> "$GITHUB_ENV"
+          else
+            echo "OCTO_NODE_BIN=$(command -v node)" >> "$GITHUB_ENV"
+          fi
+
       - name: Run DSH runtime tests
         working-directory: packages/opencode
         env:
           OPENCODE_RUNTIME: dsh
           OCTO_DSH_SOURCE: ${{ vars.OCTO_DSH_SOURCE }}
-          OCTO_NODE_BIN: ${{ vars.OCTO_DSH_NODE_BIN != '' && vars.OCTO_DSH_NODE_BIN || 'node' }}
           OCTO_TOOL_BRIDGE_TEST: "1"
           OCTO_MODEL_MATRIX_TEST: "1"
           OCTO_DSH_VERSION: ${{ vars.OCTO_DSH_VERSION || '0.4.0-rc.2' }}
