@@ -688,7 +688,8 @@ if (rows.length > input.limit || from === 0 || windowSize >= MAX_PAGE_WINDOW_EVE
 
 ### 24.4 DSH 0.4.0-rc.2 取证环境（本机已就位）
 
-- 安装：`.tmp/dsh04`（npm，669 包）+ Node 24.23.0（`.tmp/node24`；DSH 0.4 要求 `^24.22.3 || >=26.13.1`，本机默认 Node 20 不满足）。
+- 安装：Node 24.23.0（`.tmp/node24`；DSH 0.4 要求 `^24.22.3 || >=26.13.1`，本机默认 Node 20 不满足）；DSH 0.4.0-rc.2 先用 npm 装在 `.tmp/dsh04`，**后改用 pnpm 重装到 `.tmp/dsh04p`**（部分用例假定 pnpm 布局的 `.pnpm` store；全局 pnpm 需要 Node ≥22.13，用 Node 24 驱动）。
+- 两种安装下 `boundary-manifest` 均 **2 pass**；M16 集成（计划审批 3 + 团队任务事件 1）与 `m9-stop-and-route` 在 pnpm 安装上复验 **17 pass / 0 fail**。
 - `boundary-manifest` 守卫：**2 pass**——安装与仓库签名清单（949 文件 / sha `47466b77…`）一致，**边界四件套在本机全绿**。
 - M16 集成用例（此前整组 skip）：**4 pass**——计划批准 + 已决问题不可再应答、反馈→修订→再提交、驳回；团队任务事件端到端。
 - 全量 `test/runtime` 基线（DSH 0.4 + Node 24，本机）：修复前 **887 pass / 34 skip / 27 fail**（948 用例 / 814 秒）→ 修复后（干净、无并发）**906 pass / 34 skip / 8 fail**（948 用例 / 752 秒）。

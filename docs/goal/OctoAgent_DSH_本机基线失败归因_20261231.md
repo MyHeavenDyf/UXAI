@@ -47,7 +47,10 @@
 **A. 稳定失败（单独运行也失败）—— 需排查**
 
 1. ~~**M9-05（2 项，`m9-stop-and-route.test.ts`）**~~ **已修（用例过期）**：`continueRecoveredPlan` 对 **native 会话直接返回**（A09：原生会话有自己的 Goal 驱动，旧 TaskPlan 补偿不得为它入队续跑），而这两个用例用 `createRuntimeSession` 建的是 native 会话，期望"恢复/开新世代"与产品决策冲突。用例改为在恢复前把映射绑定为 **legacy 引擎**（`RuntimeSessionMap.upsert({ …, engine: "legacy" })`）后 **11 pass / 0 fail**——产品行为正确，是用例没跟上 A09。
-2. **plugin control plane（1 项，`plugin-manager.integration.test.ts`）**：真实 DSH 下收据对账出现 `idempotency/pending` → `verdict: unconfirmed`。待排查。
+2. **plugin control plane（`plugin-manager.integration.test.ts`）——环境依赖，已定位**：
+   - 首轮失败是整套 `beforeAll` 崩：用例假定 DSH 是 **pnpm 安装**（从 `<dsh>/lib/bin.js` 往上找 `.pnpm` store），我最初用 npm 安装 → `ENOENT …/node_modules/.pnpm`。**改用 pnpm 重装**（`.tmp/dsh04p`，Node 24 驱动 pnpm）后套件可运行，`boundary-manifest` 仍 2 pass。
+   - 剩余 4 项（安装本地 bundle 及其后续）失败在 `application: "failed"`：DSH 的插件管理器调用的 pnpm 跑在 **Node v20.20.2** 上（"This version of pnpm requires at least Node.js v22.13"），而它**不随我的 PATH 变化**（真实 Node 24 排在 PATH 最前、无 bunx 垫片时仍是 v20）。桌面端会把自己的 pnpm 路径作为参数传给 DSH 宿主，这个测试的 `AgentRuntime.start` 没有传。
+   - 结论：本机无法让控制面安装成功，属**环境依赖**（与 V1.1 的"pnpm 寻址"已知依赖同源），不是产品缺陷；未修改测试。
 
 **B. 全量运行才失败、单独运行通过 —— 顺序/时序敏感**
 
