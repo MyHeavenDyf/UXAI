@@ -171,11 +171,16 @@ export function canStopDirectly(turn: DesignTurn | undefined) {
   return !!turn?.transfer?.direct && turn.transfer.bound
 }
 
+// Paths in prose may have unquoted spaces. Stop at the file extension before the following instructions.
+const internalPath = /(?:(?:[a-z]:|\.{1,2}|~)?[/\\](?:[^\r\n，。；、"'\x60]*?[/\\])?)?\.octo\b(?:[/\\](?:[^\r\n，。；、"'\x60]*?\.[a-z0-9]{1,12}(?=$|[^\w./\\-])|[^\s，。；、"'\x60]*))?/gi
+
 // Keep the actual MCP source in memory only. Commands and delegated downloads may have no detected transfer.
 function redact(turn: DesignTurn, text: string, replacement = "设计稿") {
   let masked = text.replace(/##[\w-]{8}##/g, replacement)
-    .replace(/(?:[^\s，。；、"'`]*[/\\])?\.octo\b(?:[/\\][^\s，。；、"'`]*)?/gi, (file) =>
+  if (/\.octo\b/i.test(masked)) {
+    masked = masked.replace(internalPath, (file) =>
       /\.octo[/\\][\w-]+[/\\](?:uploads|outputs)[/\\]/i.test(file) ? path.win32.basename(file) : "设计稿")
+  }
   for (const code of turn.sourceCodes ?? []) masked = masked.replace(new RegExp(code, "gi"), replacement)
   return masked
 }

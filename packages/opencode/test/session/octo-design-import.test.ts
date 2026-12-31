@@ -10,6 +10,7 @@ import {
   getOctoDesignTask,
   hasDeliveredPreview,
   importOctoDesign,
+  localTitle,
   mayContainCode,
   prepareToolArgs,
   previewResult,
@@ -139,6 +140,13 @@ test("ordinary words do not delay titles and completed tool labels cannot leak p
   const summary = summaryRequest(turn, [{ type: "text", text: "导入后修改导航" }])
   expect(summary).toContain("read\n- edit\n- write notes.txt")
   expect(summary).not.toMatch(/Users|Design|Draft|index.html|\.octo/)
+  for (const entry of [...completed].slice(0, 2)) {
+    const parts = [{ type: "text", text: `核对 ${entry.slice(5).trim()} 里的导航，##${code}##` }]
+    for (const text of [localTitle(turn, parts), summaryRequest(turn, parts)]) {
+      expect(text).toContain("里的导航")
+      expect(text).not.toMatch(/Users|Design|Draft|index.html|\.octo/)
+    }
+  }
 })
 
 test("only standalone previews may supply an omitted design key", () => {
