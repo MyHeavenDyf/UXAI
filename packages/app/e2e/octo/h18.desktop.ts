@@ -11,7 +11,8 @@ import { assertInstalledApp, closeApp, completeOnboarding, connectPackaged, deci
 const target = process.env.OCTO_H18_TARGET ?? "desktop"
 const running = process.env.OCTO_H18_RUNNING === "1"
 const faultWindow = running ? "running" : "before-ack"
-const executor = `packaged:H18:${target}:${faultWindow}`
+const repeat = process.env.OCTO_REPEAT_ID ?? "r1"
+const executor = `packaged:H18:${target}:${faultWindow}:${repeat}`
 process.env.OCTO_CASE = "H18"
 // The trace is evidence for every fault, not only for failures. The runner writes it
 // into the test output directory when the test ends, so the summary checks it there.
@@ -78,8 +79,11 @@ test(`H18 ${target} ${faultWindow}`, async ({}, info) => {
     target,
     window: faultWindow,
     executor,
+    repeat,
     head: process.env.OCTO_HEAD ?? "",
     buildInfo,
+    packageSha256: process.env.OCTO_INSTALLER_SHA256 ?? null,
+    model: "test-model",
     gate: "G2",
     mode: "B",
     priority: "P0",
@@ -315,13 +319,22 @@ test(`H18 ${target} ${faultWindow}`, async ({}, info) => {
     await writeFile(info.outputPath("h18.json"), JSON.stringify(evidence, null, 2))
     await record(info, {
       executor,
-      status: failure ? "failed" : "passed",
-      reason: failure?.message,
-      startedAt,
-      evidence: ["h18.json", "trace*.zip"],
       head: process.env.OCTO_HEAD ?? "",
-      devPackage: false,
-      apiFallback: false,
+      startedAt,
+      packageSha256: process.env.OCTO_INSTALLER_SHA256,
+      model: "test-model",
+      outcomes: [
+        {
+          variant: target + "-" + faultWindow,
+          status: failure ? "failed" : "passed",
+          reason: failure?.message,
+          evidence: ["h18.json", "trace*.zip"],
+          // U16 is asserted through the visible banner, dialog and retry/deny entries above.
+          dimensions: { functional: failure ? "fail" : "pass", content: "n/a", operability: failure ? "fail" : "pass", visual: "n/a", sideEffects: failure ? "fail" : "pass" },
+          uiFindings: [],
+          screenshots: ["session.png"],
+        },
+      ],
     }).catch((error) => {
       console.error("variant record failed", error)
       if (!failure) throw error

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { parseJunit, reconcile, selfCheck, type RunInfo } from "./summary"
 import { executors, keyOf, rowKeyOf, rows, units } from "./variants"
 import { baseline } from "./baseline"
+import { catalog } from "./catalog"
 
 const stamp = "2026-01-01T00:00:00.000Z"
 const head = "a".repeat(40)
@@ -61,7 +62,22 @@ describe("manifest reconciliation", () => {
     expect(summary.metrics.coverage.withResult).toBe(own.length)
     expect(summary.metrics.coverage.applicable).toBe(units.length)
     expect(summary.metrics.manifestCoverage.rows).toBe(rows.length)
-    expect(summary.counts.not_applicable).toBe(rows.length - new Set(units.map(rowKeyOf)).size)
+    // Rows without an executor stay visible: old manifest rows are not applicable, business rows are not run.
+    expect(summary.metrics.orphanRows).toBe(rows.length - new Set(units.map(rowKeyOf)).size)
+    expect(summary.counts.not_applicable).toBe(summary.metrics.orphanRows - summary.metrics.orphanBusiness)
+    expect(summary.metrics.orphanBusiness).toBeGreaterThan(0)
+    expect(summary.rows.filter((row) => row.layer === "BIZ" && row.status === "not_run" && row.units.length === 0).length).toBe(summary.metrics.orphanBusiness)
+    // Unique planned items are counted once, and the gate is not passed on a partial scope.
+    expect(summary.metrics.items.total).toBe(catalog.length)
+    expect(summary.gates.map((item) => item.decision)).toEqual(["incomplete", "incomplete"])
+  })
+
+  test("business results carry five dimensions, UI findings, screenshots and the package digest", () => {
+    const report = selfCheck()
+    const names = report.controls.map((control) => control.name)
+    for (const name of ["跨包拼接", "B 冒充 A", "通过但缺五项结果", "待复核被计为通过", "空 UI 结果", "无截图", "丢失重复轮次", "未知执行器不能静默通过", "空范围不能静默通过", "缺执行器的计划项显式列出", "待复核不计通过并阻塞门禁"])
+      expect(names, name).toContain(name)
+    for (const control of report.controls) expect(control.ok, `${control.name}: ${control.detail}`).toBe(true)
   })
 
   test("a failed variant is counted as failed and lowers the pass rate without becoming an integrity violation", () => {

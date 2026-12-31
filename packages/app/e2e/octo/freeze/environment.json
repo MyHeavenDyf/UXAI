@@ -1,0 +1,119 @@
+{
+  "schema": "octo-environment/1",
+  "recordedAt": "2026-12-31T13:50:17.210Z",
+  "host": {
+    "os": {
+      "ProductName": "macOS",
+      "ProductVersion": "26.6.2",
+      "BuildVersion": "25G83"
+    },
+    "kernel": "25.6.0",
+    "machineModel": "iMac20,1",
+    "chip": null,
+    "nativeArch": "x86_64",
+    "processArch": "x64",
+    "processPlatform": "darwin",
+    "translated": "0",
+    "hypervisorSupport": "1",
+    "virtualMachine": false,
+    "cpu": "Intel(R) Core(TM) i7-10700K CPU @ 3.80GHz",
+    "logicalCores": 16,
+    "memoryBytes": 34359738368,
+    "diskRoot": {
+      "totalKiB": 1953902876,
+      "freeKiB": 1736879196
+    },
+    "displays": [
+      {
+        "name": "iMac",
+        "type": "spdisplays_built-in_retinaLCD",
+        "resolution": null,
+        "uiLooksLike": null
+      }
+    ],
+    "power": {
+      "source": "AC",
+      "lowPowerMode": false
+    },
+    "network": {
+      "proxyEnabled": true,
+      "proxy": [
+        "HTTPEnable : 1",
+        "HTTPPort : 7897",
+        "HTTPProxy : 127.0.0.1",
+        "HTTPSEnable : 1",
+        "HTTPSPort : 7897",
+        "HTTPSProxy : 127.0.0.1",
+        "ProxyAutoConfigEnable : 0",
+        "SOCKSEnable : 1",
+        "SOCKSPort : 7897",
+        "SOCKSProxy : 127.0.0.1"
+      ],
+      "defaultRoute": "interface: en1"
+    }
+  },
+  "repository": {
+    "root": "/Users/ucd/Documents/GitHub/UXAI",
+    "branch": "exp/harness-base-switch",
+    "head": "213953929e5b6bf5b643b76e1c470762609a0b48",
+    "dirtyFiles": [
+      "M packages/app/.gitignore",
+      " M packages/app/e2e/octo/freeze/g1-real/plan.json",
+      " M packages/app/e2e/octo/freeze/g1-real/variants.md",
+      " M packages/app/e2e/octo/freeze/g2-b/plan.json",
+      " M packages/app/e2e/octo/freeze/g2-b/variants.md",
+      " M packages/app/e2e/octo/freeze/plan.json",
+      " M packages/app/e2e/octo/freeze/variants.md",
+      " M packages/app/e2e/octo/plan.ts"
+    ],
+    "lockFile": {
+      "path": "bun.lock",
+      "sha256": "c8bd8774e0e75072338ed9c645ace76290d2fc27880320037d12cedf33caf2e8",
+      "bytes": 1140408
+    },
+    "packageManager": "bun@1.3.13"
+  },
+  "tools": {
+    "bun": "1.3.13",
+    "bunExecPath": "/private/var/folders/_0/nkhrjcfx4cb084nsrkgg0xch0000gn/T/bunx-501-bun@1.3.13/node_modules/bun/bin/bun.exe",
+    "node": "24.23.0",
+    "dsh": "0.4.0-rc.2",
+    "pluginSdk": "1.14.41",
+    "plugin": "1.14.41",
+    "playwright": "1.59.1",
+    "electron": "42.0.0",
+    "electronBuilder": "26.8.1",
+    "runtimeManifest": {
+      "dsh": {
+        "version": "0.4.0-rc.2",
+        "bin": "dsh/node_modules/@deepseek-ai/dsh/lib/bin.js"
+      },
+      "node": {
+        "version": "24.23.0",
+        "bin": "node/bin/node",
+        "platform": "darwin",
+        "arch": "x64"
+      },
+      "plugins": [
+        "octo-runtime",
+        "octo-model-bridge",
+        "octo-tool-bridge",
+        "octo-mcp-bridge",
+        "octo-agent-presets",
+        "octo-agent-persona",
+        "octo-agent-tools"
+      ],
+      "licenses": {
+        "texts": "licenses",
+        "node": "licenses/NODE-LICENSE.txt",
+        "dsh": "dsh/LICENSE",
+        "notices": "THIRD_PARTY_NOTICES.md",
+        "packages": "THIRD_PARTY_PACKAGES.md"
+      },
+      "platform": "darwin",
+      "arch": "x64",
+      "stagedAt": "2026-12-31T03:08:48.061Z"
+    }
+  },
+  "installer": null
+}

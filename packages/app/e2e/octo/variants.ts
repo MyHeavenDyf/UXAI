@@ -1,18 +1,21 @@
 import { baseline, manifest } from "./baseline"
+import { catalog, implemented, type CaseDef } from "./catalog"
 
-export type Status = "passed" | "failed" | "skipped" | "blocked" | "not_run" | "not_applicable"
-export type ExecutedStatus = "passed" | "failed" | "skipped" | "blocked"
+export type Status = "passed" | "failed" | "skipped" | "blocked" | "pending_review" | "not_run" | "not_applicable"
+export type ExecutedStatus = "passed" | "failed" | "skipped" | "blocked" | "pending_review" | "not_applicable"
 export type Gate = "G1" | "G2"
-export type Mode = "A" | "B" | "C"
+export type Mode = "A" | "B"
 export type Priority = "P0" | "P1"
 
-/** Stable identity of one executable variant. `worker` is part of the key only when an executor splits it. */
+/** Stable identity of one executable variant. `worker` and `repeat` are part of the key only when set. */
 export type Variant = {
   scenarioId: string
   variant: string
   layer: string
   platform: string
   worker?: string
+  /** Independent round of the same variant (H18 uses r1–r3). */
+  repeat?: string
   gate?: Gate
   mode?: Mode
   priority?: Priority
@@ -25,7 +28,28 @@ export type Unit = Variant & {
   note: string | null
   capability?: string
   tMapping?: string[]
+  /** Business catalog fields (§6/§10); absent for the old H manifest executors. */
+  planId?: string
+  kind?: string
+  entry?: string
+  trigger?: string
+  expected?: string
+  uiRules?: string[]
+  hMap?: string[]
 }
+
+/** The five results every business case must give (§9); none may be inferred from the others. */
+export type DimensionState = "pass" | "fail" | "review" | "n/a"
+export type Dimensions = {
+  functional: DimensionState
+  content: DimensionState
+  operability: DimensionState
+  visual: DimensionState
+  sideEffects: DimensionState
+}
+
+export type UiFinding = { rule: string; verdict: "fail" | "review"; message: string }
+export type ManualStep = { step: string; evidence: string }
 
 export type Result = Unit & {
   status: ExecutedStatus
@@ -45,10 +69,19 @@ export type Result = Unit & {
   apiFallback?: boolean
   /** Formal evidence must come from the installed copy, never the development bundle. */
   devPackage?: boolean
+  /** SHA-256 of the installer the result was produced with; results of different packages never merge. */
+  packageSha256?: string
+  dimensions?: Dimensions
+  uiFindings?: UiFinding[]
+  screenshots?: string[]
+  manual?: ManualStep[]
+  /** Model the evidence was produced with; "test-model" can never be A class. */
+  model?: string
 }
 
-export const keyOf = (v: Variant) => [v.scenarioId, v.variant, v.layer, v.platform, v.worker ?? "-"].join("/")
-export const rowKeyOf = (v: Variant) => keyOf({ ...v, worker: undefined })
+export const keyOf = (v: Variant) =>
+  [v.scenarioId, v.variant, v.layer, v.platform, v.worker ?? "-", ...(v.layer === "BIZ" && v.mode ? [v.mode] : []), ...(v.repeat ? [v.repeat] : [])].join("/")
+export const rowKeyOf = (v: Variant) => keyOf({ ...v, worker: undefined, repeat: undefined })
 export const resultKeyOf = (v: Variant & { attempt?: number }) => keyOf(v) + "#" + (v.attempt ?? 1)
 
 export type Executor = {
@@ -133,18 +166,35 @@ function browserRecovery(window: "running" | "before-ack"): Executor {
   }
 }
 
-function packaged(target: "dsh" | "service" | "desktop", window: "running" | "before-ack"): Executor {
+const H18_CHECKS = (writes: number) => [
+  "故障注入命中目标进程（命令行、父子关系与进程树核对），未误杀测试进程或其他服务",
+  "被终止的旧进程及其子进程全部退出",
+  "恢复后同一任务仅 1 个有效执行者，无双 DSH",
+  "原会话可重新打开，历史连续且无重复消息",
+  "同调用标识重投被拦截，未盲目重放",
+  `外部副作用计数为 ${writes}，未发生未授权重复副作用`,
+  "保留进程树、调用记录、副作用计数、会话消息、恢复耗时与 Playwright trace",
+  "本轮使用独立目录、全新操作编号与独立 repeatId",
+]
+
+const h18Targets = ["dsh", "service", "desktop"] as const
+const h18Windows = ["running", "before-ack"] as const
+const h18Rounds = ["r1", "r2", "r3"] as const
+
+/** §7: three processes × two fault windows × three independent rounds on the installed copy. */
+function packagedH18(target: (typeof h18Targets)[number], window: (typeof h18Windows)[number], round: (typeof h18Rounds)[number]): Executor {
   const writes = window === "running" ? 0 : 1
+  const id = `packaged:H18:${target}:${window}:${round}`
   return {
-    id: "packaged:H18:" + target + ":" + window,
+    id,
     kind: "packaged",
     case: "H18",
     file: "h18.desktop.ts",
-    env: { OCTO_H18_TARGET: target, ...(window === "running" ? { OCTO_H18_RUNNING: "1" } : {}) },
+    env: { OCTO_H18_TARGET: target, ...(window === "running" ? { OCTO_H18_RUNNING: "1" } : {}), OCTO_REPEAT_ID: round },
     command:
       `OCTO_INSTALLED_APP=<installed> OCTO_H18_TARGET=${target} ` +
       (window === "running" ? "OCTO_H18_RUNNING=1 " : "") +
-      `bunx --bun bun@1.3.13 ./e2e/octo/run.ts --only=packaged:H18:${target}:${window}`,
+      `OCTO_REPEAT_ID=${round} bunx --bun bun@1.3.13 ./e2e/octo/run.ts --only=${id}`,
     gate: "G2",
     mode: "B",
     priority: "P0",
@@ -154,22 +204,85 @@ function packaged(target: "dsh" | "service" | "desktop", window: "running" | "be
         scenarioId: "H18",
         variant: target + "-" + window,
         layer: "U2",
-        checks: [
-          "故障注入命中目标进程（命令行、父子关系与进程树核对），未误杀测试进程或其他服务",
-          "被终止的旧进程及其子进程全部退出",
-          "恢复后同一任务仅 1 个有效执行者，无双 DSH",
-          "原会话可重新打开，历史连续且无重复消息",
-          "同调用标识重投被拦截，未盲目重放",
-          `外部副作用计数为 ${writes}，未发生未授权重复副作用`,
-          "保留进程树、调用记录、副作用计数、会话消息、恢复耗时与 Playwright trace",
-        ],
+        repeat: round,
+        checks: H18_CHECKS(writes),
+        planId: "F41",
+        kind: "H18",
+        entry: "packaged",
+        uiRules: ["U16"],
+        hMap: ["H07", "H18"],
       },
     ],
   }
 }
 
-const h18Targets = ["dsh", "service", "desktop"] as const
-const h18Windows = ["running", "before-ack"] as const
+const BUSINESS_FILE: Record<string, string> = { P: "perf.ts", SOAK: "soak.ts" }
+
+/** One executor per catalog item and evidence class; units are its variants. */
+function business(item: CaseDef, mode: Mode, round?: string): Executor {
+  const id = `packaged:${item.id}:${mode}` + (round ? `:${round}` : "")
+  return {
+    id,
+    kind: "packaged",
+    case: item.id,
+    file: BUSINESS_FILE[item.kind] ?? "business.ts",
+    env: { OCTO_BUSINESS_CASE: item.id, OCTO_BUSINESS_MODE: mode, ...(round ? { OCTO_REPEAT_ID: round } : {}) },
+    command: `bunx --bun bun@1.3.13 ./e2e/octo/run.ts --only=${id}`,
+    note: item.gap ?? undefined,
+    gate: item.gate,
+    mode,
+    priority: item.priority,
+    capability: item.kind === "T" ? item.id : item.gate,
+    units: item.variants.map((variant) => ({
+      scenarioId: item.id,
+      variant,
+      layer: "BIZ",
+      mode,
+      ...(round ? { repeat: round } : {}),
+      checks: [item.expected],
+      planId: item.id,
+      kind: item.kind,
+      entry: "packaged",
+      trigger: item.trigger,
+      expected: item.expected,
+      uiRules: item.ui,
+      hMap: item.hMap,
+    })),
+  }
+}
+
+const m3: Executor = {
+  id: "packaged:M3",
+  kind: "packaged",
+  case: "M3",
+  file: "m3.installer.ts",
+  env: {},
+  command: "bun ./e2e/octo/run.ts --m3",
+  gate: "G1",
+  mode: "B",
+  priority: "P0",
+  capability: "G1",
+  units: [
+    {
+      scenarioId: "M3",
+      variant: "installer-acceptance",
+      layer: "BIZ",
+      checks: ["12 步全部通过", "包摘要、包内构建提交与当前 HEAD 一致", "12 步属于一个套件，不折算为 12 条业务用例"],
+      planId: "M3",
+      kind: "M3",
+      entry: "packaged",
+    },
+  ],
+}
+
+const businessExecutors = catalog
+  .filter((item) => implemented(item) && item.id !== "F41" && item.id !== "M3")
+  .flatMap((item) =>
+    (item.route === "AB" ? (["B", "A"] as const) : [item.route as Mode]).flatMap((mode) =>
+      // Real-model core tasks run one executor per independent round.
+      mode === "A" && item.repeats > 1 ? Array.from({ length: item.repeats }, (_, index) => business(item, mode, `r${index + 1}`)) : [business(item, mode)],
+    ),
+  )
 
 export const executors: Executor[] = [
   browser("H01", "test:octo:m1", {
@@ -288,8 +401,18 @@ export const executors: Executor[] = [
     browserDrivenH2,
   ),
   ...h18Windows.map(browserRecovery),
-  ...h18Targets.flatMap((target) => h18Windows.map((window) => packaged(target, window))),
+  ...h18Targets.flatMap((target) => h18Windows.flatMap((window) => h18Rounds.map((round) => packagedH18(target, window, round)))),
+  m3,
+  ...businessExecutors,
 ]
+
+const h18Ids = (target?: (typeof h18Targets)[number], window?: (typeof h18Windows)[number]) =>
+  h18Targets
+    .filter((item) => !target || item === target)
+    .flatMap((item) => h18Windows.filter((candidate) => !window || candidate === window).flatMap((candidate) => h18Rounds.map((round) => `packaged:H18:${item}:${candidate}:${round}`)))
+
+const businessIds = (pick: (item: CaseDef) => boolean, mode?: Mode) =>
+  executors.filter((executor) => executor.id.startsWith("packaged:") && !executor.id.startsWith("packaged:H18") && executor.id !== "packaged:M3" && pick(catalog.find((item) => item.id === executor.case)!) && (!mode || executor.mode === mode)).map((executor) => executor.id)
 
 /** CLI selector -> executor ids, in execution order. */
 export const selectors: Record<string, string[]> = {
@@ -302,14 +425,28 @@ export const selectors: Record<string, string[]> = {
   "--h08": ["browser:H08"],
   "--h09": ["browser:H09"],
   "--h18": h18Windows.map((window) => "browser:H18:" + window),
-  "--h18-desktop": h18Targets.flatMap((target) => h18Windows.map((window) => "packaged:H18:" + target + ":" + window)),
+  "--h18-desktop": h18Ids(),
   ...Object.fromEntries(
-    h18Targets.map((target) => [
-      "--h18-desktop:" + target,
-      h18Windows.map((window) => "packaged:H18:" + target + ":" + window),
-    ]),
+    h18Targets.map((target) => ["--h18-desktop:" + target, h18Ids(target)]),
   ),
+  ...Object.fromEntries(
+    h18Targets.flatMap((target) => h18Windows.map((window) => [`--h18-desktop:${target}:${window}`, h18Ids(target, window)])),
+  ),
+  "--m3": ["packaged:M3"],
+  "--g1": ["packaged:M3", ...businessIds((item) => item.gate === "G1")],
+  "--g2": ["packaged:M3", ...businessIds(() => true), ...h18Ids()],
+  "--t0": businessIds((item) => item.id === "T0"),
+  "--business": businessIds(() => true),
+  "--perf": businessIds((item) => item.kind === "P"),
+  "--soak": businessIds((item) => item.kind === "SOAK"),
 }
+
+/** Executor ids kept for the commands of earlier rounds; each names round 1. */
+export const aliases: Record<string, string> = Object.fromEntries(
+  h18Targets.flatMap((target) => h18Windows.map((window) => [`packaged:H18:${target}:${window}`, `packaged:H18:${target}:${window}:r1`])),
+)
+
+export const resolveExecutor = (id: string) => executors.find((executor) => executor.id === (aliases[id] ?? id))
 
 export const units = executors.flatMap((executor) =>
   executor.units.map((unit) => ({
@@ -324,12 +461,17 @@ export const units = executors.flatMap((executor) =>
   })),
 )
 
-export const rows: Variant[] = manifest.map((row) => ({
-  scenarioId: row.id,
-  variant: row.variant,
-  layer: row.layer,
-  platform: row.platform,
-}))
+/** Frozen manifest rows plus one row per business variant; F41 is carried by the H18 rows. */
+export const rows: Variant[] = [
+  ...manifest.map((row) => ({ scenarioId: row.id, variant: row.variant, layer: row.layer, platform: row.platform })),
+  ...catalog
+    .filter((item) => item.id !== "F41")
+    .flatMap((item) =>
+      (item.route === "AB" ? (["B", "A"] as const) : [item.route]).flatMap((mode) =>
+        item.variants.map((variant) => ({ scenarioId: item.id, variant, layer: "BIZ", platform: baseline.platform, ...(mode ? { mode } : {}) })),
+      ),
+    ),
+]
 
 export function unitsFor(executor: string, worker?: string) {
   return units.filter((unit) => unit.executor === executor && unit.worker === worker)
