@@ -135,6 +135,7 @@ test("ordinary words do not delay titles and completed tool labels cannot leak p
   expect(mayContainCode(turn, [{ type: "text", text: "generate a document" }])).toBe(false)
   expect(mayContainCode(turn, [{ type: "text", text: `Open ${code}` }])).toBe(true)
   expect(mayContainCode(turn, [{ type: "text", text: "##abcdefgh##" }])).toBe(true)
+  expect(mayContainCode(turn, [{ type: "text", text: "分享口令 ABCDEFGH，页面名 Homepage" }])).toBe(true)
   const summary = summaryRequest(turn, [{ type: "text", text: "导入后修改导航" }])
   expect(summary).toContain("read\n- edit\n- write notes.txt")
   expect(summary).not.toMatch(/Users|Design|Draft|index.html|\.octo/)
@@ -505,7 +506,8 @@ test("extractDesignPending reads only the immediately preceding turn and hasDeli
 test("copies only listed shared assets without overwriting page-local names or changing the download", async () => {
   await using tmp = await tmpdir()
   const source = path.join(tmp.path, ".octo", code)
-  const html = '<link href="../assets/css/a%20b.css"><img src="../assets/图.svg?size=2#icon"><img src="assets/图.svg">'
+  const html = '<link href="../assets/css/a%20b.css"><img src="../assets/图.svg?size=2#icon"><img src="assets/图.svg">' +
+    '<source srcset="assets/图.svg 1x, ../assets/图.svg?size=2 2x, ../assets/图.svg#large 3x">'
   await Bun.write(path.join(source, "登录/index.html"), html)
   await Bun.write(path.join(source, "登录/assets/图.svg"), "local")
   await Bun.write(path.join(source, "assets/css/a b.css"), "body{}")
@@ -591,6 +593,7 @@ test("rejects missing, unlisted, unsupported and linked shared assets before pub
     '<style>body { background:url(../assets/a.svg) }</style>',
     '<base href="other/"><img src="../assets/a.svg">',
     '<img src="../assets/%2e%2e/a.svg">',
+    '<source srcset="../assets/a.svg 1x, ../assets/unknown.svg 2x">',
   ]) {
     await Bun.write(entry, html)
     await rejects(importOctoDesign(req), { code: "copy_failed" })

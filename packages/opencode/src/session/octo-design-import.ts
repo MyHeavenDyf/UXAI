@@ -100,9 +100,11 @@ const digest = (values: string[]) => createHash("sha256").update(JSON.stringify(
 const record = (value: unknown): Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
 
+const codeLabel = /(?:传送口令|分享口令|设计稿口令|设计稿\s*ID)\s*(?:是|为)?/gi
+
 // 只匹配用户原文中唯一的设计码，保留原始格式（## 分享口令与裸 fileKey 在 MCP 语义不同）。
 export function detectDesignInput(text: string): DesignRequest | undefined {
-  const message = text.replace(/(?:传送口令|分享口令|设计稿口令|设计稿\s*ID)\s*(?:是|为)?/gi, " ")
+  const message = text.replace(codeLabel, " ")
   const tokens = message.match(/(?<![\w#/\\-])(?:##[\w-]{8}##|[\w-]{8}|[\w-]{16}|_[a-z\d]{16})(?![\w#/\\-]|\.\w)/gi)
   if (!tokens) return
   const bare = (value: string) => /[a-z]/i.test(value) && /\d/.test(value)
@@ -190,8 +192,9 @@ function requestText(turn: DesignTurn | undefined, parts: readonly PromptPartLik
 export function mayContainCode(turn: DesignTurn, parts: readonly PromptPartLike[]) {
   if (turn.transfer) return true
   const text = requestText(turn, parts)
-  return !!detectDesignInput(text) || /##[\w-]{8}##/.test(text) ||
-    text.split(/[^\w-]+/).some((word) => !!inputCode(word) && (word.startsWith("_") || /\d/.test(word)))
+  const message = text.replace(codeLabel, " ")
+  return /##[\w-]{8}##/.test(text) ||
+    message.split(/[^\w-]+/).some((word) => !!inputCode(word) && (message !== text || word.startsWith("_") || /\d/.test(word)))
 }
 
 export function localTitle(turn: DesignTurn | undefined, parts: readonly PromptPartLike[]) {
@@ -464,12 +467,18 @@ async function copyPage(page: string, files: string[], stage: string) {
         if (name === "base") throw invalid()
       },
       onattribute(name, value) {
-        if (!["src", "href", "poster"].includes(name) || !value.startsWith("../assets/")) return
-        requireShared(value)
-        const start = source.indexOf("../assets/", parser.startIndex)
-        if (start < 0 || start > parser.endIndex) throw invalid()
-        chunks.push(source.slice(offset, start), "shared")
-        offset = start + 2
+        if (!value.includes("../assets/")) return
+        const urls = name === "srcset" || name === "imagesrcset"
+          ? value.split(",").map((candidate) => candidate.trim().split(/\s+/, 1)[0])
+          : ["src", "href", "poster"].includes(name) ? [value.trim()] : []
+        for (const url of urls) {
+          if (!url.startsWith("../assets/")) continue
+          requireShared(url)
+          const start = source.indexOf("../assets/", Math.max(offset, parser.startIndex))
+          if (start < 0 || start > parser.endIndex) throw invalid()
+          chunks.push(source.slice(offset, start), "shared")
+          offset = start + 2
+        }
       },
     })
     parser.end(source)
