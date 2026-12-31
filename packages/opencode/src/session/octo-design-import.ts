@@ -198,9 +198,9 @@ export function mayContainCode(turn: DesignTurn, parts: readonly PromptPartLike[
   if (turn.transfer) return true
   const text = requestText(turn, parts)
   const message = text.replace(codeLabel, " ")
-  const design = message !== text || /设计|原稿/.test(text)
+  const design = message !== text || /设计|原稿|\b(?:design|filekey|octo)\b/i.test(text)
   return /##[\w-]{8}##/.test(text) ||
-    message.split(/[^\w-]+/).some((word) => !!inputCode(word) && (design || word.startsWith("_") || /\d/.test(word)))
+    message.split(/[^\w-]+/).some((word) => !!inputCode(word) && (design || /[^a-z]/.test(word)))
 }
 
 export function localTitle(turn: DesignTurn | undefined, parts: readonly PromptPartLike[]) {
@@ -263,8 +263,15 @@ export function previewFilePath(preview: Pick<OctoDesignPreview, "scope" | "path
     : path.join(directory, ".octo", preview.sessionID, "outputs", preview.path)
 }
 
-export function designPendingMetadata(preview: OctoDesignPreview, childSessionID?: string) {
-  return { octo: { designPending: { preview, childSessionID } } }
+export function designPendingMetadata(preview: OctoDesignPreview, childSessionID?: string, turn?: DesignTurn, parts: readonly PromptPartLike[] = []) {
+  // Identify the actual sources in the prior message without persisting the codes again.
+  // Offsets from the end also work when the client prefixes the text with a Skill name.
+  const text = requestText(turn, parts).trim()
+  const sources = Array.from(turn?.sourceCodes ?? []).flatMap((code) => {
+    const index = text.toLowerCase().lastIndexOf(code.toLowerCase())
+    return index < 0 ? [] : [{ offset: text.length - index, length: code.length }]
+  })
+  return { octo: { designPending: { preview, childSessionID, ...(sources.length && { sources }) } } }
 }
 
 // 从紧邻上一轮的主会话助手消息中读取未完待续的设计稿副本上下文，供用户回复「继续」时定位副本。

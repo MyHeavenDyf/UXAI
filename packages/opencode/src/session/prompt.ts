@@ -2941,9 +2941,10 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             OctoDesignImport.hasDeliveredPreview(design, lastAssistantMsg.parts)) {
             const child = sessionID !== design.delivered.sessionID
             const start = Date.now()
+            const parts = msgs.find((m) => m.info.id === lastUser.id)?.parts ?? []
             const request = child || OctoDesignImport.canStopDirectly(design)
               ? ""
-              : OctoDesignImport.summaryRequest(design, msgs.find((m) => m.info.id === lastUser.id)?.parts ?? [])
+              : OctoDesignImport.summaryRequest(design, parts)
             const summary = request && !lastAssistant.error ? yield* summarizeDesign(lastUser, lastAssistant, request) : undefined
             const now = Date.now()
             const id = MessageID.ascending()
@@ -2958,7 +2959,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               id: PartID.ascending(), messageID: id, sessionID, type: "text",
               text: OctoDesignImport.deliveryText(design, request, summary?.text, child),
               time: { start, end: now },
-              metadata: child ? undefined : OctoDesignImport.designPendingMetadata(design.delivered, design.completedChildSessionID),
+              metadata: child ? undefined : OctoDesignImport.designPendingMetadata(design.delivered, design.completedChildSessionID, design, parts),
             })
             break
           }

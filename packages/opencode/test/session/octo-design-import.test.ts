@@ -138,6 +138,7 @@ test("ordinary words do not delay titles and completed tool labels cannot leak p
   expect(mayContainCode(turn, [{ type: "text", text: "##abcdefgh##" }])).toBe(true)
   expect(mayContainCode(turn, [{ type: "text", text: "分享口令 ABCDEFGH，页面名 Homepage" }])).toBe(true)
   expect(mayContainCode(turn, [{ type: "text", text: "下载设计稿 AbCdEfGh 并编辑" }])).toBe(true)
+  expect(mayContainCode(turn, [{ type: "text", text: "Import AbCdEfGh" }])).toBe(true)
   const summary = summaryRequest(turn, [{ type: "text", text: "导入后修改导航" }])
   expect(summary).toContain("read\n- edit\n- write notes.txt")
   expect(summary).not.toMatch(/Users|Design|Draft|index.html|\.octo/)
@@ -491,6 +492,11 @@ test("extractDesignPending reads only the immediately preceding turn and hasDeli
     kind: "html" as const,
   }
   const meta = designPendingMetadata(preview, "ses_child_1")
+  const marked = designPendingMetadata(preview, undefined, { sourceCodes: new Set(["abcdefgh"]) }, [
+    { type: "text", text: "Homepage abcdefgh" },
+  ])
+  expect(marked.octo.designPending.sources).toEqual([{ offset: 8, length: 8 }])
+  expect(JSON.stringify(marked)).not.toContain("abcdefgh")
   const msgs = [
     { info: { id: "u1", role: "user" }, parts: [{ type: "text", text: "下载" }] },
     { info: { id: "a1", role: "assistant" }, parts: [{ type: "text", text: "已就绪", metadata: meta }] },

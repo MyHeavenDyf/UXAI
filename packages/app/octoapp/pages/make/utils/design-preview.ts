@@ -74,7 +74,7 @@ function pendingPreview(parts?: readonly unknown[]) {
     const octo = part.metadata.octo
     if (!record(octo) || !record(octo.designPending)) continue
     const preview = parseDesignPreview(octo.designPending.preview)
-    if (preview) return preview
+    if (preview) return { ...preview, sources: octo.designPending.sources }
   }
 }
 
@@ -167,11 +167,19 @@ export function redactDesignText(text: string, input?: Record<string, unknown>) 
   return code ? masked.replace(new RegExp(code, "gi"), "***") : masked
 }
 
-function messageCodes(userText: string, includeBare: boolean) {
+function messageCodes(userText: string, includeBare: boolean, sources?: unknown) {
+  if (Array.isArray(sources)) {
+    const codes = sources.flatMap((item) => {
+      if (!record(item) || typeof item.offset !== "number" || typeof item.length !== "number") return []
+      const code = userText.trim().slice(-item.offset).slice(0, item.length)
+      return designCode.test(code) ? [code] : []
+    })
+    if (codes.length) return codes
+  }
   const wrapped = Array.from(userText.matchAll(/##([\w-]{8})##/g), (m) => m[1])
   const labeled = Array.from(userText.matchAll(labeledCode), (m) => m[2])
   if (wrapped.length || labeled.length || !includeBare) return [...wrapped, ...labeled]
-  return userText.split(/[^\w-]+/).filter((word) => designCode.test(word) && /[a-z]/i.test(word) && /\d/.test(word))
+  return userText.split(/[^\w-]+/).filter((word) => designCode.test(word) && /[A-Z\d_-]/.test(word))
 }
 
 function hideCodes(codes: string[], text: string) {
@@ -180,13 +188,14 @@ function hideCodes(codes: string[], text: string) {
 
 export function designTurnRedactor(userText: string, parts: readonly unknown[]) {
   const inputs = parts.map(designInputFromPart).filter((input) => input !== undefined)
+  const pending = pendingPreview(parts)
   // 工具返回前只遮盖有明确设计来源的口令，不处理其他路径或普通模板。
-  if (!inputs.length && !hasPendingDesign(parts)) {
-    if (!/(?:传送口令|分享口令|设计稿|设计数据)/.test(userText)) return
+  if (!inputs.length && !pending) {
+    if (!/^\s*##[\w-]{8}##\s*$|传送口令|分享口令|设计稿|设计数据|\b(?:design|octo)\b/i.test(userText)) return
     const codes = messageCodes(userText, false)
     return codes.length ? (text: string) => hideCodes(codes, text) : undefined
   }
-  const codes = messageCodes(userText, !inputs.some((input) => input.input))
+  const codes = messageCodes(userText, !inputs.some((input) => input.input), pending?.sources)
   const sources = [...inputs, ...codes.map((input) => ({ input }))]
   return (text: string) => sources.length
     ? sources.reduce((value, input) => redactDesignText(value, input), text)
@@ -202,7 +211,7 @@ export function designCopyRedactor(parts: readonly unknown[] | undefined, sessio
   const pattern = (path: string) => path.split(/[/\\]/).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(String.raw`[/\\]+`)
   const root = pattern(directory.replace(/[/\\]+$/, ""))
   const prefix = new RegExp(String.raw`(?<![\w./\\-])(?:(?:${root}|\.)[/\\]+)?${pattern(relative)}(?=[/\\]|$)`, "g")
-  const codes = messageCodes(source, true)
+  const codes = messageCodes(source, true, preview.sources)
   return (text: string) => hideCodes(codes, text.replace(prefix, () => folder))
 }
 
