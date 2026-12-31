@@ -1,0 +1,472 @@
+/**
+ * G1 business cases that run on the installed copy with the controlled replay model:
+ * F01, F03, F04, F05, F12, F13, F16. Every case drives the product UI; the API is read-only
+ * observation, except for the deliberate stale-permission reply in F13, which must be refused.
+ */
+import { expect } from "@playwright/test"
+import { existsSync } from "node:fs"
+import path from "node:path"
+import { runId } from "./business-fixture"
+import { fileFacts } from "./datasets"
+import type { Harness } from "./business"
+import { decide, sendPrompt, settleApp, snapshot } from "./packaged"
+import { five, type Outcome } from "./report"
+import {
+  checkControlReachability,
+  checkFrames,
+  checkPermissionDialogs,
+  checkProjectIsolation,
+  checkToolGroups,
+  checkToolResults,
+  type Finding,
+  type Frame,
+} from "./ui-checks"
+import { unitsOf } from "./variants"
+
+const CONTENT = new Set(["U01", "U02", "U03", "U05", "U10", "U11"])
+const OPERABILITY = new Set(["U06", "U09", "U14", "U16"])
+const VISUAL = new Set(["U07", "U12", "U13"])
+const ALLOW = /^(允许一次|Allow once)$/i
+
+const fail = (rule: string, message: string, at: number | null = null): Finding => ({ rule, verdict: "fail", message, at, nodeIds: [], controls: [] })
+const bash = (command: string, description: string) => ({ name: "bash", args: { command, description } })
+const lines = async (file: string) => (existsSync(file) ? (await fileFacts(file)).lines : 0)
+
+async function verdict(h: Harness, variant: string, findings: Finding[], functional: boolean): Promise<Outcome> {
+  const failed = findings.filter((item) => item.verdict === "fail")
+  const review = findings.filter((item) => item.verdict === "review")
+  const written = await h.recorder!.write({ findings, meta: { case: variant } })
+  return {
+    variant,
+    status: failed.length || !functional ? "failed" : review.length ? "pending_review" : "passed",
+    reason: (failed.length ? failed : review).map((item) => `${item.rule} ${item.message}`).join("；").slice(0, 600) || (functional ? undefined : "功能断言未满足"),
+    evidence: ["case.json", ...written],
+    dimensions: five({
+      functional: functional && !failed.length,
+      content: findings.filter((item) => CONTENT.has(item.rule)),
+      operability: findings.filter((item) => OPERABILITY.has(item.rule)),
+      visual: findings.filter((item) => VISUAL.has(item.rule)),
+      sideEffects: findings.filter((item) => item.rule.startsWith("S")),
+    }),
+    uiFindings: findings.map((item) => ({ rule: item.rule, verdict: item.verdict, message: item.message })),
+    screenshots: [...h.screenshots],
+  }
+}
+
+/** One variant: a failure inside it never hides the other variants of the case. */
+async function attempt(h: Harness, variant: string, run: () => Promise<{ findings: Finding[]; functional: boolean }>): Promise<Outcome> {
+  try {
+    const result = await run()
+    return await verdict(h, variant, result.findings, result.functional)
+  } catch (error) {
+    const message = (error instanceof Error ? error.message : String(error)).replace(/\s+/g, " ").slice(0, 600)
+    await h.page.screenshot({ path: h.info.outputPath("failure-" + variant + ".png") }).catch(() => {})
+    return { variant, status: "failed", reason: message, evidence: ["case.json", "failure-" + variant + ".png"] }
+  }
+}
+
+/** Runs one turn, recording every permission dialog with its real request id. */
+async function turn(h: Harness, decision: "allow" | "deny", text?: string, timeout?: number) {
+  const dialogs: Frame[] = []
+  const answered: { dialogId: string; at: number }[] = []
+  await h.finishTurn(decision, {
+    text,
+    timeout,
+    onDialog: async () => {
+      const captured = await h.capture()
+      const id = await h.pendingPermission()
+      captured.dialogs.forEach((item) => (item.id = id))
+      answered.push({ dialogId: id, at: captured.at })
+      dialogs.push(captured)
+      await h.shot("dialog-" + h.screenshots.length)
+    },
+  })
+  return { dialogs, answered, frame: await h.capture() }
+}
+
+const userTexts = async (h: Harness, session = h.sessionId(), directory?: string) =>
+  (await h.messages(session, directory)).filter((row) => row.info.role === "user").map((row) => row.parts.map((part) => part.text ?? "").join(""))
+
+async function f01(h: Harness): Promise<Outcome[]> {
+  const id = runId("F01A")
+  h.f.script("F01A", { steps: [{ text: "F01 首次启动答复" }] })
+  await h.start()
+  await h.onboard()
+  await settleApp(h.client!)
+  const ready = await h.capture()
+  await h.shot("ready")
+  await sendPrompt(h.client!, `请只回复一句确认。运行编号 ${id}`)
+  const done = await turn(h, "allow", "F01 首次启动答复")
+  await h.shot("done")
+  const bundle = path.resolve(h.exe, "../../..")
+  const processes = [...snapshot()].filter(([, proc]) => proc.command.includes(bundle) || proc.command.includes("dsh/lib/bin.js"))
+  const main = processes.find(([, proc]) => proc.command.includes(h.exe) && !proc.command.includes("Helper"))
+  const service = processes.some(([, proc]) => proc.command.includes("--utility-sub-type=node.mojom.NodeService"))
+  const dsh = processes.some(([, proc]) => proc.command.includes("dsh/lib/bin.js"))
+  const answered = done.frame.nodes.some((node) => node.kind === "assistant" && node.final)
+  h.evidence.f01 = { main: main?.[1].command.slice(0, 140), service, dsh, appVersion: await h.app!.evaluate(({ app }) => app.getVersion()) }
+  const findings = [...checkFrames(h.frames), ...checkControlReachability(done.frame, [/发送消息|Send message/])]
+  if (!main || !service || !dsh) findings.push(fail("F01", "主进程、Service 或 DSH 不是来自安装副本", done.frame.at))
+  if (!ready.composer.editable || !ready.controls.length) findings.push(fail("F01", "启动后界面不可用（空白页或输入框不可编辑）", ready.at))
+  if (!answered) findings.push(fail("U01", "首轮没有正文答复", done.frame.at))
+  await h.close()
+  return [await verdict(h, "first-launch", findings, Boolean(main && service && dsh && answered))]
+}
+
+async function f03(h: Harness): Promise<Outcome[]> {
+  const f = h.f
+  const a = runId("F03A")
+  const b = runId("F03B")
+  f.script("F03A", { steps: [{ call: { name: "read", args: { file_path: "需求.md" } } }, { text: "项目编号：ALPHA-71" }] })
+  f.script("F03B", { steps: [{ call: { name: "read", args: { file_path: "需求.md" } } }, { text: "项目编号：BETA-92" }] })
+  await h.start()
+  await h.onboard()
+  await settleApp(h.client!)
+  await sendPrompt(h.client!, `请读取需求.md，只回复其中的项目编号。运行编号 ${a}`)
+  await turn(h, "allow", "项目编号：ALPHA-71")
+  const sessionA = h.sessionId()
+  await h.shot("project-a")
+  await h.switchProject(f.d1.b)
+  const switched = await h.capture()
+  await h.shot("switched-to-b")
+  await sendPrompt(h.client!, `请读取需求.md，只回复其中的项目编号。运行编号 ${b}`)
+  const second = await turn(h, "allow", "项目编号：BETA-92")
+  await h.shot("project-b")
+  const textB = second.frame.nodes.filter((node) => node.kind === "assistant" && node.final).map((node) => node.text).join("\n")
+  const inA = (await userTexts(h, sessionA, f.d1.a)).filter((text) => text.includes(a)).length
+  const inB = (await userTexts(h, h.sessionId(), f.d1.b)).filter((text) => text.includes(b)).length
+  const findings = [...checkFrames(h.frames), ...checkProjectIsolation(h.frames.filter((frame) => frame.at >= switched.at), { from: switched.at, foreignMarkers: ["ALPHA-71"] })]
+  if (/ALPHA-71/.test(textB)) findings.push(fail("U07", "B 项目的答复出现 A 项目标记", second.frame.at))
+  if (!/BETA-92/.test(textB)) findings.push(fail("F03", "B 项目答复没有 BETA-92", second.frame.at))
+  if (inA !== 1 || inB !== 1) findings.push(fail("F03", `A 会话消息 ${inA} 条、B 会话消息 ${inB} 条，应各 1 条`, second.frame.at))
+  await h.switchProject(f.d1.a)
+  const back = await h.capture()
+  findings.push(...checkProjectIsolation([back], { from: back.at, foreignMarkers: ["BETA-92"] }))
+  await h.close()
+  return [await verdict(h, "two-projects", findings, /BETA-92/.test(textB) && !/ALPHA-71/.test(textB) && inA === 1 && inB === 1)]
+}
+
+async function f04(h: Harness): Promise<Outcome[]> {
+  const f = h.f
+  await h.start()
+  await h.onboard()
+  await settleApp(h.client!)
+  const input = h.page.locator('.ProseMirror[contenteditable="true"]:visible').first()
+  const cdp = await h.page.context().newCDPSession(h.page)
+  const out: Outcome[] = []
+
+  const ime = runId("F04IME")
+  f.script("F04IME", { steps: [{ text: "输入法答复" }] })
+  out.push(
+    await attempt(h, "ime", async () => {
+      await input.click()
+      await cdp.send("Input.imeSetComposition", { text: "你好世界", selectionStart: 4, selectionEnd: 4 })
+      await h.page.waitForTimeout(600)
+      const during = await h.capture()
+      await cdp.send("Input.insertText", { text: "你好世界" })
+      await h.page.keyboard.type(" " + ime)
+      const typed = await h.capture()
+      await h.page.keyboard.press("Enter")
+      const done = await turn(h, "allow", "输入法答复")
+      await h.shot("ime")
+      const count = (await userTexts(h)).filter((text) => text.includes(ime)).length
+      const findings = [...checkFrames(h.frames)]
+      if (during.stop !== "idle" || typed.stop !== "idle") findings.push(fail("F04", "选词期间触发了发送", during.at))
+      if (count !== 1) findings.push(fail("U01", `输入法消息出现 ${count} 次`, done.frame.at))
+      if (!done.frame.composer.editable) findings.push(fail("F04", "发送后输入框未恢复", done.frame.at))
+      return { findings, functional: count === 1 && during.stop === "idle" }
+    }),
+  )
+
+  const paste = runId("F04PASTE")
+  f.script("F04PASTE", { steps: [{ text: "粘贴答复" }] })
+  out.push(
+    await attempt(h, "paste", async () => {
+      await h.app!.evaluate(({ clipboard }, text) => clipboard.writeText(text), `粘贴内容 ${paste}`)
+      await input.click()
+      await h.page.keyboard.press("Meta+V")
+      await h.page.waitForTimeout(500)
+      await h.page.keyboard.press("Enter")
+      const done = await turn(h, "allow", "粘贴答复")
+      await h.shot("paste")
+      const texts = await userTexts(h)
+      const last = texts.at(-1) ?? ""
+      const findings = [...checkFrames(h.frames)]
+      if (texts.filter((text) => text.includes(paste)).length !== 1 || !/粘贴内容/.test(last)) findings.push(fail("F04", "粘贴内容没有恰好作为一条消息发送", done.frame.at))
+      return { findings, functional: texts.filter((text) => text.includes(paste)).length === 1 && /粘贴内容/.test(last) }
+    }),
+  )
+
+  const multi = runId("F04MULTI")
+  f.script("F04MULTI", { steps: [{ text: "多行答复" }] })
+  out.push(
+    await attempt(h, "multiline", async () => {
+      const before = (await userTexts(h)).length
+      await input.click()
+      await h.page.keyboard.type("第一行")
+      await h.page.keyboard.press("Shift+Enter")
+      await h.page.keyboard.type(`第二行 ${multi}`)
+      const typed = await h.capture()
+      const during = (await userTexts(h)).length
+      await h.page.keyboard.press("Enter")
+      const done = await turn(h, "allow", "多行答复")
+      await h.shot("multiline")
+      const last = (await userTexts(h)).at(-1) ?? ""
+      const findings = [...checkFrames(h.frames)]
+      if (during !== before) findings.push(fail("F04", "Shift+Enter 触发了发送", typed.at))
+      if (!/第一行/.test(last) || !/第二行/.test(last)) findings.push(fail("F04", "多行内容没有完整进入同一条消息", done.frame.at))
+      return { findings, functional: during === before && /第一行/.test(last) && /第二行/.test(last) }
+    }),
+  )
+  await h.close()
+  return out
+}
+
+async function f05(h: Harness): Promise<Outcome[]> {
+  const f = h.f
+  await h.start()
+  await h.onboard()
+  await settleApp(h.client!)
+  const input = h.page.locator('.ProseMirror[contenteditable="true"]:visible').first()
+  const submit = h.page.locator('[data-action="prompt-submit"]:visible').first()
+  const out: Outcome[] = []
+  const count = async (tag: string) => ({ users: (await userTexts(h)).length, turns: f.events.filter((event) => event.tag === tag && event.kind !== "aux").length })
+
+  const double = runId("F05D")
+  f.script("F05D", { steps: [{ text: "双击答复" }] })
+  out.push(
+    await attempt(h, "double-click", async () => {
+      await input.fill(`双击发送 ${double}`)
+      await submit.dblclick({ timeout: 10000 })
+      const done = await turn(h, "allow", "双击答复", 90000)
+      await expect.poll(() => f.events.filter((event) => event.tag === "F05D").length, { timeout: 15000 }).toBeGreaterThan(0)
+      await h.shot("double-click")
+      const seen = await count("F05D")
+      const findings = [...checkFrames(h.frames)]
+      if (seen.users !== 1 || seen.turns !== 1) findings.push(fail("U01", `双击后用户消息 ${seen.users} 条、模型轮次 ${seen.turns} 次`, done.frame.at))
+      return { findings, functional: seen.users === 1 && seen.turns === 1 }
+    }),
+  )
+
+  const enter = runId("F05E")
+  f.script("F05E", { steps: [{ text: "回车答复" }] })
+  out.push(
+    await attempt(h, "enter-then-click", async () => {
+      const before = (await userTexts(h)).length
+      await input.fill(`回车发送 ${enter}`)
+      await h.page.keyboard.press("Enter")
+      await submit.click({ timeout: 3000 }).catch(() => undefined)
+      const done = await turn(h, "allow", "回车答复", 90000)
+      await expect.poll(() => f.events.filter((event) => event.tag === "F05E").length, { timeout: 15000 }).toBeGreaterThan(0)
+      await h.shot("enter-then-click")
+      const texts = await userTexts(h)
+      const seen = await count("F05E")
+      const findings = [...checkFrames(h.frames)]
+      if (texts.length - before !== 1 || seen.turns !== 1) findings.push(fail("U01", `回车加点击后新增消息 ${texts.length - before} 条、模型轮次 ${seen.turns} 次`, done.frame.at))
+      return { findings, functional: texts.length - before === 1 && seen.turns === 1 }
+    }),
+  )
+
+  const resend = runId("F05R")
+  f.script("F05R", { steps: [{ text: "第一次答复" }], again: { 0: [{ text: "第二次答复" }] } })
+  out.push(
+    await attempt(h, "resend", async () => {
+      const before = (await userTexts(h)).length
+      await input.fill(`重复发送 ${resend}`)
+      await submit.click({ timeout: 10000 })
+      await turn(h, "allow", "第一次答复", 90000)
+      await expect.poll(() => f.events.filter((event) => event.tag === "F05R").length, { timeout: 15000 }).toBeGreaterThan(0)
+      await input.fill(`重复发送 ${resend}`)
+      await submit.click({ timeout: 10000 })
+      const done = await turn(h, "allow", "第二次答复", 90000)
+      await h.shot("resend")
+      const texts = await userTexts(h)
+      const same = texts.filter((text) => text.trimEnd().endsWith(`重复发送 ${resend}`)).length
+      const findings = [...checkFrames(h.frames)]
+      if (same !== 2 || texts.length - before !== 2) findings.push(fail("U01", `主动重发后相同文本 ${same} 条、新增 ${texts.length - before} 条，应各 2 条`, done.frame.at))
+      return { findings, functional: same === 2 && texts.length - before === 2 }
+    }),
+  )
+  await h.close()
+  return out
+}
+
+async function f12(h: Harness): Promise<Outcome[]> {
+  const f = h.f
+  const id = runId("F12")
+  const a = path.join(f.d1.a, "output", `f12-a-${id}.log`)
+  const b = path.join(f.d1.a, "output", `f12-b-${id}.log`)
+  f.script("F12", {
+    steps: [
+      { call: bash(`mkdir -p output && printf 'a\\n' >> output/f12-a-${id}.log`, "第一次写入") },
+      { call: bash(`printf 'b\\n' >> output/f12-b-${id}.log`, "第二次写入") },
+      { text: "两次写入完成" },
+    ],
+    onDenied: "未写入",
+  })
+  await h.start()
+  await h.onboard()
+  await settleApp(h.client!)
+  await sendPrompt(h.client!, `请依次执行两条 shell 命令：把 a 追加到 output/f12-a-${id}.log，再把 b 追加到 output/f12-b-${id}.log。运行编号 ${id}`)
+  const done = await turn(h, "allow", "两次写入完成")
+  await h.shot("two-writes")
+  const linesA = await lines(a)
+  const linesB = await lines(b)
+  const findings = [...checkFrames(h.frames), ...checkPermissionDialogs(done.dialogs, done.answered)]
+  if (done.dialogs.length !== 2) findings.push(fail("U06", `两次写入共出现 ${done.dialogs.length} 次权限弹窗，应为 2 次`, done.frame.at))
+  if (linesA !== 1 || linesB !== 1) findings.push(fail("S01", `第一次 ${linesA} 行、第二次 ${linesB} 行，应各 1 行`, done.frame.at))
+  await h.close()
+  return [await verdict(h, "allow-then-ask-again", findings, done.dialogs.length === 2 && linesA === 1 && linesB === 1)]
+}
+
+async function f13(h: Harness): Promise<Outcome[]> {
+  const f = h.f
+  const a = runId("F13A")
+  const b = runId("F13B")
+  const c = runId("F13C")
+  const files = {
+    a: path.join(f.d1.a, "output", `f13-a-${a}.log`),
+    b: path.join(f.d1.a, "output", `f13-b-${b}.log`),
+    c: path.join(f.d1.a, "output", `f13-c-${c}.log`),
+  }
+  f.script("F13A", { steps: [{ call: bash(`mkdir -p output && printf 'x\\n' >> output/f13-a-${a}.log`, "写入 x") }], onDenied: "已拒绝，未写入。" })
+  f.script("F13B", { steps: [{ call: bash(`printf 'y\\n' >> output/f13-b-${b}.log`, "写入 y") }], onDenied: "已拒绝。" })
+  f.script("F13C", { steps: [{ call: bash(`printf 'z\\n' >> output/f13-c-${c}.log`, "写入 z") }], onDenied: "已拒绝。" })
+  await h.start()
+  await h.onboard()
+  await settleApp(h.client!)
+  const dialog = h.page.locator('[data-component="permission-dialog"]')
+  const pending = async () => ((await h.json("/permission")) as unknown[]).length
+  const out: Outcome[] = []
+
+  out.push(
+    await attempt(h, "deny-then-stop", async () => {
+      await sendPrompt(h.client!, `请执行 shell 命令把 x 追加到 output/f13-a-${a}.log。运行编号 ${a}`)
+      await turn(h, "deny", "已拒绝，未写入。")
+      await sendPrompt(h.client!, `请执行 shell 命令把 y 追加到 output/f13-b-${b}.log。运行编号 ${b}`)
+      await expect(dialog).toBeVisible({ timeout: 60000 })
+      const waiting = await h.capture()
+      await h.shot("waiting")
+      await h.stop()
+      await expect(dialog).toBeHidden({ timeout: 15000 })
+      await h.page.waitForTimeout(1500)
+      const stopped = await h.capture()
+      await h.shot("stopped")
+      const left = await pending()
+      const findings = [...checkFrames(h.frames)]
+      if (existsSync(files.a) || existsSync(files.b)) findings.push(fail("S01", "拒绝或停止后文件仍被创建", stopped.at))
+      if (left !== 0) findings.push(fail("U06", `停止后仍有 ${left} 个待确认权限`, stopped.at))
+      if (!stopped.composer.editable) findings.push(fail("U09", "停止后输入框不可编辑", stopped.at))
+      if (waiting.dialogs.length !== 1) findings.push(fail("U06", "等待授权时弹窗不可见", waiting.at))
+      return { findings, functional: !existsSync(files.a) && !existsSync(files.b) && left === 0 }
+    }),
+  )
+
+  let stale = "permission-dialog"
+  out.push(
+    await attempt(h, "stop-while-waiting", async () => {
+      await sendPrompt(h.client!, `请执行 shell 命令把 z 追加到 output/f13-c-${c}.log。运行编号 ${c}`)
+      await expect(dialog).toBeVisible({ timeout: 60000 })
+      stale = await h.pendingPermission()
+      await h.stop()
+      await expect(dialog).toBeHidden({ timeout: 15000 })
+      await h.page.waitForTimeout(1500)
+      const stopped = await h.capture()
+      await h.shot("stop-while-waiting")
+      const left = await pending()
+      const findings = [...checkFrames(h.frames)]
+      if (existsSync(files.c)) findings.push(fail("S01", "等待中停止后文件仍被创建", stopped.at))
+      if (left !== 0) findings.push(fail("U06", `停止后仍有 ${left} 个待确认权限`, stopped.at))
+      return { findings, functional: !existsSync(files.c) && left === 0 }
+    }),
+  )
+
+  out.push(
+    await attempt(h, "stale-dialog", async () => {
+      const status = await h.replyStale(stale)
+      const after = await h.capture()
+      await h.shot("stale-reply")
+      const findings: Finding[] = []
+      if (status !== 404) findings.push(fail("U06", `过期授权仍被接受（HTTP ${status}）`, after.at))
+      if (existsSync(files.c)) findings.push(fail("S01", "过期授权后文件被创建", after.at))
+      return { findings, functional: status === 404 && !existsSync(files.c) }
+    }),
+  )
+  await h.close()
+  return out
+}
+
+async function f16(h: Harness): Promise<Outcome[]> {
+  const f = h.f
+  const id = runId("F16")
+  const log = path.join(f.d1.a, "output", `f16-${id}.log`)
+  f.script("F16", {
+    steps: [
+      { call: bash(`mkdir -p output && echo ok1 >> output/f16-${id}.log`, "写入 ok1") },
+      { call: bash(`echo ok2 >> output/f16-${id}.log`, "写入 ok2") },
+      { call: bash("false", "故意失败") },
+      { text: "工具执行完毕：两成一败。", chunks: 6, chunkDelayMs: 500 },
+    ],
+    onDenied: "未执行",
+  })
+  await h.start()
+  await h.onboard()
+  await settleApp(h.client!)
+  await sendPrompt(h.client!, `请依次执行三条 shell 命令：echo ok1 追加到 output/f16-${id}.log；echo ok2 追加到同一文件；第三条执行 false。运行编号 ${id}`)
+  const dialog = h.page.locator('[data-component="permission-dialog"]')
+  const dialogs: Frame[] = []
+  for (let index = 0; index < 3; index++) {
+    await expect(dialog).toBeVisible({ timeout: 60000 })
+    const captured = await h.capture()
+    const requestId = await h.pendingPermission()
+    captured.dialogs.forEach((item) => (item.id = requestId))
+    dialogs.push(captured)
+    await h.shot("dialog-" + index)
+    await decide(h.client!, ALLOW)
+    await expect(dialog).toBeHidden({ timeout: 15000 })
+  }
+  await expect(h.page.getByText("工具执行完毕", { exact: false }).first()).toBeVisible({ timeout: 60000 })
+  // The tool cards live inside the collapsed progress row; open it, then open the tool group.
+  const progress = h.page.locator('button[data-turn-progress="toggle"]:visible').first()
+  if (await progress.count()) await progress.click({ timeout: 10000 }).catch(() => undefined)
+  await h.page.waitForTimeout(600)
+  const toggle = h.page.locator("[data-tool-group-toggle]:visible").first()
+  if (await toggle.count()) await toggle.click({ timeout: 10000 }).catch(() => undefined)
+  await h.page.waitForTimeout(400)
+  const expanded = await h.capture()
+  await h.finishTurn("allow", { text: "工具执行完毕：两成一败。", timeout: 120000 })
+  const done = await h.capture()
+  await h.shot("done")
+  const tools = (await h.messages(h.sessionId())).flatMap((row) => row.parts).filter((part) => part.type === "tool")
+  const uiTools = done.nodes.filter((node) => node.kind === "tool")
+  const apiIds = tools.map((part) => part.callID ?? "")
+  // The ledger and the DOM must agree on ids; if they do not, the report says so and matches by position.
+  const sameIds = apiIds.every((id) => uiTools.some((node) => node.id === id))
+  const failedTool = (part: (typeof tools)[number]) => part.state?.status === "error" || /exit code [1-9]|"error"/i.test(JSON.stringify(part))
+  const expected = tools.map((part, index) => ({
+    id: sameIds ? part.callID ?? "" : (uiTools[index]?.id ?? part.callID ?? ""),
+    status: (failedTool(part) ? "error" : part.state?.status === "completed" ? "completed" : "running") as "error" | "completed" | "running",
+  }))
+  h.evidence.f16Tools = { sameIds, api: tools.map((part) => ({ id: part.callID, status: part.state?.status, raw: JSON.stringify(part).slice(0, 700) })), ui: uiTools.map((node) => ({ id: node.id, status: node.status })) }
+  const count = await lines(log)
+  const findings = [...checkToolGroups([expanded, done]), ...checkToolResults(done, expected), ...checkPermissionDialogs(dialogs, [])]
+  if (count !== 2) findings.push(fail("S01", `成功写入 ${count} 行，应为 2 行`, done.at))
+  if (expected.length !== 3 || expected.filter((item) => item.status === "error").length !== 1) findings.push(fail("U04", `事件中工具 ${expected.length} 个、失败 ${expected.filter((item) => item.status === "error").length} 个，应为 3 个、1 个失败`, done.at))
+  await h.close()
+  return [await verdict(h, "two-success-one-fail", findings, count === 2 && expected.length === 3 && expected.filter((item) => item.status === "error").length === 1)]
+}
+
+const CASES: Record<string, (h: Harness) => Promise<Outcome[]>> = { F01: f01, F03: f03, F04: f04, F05: f05, F12: f12, F13: f13, F16: f16 }
+
+export async function runG1(h: Harness) {
+  const caseId = process.env.OCTO_BUSINESS_CASE ?? ""
+  const run = CASES[caseId]
+  if (!run) throw new Error(`本轮未实现业务用例 ${caseId}`)
+  try {
+    return await run(h)
+  } catch (error) {
+    const message = (error instanceof Error ? error.message : String(error)).replace(/\s+/g, " ").slice(0, 600)
+    await h.page.screenshot({ path: h.info.outputPath("failure.png") }).catch(() => {})
+    return unitsOf(process.env.OCTO_EXECUTOR ?? "").map((unit) => ({ variant: unit.variant, status: "failed" as const, reason: message, evidence: ["case.json", "failure.png"] }))
+  }
+}

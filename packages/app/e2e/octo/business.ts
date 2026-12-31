@@ -7,6 +7,8 @@ import { businessFixture, runId, type BusinessFixture } from "./business-fixture
 import { fileFacts } from "./datasets"
 import { assertInstalledApp, closeApp, completeOnboarding, connectPackaged, decide, launchPackaged, live, openSessionFromSidebar, sendPrompt, settleApp, snapshot, type Client } from "./packaged"
 import { five, record, type Outcome } from "./report"
+import { runG1 } from "./case-g1"
+import { unitsOf } from "./variants"
 import { redact } from "./real-model"
 import { checkArtifacts, checkControlReachability, checkFrames, checkPermissionDialogs, checkProjectIsolation, checkUnchanged, type Finding, type Frame } from "./ui-checks"
 import { Recorder } from "./ui-capture"
@@ -42,7 +44,7 @@ tell application "System Events"
 end tell
 `
 
-class Harness {
+export class Harness {
   app: ElectronApplication | undefined
   client: Client | undefined
   recorder: Recorder | undefined
@@ -66,7 +68,7 @@ class Harness {
     }
     this.app = await launchPackaged({ exe: this.exe, cwd: this.f.d1.a, profile: this.f.profile, env })
     this.client = await connectPackaged(this.app, { profile: this.f.profile, resources: this.resources, directory: this.f.d1.a })
-    this.recorder = new Recorder(this.client.page, this.info, "t0")
+    this.recorder = new Recorder(this.client.page, this.info, caseId.toLowerCase())
     return this.client
   }
 
@@ -154,6 +156,73 @@ class Harness {
 
   sessionId() {
     return this.page.url().split("/make/")[1]?.split(/[?#]/)[0] ?? ""
+  }
+
+  readonly frames: Frame[] = []
+  readonly screenshots: string[] = []
+
+  async capture() {
+    const captured = await this.recorder!.frame({ markers: ["ALPHA-71", "BETA-92", "IMG-42"] })
+    this.frames.push(captured)
+    return captured
+  }
+
+  async shot(label: string) {
+    this.screenshots.push(await this.recorder!.shot(label))
+  }
+
+  /** Read-only observation scoped to a project directory. */
+  async json(route: string, directory = this.f.d1.a) {
+    const server = this.client!.server
+    const response = await fetch(new URL(route + "?directory=" + encodeURIComponent(directory), server.url), {
+      headers: { Authorization: "Basic " + Buffer.from(server.username + ":" + server.password).toString("base64") },
+      signal: AbortSignal.timeout(45000),
+    })
+    if (!response.ok) throw new Error(route + " " + response.status)
+    return response.json()
+  }
+
+  async messages(sessionId: string, directory = this.f.d1.a) {
+    return (await this.json(`/session/${sessionId}/message`, directory)) as {
+      info: { id: string; role: string }
+      parts: { type: string; text?: string; tool?: string; callID?: string; state?: { status?: string } }[]
+    }[]
+  }
+
+  /** Switches the active project through the project card; only the folder picker is stubbed. */
+  async switchProject(dir: string) {
+    await this.app!.evaluate(({ dialog }, target) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [target] })
+    }, dir)
+    await this.page.locator("[data-sidebar-shell] > div:first-child > div:first-child").first().click({ timeout: 15000 })
+    const switcher = this.page.locator('button[aria-required="true"]').first()
+    if (!(await switcher.isVisible().catch(() => false))) await this.page.getByText(/未设置产品\/版本/).first().click({ timeout: 10000 })
+    await switcher.waitFor({ timeout: 15000 })
+    await switcher.click({ timeout: 10000 })
+    await this.page.locator(".octo-ws-menu .octo-ws-choose").first().click({ timeout: 10000 })
+    await expect(switcher).toContainText(path.basename(dir), { timeout: 20000 })
+    await this.page.getByRole("button", { name: /^(确定|Confirm)$/i }).first().click({ timeout: 10000 })
+    await this.page.locator('.ProseMirror[contenteditable="true"]:visible').first().waitFor({ timeout: 45000 })
+  }
+
+  /** Clicks the stop button while a turn is waiting. */
+  async stop() {
+    // While a turn is busy the submit button itself is the stop control.
+    const dedicated = this.page.locator('[data-action="prompt-stop"]:visible').first()
+    if (await dedicated.count()) return dedicated.click({ timeout: 15000 })
+    await this.page.locator('[data-action="prompt-submit"]:visible').first().click({ timeout: 15000 })
+  }
+
+  /** Answers a permission request that is no longer pending; the server must refuse it. */
+  async replyStale(requestId: string) {
+    const server = this.client!.server
+    const response = await fetch(new URL(`/permission/${requestId}/reply?directory=${encodeURIComponent(this.f.d1.a)}`, server.url), {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Basic " + Buffer.from(server.username + ":" + server.password).toString("base64") },
+      body: JSON.stringify({ reply: "once" }),
+      signal: AbortSignal.timeout(20000),
+    })
+    return response.status
   }
 
   async close() {
@@ -395,14 +464,14 @@ test(`${caseId} ${mode} business case`, async ({}, info) => {
   const startedAt = Date.now()
   h.evidence.build = buildInfo
   h.evidence.head = process.env.OCTO_HEAD ?? ""
-  let outcome: Outcome = { variant: "first-run", status: "failed", reason: "用例未执行" }
+  const evidenceFile = caseId === "T0" ? "t0.json" : "case.json"
+  let outcomes: Outcome[] = [{ variant: "first-run", status: "failed", reason: "用例未执行" }]
   let failure: Error | null = null
   try {
-    if (caseId !== "T0") throw new Error(`本轮未实现业务用例 ${caseId}`)
-    outcome = await t0(h)
+    outcomes = caseId === "T0" ? [await t0(h)] : await runG1(h)
   } catch (error) {
     failure = error instanceof Error ? error : new Error(String(error))
-    outcome = { variant: "first-run", status: "failed", reason: failure.message, evidence: ["t0.json", "failure.png"] }
+    outcomes = unitsOf(executor).map((unit) => ({ variant: unit.variant, status: "failed", reason: failure!.message, evidence: [evidenceFile, "failure.png"] }))
     await h.page.screenshot({ path: info.outputPath("failure.png") }).catch(() => {})
     // What the session actually contains when a turn fails: read-only observation, never a fix.
     const rows = h.client
@@ -415,14 +484,14 @@ test(`${caseId} ${mode} business case`, async ({}, info) => {
     const pids = () => [...snapshot()].filter(([, proc]) => proc.command.includes(h.exe)).map(([pid]) => pid)
     for (let waited = 0; waited < 15000 && pids().some((pid) => live().has(pid)); waited += 500) await new Promise((resolve) => setTimeout(resolve, 500))
     h.evidence.leftover = pids().filter((pid) => live().has(pid))
-    await writeFile(info.outputPath("t0.json"), JSON.stringify({ ...h.evidence, model: f.model, mode, failure: failure?.message ?? null, events: f.events }, null, 2)).catch(() => {})
+    await writeFile(info.outputPath(evidenceFile), JSON.stringify({ ...h.evidence, model: f.model, mode, case: caseId, failure: failure?.message ?? null, events: f.events }, null, 2)).catch(() => {})
     await record(info, {
       executor,
       head: process.env.OCTO_HEAD ?? "",
       startedAt,
       packageSha256: process.env.OCTO_INSTALLER_SHA256,
       model: f.model,
-      outcomes: [outcome],
+      outcomes,
     })
     await f.close()
   }
