@@ -246,6 +246,7 @@ jobs:
           fi
 
       - name: Run DSH runtime tests
+        id: tests
         working-directory: packages/opencode
         env:
           OPENCODE_RUNTIME: dsh
@@ -288,7 +289,8 @@ jobs:
             exit 1
           fi
           mkdir -p .artifacts/runtime
-          bunx --bun bun@1.3.13 test test/runtime --timeout 300000 2>&1 | tee .artifacts/runtime/dsh-runtime.log
+          bunx --bun bun@1.3.13 test test/runtime --timeout 300000 \
+            --reporter=junit --reporter-outfile=.artifacts/runtime/junit.xml 2>&1 | tee .artifacts/runtime/dsh-runtime.log
           # A skipped DSH-backed suite is not coverage: the gate fails instead
           # of skipping (task book §14 "CI 缺 DSH 时 fail 而非 skip"). Only the
           # documented host-capability probe above may skip, and it is still
@@ -315,3 +317,96 @@ jobs:
             echo "::error::no DSH runtime test executed"
             exit 1
           fi
+
+      - name: Summarize the runtime suite
+        if: always()
+        working-directory: packages/opencode
+        env:
+          TEST_OUTCOME: ${{ steps.tests.outcome }}
+        run: |
+          if [ ! -f .artifacts/runtime/junit.xml ]; then
+            echo "::warning::no runtime JUnit report to summarize"
+            exit 0
+          fi
+          {
+            echo "| 门禁 | Commit SHA | 通过 | 失败 | 跳过 | 阻塞 |"
+            echo "|---|---|---|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit_code=0
+          [ "$TEST_OUTCOME" = "success" ] || exit_code=1
+          bun ../app/e2e/octo/summary.ts --suite \
+            --junit .artifacts/runtime/junit.xml \
+            --name "dsh runtime" \
+            --command "bunx --bun bun@1.3.13 test test/runtime --timeout 300000" \
+            --exit "$exit_code" \
+            --sha "$GITHUB_SHA" \
+            --out .artifacts/runtime/summary.json \
+            --markdown "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload runtime artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-runtime-${{ github.run_attempt }}
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
+          path: packages/opencode/.artifacts/runtime
+
+  octo-gate:
+    name: octo manifest gate
+    # PR 快速门禁：类型检查、Manifest 完整性与核对器负向对照。真实桌面场景需要
+    # Chrome、DSH 运行时与安装包，本作业不执行，摘要中保持 not_run，不折算为通过。
+    runs-on: ${{ vars.CI_LINUX_RUNNER || 'blacksmith-4vcpu-ubuntu-2404' }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Setup Bun
+        uses: ./.github/actions/setup-bun
+
+      - name: Typecheck
+        run: bun typecheck
+
+      - name: Typecheck the octo harness
+        working-directory: packages/app
+        run: bun typecheck e2e/octo/tsconfig.json
+
+      - name: Manifest integrity and reconciler negative controls
+        working-directory: packages/app
+        run: |
+          set -euo pipefail
+          mkdir -p .artifacts/unit/octo
+          bun test ./e2e/octo/summary.test.ts --reporter=junit --reporter-outfile=.artifacts/unit/octo/junit.xml
+          bun ./e2e/octo/summary.ts --self-check --sha "$GITHUB_SHA" --out .artifacts/unit/octo/summary.json
+
+      - name: Publish gate summary
+        if: always()
+        run: |
+          {
+            echo "| 门禁 | Commit SHA | 通过 | 失败 | 跳过 | 阻塞 | 未执行 |"
+            echo "|---|---|---|---|---|---|---|"
+            if [ -f packages/app/.artifacts/unit/octo/summary.json ]; then
+              node -e 'const s=require("./packages/app/.artifacts/unit/octo/summary.json");const c=s.counts;console.log(`| octo manifest gate | \`${s.sha}\` | ${c.passed} | ${c.failed} | ${c.skipped} | ${c.blocked} | ${c.not_run} |`)'
+            else
+              echo "| octo manifest gate | \`$GITHUB_SHA\` | — | — | — | — | 摘要未生成 |"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload gate artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: octo-gate-${{ github.run_attempt }}
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
+          path: packages/app/.artifacts/unit/octo

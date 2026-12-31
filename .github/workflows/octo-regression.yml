@@ -1,0 +1,96 @@
+name: octo regression
+
+# 专项回归：真实 DSH 的 Playwright 场景、H07、H18 三类进程恢复、长会话性能回归与
+# 本机安装包验收。这些用例需要 macOS x64、Chrome、GUI 会话与打包产物，不适合放进
+# PR 快速门禁；这里提供手动触发与夜间执行。未执行或被环境阻塞的变体在 summary.json
+# 中保持 not_run / blocked，不会折算为通过。
+
+on:
+  workflow_dispatch:
+    inputs:
+      selectors:
+        description: "run.ts 选择器（空格分隔）"
+        default: "--h01 --h02 --h03 --h04 --h06 --h07 --h08 --h09 --h18 --h18-desktop"
+        required: false
+        type: string
+      runner:
+        description: "运行器（需 macOS x64、Chrome 与 GUI 会话）"
+        default: macos-13
+        required: false
+        type: string
+  schedule:
+    # 每日 02:00（Asia/Shanghai）
+    - cron: "0 18 * * *"
+
+concurrency:
+  group: octo-regression-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    name: octo desktop regression
+    runs-on: ${{ inputs.runner || 'macos-13' }}
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Setup Bun
+        uses: ./.github/actions/setup-bun
+
+      - name: Install Chrome
+        run: |
+          if [ ! -d "/Applications/Google Chrome.app" ]; then
+            brew install --cask google-chrome
+          fi
+
+      - name: Stage the pinned DSH runtime
+        working-directory: packages/desktop
+        env:
+          OCTO_DSH_VERSION: ${{ vars.OCTO_DSH_VERSION || '0.4.0-rc.2' }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/dsh" && cd "$RUNNER_TEMP/dsh"
+          npm init -y >/dev/null
+          npm i --no-audit --no-fund "@deepseek-ai/dsh@$OCTO_DSH_VERSION"
+          cd "$GITHUB_WORKSPACE/packages/desktop"
+          OCTO_DSH_SOURCE="$RUNNER_TEMP/dsh/node_modules" OCTO_NODE_BIN="$(command -v node)" \
+            bun ./scripts/stage-runtime-resources.ts
+
+      - name: Build and package the dev app
+        working-directory: packages/desktop
+        run: |
+          set -euo pipefail
+          bun run build
+          bun run package:dev -- --dir -c.directories.output=dist/m2-local
+
+      - name: Run the selected scenarios
+        working-directory: packages/app
+        run: bun ./e2e/octo/run.ts ${{ inputs.selectors || '--h01 --h02 --h03 --h04 --h06 --h07 --h08 --h09 --h18 --h18-desktop' }} --require-clean
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: octo-regression-${{ github.run_attempt }}
+          if-no-files-found: ignore
+          retention-days: 14
+          path: |
+            packages/app/e2e/test-results/octo-*/summary.json
+            packages/app/e2e/test-results/octo-*/summary.md
+            packages/app/e2e/test-results/octo-*/baseline.json
+            packages/app/e2e/test-results/octo-*/**/junit.xml
+            packages/app/e2e/test-results/octo-*/**/*.zip
+            packages/app/e2e/test-results/octo-*/**/*.log
+            packages/app/e2e/test-results/octo-*/**/h18.json
