@@ -18,9 +18,8 @@ function classifyOp(name: string): FileOpKind | null {
   return null
 }
 
-export function deriveFileOps(calls: ToolCallInfo[]): FileOpEntry[] {
+export function deriveFileOps(calls: ToolCallInfo[], redact = designToolRedactor(calls)): FileOpEntry[] {
   const map = new Map<string, FileOpEntry>()
-  const redact = designToolRedactor(calls)
   for (const call of calls) {
     const op = classifyOp(call.name)
     if (!op || !call.filePath) continue
@@ -62,8 +61,8 @@ function OpBadge(props: { op: FileOpKind }): JSX.Element {
 
 const FILE_OPS_MAX_VISIBLE = 3
 
-export function FileOpsSummary(props: { calls: ToolCallInfo[] }): JSX.Element {
-  const entries = createMemo(() => deriveFileOps(props.calls))
+export function FileOpsSummary(props: { calls: ToolCallInfo[]; redactText?: (text: string) => string }): JSX.Element {
+  const entries = createMemo(() => deriveFileOps(props.calls, props.redactText))
   const [expanded, setExpanded] = createSignal(false)
   const hasOverflow = createMemo(() => entries().length > FILE_OPS_MAX_VISIBLE)
   const visibleEntries = createMemo(() =>

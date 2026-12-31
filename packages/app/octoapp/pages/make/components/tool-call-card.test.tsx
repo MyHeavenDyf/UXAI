@@ -40,6 +40,7 @@ test("工具摘要和悬浮提示隐藏设计路径，保留真实参数和普�
     { ...call("edit", "done", "edit"), filePath: "src/output/index.html" },
     { ...call("read-placeholder", "error", "read"), filePath: path, error: "File not found: D:\\octo-new-project\\[设计文件]" },
     { ...call("edit-spaces", "done", "edit"), filePath: "/work/.octo/首页/图标 ABC123xy.png" },
+    { ...call("design", "done", "octo-d2c_get_design_data"), input: { input: "##ABC123xy##" } },
   ]
   const original = structuredClone(tools)
   const container = document.createElement("div")
@@ -67,15 +68,23 @@ test("普通任务保留会话文档和命令参数，设计稿调用只隐藏�
   const tools: ToolCallInfo[] = [
     { ...call("read", "done", "read"), filePath: path },
     { ...call("bash"), input: { command } },
+    { ...call("cache", "done", "read"), filePath: "/work/.octo/cache202/items.json" },
+    { ...call("notes", "done", "read"), filePath: "/work/.octo/ses_regular/outputs/D2C_notes/index.html" },
   ]
   expect(deriveFileOps(tools)[0]).toMatchObject({ path, name: "report.docx" })
+  expect(deriveFileOps(tools).map((entry) => entry.name)).toEqual(["report.docx", "items.json", "index.html"])
   const container = document.createElement("div")
   const [items, setItems] = createSignal(tools)
-  const dispose = render(() => createComponent(ToolCallGroupCard, { get calls() { return items() } }), container)
+  const dispose = render(() => createComponent(ToolCallGroupCard, {
+    get calls() { return items() },
+    expandedGroups: { "read:cache": true },
+  }), container)
   const row = (id: string) => container.querySelector<HTMLElement>('[data-tool-call-id="' + id + '"]')!
   try {
     expect(row("read").title).toBe(path)
     expect(row("bash").title).toBe(command)
+    expect(row("cache").title).toBe(tools[2].filePath!)
+    expect(row("notes").title).toBe(tools[3].filePath!)
     setItems([
       ...tools,
       { ...call("design", "done", "octo-d2c_get_design_data"), input: { input: "##Ax12Bc34##" } },
@@ -96,6 +105,7 @@ test("文件摘要按原路径分组，同名设计文件独立计数且标签�
     { ...call("b", "error", "read"), filePath: "/work/.octo/ZYX456ab/index.html" },
     { ...call("c", "done", "edit"), filePath: first },
     { ...call("d", "done", "read"), filePath: "src/index.html" },
+    { ...call("design", "done", "octo-d2c_get_design_data"), input: { input: "ABC123xy" } },
   ]
   expect(deriveFileOps(tools).map((entry) => entry.status)).toEqual(["done", "error", "done"])
   const container = document.createElement("div")

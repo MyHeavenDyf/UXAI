@@ -4,6 +4,7 @@ import {
   designCommandPart,
   designInputFromPart,
   designPreviewFromPart,
+  designTurnRedactor,
   hasPendingDesign,
   isDesignPreviewFile,
   redactDesignPaths,
@@ -52,6 +53,22 @@ const wrapped = {
   tool: "execute_tool",
   state: { ...state, input: { tool_name: tool, params: { task: "input:a2x-3Y_4" } } },
 }
+
+test("本轮确认设计来源后才隐藏消息、子任务与文件路径，包括工具参数被后端补齐的情况", () => {
+  const text = "d4Sc9e87 示例"
+  const path = "/work/.octo/d4Sc9e87/index.html"
+  const pending = { type: "text", metadata: { octo: { designPending: { preview } } } }
+  expect(designTurnRedactor(text, [{ ...part, tool: "read" }])).toBeUndefined()
+  expect(designTurnRedactor(text, [{ ...pending, metadata: { octo: { designPending: {} } } }])).toBeUndefined()
+  for (const source of [[pending], [{ ...part, state: { input: {} } }]]) {
+    const redact = designTurnRedactor(text, source)!
+    expect(redact(text)).toBe("*** 示例")
+    expect(redact(path)).toBe("设计文件 index.html")
+  }
+  for (const redact of [designTurnRedactor("##a2x-3Y_4##", []), designTurnRedactor("说明", [wrapped])]) {
+    expect(redact!("子任务 a2x-3Y_4")).toBe("子任务 ***")
+  }
+})
 
 test("仅实时完成时打开当前主会话，重放、重试或已切走的会话不抢焦点", () => {
   const listen = createDesignPreviewListener()

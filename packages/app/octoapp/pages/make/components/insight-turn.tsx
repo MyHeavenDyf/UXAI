@@ -47,6 +47,7 @@ import { ExpandableBubble } from "@/components/expandable-bubble"
 import { ToolCallGroupCard, type ToolCallInfo } from "./tool-call-card"
 import { resolveToolStatus, type ToolStatusContext } from "../utils/tool-interruption"
 import { FileOpsSummary } from "./file-ops-summary"
+import { designTurnRedactor } from "../utils/design-preview"
 import { getFileIcon } from "../icons/file-type-icons"
 import { kindFromMime, mimeFromFilename } from "./attachment-bar"
 import { isElectronDesktop, pathToLocalUrl } from "../utils/artifact-file-api"
@@ -549,6 +550,7 @@ function currentAssistantStep(
 }
 
 function WaitingPill(props: {
+  redactText: (text: string) => string
   parts: Array<{ type: string; text?: string }>
   partStore: Record<string, { type: string; text?: string }[]>
   messageID: string
@@ -643,7 +645,7 @@ function WaitingPill(props: {
 
   const displayText = createMemo(() => {
     const { reasoning, artifact } = accumulatedText()
-    return reasoning || artifact
+    return props.redactText(reasoning || artifact)
   })
 
   return (
@@ -834,6 +836,7 @@ function ReasoningCollapsed(props: { texts: string[]; duration: string; label?: 
 // ── Main: InsightTurn ──────────────────────────────────────
 
 export function InsightTurn(props: {
+  redactText?: (text: string) => string
   sessionID: string
   messageID: string
   status: SessionStatus
@@ -1684,11 +1687,11 @@ export function InsightTurn(props: {
         const info: SubtaskInfo = {
           get key() { return spec.key },
           get callID() { return currentInfo().callID },
-          get taskDescription() { return currentInfo().taskDescription },
+          get taskDescription() { return display(currentInfo().taskDescription) },
           get subSessionID() { return currentInfo().subSessionID },
           get childMessageID() { return currentInfo().childMessageID },
           get status() { return currentInfo().status },
-          get textParts() { return currentInfo().textParts },
+          get textParts() { return currentInfo().textParts.map(display) },
           get artifactOutputs() { return currentInfo().artifactOutputs },
           get childMessages() { return currentInfo().childMessages },
           get childUserMessages() { return currentInfo().childUserMessages },
@@ -1710,6 +1713,15 @@ export function InsightTurn(props: {
     subtaskViews.clear()
   })
 
+  // 只看本轮已切分的子任务，复用子会话时不继承历史设计稿。仅处理显示副本。
+  const redact = createMemo(() => props.redactText ?? designTurnRedactor(userText(), [
+    ...assistantParts(),
+    ...subtasks().flatMap((task) => task.childMessages.flatMap((message) => partStore[message.id] ?? [])),
+  ]))
+  function display(text: string) {
+    return redact()?.(text) ?? text
+  }
+  const reasoningDisplay = createMemo(() => reasoningTexts().map(display))
   const subtaskKeys = createMemo(() => subtasks().map((task) => task.key))
   const subtaskMap = createMemo(() => new Map(subtasks().map((task) => [task.key, task])))
 
@@ -1887,7 +1899,7 @@ export function InsightTurn(props: {
       if (hasPatternMatch) return "已根据你的需求匹配到候选页面布局，请在上方选择最合适的典型页面模板。"
       return ""
     }
-    if (prose) return prose
+    if (prose) return display(prose)
     if (hasModuleList) return "已结合页面规范与业务需求生成模块列表，请在下方选择需要使用的模块模板。"
     if (hasPatternMatch) return "已根据你的需求匹配到候选页面布局，请在下方选择最合适的典型页面模板。"
     return ""
@@ -2611,7 +2623,7 @@ export function InsightTurn(props: {
                 "max-width": "85%",
               }}
             >
-              {renderMentionText(userText())}
+              {renderMentionText(display(userText()))}
             </ExpandableBubble>
           </Show>
         </div>
@@ -2792,7 +2804,7 @@ export function InsightTurn(props: {
         <Show when={showGenerating()} fallback={
           <div class="mx-3">
             <ReasoningCollapsed
-              texts={reasoningTexts()}
+              texts={reasoningDisplay()}
               duration={reasoningDuration()}
               label={reasoningTitle()}
             />
@@ -2811,7 +2823,7 @@ export function InsightTurn(props: {
                 "max-height": "300px",
               }}
             >
-              <For each={reasoningTexts()}>
+              <For each={reasoningDisplay()}>
                 {(text, i) => (
                   <>
                     <Show when={i() > 0}>
@@ -2843,6 +2855,7 @@ export function InsightTurn(props: {
           <Show when={skillToolCalls().length > 0}>
             <ToolCallGroupCard
               calls={skillToolCalls()}
+              redactText={redact()}
               expandedGroups={toolGroupExpanded}
               onGroupToggle={(key, open) => setToolGroupExpanded(key, open)}
             />
@@ -2852,6 +2865,7 @@ export function InsightTurn(props: {
           <Show when={otherToolCalls().length > 0}>
             <ToolCallGroupCard
               calls={otherToolCalls()}
+              redactText={redact()}
               expandedGroups={toolGroupExpanded}
               onGroupToggle={(key, open) => setToolGroupExpanded(key, open)}
             />
@@ -2898,7 +2912,7 @@ export function InsightTurn(props: {
                   const childHasUnresolvedToolError = () => t().hasToolError
                   return (
                     <div
-                      data-subtask-key={key}
+                      data-subtask-key={display(key)}
                       class="mx-3"
                       style={
                         showHeader()
@@ -2998,6 +3012,7 @@ export function InsightTurn(props: {
                                 <InsightTurn
                                   sessionID={t().subSessionID}
                                   messageID={childMsg.id}
+                                  redactText={redact()}
                                   status={childStatus()}
                                   active={childActive()}
                                   sessionStatusReady={props.sessionStatusReady}
@@ -3066,9 +3081,9 @@ export function InsightTurn(props: {
                                             <img src={cardTypeIconSrc(artifact.type)} width={28} height={28} alt="" />
                                           </span>
                                           <div class="flex flex-col min-w-0 flex-1">
-                                            <span class="font-medium truncate" style={{ "font-size": "12px", "line-height": "22px", color: "rgb(25,25,25)" }}>{artifact.title}</span>
+                                            <span class="font-medium truncate" style={{ "font-size": "12px", "line-height": "22px", color: "rgb(25,25,25)" }}>{display(artifact.title)}</span>
                                             <div class="text-xs truncate" style={{ color: "rgb(25,25,25)", "line-height": "22px" }}>
-                                              {artifact.content.replace(/<[^>]+>/g, "").slice(0, 80)}{artifact.content.length > 80 ? "…" : ""}
+                                              {display(artifact.content.replace(/<[^>]+>/g, "")).slice(0, 80)}{artifact.content.length > 80 ? "…" : ""}
                                             </div>
                                           </div>
                                         </div>
@@ -3092,7 +3107,7 @@ export function InsightTurn(props: {
       {/* 文件操作摘要（生成完成后） */}
       <Show when={processOpen() && !showGenerating() && otherToolCalls().length > 0}>
         <div>
-          <FileOpsSummary calls={otherToolCalls()} />
+          <FileOpsSummary calls={otherToolCalls()} redactText={redact()} />
         </div>
       </Show>
 
@@ -3119,7 +3134,7 @@ export function InsightTurn(props: {
             when={assistantError()!.name === "ContextOverflowError"}
             fallback={
               <Show when={errorResolution().message}>
-                <div style={{ "user-select": "text" }}>{errorResolution().message}</div>
+                <div style={{ "user-select": "text" }}>{display(errorResolution().message ?? "")}</div>
               </Show>
             }
           >
@@ -3144,7 +3159,7 @@ export function InsightTurn(props: {
       <Show when={errorPresentation() === "partial"}>
         <SessionRecoveryNotice
           class="mx-3 mt-2"
-          message={errorResolution().message}
+          message={display(errorResolution().message ?? "")}
           retryAt={errorResolution().retryAt}
           actionLabel={noticeAction()?.label}
           onAction={noticeAction()?.onAction}
@@ -3155,7 +3170,7 @@ export function InsightTurn(props: {
       <For each={displayCards()}>
         {(capturedCard) => (
           <div
-            title={capturedCard.type === "link" ? capturedCard.content : undefined}
+            title={capturedCard.type === "link" ? display(capturedCard.content) : undefined}
             style={{
               "border-radius": "12px",
               padding: "16px 20px",
@@ -3176,7 +3191,7 @@ export function InsightTurn(props: {
                   <img src={cardTypeIconSrc(capturedCard.type)} width={28} height={28} alt="" />
                 </span>
                 <div class="flex flex-col min-w-0 flex-1" style={{ gap: "0" }}>
-                  <span class="truncate" style={{ color: "rgb(25,25,25)", "font-size": "14px", "line-height": "22px", "font-weight": 500 }}>{capturedCard.title}</span>
+                  <span class="truncate" style={{ color: "rgb(25,25,25)", "font-size": "14px", "line-height": "22px", "font-weight": 500 }}>{display(capturedCard.title)}</span>
                   <span style={{ color: "#777", "font-size": "12px", "line-height": "22px" }}>{formatTime(capturedCard.createdAt)}</span>
                 </div>
               </div>
@@ -3245,6 +3260,7 @@ export function InsightTurn(props: {
       {/* 生成中状态指示（embedded 子轮次、运行中子任务或已有父轮次入口时隐藏，避免重复） */}
       <Show when={canShowTurnStatus() && !suppressTurnPill()}>
         <WaitingPill
+          redactText={display}
           parts={assistantParts()}
           partStore={partStore}
           messageID={latestAssistantMessageID()}
