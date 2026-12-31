@@ -83,6 +83,16 @@ test("本轮确认设计来源后才隐藏消息、子任务与文件路径，�
   }
 })
 
+test("只在已确认的设计轮次中按原值隐藏 MCP 设计链接及截断的任务标题", () => {
+  const url = "https://design.example.test/editor#edit&uniqueId=Design+ID&pageId=Page1234"
+  expect(designTurnRedactor(url, [])).toBeUndefined()
+  const redact = designTurnRedactor(url, [{ ...part, state: { input: { input: url } } }])!
+  expect(redact(url + " " + url.slice(0, 50) + "...")).toBe("*** ***")
+  const sources = [{ offset: url.length, length: url.length }]
+  const pending = { type: "text", metadata: { octo: { designPending: { preview, sources } } } }
+  expect(designCopyRedactor([pending], preview.sessionID, "/project", url)!(url)).toBe("***")
+})
+
 test("后续编辑仅隐藏当前工作区和会话内已确认副本的目录，不改普通模板、同名文件或其他副本", () => {
   const pending = { type: "text", metadata: { octo: { designPending: { preview } } } }
   const redact = designCopyRedactor([pending], preview.sessionID, "/project")!

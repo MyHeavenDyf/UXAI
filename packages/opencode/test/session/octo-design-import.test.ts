@@ -184,6 +184,8 @@ test("fileKey conversion imports only the emitted page and excludes the key, SDK
   await Bun.write(path.join(page, "index.html"), "<img src='./assets/icon.svg'>")
   await Bun.write(path.join(page, "screenshot.png"), "shot")
   await Bun.write(path.join(page, "assets/icon.svg"), "<svg/>")
+  await Bun.write(path.join(page, "assets/nested/not-displayed.png"), "extra")
+  await Bun.write(path.join(page, "assets/private.json"), "private")
   await Bun.write(path.join(page, "dsl.json"), "private")
   await Bun.write(path.join(tmp.path, ".octo", code, "index.html"), "stale")
   await Bun.write(path.join(tmp.path, ".octo", "other", "index.html"), "unrelated")
@@ -195,6 +197,8 @@ test("fileKey conversion imports only the emitted page and excludes the key, SDK
   const copy = path.join(tmp.path, result!.path)
   expect(await Bun.file(copy).text()).toBe("<img src='./assets/icon.svg'>")
   expect(await Bun.file(path.join(path.dirname(copy), "assets/icon.svg")).text()).toBe("<svg/>")
+  expect(await Bun.file(path.join(path.dirname(copy), "assets/nested/not-displayed.png")).text()).toBe("extra")
+  expect(await Bun.file(path.join(path.dirname(copy), "assets/private.json")).exists()).toBe(false)
   expect((await fs.readdir(path.dirname(copy))).sort()).toEqual([".octo-d2c.json", "assets", "index.html", "screenshot.png"])
   const partial = req.text.replace(/^> 文件已写入 .*$/m, "> 设计稿截图和部分图片资源未下载成功。")
   expect((await importOctoDesign({ ...req, text: partial }))?.kind).toBe("html")
@@ -227,6 +231,31 @@ test("fileKey results require the exact source, directory and emitted HTML, incl
   const poll = { ...req, input: { task } }
   expect(await importOctoDesign({ ...poll, messageID: "msg_next" })).toBeUndefined()
   expect((await importOctoDesign(poll))?.kind).toBe("html")
+})
+
+test("Octo URL conversion binds the literal source, including after a truncated task label", async () => {
+  await using tmp = await tmpdir()
+  const url = "https://design.example.test/editor#edit&uniqueId=Design+ID&pageId=Page1234"
+  const base = converted(tmp.path)
+  const req = { ...base, input: { input: url }, text: base.text.replace("fileKey " + code, "URL " + url) }
+  const dir = path.join(tmp.path, ".octo", "支付 完成")
+  await Bun.write(path.join(dir, "index.html"), "page")
+  await Bun.write(path.join(dir, "screenshot.png"), "shot")
+  const other = url.replace("Page1234", "Page5678")
+  expect(await previewResult({ ...req, text: req.text.replace(url, other) })).toBeUndefined()
+  expect(await previewResult({ ...req, input: { input: "https://design.example.test" } })).toBeUndefined()
+  const task = "input:Page1234"
+  const text = `# 任务仍在后台处理中\n| taskId | \`${task}\` |\n| 任务 | 处理设计稿: ${url.slice(0, 50)}... |\n`
+  expect(getOctoDesignTask(req.input, text)).toBe(task)
+  expect(getOctoDesignTask({ input: other }, text)).toBeUndefined()
+  expect(await previewResult({ ...req, text })).toBeUndefined()
+  const result = await previewResult({ ...req, input: { task } })
+  expect(result?.preview.path).toBe("D2C_支付 完成/index.html")
+  expect((await previewResult(req))?.preview.id).toBe(result?.preview.id)
+  const parts = [{ type: "text", text: url + " 修改导航" }]
+  const turn = { sourceCodes: new Set([url]) }
+  expect(summaryRequest(turn, parts)).toBe("设计稿 修改导航")
+  expect(localTitle(turn, parts)).toBe("修改导航")
 })
 
 test("supports a DesignGit archive and a download that explicitly saved this input's HTML", async () => {
@@ -297,11 +326,22 @@ test("imports one page into D2C_页面名, preserving HTML and relative resource
   expect(await Bun.file(copy).text()).toBe(html)
   expect(await Bun.file(path.join(dir, "css/site.css")).text()).toBe(".logo { color: red }")
   expect(await Bun.file(path.join(dir, "assets/logo.svg")).text()).toBe("<svg/>")
-  expect(await Bun.file(path.join(dir, "assets/nested/other.png")).text()).toBe("nested")
+  expect(await Bun.file(path.join(dir, "assets/nested/other.png")).exists()).toBe(false)
   expect(await Bun.file(path.join(dir, ".octo-d2c.json")).json()).toEqual({ sessionID, id: result!.id, kind: "html" })
   expect(await Bun.file(path.join(dir, "dsl.json")).exists()).toBe(false)
   expect(await Bun.file(path.join(dir, "index.ets")).exists()).toBe(false)
   expect(await Bun.file(path.join(page, "dsl.json")).text()).toBe("{}")
+})
+
+test("a complete download manifest never publishes assets left by a previous extraction", async () => {
+  await using tmp = await tmpdir()
+  const page = path.join(tmp.path, ".octo", code, "首页")
+  await Bun.write(path.join(page, "index.html"), '<img src="assets/old.svg">')
+  await Bun.write(path.join(page, "assets/old.svg"), "stale")
+  const result = await importOctoDesign({ ...request(tmp.path, ["首页/index.html"]), scope: "project" })
+  const dir = path.dirname(path.join(tmp.path, result!.path))
+  expect(await Bun.file(path.join(dir, "assets/old.svg")).exists()).toBe(false)
+  expect(await Bun.file(path.join(page, "assets/old.svg")).text()).toBe("stale")
 })
 
 test("repeat or concurrent calls preserve the first snapshot and new turns number collisions in both scopes", async () => {
@@ -532,7 +572,7 @@ test("copies only listed shared assets without overwriting page-local names or c
   await Bun.write(path.join(source, "assets/css/a b.css"), "body{}")
   await Bun.write(path.join(source, "assets/图.svg"), "shared")
   await Bun.write(path.join(source, "assets/other.png"), "other")
-  const result = await importOctoDesign(request(tmp.path, ["登录/index.html", "assets/图.svg", "assets/css/a b.css"]))
+  const result = await importOctoDesign(request(tmp.path, ["登录/index.html", "登录/assets/图.svg", "assets/图.svg", "assets/css/a b.css"]))
   const copy = path.join(tmp.path, ".octo", sessionID, "outputs", result!.path)
   const dir = path.dirname(copy)
   expect(await Bun.file(copy).text()).toBe(html.replaceAll("../assets/", "shared/assets/"))
@@ -593,7 +633,8 @@ test("rebases shared imports and URLs in nested page assets without changing pag
   await Bun.write(path.join(source, "landing/assets/a.svg"), "local")
   await Bun.write(path.join(source, "assets/a.svg"), "shared")
   await Bun.write(path.join(source, "assets/a b.css"), ".b{background:url(a.svg)}")
-  const result = await importOctoDesign(request(tmp.path, ["landing/index.html", "assets/a.svg", "assets/a b.css"]))
+  const files = ["landing/index.html", "landing/assets/themes/dark.css", "landing/assets/a.svg", "assets/a.svg", "assets/a b.css"]
+  const result = await importOctoDesign(request(tmp.path, files))
   const dir = path.dirname(path.join(tmp.path, ".octo", sessionID, "outputs", result!.path))
   expect(await Bun.file(path.join(dir, "assets/themes/dark.css")).text()).toBe(css.replaceAll("../../../", "../../shared/"))
   expect(await Bun.file(path.join(dir, "shared/assets/a b.css")).text()).toBe(".b{background:url(a.svg)}")

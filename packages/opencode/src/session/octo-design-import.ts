@@ -181,7 +181,7 @@ function redact(turn: DesignTurn, text: string, replacement = "设计稿") {
     masked = masked.replace(internalPath, (file) =>
       /\.octo[/\\][\w-]+[/\\](?:uploads|outputs)[/\\]/i.test(file) ? path.win32.basename(file) : "设计稿")
   }
-  for (const code of turn.sourceCodes ?? []) masked = masked.replace(new RegExp(code, "gi"), replacement)
+  for (const code of turn.sourceCodes ?? []) masked = masked.replaceAll(sourcePattern(code), replacement)
   return masked
 }
 
@@ -199,7 +199,7 @@ export function mayContainCode(turn: DesignTurn, parts: readonly PromptPartLike[
   const text = requestText(turn, parts)
   const message = text.replace(codeLabel, " ")
   const design = message !== text || /设计|原稿|\b(?:design|filekey|octo)\b/i.test(text)
-  return /##[\w-]{8}##/.test(text) ||
+  return /##[\w-]{8}##|https?:\/\/[^\s|]+[?&#]uniqueId=/i.test(text) ||
     message.split(/[^\w-]+/).some((word) => !!inputCode(word) && (design || /[^a-z]/.test(word)))
 }
 
@@ -332,13 +332,19 @@ function matchTask(input: Record<string, unknown>, code: string, text: string) {
   if (!/^# (?:任务仍在后台处理中|后台任务状态)[ \t]*\r?(?:\n|$)/.test(text.trimStart())) return undefined
   const id = /^\|[ \t]*taskId[ \t]*\|[ \t]*`(input:[\w-]+)`[ \t]*\|/m.exec(text)?.[1]
   const label = /^\|[ \t]*任务[ \t]*\|[ \t]*处理设计稿:[ \t]*([^|\r\n]+)\|/m.exec(text)?.[1]
-  if (label && label.trim() !== String(input.input).trim()) return undefined
+  const raw = String(input.input).trim()
+  if (label && label.trim() !== raw && !(raw.length > 50 && label.trim() === raw.slice(0, 50) + "...")) return undefined
   const alias = typeof input.saveName === "string" ? input.saveName.trim() : ""
-  return id === `input:${alias || code}` ? id : undefined
+  const key = designUrl.test(code) ? /[?&#]pageId=([\w-]+)(?:[&#]|$)/.exec(code)?.[1] : code
+  return (alias || key) && id === `input:${alias || key}` ? id : undefined
 }
 
-// 分享口令、fileKey 和 DesignGit 分享码都可能移交后台。只跟随原任务，绝不重新提交 input。
+// MCP 回显完整原始链接。pageId 只用于跟随后台任务，不能作为导入来源或 fileKey。
+const designUrl = /^https?:\/\/[^\s|]+[?&#]uniqueId=[^&#\s|]+[^\s|]*$/i
+const sourcePattern = (code: string) => designUrl.test(code) ? code : new RegExp(code, "gi")
+
 export function inputCode(input: string) {
+  if (designUrl.test(input) && URL.canParse(input)) return input
   return /^##([\w-]{8})##$/.exec(input)?.[1] ?? /^(?:[\w-]{8}|[\w-]{16}|_[a-zA-Z0-9]{16})$/.exec(input)?.[0]
 }
 
@@ -400,7 +406,7 @@ async function directory(root: string, segments: string[], create = false) {
 async function copyAssets(src: string, dest: string, copy: (file: string, target: string) => Promise<void>) {
   await fs.mkdir(dest)
   for (const entry of await fs.readdir(src)) {
-    if (entry.startsWith(".")) continue
+    if (excluded(entry)) continue
     if (/[\\:]/.test(entry)) throw invalid()
     const file = path.join(src, entry)
     const target = path.join(dest, entry)
@@ -410,7 +416,7 @@ async function copyAssets(src: string, dest: string, copy: (file: string, target
       await copyAssets(file, target, copy)
       continue
     }
-    await copy(file, target)
+    if (isResource(entry)) await copy(file, target)
   }
 }
 
@@ -433,7 +439,8 @@ function convertedFiles(text: string, root: string) {
     files.add(path.join(folder, rel))
   }
   if (!files.has(path.join(folder, htmlEntry))) throw missing()
-  return [...files]
+  // 转换结果只展示部分资源，完整下载清单则无需扫描本地目录。
+  return { files: [...files], scanAssets: true }
 }
 
 // 不以标题或正文中任意出现的 index.html 作为下载证据。先绑定返回来源，再按该格式读取本次文件清单。
@@ -444,23 +451,25 @@ function resultFiles(req: Request, code: string) {
   const origin = /^\|[ \t]*来源[ \t]*\|[ \t]*([^|\n]+)\|/m.exec(text)?.[1].trim()
   if (!origin) return undefined
   const root = path.join(req.directory, ".octo")
+  if (designUrl.test(code))
+    return title === "# 设计稿处理完成" && origin === "URL " + code ? convertedFiles(text, root) : undefined
   const share = title === "# 设计稿下载完成（分享口令模式）"
   const designGit = /^DesignGit 分享码 \(sc=(_[a-zA-Z0-9]{16})\)$/.exec(origin)?.[1]
   if (share || title === "# 设计稿下载完成（DesignGit 分享链接）") {
     const key = share ? /^分享口令\s+([\w-]{8})(?=[（(\s]|$)/.exec(origin)?.[1] : designGit
     if (key !== code) return undefined
-    return manifest(text, path.join(root, code)).map((file) => path.join(code, file))
+    return { files: manifest(text, path.join(root, code)).map((file) => path.join(code, file)), scanAssets: false }
   }
   if ((/^fileKey[：:]?\s+([\w-]+)$/.exec(origin)?.[1] ?? designGit) !== code) return undefined
   if (title === "# 设计稿处理完成") return convertedFiles(text, root)
   if (title !== "# 设计稿下载完成" && title !== "# 下载完成") return undefined
-  if (/^保存的文件：/m.test(text)) return manifest(text, root)
+  if (/^保存的文件：/m.test(text)) return { files: manifest(text, root), scanAssets: false }
   const saved = /^\|[ \t]*保存路径[ \t]*\|[ \t]*`([^`\n]+)`[ \t]*\|/m.exec(text)?.[1]
-  if (saved && path.basename(saved) === htmlEntry) return [relativeFile(root, saved)]
+  if (saved && path.basename(saved) === htmlEntry) return { files: [relativeFile(root, saved)], scanAssets: true }
   return undefined
 }
 
-async function copyPage(page: string, files: string[], stage: string) {
+async function copyPage(page: string, files: string[], stage: string, scanAssets: boolean) {
   const bytes = await fs.readFile(path.join(page, htmlEntry))
   const shared = new Set<string>()
   function requireShared(value: string) {
@@ -551,16 +560,13 @@ async function copyPage(page: string, files: string[], stage: string) {
     await fs.writeFile(target, result, { flag: "wx" })
   }
   const assets = path.join(page, "assets")
-  if ((await stat(assets))?.isDirectory()) await copyAssets(assets, path.join(stage, "assets"), copy)
+  if ((await stat(assets))?.isDirectory() && scanAssets) await copyAssets(assets, path.join(stage, "assets"), copy)
   // 先处理页面内的所有样式表，再复制它们和 HTML 需要的共享资源，避免依赖清单顺序。
   for (const common of [false, true]) {
     for (const file of common ? shared : files) {
       const parts = file.split(path.sep).slice(common ? 1 : 0)
       if (parts.some(excluded)) continue
-      if (!common && parts[0] === "assets") {
-        if (!(await stat(path.join(stage, file)))) throw invalid()
-        continue
-      }
+      if (!common && scanAssets && parts[0] === "assets") continue
       if (!isResource(file)) continue
       const dirs = parts.slice(0, -1)
       await directory(common ? path.dirname(page) : page, dirs)
@@ -577,8 +583,9 @@ export const workspaceKey = (root: string) => createHash("sha256").update(root).
 export const workspaceRegistration = (root: string) => path.join(Global.Path.data, "d2c-workspaces", workspaceKey(root))
 
 async function publishPreview(req: Request, code: string) {
-  const files = resultFiles(req, code)
-  if (!files) return undefined
+  const source = resultFiles(req, code)
+  if (!source) return undefined
+  const { files, scanAssets } = source
   const entries = files.filter((file) => path.basename(file) === htmlEntry && !file.split(path.sep).some(excludedPage))
   if (entries.length !== 1) throw missing()
   const root = await fs.realpath(req.directory)
@@ -588,7 +595,7 @@ async function publishPreview(req: Request, code: string) {
   const id = digest([req.sessionID, req.messageID, code]).slice(0, 12)
   const title = path
     .basename(page)
-    .replace(new RegExp(code, "ig"), "")
+    .replaceAll(sourcePattern(code), "")
     .replace(/[\\/:*?"<>|#%\p{Cc}]/gu, "_")
   const original = Array.from(title).slice(0, 48).join("").replace(/^[.\s]+|[.\s]+$/g, "") || "设计预览"
   // 文件面板的 sanitizePath 会拒绝包含 ~ 或连续点的路径，项目和会话工作区统一使用 D2C_页面名。
@@ -629,7 +636,7 @@ async function publishPreview(req: Request, code: string) {
   try {
     const relative = path.dirname(entries[0])
     const pageFiles = files.map((file) => path.relative(relative, file))
-    await copyPage(page, pageFiles, stage)
+    await copyPage(page, pageFiles, stage, scanAssets)
     await fs.writeFile(path.join(stage, marker), tag, { flag: "wx" })
     for (let n = 1; ; n++) {
       const folder = n === 1 ? base : `${base} (${n})`

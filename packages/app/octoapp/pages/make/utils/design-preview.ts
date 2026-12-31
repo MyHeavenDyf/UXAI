@@ -149,10 +149,15 @@ export function redactDesignPaths(text: string) {
 
 // 口令也会以裸值出现在 taskId、压缩包名和返回的文件清单中。只改显示副本，保留原始入参供调用和轮询。
 const designCode = /^(?:[\w-]{8}|[\w-]{16}|_[a-z\d]{16})$/i
+const designUrl = /^https?:\/\/[^\s|]+[?&#]uniqueId=[^&#\s|]+[^\s|]*$/i
 const labeledCode = /((?:分享口令|传送口令|设计稿口令|设计稿\s*ID|fileKey|sc=)\s*(?:是|为)?\s*[:：]?\s*)([\w-]{8}|[\w-]{16}|_[a-z\d]{16})(?![\w-])/gi
 
 export function redactDesignText(text: string, input?: Record<string, unknown>) {
   const raw = typeof input?.input === "string" ? input.input.trim() : ""
+  if (designUrl.test(raw)) {
+    text = text.replaceAll(raw, "***")
+    if (raw.length > 50) text = text.replaceAll(raw.slice(0, 50) + "...", "***")
+  }
   const task = typeof input?.task === "string" ? input.task.trim() : ""
   // 自定义 saveName 时，task 是别名，实际口令以 MCP 返回的来源字段为准。
   const code =
@@ -172,7 +177,7 @@ function messageCodes(userText: string, includeBare: boolean, sources?: unknown)
     const codes = sources.flatMap((item) => {
       if (!record(item) || typeof item.offset !== "number" || typeof item.length !== "number") return []
       const code = userText.trim().slice(-item.offset).slice(0, item.length)
-      return designCode.test(code) ? [code] : []
+      return designCode.test(code) || designUrl.test(code) ? [code] : []
     })
     if (codes.length) return codes
   }
@@ -183,7 +188,8 @@ function messageCodes(userText: string, includeBare: boolean, sources?: unknown)
 }
 
 function hideCodes(codes: string[], text: string) {
-  return codes.reduce((value, code) => value.replace(new RegExp("##" + code + "##|" + code, "gi"), "***"), text)
+  return codes.reduce((value, code) =>
+    value.replaceAll(designUrl.test(code) ? code : new RegExp("##" + code + "##|" + code, "gi"), "***"), text)
 }
 
 export function designTurnRedactor(userText: string, parts: readonly unknown[], userParts: readonly unknown[] = []) {
