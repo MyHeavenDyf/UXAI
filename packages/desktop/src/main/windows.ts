@@ -25,6 +25,8 @@ import { getBridgeConfigForSubtype } from "./bridge-config"
 import { getCustomBridge } from "./custom-bridge-registry"
 import type { TitlebarTheme } from "../preload/types"
 import { isApiPath, mockEnabled, handleMockApi } from "./mock"
+import { writeMcpAuthFile } from "./mcp-auth"
+
 import { CHANNEL } from "./constants"
 import { dockIcons } from "./dock-icons"
 import { insightDebugLog } from "./logging"
@@ -660,6 +662,8 @@ function responseAuth(headers: Record<string, string | string[]>) {
 
 async function writeLocalStorageAuth(win: BrowserWindow, auth: { uiplusToken: string | null; uiplusCookie: string | null }) {
   if (!auth.uiplusToken && !auth.uiplusCookie) return
+    // 镜像登录态到 MCP 文件，供本机 MCP 工具（octo-d2c 等）免登录复用；Cookie 仅允许 ucd.designcloud 域写入，其余域不写不覆盖
+  writeMcpAuthFile(auth.uiplusToken ?? "", auth.uiplusCookie && auth.uiplusCookie.indexOf("ucd.designcloud") !== -1 ? auth.uiplusCookie : "")
   await win.webContents.executeJavaScript(
     `{
       ${auth.uiplusToken ? `localStorage.setItem("uiplusToken", ${JSON.stringify(auth.uiplusToken)});` : ""}

@@ -59,6 +59,7 @@ import {
   stopTokenExpirationCheck,
   stopTokenRefresh,
 } from "./auth-login"
+import { deleteMcpAuthFile } from "./mcp-auth"
 // jk-j60099994-replace-with-index-1-end
 // jk-j60099994-replace-with-60062650-desktop-main-index-3-start
 // jk-j60099994-replace-with-60062650-desktop-main-index-3-end
@@ -596,6 +597,8 @@ const downloadScheduleResource = registerIpcHandlers({
     cancelLogin()
     stopTokenExpirationCheck()
     stopTokenRefresh()
+    // 登出：删除 MCP 登录态文件（应用退出不删——token 服务端仍有效，MCP 可继续复用）
+    deleteMcpAuthFile()
   },
   checkAuthReady: () => {
     if (!mainWindow || mainWindow.isDestroyed()) return Promise.resolve({ loginRequired: false })
