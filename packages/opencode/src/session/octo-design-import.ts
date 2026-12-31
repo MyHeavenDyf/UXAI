@@ -480,6 +480,8 @@ async function copyPage(page: string, files: string[], stage: string) {
   }
 }
 
+export const workspaceKey = (root: string) => createHash("sha256").update(root).digest("hex")
+
 async function publishPreview(req: Request, code: string) {
   const files = resultFiles(req, code)
   if (!files) return undefined
@@ -509,7 +511,7 @@ async function publishPreview(req: Request, code: string) {
     path: project ? `output/${folder}/${htmlEntry}` : `${folder}/${htmlEntry}`,
     kind: "html",
   })
-  const tag = JSON.stringify({ sessionID: sid, id, kind: "html" })
+  const tag = JSON.stringify({ sessionID: sid, id, kind: "html", workspace: project ? workspaceKey(root) : undefined })
   const matches = async (folder: string) => {
     const target = path.join(output, folder)
     if (!(await stat(target))?.isDirectory()) return false

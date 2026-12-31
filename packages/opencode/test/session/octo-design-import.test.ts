@@ -289,6 +289,7 @@ test("project previews preserve user files and reserve distinct page folders acr
       sessionID: result!.sessionID,
       id: result!.id,
       kind: "html",
+      workspace: expect.stringMatching(/^[a-f0-9]{64}$/),
     })
   }
   const edited = path.join(tmp.path, results[0]!.path)
