@@ -171,3 +171,12 @@ Blacksmith runner 池不可用(昨日 PR#1379 的 run 17h+ 仍 queued),按用户
 - **Node 解析**(`da284aab3`):`bunx --bun` 下裸 `node` 命中 runner 默认 Node 22.23.5(DSH 要 ≥24.22.3),首轮 244 个失败全因此;加解析步把 `command -v node` 绝对路径写入 GITHUB_ENV(仓库变量 OCTO_DSH_NODE_BIN 仍可覆盖),移除 job 级裸 'node' 缺省。
 - **CI 结果(run 52888656338)**:dsh runtime **798 pass/85 fail/6 skip**——85 失败与本机基线同构(M10-C-4 桩簇+M11-B-3 时序类,0.3/0.4 两版同败的环境类);**第十三批定位的 0.4 专属项在 CI 全部 PASS**(manifest 守卫=哈希可复现性台账遗留项正式闭环、market、mounts、capability、profile×2、workflow 按设计 skip);e2e (linux) PASS;unit (linux) 28 失败为 app DOM 测试基线类(不涉 runtime)。红叉定性:pr-standards/pr-management startup_failure 与 windows checkout symlink 为 Blacksmith 镜像专属配置的存量差异;ledger four-way 为台账索引存量欠账(12 个 fix 提交未入索引,11 个先于本分支)。
 - 验证后已删除 CI_LINUX_RUNNER/CI_WINDOWS_RUNNER 变量,恢复团队 Blacksmith 默认。
+
+### 第十四批(R1 Agent Loop 域:1 个 P1 安全修复 + 1 个 P1 记录 + 应答链路新缺陷)
+
+R1(方案 V1.1 §1.1)结果:5 PASS / 3 FAIL / 1 阻塞(多轮对话、工具闭环 bash/read/write+edit、/compact 全过;regenerate/continue 因 fork 缺陷失败;模型切换阻塞于单模型环境)。
+
+- **已修 P1(安全,本批提交)**:沙箱越权升级被静默放行——模型带 `sandbox_permissions:danger-full-access` 的重试被 agent 默认规则集的通配 `*: allow` **静默结算为 allowed-once**(journal 实证:approval/asked→approval/decided 全程无 UI)。这正是 M15 T2 对 plugin_manager 钉 `ask` 的同类洞,但升级请求走的是审批桥。修复(`runtime/approval.ts`):识别升级类请求(reason 前缀 `escalate sandbox to`),询问走专用 `sandbox` 权限键 + 规则集只保留精确 `sandbox` 键规则(通配 allow 不再匹配,持久授权 `sandbox: allow` 仍生效);无值守策略同样只认显式 sandbox 键;工具级 deny 仍先行 fail-closed。**实机验证**:升级重试→`approval/asked`→无 decided→回合等待→Desktop 不落盘;超时 10min fail-closed 拒绝(journal 时间戳实证);重载后 dock 渲染("Escalate: danger-full-access"+允许/拒绝)。单元测试 +3(静默结算禁止/无值守显式键/工具 deny 先行)11 pass。
+- **记录 P1(fork,未修)**:forkRuntimeSession 经 controller fork 发布的活 Agent 持写句柄,SDK prompt 路径(ensureLive→session/prompt→resume)无法接管→"already owned by an active write handle" 500,regenerate/continue 全废。两版 fork 实现同构(0.3 同病,集成测试只读不 prompt 故从未暴露)。修复方向二选一:①隔离层为 fork 会话走 controller.prompt 管道(需 receipts/wait/事件适配,工程量大);②寻找 DSH 可达的句柄释放面(公开 API 无 dispose-by-id)。已登记待专项。
+- **新发现(应答链路,未修)**:权限 dock 的"允许一次"→`POST /permissions/{id}` 200 但 deferred 未解析、DSH 无 decided、回合继续等待——reply 路径的 Permission 实例与 ask 注册的实例疑似分离(approval.ts 注释描述过该风险类)。影响所有权限应答的完成度(ask 渲染✓/应答传导✗),待专项排查 InstanceState/WithInstance 的实例归一。
+- P2 记录:会话搜索无桌面入口(dsh-session-search 零接线);侧栏标题不实时(journal 齐,SSE 无 session.updated 广播——DSH 侧标题事件未映射)。P3:模型菜单陈旧缓存;工作区内工具调用不弹 dock(0.4 语义:沙箱内免问、越界才问——方案 V1.1 的 dock 预期按此校准,越界场景已由本批修复恢复询问)。

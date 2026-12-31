@@ -147,4 +147,53 @@ describe("DSH approvals (P0-06)", () => {
     await expect(Approvals.request({ sessionId: "dsh-approval", toolName: "edit" })).resolves.toBe("allowed-once")
     expect(await listPending(directory)).toHaveLength(0)
   }, 60_000)
+
+  test("a sandbox escalation is never settled silently by the tool's allow rules", async () => {
+    // R1 E2E 回归:模型被拒后带 sandbox_permissions=danger-full-access 重试,升级
+    // 审批曾被 agent 默认规则集的 write/bash allow 静默放行(无 dock、无人应答)。
+    // 升级类请求必须走交互询问:pending 出现、键为 sandbox、由用户裁决。
+    const decision = Approvals.request({
+      sessionId: "dsh-approval",
+      toolName: "write",
+      callId: "call-esc",
+      reason: "escalate sandbox to danger-full-access: the file lives outside the workspace",
+    })
+    const pending = await waitForPending(directory, 1)
+    expect(pending).toHaveLength(1)
+    expect(pending[0]).toMatchObject({ permission: "sandbox", patterns: ["sandbox"] })
+    await answer(directory, pending[0]!.id, "once")
+    await expect(decision).resolves.toBe("allowed-once")
+    expect(await listPending(directory)).toHaveLength(0)
+  }, 60_000)
+
+  test("an unattended policy rejects an escalation unless an explicit sandbox rule allows it", async () => {
+    Approvals.registerPolicy("dsh-approval", [
+      { permission: "write", pattern: "*", action: "allow" },
+    ])
+    await expect(
+      Approvals.request({ sessionId: "dsh-approval", toolName: "write", reason: "escalate sandbox to danger-full-access: why" }),
+    ).resolves.toBe("rejected")
+    Approvals.registerPolicy("dsh-approval", [
+      { permission: "write", pattern: "*", action: "allow" },
+      { permission: "sandbox", pattern: "*", action: "allow" },
+    ])
+    await expect(
+      Approvals.request({ sessionId: "dsh-approval", toolName: "write", reason: "escalate sandbox to danger-full-access: why" }),
+    ).resolves.toBe("allowed-once")
+    Approvals.clearPolicy("dsh-approval")
+  }, 60_000)
+
+  test("a tool-level deny still rejects a sandbox escalation (fail closed)", async () => {
+    RuntimeSessionMap.upsert({
+      dshSessionID: "dsh-locked",
+      octoSessionID: "ses_locked",
+      directory,
+      agent: "locked",
+      migrated: false,
+    })
+    await expect(
+      Approvals.request({ sessionId: "dsh-locked", toolName: "bash", reason: "escalate sandbox to danger-full-access: why" }),
+    ).resolves.toBe("rejected")
+    expect(await listPending(directory)).toHaveLength(0)
+  }, 60_000)
 })

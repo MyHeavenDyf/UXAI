@@ -95,6 +95,23 @@ class ApprovalTimeoutError extends Error {}
 const policies = new Map<string, Ruleset>()
 
 /**
+ * DSH escalation requests (`dsh-sandbox/escalation.ts`) arrive with a reason of
+ * `escalate sandbox to <mode>…`. An escalation is a far stronger grant than the
+ * tool's ordinary in-sandbox permission: the product ruleset's `write: allow`
+ * style rules were written for sandboxed calls and must NOT settle an
+ * escalation silently (R1 E2E: a danger-full-access retry was auto-granted
+ * with no prompt). Escalation asks therefore ride their own `sandbox` key —
+ * only an explicit sandbox rule can auto-settle them — while the underlying
+ * tool's deny rules still apply first (fail closed).
+ */
+const ESCALATION_REASON_PREFIX = "escalate sandbox to "
+
+/** Whether one DSH approval request is a sandbox-mode escalation. */
+function isEscalation(params: ApprovalParams) {
+  return (params.reason ?? "").startsWith(ESCALATION_REASON_PREFIX)
+}
+
+/**
  * DSH approvals (P0-06).
  *
  * DSH asks the host before running a gated operation. Rather than inventing a
@@ -137,7 +154,9 @@ export const Approvals = {
       const specific = policy.filter(
         (rule) => !(rule.permission === "*" && rule.pattern === "*" && rule.action === "allow"),
       )
-      const names = permissionKeys(params.toolName)
+      // Escalations grant only on an explicit sandbox-key allow; the tool's own
+      // deny (checked below on every alias) still wins.
+      const names = isEscalation(params) ? ["sandbox"] : permissionKeys(params.toolName)
       if (deniedByRuleset(params.toolName, policy)) return "rejected"
       const allowed = names.some((name) => evaluate(name, "*", specific).action === "allow")
       return allowed ? "allowed-once" : "rejected"
@@ -207,6 +226,14 @@ export const Approvals = {
       // the pair must not be bypassed by an allow on the other.
       const denied = deniedByRuleset(params.toolName, ruleset)
       if (denied) return yield* Effect.fail(new Error(`denied by the agent ruleset: ${params.toolName}`))
+      // An escalation's ask evaluates only rules written for the sandbox key
+      // exactly (M15 T2's plugin_manager precedent: the default ruleset's
+      // blanket `*: allow` must never settle a danger-full-access grant; the
+      // deny check above already ran the tool's own rules). A durable
+      // always-allow answer writes `sandbox: allow`, which still applies.
+      const askRuleset = isEscalation(params)
+        ? ruleset.filter((rule) => rule.permission === "sandbox")
+        : ruleset
       const permission = yield* Permission.Service
       // A cancel that arrived while this request was still being set up
       // must not leave an approval nobody can answer (ninth review P1-13).
@@ -215,8 +242,11 @@ export const Approvals = {
         id,
         sessionID: SessionID.make(mapping.octoSessionID),
         // Asked under the product key so rulesets written with it apply.
-        permission: productKey(params.toolName),
-        patterns: [productKey(params.toolName)],
+        // Escalations ride the dedicated `sandbox` key instead: an ordinary
+        // `write: allow` rule must not silently settle a danger-full-access
+        // grant — only an explicit sandbox rule (or the human) can.
+        permission: isEscalation(params) ? "sandbox" : productKey(params.toolName),
+        patterns: [isEscalation(params) ? "sandbox" : productKey(params.toolName)],
         metadata: {
           runtime: "dsh",
           ...(params.callId === undefined ? {} : { callId: params.callId }),
@@ -228,7 +258,7 @@ export const Approvals = {
         // the deny check above runs on every alias of the tool first, so a
         // grant can never override an agent or session deny.
         always: ["*"],
-        ruleset,
+        ruleset: askRuleset,
       })
     })
 
