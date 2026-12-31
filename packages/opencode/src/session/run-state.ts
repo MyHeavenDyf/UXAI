@@ -15,6 +15,11 @@ export interface Interface {
   readonly assertNotBusy: (sessionID: SessionID) => Effect.Effect<void>
   readonly recordGeneration: (sessionID: SessionID, generation: string, account?: string) => Effect.Effect<void>
   readonly taskOwner: (sessionID: SessionID) => Effect.Effect<TaskIdentity | undefined>
+  /**
+   * 当前会话的取消代次。任务入口在开始执行前记录该值,并在真正启动 Runner 时回传;
+   * 期间发生过 cancel 则任务已被主动停止,不得再启动(覆盖 Runner 尚未注册/正在注册的窗口)。
+   */
+  readonly cancellationEpoch: (sessionID: SessionID) => Effect.Effect<number>
   readonly cancel: (sessionID: SessionID, expectedGeneration?: string) => Effect.Effect<boolean>
   /**
    * remove 前的静默停止入口:仅在 runner 存在且 busy 时才取消并等待收敛;
@@ -35,6 +40,7 @@ export interface Interface {
     onInterrupt: Effect.Effect<MessageV2.WithParts>,
     work: Effect.Effect<MessageV2.WithParts>,
     identity?: TaskIdentity,
+    cancellationEpoch?: number,
   ) => Effect.Effect<MessageV2.WithParts>
   readonly startShell: (
     sessionID: SessionID,
@@ -66,7 +72,8 @@ export const layer = Layer.effect(
           }),
         )
         const generations = new Map<SessionID, { generation?: string; account?: string }>()
-        return { runners, generations, scope }
+        const epochs = new Map<SessionID, number>()
+        return { runners, generations, epochs, scope }
       }),
     )
 
@@ -144,6 +151,11 @@ export const layer = Layer.effect(
       return data.generations.get(sessionID)
     })
 
+    const cancellationEpoch = Effect.fn("SessionRunState.cancellationEpoch")(function* (sessionID: SessionID) {
+      const data = yield* InstanceState.get(state)
+      return data.epochs.get(sessionID) ?? 0
+    })
+
     const cancel = Effect.fn("SessionRunState.cancel")(function* (sessionID: SessionID, expectedGeneration?: string) {
       const data = yield* InstanceState.get(state)
       if (expectedGeneration !== undefined) {
@@ -151,11 +163,21 @@ export const layer = Layer.effect(
         // 无法确认归属或归属已变化（新登录会话/新任务）时禁止取消。
         if (!owner?.generation || owner.generation !== expectedGeneration) return false
       }
+      const next = (data.epochs.get(sessionID) ?? 0) + 1
+      data.epochs.delete(sessionID)
+      data.epochs.set(sessionID, next)
+      while (data.epochs.size > MAX_TRACKED_IDENTITIES) {
+        const oldest = data.epochs.keys().next()
+        if (oldest.done) break
+        data.epochs.delete(oldest.value)
+      }
       const existing = data.runners.get(sessionID)
-      if (!existing || !existing.busy) {
+      if (!existing) {
         yield* status.set(sessionID, { type: "idle" })
         return true
       }
+      // 即使读取瞬间 Runner 仍为空闲,也交给 Runner 的串行状态机判定:
+      // 若 ensureRunning 正在把 Idle 迁到 Running,cancel 会等待并在迁移后中断该任务。
       yield* existing.cancel
       return true
     })
@@ -190,14 +212,28 @@ export const layer = Layer.effect(
       onInterrupt: Effect.Effect<MessageV2.WithParts>,
       work: Effect.Effect<MessageV2.WithParts>,
       identity?: TaskIdentity,
+      epoch?: number,
     ) {
       const data = yield* InstanceState.get(state)
+      if (epoch !== undefined && (data.epochs.get(sessionID) ?? 0) !== epoch) {
+        yield* settle(sessionID)
+        return yield* onInterrupt
+      }
       const existing = data.runners.get(sessionID)
       // Only a newly started task owns the session; a busy/queued runner keeps its original owner.
       if (identity?.generation && (!existing || !existing.busy)) {
         setOwner(data, sessionID, identity.generation, identity.account)
       }
-      return yield* (yield* runner(sessionID, onInterrupt)).ensureRunning(work)
+      // 取消可能发生在上面检查之后、Runner 真正接管之前;在任务 fiber 内再校验一次,
+      // 已在运行的旧任务则仍由 Runner.cancel 中断。
+      const guarded =
+        epoch === undefined
+          ? work
+          : Effect.gen(function* () {
+              if ((data.epochs.get(sessionID) ?? 0) !== epoch) return yield* onInterrupt
+              return yield* work
+            })
+      return yield* (yield* runner(sessionID, onInterrupt)).ensureRunning(guarded)
     })
 
     const startShell = Effect.fn("SessionRunState.startShell")(function* (
@@ -215,7 +251,17 @@ export const layer = Layer.effect(
       return yield* (yield* runner(sessionID, onInterrupt)).startShell(work, ready)
     })
 
-    return Service.of({ assertNotBusy, recordGeneration, taskOwner, cancel, cancelIfRunning, settle, ensureRunning, startShell })
+    return Service.of({
+      assertNotBusy,
+      recordGeneration,
+      taskOwner,
+      cancellationEpoch,
+      cancel,
+      cancelIfRunning,
+      settle,
+      ensureRunning,
+      startShell,
+    })
   }),
 )
 

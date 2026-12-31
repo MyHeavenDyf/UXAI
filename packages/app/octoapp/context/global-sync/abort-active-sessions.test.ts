@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { abortActiveSessionRequests, type SessionStatusMap } from "./abort-active-sessions"
+import { abortActiveSessionRequests, abortSessionRequest, type SessionStatusMap } from "./abort-active-sessions"
 
 const local: SessionStatusMap = {
   "s-local-busy": { type: "busy" },
@@ -279,5 +279,31 @@ describe("abortActiveSessionRequests", () => {
     })
 
     expect(aborted.sort()).toEqual(["s-active", "s-d1"])
+  })
+})
+
+describe("abortSessionRequest", () => {
+  const sdk = (abort: () => Promise<unknown>) => ({
+    session: {
+      abort: async () => abort(),
+      status: async () => ({ data: {} }),
+    },
+  })
+
+  test("only reports success when the server explicitly confirms true", async () => {
+    expect(await abortSessionRequest(sdk(async () => true), "s")).toBe(true)
+    expect(await abortSessionRequest(sdk(async () => ({ data: true })), "s")).toBe(true)
+    expect(await abortSessionRequest(sdk(async () => ({ data: false })), "s")).toBe(false)
+    expect(await abortSessionRequest(sdk(async () => false), "s")).toBe(false)
+    expect(await abortSessionRequest(sdk(async () => ({ data: undefined })), "s")).toBe(false)
+    expect(await abortSessionRequest(sdk(async () => ({ error: "boom" })), "s")).toBe(false)
+    expect(
+      await abortSessionRequest(
+        sdk(async () => {
+          throw new Error("offline")
+        }),
+        "s",
+      ),
+    ).toBe(false)
   })
 })

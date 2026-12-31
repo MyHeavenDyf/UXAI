@@ -240,13 +240,18 @@ function isOrphanedInterruptedTool(part: MessageV2.ToolPart) {
 
 export interface Interface {
   readonly cancel: (sessionID: SessionID, expectedGeneration?: string) => Effect.Effect<boolean>
-  readonly prompt: (input: PromptInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts>
+  readonly prompt: (
+    input: PromptInput,
+    identity?: SessionRunState.TaskIdentity,
+    cancellationEpoch?: number,
+  ) => Effect.Effect<MessageV2.WithParts>
   readonly loop: (
     input: LoopInput,
     identity?: SessionRunState.TaskIdentity,
     interaction?: "manual",
     recoveryEligible?: boolean,
     recoveryPropagate?: boolean,
+    cancellationEpoch?: number,
   ) => Effect.Effect<MessageV2.WithParts>
   /** 「继续生成」:错误中断后续跑前注入错误分析与重做指令的合成 user 消息(见实现注释)。 */
   readonly continue: (
@@ -2641,8 +2646,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       return { info, parts }
     }, Effect.scoped)
 
-    const prompt: (input: PromptInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts> = Effect.fn("SessionPrompt.prompt")(
-      function* (input: PromptInput, identity?: SessionRunState.TaskIdentity) {
+    const prompt: (input: PromptInput, identity?: SessionRunState.TaskIdentity, cancellationEpoch?: number) => Effect.Effect<MessageV2.WithParts> = Effect.fn("SessionPrompt.prompt")(
+      function* (input: PromptInput, identity?: SessionRunState.TaskIdentity, cancellationEpoch?: number) {
+        const epoch = cancellationEpoch ?? (yield* state.cancellationEpoch(input.sessionID))
         const interaction = readManualInteraction(input.extra)
         const recoveryEligible = readRecoveryEligibility(input.extra)
         const extra = stripManualInteraction(input.extra)
@@ -2687,7 +2693,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             model: message.info.model,
           })
         if (input.noReply === true) return message
-        return yield* loop({ sessionID: input.sessionID }, identity, interaction, recoveryEligible, recoveryPropagate)
+        return yield* loop({ sessionID: input.sessionID }, identity, interaction, recoveryEligible, recoveryPropagate, epoch)
       },
     )
 
@@ -3295,6 +3301,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       interaction?: "manual",
       recoveryEligible?: boolean,
       recoveryPropagate?: boolean,
+      cancellationEpoch?: number,
     ) => Effect.Effect<MessageV2.WithParts> =
       Effect.fn("SessionPrompt.loop")(function* (
         input: LoopInput,
@@ -3302,12 +3309,15 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         interaction?: "manual",
         recoveryEligible?: boolean,
         recoveryPropagate?: boolean,
+        cancellationEpoch?: number,
       ) {
+        const epoch = cancellationEpoch ?? (yield* state.cancellationEpoch(input.sessionID))
         return yield* state.ensureRunning(
           input.sessionID,
           lastAssistant(input.sessionID),
           runLoop(input.sessionID, interaction, recoveryEligible, recoveryPropagate),
           identity,
+          epoch,
         )
       })
 
@@ -3316,6 +3326,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       identity?: SessionRunState.TaskIdentity,
       interaction?: "manual",
     ) {
+      const epoch = yield* state.cancellationEpoch(input.sessionID)
       // 历史回放会过滤输入阶段的中断占位，且不包含 assistant.info.error。
       // 仅在最后一条 assistant 有错误时补充恢复指令。
       const messages = yield* sessions.messages({ sessionID: input.sessionID })
@@ -3330,7 +3341,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           interaction,
           model: lastUser.info.model,
         })
-      return yield* loop({ sessionID: input.sessionID }, identity, interaction, false, recoveryPropagate)
+      return yield* loop({ sessionID: input.sessionID }, identity, interaction, false, recoveryPropagate, epoch)
     })
 
     const shell: (input: ShellInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts> =
@@ -3351,7 +3362,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
     const compactCommand = Effect.fn("SessionPrompt.compactCommand")(function* (
       input: CommandInput,
       identity?: SessionRunState.TaskIdentity,
+      epoch?: number,
     ) {
+      const cancellationEpoch = epoch ?? (yield* state.cancellationEpoch(input.sessionID))
       const session = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
       yield* revert.cleanup(session)
       const msgs = yield* sessions.messages({ sessionID: input.sessionID })
@@ -3391,7 +3404,14 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           auto: false,
           message: displayText,
         })
-        return yield* loop({ sessionID: input.sessionID }, identity)
+        return yield* loop(
+          { sessionID: input.sessionID },
+          identity,
+          undefined,
+          undefined,
+          undefined,
+          cancellationEpoch,
+        )
       }).pipe(
         // 保险丝:create/loop 启动失败(runner 尚未接管生命周期)时回收 busy。走
         // state.settle 原子判定而非无条件置 idle:调用方与 Runner 任务生命周期不
@@ -3406,9 +3426,10 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       input: CommandInput,
       identity?: SessionRunState.TaskIdentity,
     ) {
+      const epoch = yield* state.cancellationEpoch(input.sessionID)
       yield* elog.info("command", { sessionID: input.sessionID, command: input.command, agent: input.agent })
       if (input.command === "compact" || input.command === "summarize") {
-        return yield* compactCommand(input, identity)
+        return yield* compactCommand(input, identity, epoch)
       }
       const cmd = yield* commands.get(input.command)
       if (!cmd) {
@@ -3573,6 +3594,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           extra: cmd.source === "skill" ? { skills: [input.command] } : undefined,
         },
         identity,
+        epoch,
       )
       yield* bus.publish(Command.Event.Executed, {
         name: input.command,

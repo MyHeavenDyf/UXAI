@@ -7,6 +7,8 @@ import { AddonMenu } from "./components/addon-menu"
 import { DesignStrategyIcon } from "./components/addon-menu/icons"
 import { encodeAssetUrl, getAssetDisplayName, hasAssetParseSource, isAssetArchiveDocPath, joinUrl } from "./components/addon-menu/asset-library"
 import { showOctoToast } from "./components/octo-toast"
+import { abortSessionRequest } from "@/context/global-sync/abort-active-sessions"
+import { collectStopSessionIDs, isActiveSessionStatus } from "@/utils/session-abort"
 import { createVoiceInput, VoiceInputButton, VoiceWave } from "./components/voice-input"
 import { type PanelSkill, type SkillConfig, lookupDisplayName } from "./components/skill-config-types"
 import { loadSkillsFromPanel } from "@/utils/skill-config"
@@ -2628,14 +2630,16 @@ const sessionMessagesLoaded = createMemo(() => {
   })
 
   const isBusy = createMemo(() => sessionStatus().type !== "idle")
+  // busy 与 retry 都是生成中状态:停止按钮判断/子会话取消范围必须保持一致
+  const sessionActive = (status: SessionStatus | undefined) => isActiveSessionStatus(status)
 
   const childBusy = createMemo(() => {
     const planSid = activePlanForCurrentSession()
-    if (planSid && sync.data.session_status[planSid]?.type === "busy") return true
+    if (planSid && sessionActive(sync.data.session_status[planSid])) return true
     // 兜底:任一子会话(design/code/pattern)仍在跑(SSE 断连/竞态下的孤儿运行)视为忙碌,
     // 正常流程主会话 task await 已 busy,这里只补防御缺口
     for (const id of childSessionIDs()) {
-      if (sync.data.session_status[id]?.type === "busy") return true
+      if (sessionActive(sync.data.session_status[id])) return true
     }
     return false
   })
@@ -2645,13 +2649,10 @@ const sessionMessagesLoaded = createMemo(() => {
   // 但 agent 可能仍在运行，用 session_status 派生真实忙碌状态
   const patternChildBusy = createMemo(() => {
     const sid = activePatternSessionId()
-    return !!sid && sync.data.session_status[sid]?.type === "busy"
+    return !!sid && patternSubParentSessionId() === params.id && sessionActive(sync.data.session_status[sid])
   })
 
   const effectiveBusy = createMemo(() => isBusy() || childBusy() || patternBlockMatching() || patternChildBusy())
-  // retry 也是生成中状态：InsightTurn 的 active 需接受 retry，否则重试等待期间
-  // 阻塞提示/已执行时间/生成中卡片全部隐藏，模型长时间重试时用户得不到任何反馈
-  const sessionActive = (status: SessionStatus | undefined) => status?.type === "busy" || status?.type === "retry"
   const contextCompactionDisabled = effectiveBusy
 
   async function executeSessionCommand(input: Parameters<typeof sdk.client.session.command>[0]) {
@@ -6509,18 +6510,36 @@ const sessionMessagesLoaded = createMemo(() => {
     }
   }
 
-  /** 终止当前生成 */
+  const abortingSessions = new Set<string>()
+  /** 终止当前生成：主会话 + 当前任务关联的活跃子会话，失败时提示重试 */
   async function halt() {
-    const childId = activePlanForCurrentSession()
-    if (childId && childBusy()) {
-      tracker.interaction({ module: "design", name: "stop-generation" })
-      await sdk.client.session.abort({ sessionID: childId }).catch(() => {})
-      return
-    }
     const sid = params.id
     if (!sid) return
+    const targets = collectStopSessionIDs({
+      mainSessionID: sid,
+      childSessionIDs: childSessionIDs(),
+      activePlanSessionID: activePlanForCurrentSession(),
+      activePatternSessionID: activePatternSessionId(),
+      patternParentSessionID: patternSubParentSessionId(),
+      statusOf: (id) => sync.data.session_status[id],
+    }).filter((id) => !abortingSessions.has(id))
+    if (targets.length === 0) return
     tracker.interaction({ module: "design", name: "stop-generation" })
-    await sdk.client.session.abort({ sessionID: sid }).catch(() => {})
+    for (const id of targets) abortingSessions.add(id)
+    let failed = false
+    await Promise.all(
+      targets.map(async (id) => {
+        try {
+          const ok = await abortSessionRequest(sdk.client, id)
+          if (!ok) failed = true
+        } finally {
+          abortingSessions.delete(id)
+        }
+      }),
+    )
+    if (failed) {
+      showOctoToast({ title: "停止失败", description: "取消失败，请重试", variant: "error" })
+    }
   }
 
   function handleCompositionStart() {

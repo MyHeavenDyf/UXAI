@@ -543,6 +543,26 @@ it.live("loop exits immediately when last assistant has stop finish", () =>
   ),
 )
 
+it.live("loop cancelled before its runner starts does not call the model", () =>
+  provideTmpdirServer(
+    Effect.fnUntraced(function* ({ llm }) {
+      const prompt = yield* SessionPrompt.Service
+      const runState = yield* SessionRunState.Service
+      const sessions = yield* Session.Service
+      const chat = yield* sessions.create({})
+      yield* user(chat.id, "hi")
+      const epoch = yield* runState.cancellationEpoch(chat.id)
+      yield* prompt.cancel(chat.id)
+
+      const result = yield* prompt.loop({ sessionID: chat.id }, undefined, undefined, undefined, undefined, epoch)
+
+      expect(result.info.role).toBe("user")
+      expect(yield* llm.calls).toBe(0)
+    }),
+    { git: true, config: providerCfg },
+  ),
+)
+
 it.live("loop calls LLM and returns assistant message", () =>
   provideTmpdirServer(
     Effect.fnUntraced(function* ({ llm }) {

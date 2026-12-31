@@ -1,4 +1,6 @@
 import { octoLog } from "@/utils/octo-log"
+import { abortSessionRequest } from "@/context/global-sync/abort-active-sessions"
+import { isActiveSessionStatus } from "@/utils/session-abort"
 import "./assets/style/pattern-tokens.css"
 import type { Message, Session, SessionStatus, UserMessage, FilePartInput } from "@opencode-ai/sdk/v2/client"
 import { DataProvider } from "@opencode-ai/ui/context/data"
@@ -129,6 +131,7 @@ function PatternContent() {
   }
 
   const [childSessionIDs, setChildSessionIDs] = createSignal<string[]>([])
+  const abortingSessions = new Set<string>()
   const [sessionSynced, setSessionSynced] = createSignal(false)
   let discoverVersion = 0
 
@@ -992,16 +995,31 @@ function PatternContent() {
   async function halt() {
     const sid = params.id
     if (!sid) return
-    tracker.interaction({ module: "prototype", name: "stop-generation" })
-    // abort 根 session
-    await sdk.client.session.abort({ sessionID: sid }).catch(() => { })
-    // abort 所有正在运行的子 session
-    for (const childID of childSessionIDs()) {
+    const childIDs = childSessionIDs().filter((childID) => {
+      if (isActiveSessionStatus(sync.data.session_status[childID])) return true
+      // 兼容状态事件尚未到达:子会话存在未完成的 assistant 消息也视为仍在运行
       const msgs = (sync.data.message[childID] ?? []) as Message[]
-      const pending = msgs.findLast((m) => m.role === "assistant" && typeof m.time.completed !== "number")
-      if (pending) {
-        await sdk.client.session.abort({ sessionID: childID }).catch(() => { })
-      }
+      return !!msgs.findLast((m) => m.role === "assistant" && typeof m.time.completed !== "number")
+    })
+    const targets = [sid, ...childIDs].filter((id) => !abortingSessions.has(id))
+    if (targets.length === 0) return
+    tracker.interaction({ module: "prototype", name: "stop-generation" })
+    for (const id of targets) abortingSessions.add(id)
+    let failed = false
+    await Promise.all(
+      targets.map(async (id) => {
+        try {
+          const ok = await abortSessionRequest(sdk.client, id)
+          if (!ok) failed = true
+        } finally {
+          abortingSessions.delete(id)
+        }
+      }),
+    )
+    if (failed) {
+      // 取消失败时保留当前 workflow/checkpoint 状态,避免界面假停止
+      showToast({ title: "停止失败", description: "取消失败，请重试" })
+      return
     }
     setSendingSids((prev) => {
       if (!prev.has(sid)) return prev
