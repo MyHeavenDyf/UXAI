@@ -188,3 +188,11 @@ R2 定位的"会话级 SSE 不投递"根因在恢复会话钉死:**Effect v4 的
 **修复模式(四处统一)**:handler Effect 内同步 `Queue.make`+订阅,`Effect.addFinalizer` 退订;经 `HttpEffect` 的 `scopeTransferToStream` 机制请求 scope 随响应体转移,订阅存活到客户端断开;`Stream.fromQueue` 逐条即时送达。四处:`runtime.ts`(session events)、`agent-tasks.ts`×2(board SSE:AgentTaskEvents 订阅+team/task 事件桥)、`global.ts`(全局事件,M10-D-9 connected→补发→实时顺序保留)、`studio.ts`(风格描述流)。hono 孪生本就正常(其 streamSSE 在请求处理时订阅)。
 
 **验证**:新回归测试 `m16-r2-session-events-sse.test.ts`(双栈,httpapi 为门;hono 在 bun test + app.request 装置下流消费不可靠——193s 挂起实测,标注 skip 留因,其流消费由 m15-t8 同机制覆盖)1 pass/0 fail;M16-T3 board 守卫源码断言随新模式更新(4 pass);team-task 集成 1 pass;httpapi-bridge 基线对照:5 失败中 4 为本机共同基线、1 为本修复**转绿**("keeps legacy compat paths"),零新增;双包 typecheck exit 0。实机复验(goal 面板场景)由 R3 轮顺带覆盖。
+
+### 第十五批(R3 Plan 反馈回路:1 PASS + 1 P1 UI 修复;R2 SSE 修复连带定性)
+
+R3 结果:PASS 1(稍后答复→重新唤起,全维度含 journal 明文 dismiss 记录与 20s 审阅 UI 再现)/ FAIL 1(反馈回路——**语义链路四验收点经旁路验证全部成立**,判 FAIL 仅因交互物理不可达)。
+
+- **已修 P1(本批提交)NativePlanReview 视口溢出**:计划正文无高度约束(实测 2859px),把反馈输入框+发送按钮(长计划时连 footer 批准/稍后)推出视口 ~2000px,真实鼠标永远点不到。修复:`[data-native-plan-review-plan]` 加 `max-height: 40vh; overflow-y: auto`——正文视口内滚动,反馈控件与 footer 恒可达。组件测试 5 pass、typecheck 0。
+- **R2 SSE 修复连带定性**:R3 观察的"question.asked→dock 实时渲染约半数不出现(SSE 已到页,dock 不渲染,REST 兜底必达)"发生在 SSE 修复(985d76086)推送**之前**的运行实例上——与 R2 缺陷①(goal 面板冻结)同根同源,预期已随该修复解决;应用已重启携修复,后续轮次(R4+)顺带复验。
+- 备查记录(未修,低优先):子代理执行保真度(批准 IndexedDB 计划交付为 localStorage);用户反馈以 isError=true 回传模型(功能正常语义欠妥);批准后计划模式 chip 偶不消失(疑 SSE 修复前同源)。

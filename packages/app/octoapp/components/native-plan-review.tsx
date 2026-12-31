@@ -74,6 +74,15 @@ export const NativePlanReview: Component<{
             <Markdown text={plan()!} />
           </Show>
         </div>
+        <style>{`
+          [data-native-plan-review-plan] {
+            /* R3 缺陷①:计划正文无高度约束——长计划(实测 2859px)把反馈输入框与
+             * 按钮(含 footer 的批准/稍后)推出视口,物理不可点击。限制为视口内
+             * 滚动区,反馈控件与 footer 始终可达。 */
+            max-height: 40vh;
+            overflow-y: auto;
+          }
+        `}</style>
         <div data-native-plan-review-feedback>
           <textarea
             data-native-plan-review-input
