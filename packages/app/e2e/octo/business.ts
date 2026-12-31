@@ -402,7 +402,7 @@ test(`${caseId} ${mode} business case`, async ({}, info) => {
     outcome = await t0(h)
   } catch (error) {
     failure = error instanceof Error ? error : new Error(String(error))
-    outcome = { variant: "first-run", status: "failed", reason: failure.message }
+    outcome = { variant: "first-run", status: "failed", reason: failure.message, evidence: ["t0.json", "failure.png"] }
     await h.page.screenshot({ path: info.outputPath("failure.png") }).catch(() => {})
     // What the session actually contains when a turn fails: read-only observation, never a fix.
     const rows = h.client

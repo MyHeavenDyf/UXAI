@@ -45,7 +45,9 @@ export type RunInfo = {
     devPackage?: boolean
   }
   /** Independent runs merged into this summary; each keeps its own id, HEAD and package digest. */
-  merged?: { id: string; head: string; sha256?: string }[]
+  merged?: { id: string; head: string; sha256?: string; planVersion?: string }[]
+  /** Results of later runs that repeated an item already recorded by an earlier run. */
+  mergedDropped?: number
 }
 
 export type Suite = {
@@ -570,15 +572,29 @@ export function buildSummary(input: string | string[]): Summary {
   const infos = dirs.map((dir) => JSON.parse(readFileSync(path.join(dir, "baseline.json"), "utf8")) as { run: RunInfo })
   const relative = (dir: string, file: string) => (prefix ? path.join(path.basename(dir), file) : file)
   const runs = new Map(infos.flatMap((info) => info.run.runs).map((run) => [run.executor, run]))
+  // Independent runs may both execute the same item (for example M3 in a G1 and a G2 plan).
+  // The first run keeps the record; later duplicates are dropped and counted, never merged.
+  const seen = new Set<string>()
+  let dropped = 0
   const results = dirs.flatMap((dir) =>
     [...new Bun.Glob("**/*.variants.json").scanSync({ cwd: dir })].flatMap((file) => {
       const record = JSON.parse(readFileSync(path.join(dir, file), "utf8")) as { results: Result[] }
-      return record.results.map((result) => ({
-        ...result,
-        evidence: result.evidence.map((item) => relative(dir, item)),
-        junit: result.junit ? relative(dir, result.junit) : null,
-        exitCode: runs.get(result.executor)?.exitCode ?? result.exitCode,
-      }))
+      return record.results.flatMap((result) => {
+        const key = resultKeyOf({ ...result, attempt: result.attempt ?? 1 })
+        if (seen.has(key)) {
+          dropped++
+          return []
+        }
+        seen.add(key)
+        return [
+          {
+            ...result,
+            evidence: result.evidence.map((item) => relative(dir, item)),
+            junit: result.junit ? relative(dir, result.junit) : null,
+            exitCode: runs.get(result.executor)?.exitCode ?? result.exitCode,
+          },
+        ]
+      })
     }),
   )
   const suites = dirs.flatMap((dir) =>
@@ -594,12 +610,19 @@ export function buildSummary(input: string | string[]): Summary {
     ...infos[0]!.run,
     scope: [...new Set(infos.flatMap((info) => info.run.scope))],
     runs: infos.flatMap((info) => info.run.runs),
-    merged: infos.map((info) => ({ id: info.run.id, head: info.run.head, sha256: info.run.package?.sha256 })),
+    // Every merged run keeps its own plan version; a merged summary has none of its own.
+    planVersion: prefix ? undefined : infos[0]!.run.planVersion,
+    merged: infos.map((info) => ({ id: info.run.id, head: info.run.head, sha256: info.run.package?.sha256, planVersion: info.run.planVersion })),
+    mergedDropped: dropped,
   }
-  const locate = (relativePath: string) =>
-    dirs
-      .map((dir) => path.join(dir, relativePath))
-      .find((file) => existsSync(file)) ?? path.join(dirs[0]!, relativePath)
+  // A merged evidence path may carry its run directory as the first segment.
+  const locate = (relativePath: string) => {
+    const unprefixed = relativePath.split(path.sep).slice(1).join(path.sep)
+    return (
+      dirs.flatMap((dir) => [path.join(dir, relativePath), path.join(dir, unprefixed)]).find((file) => existsSync(file)) ??
+      path.join(dirs[0]!, relativePath)
+    )
+  }
   return reconcile({
     run,
     results,
@@ -611,7 +634,10 @@ export function buildSummary(input: string | string[]): Summary {
     stat: (relativePath) => {
       // Evidence may name a pattern (for example the runner's trace*.zip); it must match a real file.
       if (relativePath.includes("*")) {
-        const matches = dirs.flatMap((dir) => [...new Bun.Glob(relativePath).scanSync({ cwd: dir })].map((file) => path.join(dir, file)))
+        const unprefixed = relativePath.split(path.sep).slice(1).join(path.sep)
+        const matches = dirs.flatMap((dir) =>
+          [relativePath, unprefixed].flatMap((pattern) => [...new Bun.Glob(pattern).scanSync({ cwd: dir })].map((file) => path.join(dir, file))),
+        )
         const first = matches.find((file) => statSync(file).isFile())
         return first ? { exists: true, size: statSync(first).size } : { exists: false, size: 0 }
       }
@@ -1095,7 +1121,10 @@ if (import.meta.main) {
     process.exit(0)
   }
   const mergeAt = args.indexOf("--merge")
-  const dirs = mergeAt === -1 ? [args[args.indexOf("--dir") + 1]] : args.slice(mergeAt + 1).filter((item) => !item.startsWith("--"))
+  // Directories are the arguments up to the next flag; --out and its value are not directories.
+  const after = mergeAt === -1 ? [args[args.indexOf("--dir") + 1]!] : args.slice(mergeAt + 1)
+  const stop = after.findIndex((item) => item.startsWith("--"))
+  const dirs = stop === -1 ? after : after.slice(0, stop)
   if (!dirs.length || dirs.some((dir) => !dir || !existsSync(path.join(dir, "baseline.json")))) {
     console.error("用法：bun ./e2e/octo/summary.ts --dir <运行目录>（含 baseline.json） | --merge <目录1> <目录2> …")
     process.exit(2)
