@@ -1,6 +1,10 @@
 # 进度
 
-> **M16（2026-12-28 起）**：按 `docs/goal/OctoAgent_M16_能力分界契约与Plan原语任务书_V1.1.md` 推进（用户裁决：DSH 零改动，只改隔离层）；执行记录见 `docs/goal/OctoAgent_M16_能力分界契约与Plan原语验收记录_V1.md`。开发分支 `exp/m16-boundary-plan`（自 `exp/harness-base-switch` @ `0a5bd3334` 分叉）。
+> **DSH 0.4.0-rc.2 升级(2026-12-31)**:按 M16 第七批演练结论执行——三方向适配(compactionRetries 键删除/workflow 家族移除/测试版本钉)+ manifest 重签 + CI 与打包钉子,全部落在隔离层,双版本矩阵与实机冒烟通过;执行记录见 M16 验收记录第十三批。工作流编排能力缺口已登记待产品决策。
+
+> **Agent 全量 E2E(2026-12-30 起)**:按 `docs/goal/OctoAgent_Agent功能全量E2E测试方案_V1.0.md` 推进(七能力域+会话操作+技能资产+配置+应用壳+连接面,~55 用例,三维度判定:UI/journal/SSE);已覆盖部分与两轮缺陷修复见验收记录第十一/十二批(P0 导航崩溃、P0 侧栏死列表均已修+live 验证)。等待用户确认范围与优先级后开跑。
+
+> **M16(2026-12-28 起)**:按 `docs/goal/OctoAgent_M16_能力分界契约与Plan原语任务书_V1.1.md` 推进(用户裁决:DSH 零改动,只改隔离层);执行记录见 `docs/goal/OctoAgent_M16_能力分界契约与Plan原语验收记录_V1.md`。开发分支 `exp/m16-boundary-plan`(自 `exp/harness-base-switch` @ `0a5bd3334` 分叉)。
 
 > **M11（2026-12-19 起）**：按 `docs/goal/OctoAgent_DSH_M11合入收口与多Agent工作台任务书_20261219.md` 推进；执行记录与四向核对见 `m11/README.md`。
 > **范围调整（用户 2026-12-20）**：M11-D 整阶段不做；M11-D-4（缺脱敏副本）与 M11-0-5 的 D-R165-1（Studio board FK）不做；M11-A-7 正式集成不做（不合入 dev、不推送、不打 tag、不发布、不签名）。其余 M11-0/A/B/C/E 继续。

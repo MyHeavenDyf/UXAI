@@ -4,7 +4,7 @@
 **基线分支：** `exp/harness-base-switch`（基于 `origin/dev` @ `ea7f75d0a`）
 **当前阶段：** 阶段 9（验收；唯一未闭环为 8h soak 复测，见 `FINAL_ACCEPTANCE.md` §5）
 **验收 HEAD：** `exp/harness-base-switch`（见 `FINAL_ACCEPTANCE.md`）
-**DSH 版本：** `@deepseek-ai/dsh@0.3.0-rc.2`（当前代码与 CI 钉住的版本；`0.2.2-rc.5` 降级为回归基线，详见 `m12.1/README.md`）
+**DSH 版本：** `@deepseek-ai/dsh@0.4.0-rc.2`（2026-12-31 升级，见 M16 验收记录第十三批；`0.3.0-rc.2` 降为回退基线，`0.2.2-rc.5` 为历史回归基线，详见 `m12.1/README.md`）
 
 ## 文档索引
 

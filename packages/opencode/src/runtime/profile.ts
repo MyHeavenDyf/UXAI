@@ -102,6 +102,20 @@ export function isDsh03(version: string | undefined): boolean {
   return major > 0 || (major === 0 && minor >= 3)
 }
 
+/**
+ * 0.4 surface changes that the composition has to respect:
+ * - `compaction-basic` dropped the `compactionRetries` config key (retry policy
+ *   moved inside the engine; `maxOverflowRetries` remains);
+ * - the workflow family (`dsh-workflow` / `dsh-tool-workflow` / …) was removed
+ *   outright — `tool-workflow/*` journal events stay log-only for old sessions.
+ */
+export function isDsh04(version: string | undefined): boolean {
+  if (!version) return false
+  const [major, minor] = version.split("-")[0]!.split(".").map(Number)
+  if (!Number.isFinite(major) || !Number.isFinite(minor)) return false
+  return major > 0 || (major === 0 && minor >= 4)
+}
+
 const slug = (name: string) => name.replace(/^@/, "").replace(/[^a-zA-Z0-9]+/g, "-")
 
 const PROFILE_LOCK = ".octo-profile.lock"
@@ -422,13 +436,23 @@ async function materializeProfile(
     if (config.thresholdRatio !== undefined) rows.push(`    thresholdRatio: ${config.thresholdRatio}`)
     if (config.retainRatio !== undefined) rows.push(`    retainRatio: ${config.retainRatio}`)
     if (config.headroomTokens !== undefined) rows.push(`    headroomTokens: ${config.headroomTokens}`)
-    if (config.compactionRetries !== undefined) rows.push(`    compactionRetries: ${config.compactionRetries}`)
+    // 0.4 removed `compactionRetries` from BasicCompactionConfig; passing the
+    // 0.3 key fails the whole plugin fiber ("unknown key") and takes the
+    // compaction service down with it. Emit it only for ≤0.3 compositions.
+    if (config.compactionRetries !== undefined && !isDsh04(options.dshVersion)) {
+      rows.push(`    compactionRetries: ${config.compactionRetries}`)
+    }
     if (config.maxOverflowRetries !== undefined) rows.push(`    maxOverflowRetries: ${config.maxOverflowRetries}`)
     if (config.auto !== undefined) rows.push(`    auto: ${config.auto}`)
     rows.push("")
   }
 
   const patch = rows.join("\n")
+  // Config keys this version's composition no longer emits. 0.4 removed
+  // `compactionRetries` from BasicCompactionConfig; a home composed under ≤0.3
+  // keeps the stale key in its patch, so the merge strips it on 0.4+ or the
+  // compaction-basic fiber fails the whole service after the upgrade.
+  const obsoleteConfigKeys = isDsh04(options.dshVersion) ? { "compaction-basic": ["compactionRetries"] } : undefined
   const requiredIds = new Set<string>([
     "session-controller",
     "workspace-controller",
@@ -462,7 +486,7 @@ async function materializeProfile(
   const patchResult =
     existingPatch === undefined
       ? { text: patch, changed: true }
-      : mergeProfilePatch(existingPatch, patch, requiredIds)
+      : mergeProfilePatch(existingPatch, patch, requiredIds, obsoleteConfigKeys)
   const cordisResult =
     existingCordis === undefined ? { text: "[]\n", changed: true } : { text: existingCordis, changed: false }
 

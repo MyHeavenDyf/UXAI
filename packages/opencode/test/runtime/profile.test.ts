@@ -389,3 +389,71 @@ describe("runtime profile materialization", () => {
     expect(result.patch).toContain("dsh-agent-preset/package.json")
   })
 })
+
+describe("profile composition on DSH 0.4", () => {
+  test("the compaction policy drops the removed compactionRetries key", async () => {
+    // 0.4 removed `compactionRetries` from BasicCompactionConfig: passing the
+    // 0.3 key fails the compaction-basic fiber ("unknown key") and the whole
+    // compaction service goes down with it. The row must omit the key on 0.4
+    // while keeping it for ≤0.3 compositions.
+    const dshHome = await mkdtemp(path.join(os.tmpdir(), "octo-profile-04-"))
+    const pluginDir = await mkdtemp(path.join(os.tmpdir(), "octo-plugin-04-"))
+    const policy = { thresholdRatio: 0.85, retainRatio: 0.25, headroomTokens: 16000, compactionRetries: 1, auto: true }
+
+    const result04 = await ensureProfile({
+      dshHome,
+      profile: "octo",
+      dshVersion: "0.4.0-rc.2",
+      plugins: [{ name: "@octo-agent-ai/dsh-runtime-plugin", path: pluginDir }],
+      compaction: policy,
+    })
+    expect(result04.patch).toContain("- id: compaction-basic")
+    expect(result04.patch).not.toContain("compactionRetries:")
+    expect(result04.patch).toContain("    thresholdRatio: 0.85")
+
+    const result03 = await ensureProfile({
+      dshHome,
+      profile: "octo",
+      dshVersion: "0.3.0-rc.2",
+      plugins: [{ name: "@octo-agent-ai/dsh-runtime-plugin", path: pluginDir }],
+      compaction: policy,
+    })
+    expect(result03.patch).toContain("    compactionRetries: 1")
+  })
+})
+
+describe("profile upgrade from a ≤0.3-composed home", () => {
+  test("the stale compactionRetries key is stripped when composing for 0.4", async () => {
+    // A home composed under 0.3 keeps `compactionRetries` in its patch; 0.4's
+    // strict schema fails the compaction-basic fiber on it. ensureProfile must
+    // strip the stale key when the runtime is upgraded in place.
+    const dshHome = await mkdtemp(path.join(os.tmpdir(), "octo-profile-upg-"))
+    const pluginDir = await mkdtemp(path.join(os.tmpdir(), "octo-plugin-upg-"))
+    const profileDir = path.join(dshHome, "profiles", "octo")
+    await mkdir(profileDir, { recursive: true })
+    const stale = [
+      "- insert:",
+      "    - id: compaction-basic",
+      "      name: '@deepseek-ai/dsh-compaction-basic'",
+      "      config:",
+      "        thresholdRatio: 0.85",
+      "        compactionRetries: 1",
+      "",
+      "- id: session-title-llm",
+      "  disabled: false",
+      "",
+    ].join("\n")
+    await writeFile(path.join(profileDir, "cordis.patch.yml"), stale)
+
+    const result = await ensureProfile({
+      dshHome,
+      profile: "octo",
+      dshVersion: "0.4.0-rc.2",
+      plugins: [{ name: "@octo-agent-ai/dsh-runtime-plugin", path: pluginDir }],
+      compaction: { thresholdRatio: 0.85, retainRatio: 0.25, headroomTokens: 16000, compactionRetries: 1, auto: true },
+    })
+    expect(result.patch).not.toContain("compactionRetries")
+    expect(result.patch).toContain("    thresholdRatio: 0.85")
+    expect(result.patch).toContain("retainRatio")
+  })
+})

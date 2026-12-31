@@ -247,6 +247,8 @@ export function mergeProfilePatch(
   existingText: string,
   generatedText: string,
   requiredIds: ReadonlySet<string>,
+  /** Row id → config keys that the current composition no longer emits (version-obsolete). */
+  obsoleteConfigKeys?: Record<string, string[]>,
 ): ProfileMergeResult {
   const existing = parsePatch(existingText, "profile cordis.patch.yml")
   const generated = parsePatch(generatedText, "generated profile patch")
@@ -295,6 +297,25 @@ export function mergeProfilePatch(
       if (!row.has("disabled") || row.get("disabled") === false) continue
       row.set("disabled", false)
       changed = true
+    }
+  }
+
+  // Version-obsolete config keys our own policy no longer emits. Without this
+  // strip, a home composed by an older DSH version keeps the stale key: 0.4's
+  // strict schema fails the whole plugin fiber ("unknown key") and the service
+  // silently goes down after an upgrade. Targeted per row — never a generic
+  // key sweep — so user/DSH edits to unrelated keys stay untouched.
+  if (obsoleteConfigKeys) {
+    for (const [id, keys] of Object.entries(obsoleteConfigKeys)) {
+      for (const row of findAllRowsById(existing.rows, id)) {
+        const config = row.get("config")
+        if (!isMap(config)) continue
+        for (const key of keys) {
+          if (!config.has(key)) continue
+          config.delete(key)
+          changed = true
+        }
+      }
     }
   }
 

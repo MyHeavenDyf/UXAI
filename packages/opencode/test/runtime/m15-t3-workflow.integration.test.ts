@@ -1,11 +1,21 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises"
+import { readFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { isDsh04 } from "../../src/runtime/profile"
 
 const DSH_BIN = process.env.OCTO_DSH_BIN
 const NODE_BIN = process.env.OCTO_NODE_BIN
-const describeM15 = DSH_BIN && NODE_BIN ? describe : describe.skip
+// 0.4 removed the workflow family outright (dsh-workflow / dsh-tool-workflow /
+// dsh-workflow-ptc; `tool-workflow/*` journal events stay log-only for
+// pre-0.4 logs). These tests drive the removed tool against a stub model, so
+// they have no 0.4 counterpart until the product re-owns workflow
+// orchestration — the whole group skips on 0.4+.
+const DSH_VERSION = DSH_BIN
+  ? (JSON.parse(readFileSync(path.join(path.dirname(DSH_BIN), "..", "package.json"), "utf8")) as { version: string }).version
+  : undefined
+const describeM15 = DSH_BIN && NODE_BIN && !isDsh04(DSH_VERSION) ? describe : describe.skip
 
 type ModelRequest = {
   model?: string

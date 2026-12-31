@@ -66,15 +66,20 @@ describeM15("M15 T1: the DSH market bundle and its model-facing tool are compose
   })
 
   test("the market tool is visible at profile scope and in the passthrough preset", async () => {
-    const { readDshVersion } = await import("../../src/runtime/profile")
-    expect(await readDshVersion(DSH_BIN!)).toBe("0.3.0-rc.2")
+    const { readDshVersion, isDsh04 } = await import("../../src/runtime/profile")
+    // 升级演练矩阵(0.3 与 0.4 双版本)共用本套件:版本断言只钉"受支持集",
+    // 0.4 专属差异(workflow 工具随 dsh-workflow 家族整体移除)按版本分支。
+    const version = await readDshVersion(DSH_BIN!)
+    expect(version).toBeDefined()
+    expect(["0.3.0-rc.2", "0.4.0-rc.2"]).toContain(version!)
+    const workflowRemoved = isDsh04(version)
 
     const { getRuntime } = await import("../../src/runtime/service")
     const runtime = await getRuntime()
     const tools = (await runtime.control.tools()).tools.map((tool) => tool.name)
     expect(tools).toContain("plugin_manager")
     expect(tools).toContain("plugin_market")
-    expect(tools).toContain("workflow")
+    if (!workflowRemoved) expect(tools).toContain("workflow")
 
     const presetTools = (await runtime.control.tools("octo-passthrough")).tools.map((tool) => tool.name)
     expect(presetTools).toContain("plugin_market")
@@ -101,7 +106,9 @@ describeM15("M15 T1: the DSH market bundle and its model-facing tool are compose
     const patch = await readFile(path.join(profileDir, "cordis.patch.yml"), "utf8")
     expect(patch).toContain("id: tool-plugin-market")
     expect(patch).toContain("name: '@deepseek-ai/dsh-plugin-market/tools'")
-  })
+    // 0.4 mounts ~150 plugins and the isolated home composes cold; the default
+    // 5s bun timeout cuts the first boot in half on slower machines.
+  }, 240_000)
 
   test("an unreachable market index is reported as an error, not silently dropped", async () => {
     type MarketIndexes = { indexes: Array<{ url: string; error?: string }> }
