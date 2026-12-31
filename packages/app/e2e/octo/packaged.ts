@@ -194,8 +194,8 @@ export async function openSessionFromSidebar(client: Client, sessionId: string, 
   }
   await expect(row).toBeVisible({ timeout: 30000 })
   const link = row.locator("a").first()
-  await expect(link).toBeVisible({ timeout: 30000 })
-  await link.click({ timeout: 10000 })
+  if (await link.count()) await link.click({ timeout: 10000 })
+  else await row.click({ timeout: 10000 })
   await expect(page).toHaveURL(new RegExp("#/make/" + sessionId + "$"), { timeout: 15000 })
   if (!ready) return
   await expect(page.getByText(ready, { exact: false }).first()).toBeVisible({ timeout: 30000 })
@@ -205,7 +205,10 @@ export async function openSessionFromSidebar(client: Client, sessionId: string, 
 export async function newSessionFromSidebar(client: Client) {
   const page = client.page
   await settleApp(client)
-  const button = page.locator('[data-action="workspace-new-session"]').first()
+  const button = page
+    .locator('[data-action="workspace-new-session"], [data-sidebar-shell] button')
+    .filter({ hasText: /新建对话|New chat/ })
+    .first()
   if (!(await button.isVisible().catch(() => false))) {
     const toggle = page.getByRole("button", { name: /sidebar|侧边栏/i }).first()
     if (await toggle.isVisible().catch(() => false)) await toggle.click({ timeout: 5000 }).catch(() => {})
