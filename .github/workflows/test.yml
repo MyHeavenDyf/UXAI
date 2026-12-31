@@ -47,9 +47,9 @@ jobs:
       matrix:
         settings:
           - name: linux
-            host: blacksmith-4vcpu-ubuntu-2404
+            host: ${{ vars.CI_LINUX_RUNNER || 'blacksmith-4vcpu-ubuntu-2404' }}
           - name: windows
-            host: blacksmith-4vcpu-windows-2025
+            host: ${{ vars.CI_WINDOWS_RUNNER || 'blacksmith-4vcpu-windows-2025' }}
     runs-on: ${{ matrix.settings.host }}
     defaults:
       run:
@@ -132,9 +132,9 @@ jobs:
       matrix:
         settings:
           - name: linux
-            host: blacksmith-4vcpu-ubuntu-2404
+            host: ${{ vars.CI_LINUX_RUNNER || 'blacksmith-4vcpu-ubuntu-2404' }}
           - name: windows
-            host: blacksmith-4vcpu-windows-2025
+            host: ${{ vars.CI_WINDOWS_RUNNER || 'blacksmith-4vcpu-windows-2025' }}
     runs-on: ${{ matrix.settings.host }}
     env:
       PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.playwright-browsers
@@ -208,7 +208,7 @@ jobs:
       matrix:
         settings:
           - name: linux
-            host: blacksmith-4vcpu-ubuntu-2404
+            host: ${{ vars.CI_LINUX_RUNNER || 'blacksmith-4vcpu-ubuntu-2404' }}
     runs-on: ${{ matrix.settings.host }}
     defaults:
       run:
