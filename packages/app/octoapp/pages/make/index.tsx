@@ -4627,7 +4627,10 @@ const sessionMessagesLoaded = createMemo(() => {
           agent: "octo_make",
           ...getModelRequest(modelKey),
           extra: MANUAL_INTERACTION,
-          parts: [{ type: "text", text: promptText, metadata: { displayText: cmd, octoDesignScope: designScope() } }],
+          parts: [{
+            type: "text", text: promptText,
+            metadata: { displayText: cmd, octoDesignScope: designScope(), octoPlanLength: planContent.length },
+          }],
         })
         finishDesign(mainSid, result.data?.parts)
       }

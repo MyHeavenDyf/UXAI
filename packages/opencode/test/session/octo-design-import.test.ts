@@ -162,6 +162,17 @@ test("titles and summaries hide explicitly labeled sources that haven't been cal
   }
 })
 
+test("only the delivery summary uses the confirmed plan behind the display label", () => {
+  const plan = `调整标题，增加导出按钮\n参考 ##${code}##`
+  const label = "[confirm-plan]"
+  const text = `[Artifact Folder]: /workspace/private\n---\n${label}\n\n${plan}`
+  const part = { type: "text", text, metadata: { displayText: label, octoPlanLength: plan.length } }
+  const turn = { sourceCodes: new Set([code]) }
+  expect(summaryRequest(turn, [part])).toBe("调整标题，增加导出按钮\n参考 设计稿")
+  expect(localTitle(turn, [part])).toBe(label)
+  expect(summaryRequest(turn, [{ ...part, metadata: { displayText: label } }])).toBe(label)
+})
+
 test("only standalone previews may supply an omitted design key", () => {
   const part = { type: "text", text: `##${code}## 下载设计稿` }
   for (const transfer of [

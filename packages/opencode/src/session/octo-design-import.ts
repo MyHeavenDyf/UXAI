@@ -187,11 +187,16 @@ function redact(turn: DesignTurn, text: string, replacement = "设计稿") {
   return masked.replace(labeledSource, "$1" + replacement)
 }
 
-function requestText(turn: DesignTurn | undefined, parts: readonly PromptPartLike[]) {
+function requestText(turn: DesignTurn | undefined, parts: readonly PromptPartLike[], summary = false) {
   return turn?.preview?.commandText ?? parts
     .filter((p) => p.type === "text" && !p.synthetic && !p.ignored)
-    .map((p) => typeof p.metadata?.displayText === "string" && p.metadata.displayText.trim()
-      ? p.metadata.displayText : p.text?.replace(folderPrefix, ""))
+    .map((p) => {
+      // Make appends the confirmed plan after the workspace and command. Only the summary needs it.
+      const length = p.metadata?.octoPlanLength
+      if (summary && typeof length === "number" && length > 0 && p.text) return p.text.slice(-length)
+      const label = p.metadata?.displayText
+      return typeof label === "string" && label.trim() ? label : p.text?.replace(folderPrefix, "")
+    })
     .join("\n")
 }
 
@@ -215,7 +220,7 @@ export function localTitle(turn: DesignTurn | undefined, parts: readonly PromptP
 }
 
 export function summaryRequest(turn: DesignTurn, parts: readonly PromptPartLike[]) {
-  const text = requestText(turn, parts)
+  const text = requestText(turn, parts, true)
   const files = parts.flatMap((part) => {
     if (part.type === "file" && part.filename) return [path.win32.basename(part.filename)]
     if (!part.synthetic || !part.text || !/^\[(附件|引用文件)\]/.test(part.text)) return []
