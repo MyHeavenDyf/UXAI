@@ -82,7 +82,10 @@ async function outputDirectory(key: string) {
   )?.dir
   if (registered) return registered
   // Unknown URLs only probe our private registry, never an arbitrary path.
-  const grant = await lstat(OctoDesignImport.workspaceRegistration(root))
+  const grant = await lstat(OctoDesignImport.workspaceRegistration(root)).catch((error) => {
+    if (error.code !== "ENOENT") throw error
+  })
+  if (!grant) return null
   return grant.isDirectory() ? root : undefined
 }
 
@@ -119,6 +122,10 @@ async function readPreview(url: string, range?: string, authorization?: string) 
   const output = scope === "output"
   const session = output ? undefined : owner(key)
   const directory = output ? await outputDirectory(key) : session?.directory
+  // A non-Git project may have no sessions or imports. Leave it to /artifact/serve,
+  // which checks the workspace and rejects marked files. Never open an unregistered path here.
+  if (directory === null && check && !searchParams.has("desktop"))
+    return Response.json({ kind: "plain" }, { headers: { "Cache-Control": "no-store" } })
   if (!directory) return undefined
   const parent = output ? ["output"] : [".octo", key, "outputs"]
   const workspace = await realpath(directory)

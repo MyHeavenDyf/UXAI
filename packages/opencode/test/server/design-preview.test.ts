@@ -98,6 +98,18 @@ for (const backend of ["Hono", "Effect"] as const) {
       // Non-Git workspaces share the global project and lose their last directory row on session deletion.
       const dir = yield* tmpdirScoped({ git: false })
       yield* Project.use.fromDirectory(dir)
+      const build = `/artifact/d2c/output/${base64Encode(dir)}/build/index.html`
+      yield* write(path.join(dir, "output/build/index.html"), "ordinary build")
+      expect(yield* (yield* HttpClient.get(build + "?check=1")).json).toEqual({ kind: "plain" })
+      expect((yield* HttpClient.get(build)).status).toBe(404)
+      if (backend === "Effect") {
+        const url = "/artifact/serve?" + new URLSearchParams({ directory: dir, path: "output/build/index.html", scope: "project" })
+        const page = yield* HttpClient.get(url)
+        expect(page.status).toBe(200)
+        expect(yield* page.text).toContain("ordinary build")
+        yield* write(path.join(dir, "output/build/.octo-d2c.json"), "invalid")
+        expect((yield* HttpClient.get(url)).status).toBe(404)
+      }
       const sessions = yield* Session.Service
       const { id: sessionID } = yield* sessions.create().pipe(provideInstance(dir))
       const source = path.join(dir, ".octo", "AbCd1234", "设计 示例")

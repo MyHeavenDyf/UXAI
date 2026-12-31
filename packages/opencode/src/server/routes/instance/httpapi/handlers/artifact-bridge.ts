@@ -566,7 +566,7 @@ export function injectArtifactBridges(html: string): string {
   doc = injectEditBridge(doc)
   doc = injectInspectStyleBridge(doc)
   doc = injectPickerBridge(doc)
-  doc = annotateElementsWithIds(doc)
+  if (typeof DOMParser !== "undefined") doc = annotateElementsWithIds(doc)
   
   return doc
 }
