@@ -109,15 +109,40 @@ export function extractJson(text: string) {
  * @param sync       前端同步 store（含 data.message / data.part）
  * @param sessionId  目标 session ID
  * @param knownIds   调用 promptAsync 之前已存在的消息 ID 集合，用于区分新消息
+ * @param signal     当前工作流的取消令牌；用户停止后立即结束等待
  */
 export function getResultFromMessages(
   sync: { data: { message: Record<string, Array<Record<string, unknown>>>; part: Record<string, Array<Record<string, unknown>>> } },
   sessionId: string,
   knownIds: Set<string>,
+  signal?: AbortSignal,
 ): Promise<string> {
   return new Promise<string>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error("aborted"))
+      return
+    }
     let disposed = false
+    let disposeRoot: (() => void) | undefined
+    function onAbort() {
+      if (disposed) return
+      disposed = true
+      signal?.removeEventListener("abort", onAbort)
+      disposeRoot?.()
+      disposeRoot = undefined
+      reject(new Error("aborted"))
+    }
+    function settle(text: string) {
+      if (disposed) return
+      disposed = true
+      signal?.removeEventListener("abort", onAbort)
+      disposeRoot?.()
+      disposeRoot = undefined
+      resolve(text)
+    }
+    signal?.addEventListener("abort", onAbort, { once: true })
     createRoot((dispose) => {
+      disposeRoot = dispose
       createEffect(() => {
         if (disposed) { dispose(); return }
         const messages = (sync.data.message[sessionId] ?? []) as Array<Record<string, unknown>>
@@ -137,9 +162,7 @@ export function getResultFromMessages(
         // 用户取消生成时不解析文本，直接抛中止信号
         const msgError = target.error as { name?: string } | undefined
         if (msgError?.name === "MessageAbortedError") {
-          disposed = true
-          dispose()
-          reject(new Error("aborted"))
+          onAbort()
           return
         }
 
@@ -149,8 +172,7 @@ export function getResultFromMessages(
         for (const p of parts) {
           if (p.type === "text" && p.text) texts.push(p.text as string)
         }
-        dispose()
-        resolve(texts.join("\n"))
+        settle(texts.join("\n"))
       })
     })
   })

@@ -26,6 +26,8 @@ export type TriageInputContext = {
   lastModules: any,
   // 子 session 创建回调
   onSessionCreated?: (childSessionID: string) => void
+  // 当前工作流取消令牌
+  signal?: AbortSignal
   // 是否在根 session 上运行（默认 true）
   isRoot?: boolean
   // 文件附件
@@ -69,6 +71,7 @@ export default async function proto_triage(ctx: TriageInputContext): Promise<Tri
     lastModules,
     isRoot = true,
     fileParts,
+    signal,
     onSessionCreated } = ctx
   // 组装输入提示词
   const humanMessage = buildHumanMessage(userInput, lastPlanner, lastModules)
@@ -79,6 +82,7 @@ export default async function proto_triage(ctx: TriageInputContext): Promise<Tri
     sync,
     modelKey,
     isRoot,
+    signal,
     onSessionCreated,
     agent: AGENT_NAME,
     client: sdk.client,

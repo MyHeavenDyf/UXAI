@@ -2127,7 +2127,10 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       return { ...input.model, candidates: candidates === undefined ? undefined : [...candidates] }
     })
 
-    const createUserMessage = Effect.fn("SessionPrompt.createUserMessage")(function* (input: PromptInput) {
+    const createUserMessage = Effect.fn("SessionPrompt.createUserMessage")(function* (
+      input: PromptInput,
+      isCancelled?: () => Effect.Effect<boolean>,
+    ) {
       const agentName = input.agent || (yield* agents.defaultAgent())
       const ag = yield* agents.get(agentName)
       if (!ag) {
@@ -2151,11 +2154,6 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             : "candidates" in model && model.candidates !== undefined
               ? model.candidates
               : undefined
-      // 服务端落盘"最近使用模型"(best-effort,见 RecentModel.track 注释):
-      // 让 provider.defaultModel() 的 recent 兜底在桌面/Web 环境有真实信号,
-      // 定时任务的「默认模型」据此解析为用户实际在用的模型。provideService
-      // 复用层内已 yield 的 fsys 实例,不往 prompt 的 Effect 需求里加服务
-      yield* RecentModel.track(model).pipe(Effect.provideService(AppFileSystem.Service, fsys))
       const same = ag.model && model.providerID === ag.model.providerID && model.modelID === ag.model.modelID
       const full =
         !input.variant && ag.variant && same
@@ -2181,6 +2179,14 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         format: input.format,
       }
 
+      // 已取消的旧请求不得继续写入消息或触发插件,避免覆盖/污染下一轮任务
+      if (isCancelled && (yield* isCancelled())) return { info, parts: [] as MessageV2.Part[] }
+
+      // 服务端落盘"最近使用模型"(best-effort,见 RecentModel.track 注释):
+      // 让 provider.defaultModel() 的 recent 兜底在桌面/Web 环境有真实信号,
+      // 定时任务的「默认模型」据此解析为用户实际在用的模型。provideService
+      // 复用层内已 yield 的 fsys 实例,不往 prompt 的 Effect 需求里加服务
+      yield* RecentModel.track(model).pipe(Effect.provideService(AppFileSystem.Service, fsys))
       const current = Database.use((db) =>
         db
           .select({ agent: SessionTable.agent, model: SessionTable.model })
@@ -2519,6 +2525,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         Effect.map((x) => x.flat().map(assign)),
       )
 
+      if (isCancelled && (yield* isCancelled())) return { info, parts }
+
       yield* plugin.trigger(
         "chat.message",
         {
@@ -2554,6 +2562,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           part,
         })
       })
+
+      if (isCancelled && (yield* isCancelled())) return { info, parts }
 
       yield* sessions.updateMessage(info)
       for (const part of parts) yield* sessions.updatePart(part)
@@ -2649,17 +2659,22 @@ NOTE: At any point in time through this workflow you should feel free to ask the
     const prompt: (input: PromptInput, identity?: SessionRunState.TaskIdentity, cancellationEpoch?: number) => Effect.Effect<MessageV2.WithParts> = Effect.fn("SessionPrompt.prompt")(
       function* (input: PromptInput, identity?: SessionRunState.TaskIdentity, cancellationEpoch?: number) {
         const epoch = cancellationEpoch ?? (yield* state.cancellationEpoch(input.sessionID))
+        const isCancelled = () =>
+          Effect.map(state.cancellationEpoch(input.sessionID), (current) => current !== epoch)
         const interaction = readManualInteraction(input.extra)
         const recoveryEligible = readRecoveryEligibility(input.extra)
         const extra = stripManualInteraction(input.extra)
-        if (extra && Object.keys(extra).length > 0) sessionExtras.set(input.sessionID, extra)
         const session = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
-        yield* revert.cleanup(session)
-        const message = yield* createUserMessage(input)
+        if (!(yield* isCancelled())) {
+          yield* revert.cleanup(session)
+        }
+        const message = yield* createUserMessage(input, isCancelled)
+        if (yield* isCancelled()) return message
         yield* Effect.sync(() => ArtifactStore.begin({
           messageID: message.info.id, sessionID: input.sessionID, directory: session.directory, extra,
         })).pipe(Effect.catchDefect(() => Effect.logWarning("[octo:artifact] turn registration failed")))
         yield* sessions.touch(input.sessionID)
+        if (yield* isCancelled()) return message
 
         // SPEC-INS-029:前端注入式技能激活的事件上报。insight 的 @技能走 synthetic 注入 SKILL.md
         // (SPEC-INS-023 §2.2 的 3b),不调 skill 工具也不走 session.command,服务端因此看不到"技能被激活"
@@ -2675,6 +2690,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         for (const skillName of readActivatedSkills(extra)) {
           yield* bus.publish(SkillUsed, { skillName }).pipe(Effect.catchDefect(() => Effect.void))
         }
+        if (yield* isCancelled()) return message
 
         const permissions: Permission.Ruleset = []
         for (const [t, enabled] of Object.entries(input.tools ?? {})) {
@@ -2684,7 +2700,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           session.permission = permissions
           yield* sessions.setPermission({ sessionID: session.id, permission: permissions })
         }
+        if (yield* isCancelled()) return message
 
+        if (extra && Object.keys(extra).length > 0) sessionExtras.set(input.sessionID, extra)
         const recoveryPropagate =
           message.info.role === "user" &&
           recoveryPropagationAllowed({

@@ -2893,6 +2893,8 @@ const sessionMessagesLoaded = createMemo(() => {
   const [prompt, setPrompt] = createSignal("")
   const [composing, setComposing] = createSignal(false)
   const [sending, setSending] = createSignal(false)
+  /** 停止时递增:使仍在准备阶段、尚未真正发送的 sendMessage 流程失效 */
+  let sendEpoch = 0
   const hasContent = () => !!(params.id && userMessages().length > 0)
   const hasSessionView = () => !!params.id
   // During session transition, keep split layout to avoid flash (messages not yet loaded)
@@ -4729,6 +4731,7 @@ const sessionMessagesLoaded = createMemo(() => {
     const subSid = activePatternSessionId()
     const mk = activeModelKey()
     if (!subSid || !mk) return
+    const round = sendEpoch
     setPatternSubPhase("module")
     setPatternBlockMatching(true)
     setPatternBlockMatchError(false)
@@ -4736,6 +4739,8 @@ const sessionMessagesLoaded = createMemo(() => {
     let pageSpecMd = ""
     if (selectedItem?.file) {
       const mdResult = await readPagePatternMd(selectedItem.file)
+      // 等待读取规范期间用户已点击停止:本轮待发送流程失效,不再继续发送
+      if (round !== sendEpoch) return
       if (mdResult.success && mdResult.content) {
         // 输入完整数据
         const sepIdx = mdResult.content.indexOf('\n---\n');
@@ -4748,9 +4753,11 @@ const sessionMessagesLoaded = createMemo(() => {
         }
       } 
     }
+    if (round !== sendEpoch) return
     const ui = patternUserInput() || selectedItem?.name || ""
     const prompt = `[模块匹配]\n\nPattern: ${selectedItem?.name ?? ""} (ID: ${selectedItem?.id ?? ""})\n\n【1.典型页面规范】\n${pageSpecMd || "（未获取到页面规范，请基于 Pattern 名称自行推演）"}\n\n【2.用户业务需求描述】\n${ui}`
     const ok = await sendMessage(subSid, prompt, mk)
+    if (round !== sendEpoch) return
     if (!ok) {
       console.error("[MakePage] select pattern sub failed")
       setPatternBlockMatching(false)
@@ -5751,6 +5758,8 @@ const sessionMessagesLoaded = createMemo(() => {
 
   /** 发送消息：组装上下文前缀（[Artifact Folder] 等），调用 session.prompt */
   async function sendMessage(sessionId: string, text: string, modelKey: { providerID: string; modelID: string; variant?: string; candidates?: string[]; autoCandidates?: string[] }, mentions?: MentionAttrs[], designSystem?: string, attachmentSnapshot?: Attachment[]) {
+    const round = sendEpoch
+    const cancelled = () => round !== sendEpoch
     try {
       // For file chips whose path is in tmps (new-conversation pending downloads), rename the
       // local file into the session's uploads directory and update the chip path before processing.
@@ -5887,6 +5896,7 @@ const sessionMessagesLoaded = createMemo(() => {
       // [Workspace] 段(禁 artifact 内容输出/授权改项目文件)与其 strategy-field/
       // design-plan 表单流程直接冲突,normal 的 [Artifact Folder] 对纯对话流程只是噪音。
       const artifactFolderPrefix = inPlanSession ? "" : await buildArtifactFolderPrefix(sessionId)
+      if (cancelled()) return false
 
       // jk-j60099994-replace-with-60062650-octoapp-make-index-1-start
       // jk-j60099994-replace-with-60062650-octoapp-make-index-1-end
@@ -6009,6 +6019,7 @@ const sessionMessagesLoaded = createMemo(() => {
         const failedCmds: string[] = []
         for (const seg of cmdSegments) {
           if (!seg.cmd) continue
+          if (cancelled()) return false
 
           // Build parts: file parts + local manifest + optional text part with metadata for skill chips
           const cmdParts: Array<FilePartInput | TextPartInput> = [...fileParts]
@@ -6043,8 +6054,10 @@ const sessionMessagesLoaded = createMemo(() => {
             inputText: (fullDisplayText || text).slice(0, 30)
           })
 
+          const deliveryID = await prepareDelivery(sessionId, baseDir)
+          if (cancelled()) return false
           const ok = await executeSessionCommand({
-            messageID: await prepareDelivery(sessionId, baseDir),
+            messageID: deliveryID,
             sessionID: sessionId,
             command: seg.cmd,
             arguments: seg.args,
@@ -6052,6 +6065,7 @@ const sessionMessagesLoaded = createMemo(() => {
             ...commandRequest,
             parts: cmdParts.length > 0 ? cmdParts : undefined,
           })
+          if (cancelled()) return false
           if (!ok) failedCmds.push(seg.cmd)
         }
 
@@ -6107,6 +6121,7 @@ const sessionMessagesLoaded = createMemo(() => {
         setAttachments([])
         return
       }
+      if (cancelled()) return false
       tracker.interaction({
         module: "design",
         name: "send-message",
@@ -6132,8 +6147,11 @@ const sessionMessagesLoaded = createMemo(() => {
       // 若 await,sending 会一直 true 到模型回复结束,输入框被全程禁用。
       // fire-and-forget + .catch:sendMessage 立即返回,handleSubmit 的 finally 把 sending 重置,
       // 模型回复期间靠 effectiveBusy() (handleSubmit 入口处 early-return) 防重入。
+      if (cancelled()) return false
+      const messageID = await prepareDelivery(sessionId, baseDir)
+      if (cancelled()) return false
       void sdk.client.session.prompt({
-        messageID: await prepareDelivery(sessionId, baseDir),
+        messageID,
         sessionID: sessionId,
         agent: sessionId === activePlanSessionId() ? "octo_make_plan" : sessionId === activePatternSessionId() ? "ict_pattern" : "octo_make",
         ...getModelRequest(modelKey),
@@ -6515,6 +6533,12 @@ const sessionMessagesLoaded = createMemo(() => {
   async function halt() {
     const sid = params.id
     if (!sid) return
+    // 使仍在异步准备、尚未发送的流程立即失效;下一轮发送会拿到新的 sendEpoch
+    sendEpoch += 1
+    if (patternBlockMatching()) {
+      setPatternBlockMatching(false)
+      setPatternSubPhase("match")
+    }
     const targets = collectStopSessionIDs({
       mainSessionID: sid,
       childSessionIDs: childSessionIDs(),

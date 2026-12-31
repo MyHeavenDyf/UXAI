@@ -563,6 +563,52 @@ it.live("loop cancelled before its runner starts does not call the model", () =>
   ),
 )
 
+it.live("stale prompt does not write a message or affect the next task", () =>
+  provideTmpdirServer(
+    Effect.fnUntraced(function* ({ llm }) {
+      const prompt = yield* SessionPrompt.Service
+      const runState = yield* SessionRunState.Service
+      const sessions = yield* Session.Service
+      const chat = yield* sessions.create({})
+      const epoch = yield* runState.cancellationEpoch(chat.id)
+      yield* prompt.cancel(chat.id)
+
+      const stale = yield* prompt.prompt(
+        {
+          sessionID: chat.id,
+          agent: "build",
+          model: ref,
+          extra: { staleMarker: "old" },
+          parts: [{ type: "text", text: "old request" }],
+        },
+        undefined,
+        epoch,
+      )
+
+      expect(stale.info.role).toBe("user")
+      expect(yield* sessions.messages({ sessionID: chat.id })).toHaveLength(0)
+      expect(yield* llm.calls).toBe(0)
+
+      yield* llm.text("new reply")
+      const result = yield* prompt.prompt({
+        sessionID: chat.id,
+        agent: "build",
+        model: ref,
+        parts: [{ type: "text", text: "new request" }],
+      })
+
+      expect(result.info.role).toBe("assistant")
+      const messages = yield* sessions.messages({ sessionID: chat.id })
+      const users = messages.filter((message) => message.info.role === "user")
+      expect(users).toHaveLength(1)
+      const textPart = users[0].parts.find((part) => part.type === "text")
+      expect(textPart?.type === "text" ? textPart.text : undefined).toBe("new request")
+      expect(yield* llm.calls).toBeGreaterThan(0)
+    }),
+    { git: true, config: providerCfg },
+  ),
+)
+
 it.live("loop calls LLM and returns assistant message", () =>
   provideTmpdirServer(
     Effect.fnUntraced(function* ({ llm }) {
