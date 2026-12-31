@@ -35,7 +35,7 @@ export function CriticFixCard(props: {
   /** 主对话回复中不能采用(与切换历史版本一致) */
   canAdopt: boolean
   canReview: boolean
-  /** 从报告点「去处理」定位过来时短暂高亮底部按钮 */
+  /** 从报告点「去处理」定位过来时让底部按钮的边框呼吸闪烁 */
   highlight?: boolean
   onStop: () => void
   onRetryLoad: () => void
@@ -205,13 +205,8 @@ export function CriticFixCard(props: {
           <div
             class="flex items-center gap-2 shrink-0"
             data-critic-fix-decide=""
-            style={{
-              "white-space": "nowrap",
-              "border-radius": "10px",
-              outline: `2px solid ${props.highlight ? "#ea580c" : "transparent"}`,
-              "outline-offset": "4px",
-              transition: "outline-color 200ms ease",
-            }}
+            data-highlight={props.highlight ? "" : undefined}
+            style={{ "white-space": "nowrap", "border-radius": "10px" }}
           >
             <button type="button" style={buttonStyle(false)} onClick={() => props.onDiscard()}>
               保留修改前

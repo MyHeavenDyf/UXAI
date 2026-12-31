@@ -665,6 +665,7 @@ function mount(
     childSessionIDs?: string[]
     onChildSession?: (sessionID: string) => void
     collapsibleDetails?: boolean
+    collapseSubtaskContent?: boolean
     onOpenResult?: (card: OutputCard) => void
     onFormSubmit?: (text: string) => void
     projectDir?: string
@@ -744,6 +745,7 @@ function mount(
                         get mainSessionID() { return view().mainSessionID },
                         get childSessionIDs() { return view().childSessionIDs },
                         collapsibleDetails: options.collapsibleDetails,
+                        collapseSubtaskContent: options.collapseSubtaskContent,
                         hasQuestionRequest: options.hasQuestionRequest,
                         hasPermissionRequest: options.hasPermissionRequest,
                         blockTime: options.blockTime,
@@ -891,6 +893,55 @@ test("multiple tasks aggregate status and keep result attribution when collapsed
     expect(mounted.container.textContent ?? "").toContain("first-process-command")
     expect(mounted.container.textContent ?? "").toContain("第二个子任务报告")
     expect(mounted.container.querySelectorAll("[data-subtask-label]").length).toBe(0)
+  } finally {
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+// 评审卡片(SPEC-DES-013):深评子任务收起时正文也要收起
+test("collapseSubtaskContent hides the whole subtask body, with or without synced child messages", async () => {
+  const synced = makeData("深评正文")
+  markTaskDone(synced)
+  const unsynced = makeData("")
+  markTaskDone(unsynced)
+  // 重新打开对话时子会话消息不同步,正文取自任务输出,没有过程内容
+  unsynced.message[childSessionID] = []
+  const task = unsynced.part[parentAssistantID][0] as { state: Record<string, unknown> }
+  task.state.output = "<task_result>深评正文</task_result>"
+  for (const data of [synced, unsynced]) {
+    const mounted = mount("", { data, collapseSubtaskContent: true })
+    try {
+      await Bun.sleep(10)
+      const header = mounted.container.querySelector<HTMLButtonElement>("[data-subtask-key] button[aria-expanded]")
+      const body = mounted.container.querySelector<HTMLElement>("[data-subtask-content]")
+      expect(header).not.toBeNull()
+      expect(body!.textContent ?? "").toContain("深评正文")
+      expect(body!.style.display).toBe("none")
+      header!.click()
+      await Bun.sleep(10)
+      expect(body!.style.display).toBe("")
+      header!.click()
+      await Bun.sleep(10)
+      expect(body!.style.display).toBe("none")
+      // 收起只是隐藏,不卸载
+      expect(body!.isConnected).toBe(true)
+    } finally {
+      mounted.observer.disconnect()
+      mounted.dispose()
+      mounted.container.remove()
+    }
+  }
+})
+
+test("subtask body stays visible when collapsed by default", async () => {
+  const data = makeData("子任务正文")
+  markTaskDone(data)
+  const mounted = mount("", { data })
+  try {
+    await Bun.sleep(10)
+    expect(mounted.container.querySelector<HTMLElement>("[data-subtask-content]")!.style.display).toBe("")
   } finally {
     mounted.observer.disconnect()
     mounted.dispose()

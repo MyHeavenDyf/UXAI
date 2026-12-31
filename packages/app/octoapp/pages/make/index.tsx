@@ -2294,6 +2294,8 @@ const sessionMessagesLoaded = createMemo(() => {
     else showOctoToast({ title: "评审发起失败", description: "找不到被评审的原页面", variant: "error" })
   }
 
+  /** 呼吸闪烁 3 次的总时长,与 index.css 的 critic-fix-breathe 一致 */
+  const FIX_HIGHLIGHT_MS = 3000
   const [highlightedFix, setHighlightedFix] = createSignal<string>()
   let highlightTimer: ReturnType<typeof setTimeout> | undefined
   onCleanup(() => clearTimeout(highlightTimer))
@@ -2315,6 +2317,9 @@ const sessionMessagesLoaded = createMemo(() => {
       return
     }
     octoInfo("[octo:critic-fix] focus", { id: entry.id, state: entry.state.kind })
+    // 闪烁期间又点了一次:先去掉,滚动到位后重新开始
+    clearTimeout(highlightTimer)
+    setHighlightedFix(undefined)
     layout.focusMode.set(false)
     const index = [...criticSlots()].find(([, ids]) => ids.includes(entry.id))?.[0] ?? -1
     const message = userMessages()[index]
@@ -2332,7 +2337,7 @@ const sessionMessagesLoaded = createMemo(() => {
     if (entry.state.kind !== "pending") return
     setHighlightedFix(entry.id)
     clearTimeout(highlightTimer)
-    highlightTimer = setTimeout(() => setHighlightedFix(undefined), 2000)
+    highlightTimer = setTimeout(() => setHighlightedFix(undefined), FIX_HIGHLIGHT_MS)
   }
 
   // 确认面板、覆盖确认打开期间切走对话:关掉面板(等同取消)
@@ -2433,6 +2438,12 @@ const sessionMessagesLoaded = createMemo(() => {
     },
     setStartError: setFixStartError,
     hasStarted: (id) => criticMessages(id).some((m) => m.role === "assistant"),
+    onDecided: (decision, meta) =>
+      tracker.interaction({
+        module: "design",
+        name: "critic-fix-decision",
+        extend: JSON.stringify({ decision, itemCount: meta.items?.length ?? 0 }),
+      }),
     refresh: (id) => void refreshFixFiles(id),
     errorMessage: criticRawError,
     notify: (toast) => showOctoToast(toast),

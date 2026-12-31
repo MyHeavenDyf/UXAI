@@ -85,6 +85,8 @@ export type CriticFixDeps = {
   /** 记录发起失败的报错原文,刷新后卡片仍能显示 */
   setStartError: (id: string, message: string) => void
   hasStarted: (id: string) => boolean
+  /** 用户选定了采用或放弃(已生效;取消、失败的不算),用于埋点 */
+  onDecided: (decision: CriticFixDecision, meta: CriticFixMeta) => void
   /** 修改稿或原页面变了:重读文件、更新卡片 */
   refresh: (id: string) => void
   errorMessage: (err: unknown, fallback: string) => string
@@ -360,6 +362,7 @@ export function createCriticFixer(deps: CriticFixDeps) {
       // 先记选择再删修改稿:删除失败只残留一个隐藏文件,不会让已采用的修改又变回「待采用」
       deps.save(id, { meta: entry.meta, decision })
       deps.log(decision, { id, source: entry.meta.source, draft: entry.meta.draft })
+      deps.onDecided(decision, entry.meta)
       await removeDraft(id, entry.meta).catch((err) =>
         deps.warn("draft-delete-failed", { id, draft: entry.meta.draft, err: String(err) }),
       )

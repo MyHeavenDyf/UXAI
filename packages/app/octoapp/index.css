@@ -102,6 +102,33 @@
   width: 600px;
 }
 
+/* 从 DMG 报告点「去处理」后,修改卡片底部两个按钮的边框呼吸闪烁 3 次。
+   总时长与 make/index.tsx 的 FIX_HIGHLIGHT_MS 一致 */
+[data-critic-fix-decide][data-highlight] {
+  outline: 2px solid #ea580c;
+  outline-offset: 4px;
+  animation: critic-fix-breathe 1s ease-in-out 3;
+}
+
+@keyframes critic-fix-breathe {
+  0%,
+  100% {
+    outline-color: rgba(234, 88, 12, 0.15);
+    box-shadow: 0 0 0 4px rgba(234, 88, 12, 0);
+  }
+
+  50% {
+    outline-color: #ea580c;
+    box-shadow: 0 0 0 10px rgba(234, 88, 12, 0.22);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-critic-fix-decide][data-highlight] {
+    animation: none;
+  }
+}
+
 .delete-dialog[data-slot="dialog-content"] {
   border-radius: 20px;
   box-shadow: 0 16px 48px 0 rgba(0,0,0,0.16);
