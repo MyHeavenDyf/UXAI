@@ -1,7 +1,8 @@
-// 内网合并时注入的 message-bridge 配置会使用这两个函数。
+// 内网合并时注入的 message-bridge 配置依赖这些导入。
 import { existsSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { fileURLToPath } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
+import { parse } from "jsonc-parser"
 import { app, utilityProcess } from "electron"
 import type { Details } from "electron"
 import { DEFAULT_SERVER_URL_KEY, WSL_ENABLED_KEY } from "./constants"
@@ -11,7 +12,7 @@ import { resolveProxyEnv, type ResolvedProxyEnv } from "./proxy-resolve"
 import { bundledRipgrepPath, bundledPluginSdkPath } from "./migrate"
 import { getStore } from "./store"
 import { resolveRuntimeEnv } from "./runtime-env"
-import type { DesktopStorage } from "./storage"
+import { effectiveXdgConfigHome, type DesktopStorage } from "./storage"
 import type { SqliteMigrationProgress } from "../preload/types"
 import { handleScheduleResources, type ScheduleDownload } from "./schedule-resources"
 
