@@ -54,6 +54,14 @@ export function designPreviewFromPart(part: unknown): DesignPreview | undefined 
   return parseDesignPreview(state.metadata.octoDesignPreview)
 }
 
+export function hasPendingDesign(parts?: readonly unknown[]) {
+  return parts?.some((part) => {
+    if (!record(part) || part.type !== "text" || !record(part.metadata)) return false
+    const octo = part.metadata.octo
+    return record(octo) && record(octo.designPending) && !!parseDesignPreview(octo.designPending.preview)
+  }) ?? false
+}
+
 function parseDesignPreview(preview: unknown): DesignPreview | undefined {
   if (!record(preview)) return undefined
   const { id, sessionID, name, path, scope, kind } = preview

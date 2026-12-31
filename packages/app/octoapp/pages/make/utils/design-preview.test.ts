@@ -3,6 +3,7 @@ import {
   createDesignPreviewListener,
   designInputFromPart,
   designPreviewFromPart,
+  hasPendingDesign,
   isDesignPreviewFile,
   redactDesignPaths,
   redactDesignText,
@@ -17,6 +18,15 @@ const preview = {
   kind: "html",
 } as const
 const sessionFile = "/project/.octo/ses_1234567890abcde/outputs/D2C_首页 PC/index.html"
+
+test("普通发送和确认方案只在本次命令交付设计预览后停止下一项 Skill", () => {
+  const pending = { type: "text", metadata: { octo: { designPending: { preview } } } }
+  expect(hasPendingDesign([{ type: "text" }, pending])).toBe(true)
+  expect(hasPendingDesign([{ ...pending, type: "tool" }])).toBe(false)
+  expect(hasPendingDesign([{ type: "text", metadata: { octo: { designPending: {} } } }])).toBe(false)
+  expect(hasPendingDesign([{ type: "text", text: "designPending" }])).toBe(false)
+  expect(hasPendingDesign()).toBe(false)
+})
 
 const tool = "octo-d2c_get_design_data"
 const state = {

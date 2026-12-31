@@ -1,7 +1,7 @@
 import { createResource, Show, Switch, Match, createSignal, createEffect, createMemo, onCleanup } from "solid-js"
 import type { JSX } from "solid-js"
 import type { ArtifactFile, ArtifactScope } from "../../utils/artifact-file-api"
-import { fetchArtifactContent, getArtifactServeUrl, pathToLocalUrl, isElectronDesktop, formatFileSize, formatTimeAgo } from "../../utils/artifact-file-api"
+import { createDesignPreviewSource, designPreviewCandidate, fetchArtifactContent, getArtifactServeUrl, pathToLocalUrl, isElectronDesktop, formatFileSize, formatTimeAgo } from "../../utils/artifact-file-api"
 import { Icon } from "@opencode-ai/ui/icon"
 import { Button } from "@opencode-ai/ui/button"
 import { highlightCode, getLanguageFromFilename } from "../../utils/code-highlight"
@@ -55,6 +55,10 @@ export function PreviewPane(props: Props): JSX.Element {
   const isVideo = () => props.file.mime.startsWith("video/")
   const isAudio = () => props.file.mime.startsWith("audio/")
   const isHtml = () => props.file.mime === "text/html" || props.file.kind === "html"
+  const designSource = createDesignPreviewSource(
+    () => isElectronDesktop() ? undefined : designPreviewCandidate(props.file.path, props.sdkUrl, props.sdkDirectory),
+    () => props.file.mtime,
+  )
   const isMarkdown = () => props.file.mime === "text/markdown" || props.file.kind === "markdown"
   const isCode = isCodeKind
 
@@ -151,7 +155,7 @@ export function PreviewPane(props: Props): JSX.Element {
                 when={isElectronDesktop()}
                 fallback={
                   <iframe
-                    src={getArtifactServeUrl(props.sdkUrl, props.sdkDirectory, props.file.sessionId, props.file.relativePath, props.scope)}
+                    src={designSource() ?? getArtifactServeUrl(props.sdkUrl, props.sdkDirectory, props.file.sessionId, props.file.relativePath, props.scope)}
                     sandbox="allow-scripts"
                     style={{
                       position: "absolute",

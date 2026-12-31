@@ -25,7 +25,7 @@ import { createIndexHtmlZip } from "./html-assets-zip"
 import { extractSubtypeFromFilename } from "./subtype-extractor"
 import { getSubtypeConfig } from "./subtype-config"
 import { createReportedSet } from "./track-dedup"
-import { isDesignPreviewFile } from "./design-preview"
+import { checkDesignPreview, designPreviewCandidate } from "./artifact-file-api"
 import { getDesktopApi } from "../lib/electron-api"
 import { showOctoToast } from "../components/octo-toast"
 
@@ -121,9 +121,18 @@ export interface ArchiveCodeHtmlFileOptions {
  * 返回 false = 门禁未过、未起管线（调用方不登记追踪——回复推送的 allSettled 不悬挂）。
  */
 export function archiveCodeHtmlFile(options: ArchiveCodeHtmlFileOptions): boolean {
-  // 设计预览是本地副本，页面与后台 Runner 均不自动上传。
-  if (isDesignPreviewFile(options.filePath)) return false
   if (!options.enabled()) return false
+  // 归档依赖桌面读盘。探测期间保留本轮追踪，只有确认无导入标记才走普通上传。
+  const url = designPreviewCandidate(options.filePath)
+  if (!url) return scheduleCodeArchive(options)
+  void checkDesignPreview(url).then((kind) => {
+    if (kind === "plain" && options.enabled() && scheduleCodeArchive(options)) return
+    options.onSettled({ success: false, message: "skipped" })
+  })
+  return true
+}
+
+function scheduleCodeArchive(options: ArchiveCodeHtmlFileOptions): boolean {
   const { filePath, rootSid } = options
   if (!isAssetLibraryLoggedIn()) {
     reportArchiveResult({ title: filePath.split(/[/\\]/).pop() ?? filePath, mode: "code" }, { success: false, message: "未登录" })

@@ -13,6 +13,8 @@ import { loadSkillsFromPanel } from "@/utils/skill-config"
 import { MANUAL_CONTINUE_HEADERS, MANUAL_INTERACTION } from "@/utils/manual-interaction"
 import { lastSessionUserMessage, syncSessionModel } from "@/pages/session/session-model-helpers"
 import {
+  checkDesignPreview,
+  designPreviewCandidate,
   fetchArtifactList,
   fetchArtifactContent,
   formatFileSize,
@@ -194,7 +196,7 @@ import { autoSaveArtifact, inferArtifactFilePath, sanitizeFilename, extractFileC
 import { parseAllArtifactsFromText, dedupeArtifactCards } from "./utils/artifact-cards"
 import { getFileIcon as getFileKindIcon } from "./icons/file-type-icons"
 import { persistTabChanges, tabToOutputCard } from "./utils/tab-persistence"
-import { createDesignPreviewListener, isDesignPreviewFile } from "./utils/design-preview"
+import { createDesignPreviewListener, hasPendingDesign } from "./utils/design-preview"
 import { saveSessionTabs, loadSessionTabs } from "./utils/tab-state-store"
 import { keepMountedRowIndices } from "./utils/keep-mounted-rows"
 import { createExpandedTurnRows } from "./utils/expanded-turn-rows"
@@ -2665,10 +2667,7 @@ const sessionMessagesLoaded = createMemo(() => {
     try {
       const result = await sdk.client.session.command(input)
       if (input.command !== "compact" && input.command !== "summarize") {
-        const stopped = (result.data?.parts ?? []).some(
-          (p) => p.type === "text" && typeof p.metadata?.octo === "object" && p.metadata?.octo !== null && "designPending" in (p.metadata.octo as Record<string, unknown>),
-        )
-        return stopped ? "design-stopped" : true
+        return hasPendingDesign(result.data?.parts) ? "design-stopped" : true
       }
 
       const info = result.data?.info
@@ -4586,7 +4585,7 @@ const sessionMessagesLoaded = createMemo(() => {
             startTime: Date.now(),
             inputText: cmd.slice(0, 30)
           })
-          await sdk.client.session.command({
+          const result = await sdk.client.session.command({
             sessionID: mainSid,
             command: skill.name,
             arguments: skillPrompt,
@@ -4594,6 +4593,7 @@ const sessionMessagesLoaded = createMemo(() => {
             ...commandRequest,
             parts: [artifactFolderPart(artifactFolderPrefix, prefixInjected)],
           })
+          if (hasPendingDesign(result.data?.parts)) break
           prefixInjected = true
         }
       } else {
@@ -5607,18 +5607,25 @@ const sessionMessagesLoaded = createMemo(() => {
     setResultViewMode("plan")
   }
 
-  function saveResultTab(tab: ResultTab) {
-    return persistTabChanges(tab, {
+  async function saveResultTab(tab: ResultTab) {
+    const options = {
       sessionId: params.id!,
-      // 预览副本仍按 filePath 写回，跳过按标题另存一份。
-      projectDir: isDesignPreviewFile(tab.filePath) ? undefined : projectDir(),
+      projectDir: projectDir(),
       sdkUrl: sdk.url,
       sdkDirectory: sdk.directory || "",
       snapshotStore,
       refreshSnapshots,
       skipSnapshot: tab.type !== "design-plan",
       workspaceKind: workspaceKind(),
-    })
+    }
+    const url = designPreviewCandidate(tab.filePath, options.sdkUrl, options.sdkDirectory)
+    if (url) {
+      const kind = await checkDesignPreview(url)
+      if (kind === "blocked") throw new Error("无法验证设计稿预览文件")
+      // 只写回导入副本，避免按标题另存一份。
+      if (kind === "design") return persistTabChanges(tab, { ...options, projectDir: undefined })
+    }
+    return persistTabChanges(tab, options)
   }
 
   /** 处理 ResultViewer 内容编辑保存 */

@@ -1,4 +1,5 @@
 import type { OutputCard, OutputCardType } from "../components/insight-turn"
+import { createMemo, createResource } from "solid-js"
 import { base64Encode } from "@opencode-ai/core/util/encode"
 import { directoryHeader } from "@/utils/headers"
 import { fetchWithRetry } from "./retryable-fetch"
@@ -412,19 +413,53 @@ export function artifactFileToOutputCard(file: ArtifactFile): OutputCard {
   }
 }
 
-/** 入口相对项目根目录；资源请求继承 URL 目录，不依赖页面的查询参数。 */
-function getDesignPreviewUrl(sdkUrl: string, directory: string, entry: string) {
-  if (!isDesignPreviewFile(entry)) return undefined
+// 目录名仅用于筛选，导入身份由实际提供页面的服务确认。
+export function designPreviewCandidate(filePath?: string, sdkUrl?: string, directory?: string) {
+  if (!filePath || !isDesignPreviewFile(filePath)) return
+  if (isElectronDesktop()) return pathToLocalUrl(filePath)
+  if (!sdkUrl || !directory) return
+  const entry = getProjectRelativePath(filePath, directory)
+  if (!entry) return
   const segments = entry.split("/")
   const base = `${sdkUrl.replace(/\/+$/, "")}/artifact/d2c`
   const folder = encodeURIComponent(segments.at(-2)!)
-  if (segments.length === 3 && segments[0] === "output" && directory) {
+  if (segments.length === 3 && segments[0] === "output") {
     return `${base}/output/${base64Encode(directory)}/${folder}/index.html`
   }
   if (segments.length === 5 && segments[0] === ".octo" && segments[2] === "outputs") {
     return `${base}/session/${segments[1]}/${folder}/index.html`
   }
   return undefined
+}
+
+export async function checkDesignPreview(url: string) {
+  try {
+    const response = await fetch(url + "?check=1", { signal: AbortSignal.timeout(5000) })
+    if (response.ok) {
+      const result: { kind?: unknown } = await response.json()
+      if (result.kind === "design" || result.kind === "plain") return result.kind
+    }
+  } catch {
+    // 校验异常时保持隔离，不能把受限页面降级到普通 HTML 入口。
+  }
+  return "blocked" as const
+}
+
+export function createDesignPreviewSource(candidate: () => string | undefined, revision: () => number) {
+  const request = createMemo(() => {
+    const url = candidate()
+    return url ? { url, revision: revision() } : undefined
+  })
+  const [source] = createResource(request, async (input) => {
+    const kind = await checkDesignPreview(input.url)
+    if (kind === "plain") return undefined
+    return kind === "design" ? `${input.url}?v=${input.revision}` : "about:blank"
+  })
+  // 切换、刷新文件时也不能先挂载上一份文档或未隔离的 srcdoc。
+  return () => {
+    if (!request()) return
+    return source.loading ? "about:blank" : source()
+  }
 }
 
 export function getArtifactServeUrl(
@@ -434,11 +469,6 @@ export function getArtifactServeUrl(
   relativePath: string,
   scope?: ArtifactScope,
 ): string {
-  // 文件面板的 generated 路径省略 outputs/，HTML 标签页保留该前缀。
-  const path = relativePath.replace(/\\/g, "/")
-  const entry = scope === "project" ? path : `.octo/${sessionId}/outputs/${path.replace(/^outputs\//, "")}`
-  const preview = getDesignPreviewUrl(sdkUrl, directory, entry)
-  if (preview) return preview
   const params = new URLSearchParams({ directory, path: relativePath })
   if (sessionId) params.set("sessionId", sessionId)
   if (scope) params.set("scope", scope)

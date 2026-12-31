@@ -4,7 +4,7 @@ import type { JSX } from "solid-js"
 import { buildSrcdoc, annotateElementsWithIds } from "../../utils/srcdoc-builder"
 import { cleanBridgeContent } from "../../utils/bridge-cleaner"
 import { createResourceTracker, type ResourceTracker } from "../../utils/resource-tracker"
-import { getArtifactServeUrl, getArtifactRelativePath, getProjectRelativePath, pathToLocalUrl, isElectronDesktop, extractCommentFilePath } from "../../utils/artifact-file-api"
+import { createDesignPreviewSource, designPreviewCandidate, getArtifactServeUrl, getArtifactRelativePath, getProjectRelativePath, pathToLocalUrl, isElectronDesktop, extractCommentFilePath } from "../../utils/artifact-file-api"
 import { directoryHeader } from "@/utils/headers"
 import { getDesktopApi } from "../../lib/electron-api"
 import { usePixsoTransport } from "@/utils/useZipTransport"
@@ -29,7 +29,6 @@ import { createPrototypeArchiveZip } from "../../utils/archive-prototype"
 import { dirname, basename, joinPath } from "../../utils/references"
 import { hasExecutableScript, renderedDiffersFromSource } from "../../utils/is-static-html"
 import { isLocalPreviewUrl, parseFastuiPreview } from "../../utils/fastui-export"
-import { isDesignPreviewFile } from "../../utils/design-preview"
 import { createFastuiPreviewController, type FastuiPreviewError, type FastuiPreviewState } from "../../utils/fastui-preview"
 import type { ManualEditTarget, ManualEditPatch, ManualEditStyles } from "../../edit-mode/source-patches"
 
@@ -1422,9 +1421,16 @@ createEffect(() => {
     return getArtifactServeUrl(props.sdkUrl!, props.sdkDirectory, props.sessionId!, artifactInfo.relativePath)
   })
 
+  const designSource = createDesignPreviewSource(
+    () => shouldUseExternalUrl() ? undefined : designPreviewCandidate(props.filePath, props.sdkUrl, props.sdkDirectory),
+    () => props.refreshKey ?? 0,
+  )
+
   // 3D 场景编辑态:?edit=1 让 index.3d.html 的 entry.ts 分流到 edit-main.ts,挂载内置编辑面板。
   // 仅对走真实 URL 的产物生效(localUrl/externalUrl/serveUrl);srcdoc 不支持。
   const iframeSrc = createMemo(() => {
+    const design = designSource()
+    if (design) return design
     const base = shouldUseExternalUrl() ? externalUrl() : (shouldUseLocalUrl() ? localUrl() : (shouldUseServeUrl() ? serveUrl() : undefined))
     if (!base) return undefined
     if (!props.scene3dEditing) return base
@@ -1440,7 +1446,7 @@ createEffect(() => {
 
   const iframeSandbox = () => {
     // 导入页面保留脚本与桥接能力，但不共享 Web 服务或 local:// 的源。
-    if (!shouldUseExternalUrl() && isDesignPreviewFile(props.filePath)) return "allow-scripts"
+    if (designSource()) return "allow-scripts"
     // Keep desktop 3D previews isolated while loading their relative assets through local://.
     if (props.subtype === '3d' && !props.scene3dEditing && shouldUseLocalUrl()) return "allow-scripts"
     return shouldUseExternalUrl()
