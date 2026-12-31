@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { toWithParts } from "../../src/runtime/memory"
 import { continueRecoveryPrompt } from "../../src/runtime/continue-recovery"
+import { foldRuntimeCompaction } from "../../src/runtime/compaction-fold"
 
 const events = [
   { type: "request/header", seq: 1, time: 10, data: { header: { config: { provider: "octo-test", model: "test-model" } } } },
@@ -503,6 +504,236 @@ describe("DSH event → MessageV2.WithParts materialization", () => {
     })
     const after = rows[4]!
     expect(after.info).toMatchObject({ role: "assistant", parentID: continuation.info.id })
+  })
+
+  test("turns a failed compaction attempt without a checkpoint into a product error turn", () => {
+    const rows = toWithParts(
+      [
+        {
+          type: "user/message",
+          seq: 1,
+          time: 10,
+          data: { id: "u1", source: { kind: "user" }, content: [{ type: "text", text: "hi" }] },
+        },
+        { type: "compaction/start", seq: 2, time: 20, data: { compactionId: "cmp1", sourceCommandId: "cmd1", turn: null } },
+        {
+          type: "compaction/end",
+          seq: 3,
+          time: 21,
+          data: { compactionId: "cmp1", sourceCommandId: "cmd1", turn: null, error: "summarization failed" },
+        },
+        {
+          type: "assistant/message",
+          seq: 4,
+          time: 30,
+          data: { message: { id: "a2", content: [{ type: "text", text: "after" }] } },
+        },
+      ],
+      "ses_runtime",
+    )
+    // DSH closes a failed attempt with `compaction/end{error}` and no
+    // checkpoint, so the anchor row is synthesized; no continuation follows.
+    expect(rows.map((row) => row.info.role)).toEqual(["user", "user", "assistant", "assistant"])
+    const anchor = rows[1]!
+    expect(anchor.parts.map((part) => part.type)).toEqual(["compaction", "text"])
+    expect(anchor.parts[0]).toMatchObject({ type: "compaction", auto: false })
+    expect(anchor.parts[1]).toMatchObject({ type: "text", text: "/compact" })
+    const failed = rows[2]!
+    expect(failed.info).toMatchObject({ role: "assistant", parentID: anchor.info.id, summary: true, finish: "error" })
+    expect((failed.info as { error?: { data?: { message?: string } } }).error?.data?.message).toBe("summarization failed")
+    expect(rows[3]!.info).toMatchObject({ role: "assistant", parentID: anchor.info.id })
+  })
+
+  test("stamps the post-compaction estimate and the summary usage on the compaction turn", () => {
+    const rows = toWithParts(
+      [
+        {
+          type: "assistant/message",
+          seq: 1,
+          time: 10,
+          data: {
+            message: { id: "a1", source: { kind: "model", provider: "p", model: "m" }, content: [{ type: "text", text: "answer" }] },
+            usage: { inputTokens: 90_000, outputTokens: 500, cacheReadTokens: 6_000, cacheWriteTokens: 4_000 },
+          },
+        },
+        { type: "compaction/start", seq: 2, time: 20, data: { compactionId: "cmp1", turn: 1 } },
+        {
+          type: "compaction/summary",
+          seq: 3,
+          time: 21,
+          data: {
+            compactionId: "cmp1",
+            provider: "p",
+            model: "m",
+            summary: [{ type: "text", text: "summary text" }],
+            shadowedRange: { start: 1, end: 1 },
+            shadowedSeqs: [1],
+            shadowedTokenCount: 80_000,
+            usage: { inputTokens: 100_000, outputTokens: 1_200 },
+          },
+        },
+        {
+          type: "user/message",
+          seq: 4,
+          time: 22,
+          data: {
+            id: "checkpoint",
+            source: { kind: "compact-checkpoint", compactionId: "cmp1" },
+            content: [{ type: "text", text: "<compacted-summary>summary text</compacted-summary>" }],
+          },
+        },
+        { type: "compaction/end", seq: 5, time: 23, data: { compactionId: "cmp1", turn: 1 } },
+      ],
+      "ses_runtime",
+    )
+    // Routed input (90k + 6k + 4k) minus the shadowed range plus the summary output.
+    expect(rows[1]!.parts[0]).toMatchObject({
+      type: "compaction",
+      auto: true,
+      estimated_tokens: 21_200,
+      estimated_provider_id: "p",
+      estimated_model_id: "m",
+    })
+    const summary = rows[2]!
+    expect(summary.info).toMatchObject({ role: "assistant", summary: true, finish: "stop" })
+    expect((summary.info as { tokens?: { input?: number; output?: number } }).tokens).toMatchObject({
+      input: 100_000,
+      output: 1_200,
+    })
+  })
+
+  test("estimates a compaction projected without its session from the caller's usage baseline", () => {
+    const rows = toWithParts(
+      [
+        { type: "compaction/start", seq: 2, time: 20, data: { compactionId: "cmp1", turn: 1 } },
+        {
+          type: "compaction/summary",
+          seq: 3,
+          time: 21,
+          data: {
+            compactionId: "cmp1",
+            provider: "p",
+            model: "m",
+            summary: [{ type: "text", text: "summary text" }],
+            shadowedRange: { start: 1, end: 1 },
+            shadowedSeqs: [1],
+            shadowedTokenCount: 40_000,
+            usage: { inputTokens: 50_000, outputTokens: 300 },
+          },
+        },
+        {
+          type: "user/message",
+          seq: 4,
+          time: 22,
+          data: { id: "checkpoint", source: { kind: "compact-checkpoint", compactionId: "cmp1" }, content: [] },
+        },
+        { type: "compaction/end", seq: 5, time: 23, data: { compactionId: "cmp1", turn: 1 } },
+      ],
+      "ses_runtime",
+      { usageBaseline: 50_000 },
+    )
+    expect(rows[0]!.parts[0]).toMatchObject({ type: "compaction", estimated_tokens: 10_300 })
+  })
+
+  test("anchors the retained tail so the product folds the compacted history", () => {
+    const rows = toWithParts(
+      [
+        { type: "user/message", seq: 1, time: 10, data: { id: "u1", source: { kind: "user" }, content: [{ type: "text", text: "one" }] } },
+        {
+          type: "assistant/message",
+          seq: 2,
+          time: 11,
+          data: { message: { id: "a1", content: [{ type: "text", text: "answer one" }] } },
+        },
+        { type: "user/message", seq: 3, time: 12, data: { id: "u2", source: { kind: "user" }, content: [{ type: "text", text: "two" }] } },
+        {
+          type: "assistant/message",
+          seq: 4,
+          time: 13,
+          data: { message: { id: "a2", content: [{ type: "text", text: "answer two" }] } },
+        },
+        // DSH replaces seq 1–4 and retains everything after.
+        { type: "compaction/start", seq: 5, time: 14, data: { compactionId: "cmp1", turn: 3 } },
+        {
+          type: "compaction/summary",
+          seq: 6,
+          time: 15,
+          data: {
+            compactionId: "cmp1",
+            provider: "p",
+            model: "m",
+            summary: [{ type: "text", text: "summary text" }],
+            shadowedRange: { start: 1, end: 4 },
+            shadowedSeqs: [1, 2, 3, 4],
+            shadowedTokenCount: 900,
+          },
+        },
+        {
+          type: "user/message",
+          seq: 7,
+          time: 16,
+          data: { id: "checkpoint", source: { kind: "compact-checkpoint", compactionId: "cmp1" }, content: [] },
+        },
+        { type: "compaction/end", seq: 8, time: 17, data: { compactionId: "cmp1", turn: 3 } },
+        { type: "user/message", seq: 9, time: 18, data: { id: "u3", source: { kind: "user" }, content: [{ type: "text", text: "three" }] } },
+        {
+          type: "assistant/message",
+          seq: 10,
+          time: 19,
+          data: { message: { id: "a3", content: [{ type: "text", text: "answer three" }] } },
+        },
+      ],
+      "ses_runtime",
+    )
+    const anchor = rows.find((row) => row.parts.some((part) => part.type === "compaction"))!
+    const part = anchor.parts.find((part) => part.type === "compaction") as { tail_start_id?: string }
+    // The retained tail starts at the first row after the shadowed range.
+    expect(part.tail_start_id).toBe("msg_u3")
+    // The runtime fold: everything before the anchor goes, the anchor, its
+    // summary and the retained tail stay in log order.
+    expect(foldRuntimeCompaction(rows).map((row) => row.info.id as string)).toEqual([
+      "msg_checkpoint",
+      "msg_compaction_summary_cmp1",
+      "msg_u3",
+      "msg_a3",
+    ])
+  })
+
+  test("leaves the anchor without a tail when the compaction retained nothing", () => {
+    const rows = toWithParts(
+      [
+        { type: "user/message", seq: 1, time: 10, data: { id: "u1", source: { kind: "user" }, content: [{ type: "text", text: "one" }] } },
+        { type: "compaction/start", seq: 2, time: 14, data: { compactionId: "cmp1", turn: null, sourceCommandId: "cmd1" } },
+        {
+          type: "compaction/summary",
+          seq: 3,
+          time: 15,
+          data: {
+            compactionId: "cmp1",
+            sourceCommandId: "cmd1",
+            provider: "p",
+            model: "m",
+            summary: [{ type: "text", text: "summary text" }],
+            shadowedRange: { start: 1, end: 1 },
+            shadowedSeqs: [1],
+            shadowedTokenCount: 300,
+          },
+        },
+        {
+          type: "user/message",
+          seq: 4,
+          time: 16,
+          data: { id: "checkpoint", source: { kind: "compact-checkpoint", compactionId: "cmp1", sourceCommandId: "cmd1" }, content: [] },
+        },
+        { type: "compaction/end", seq: 5, time: 17, data: { compactionId: "cmp1", turn: null } },
+      ],
+      "ses_runtime",
+    )
+    const part = rows[1]!.parts[0] as { tail_start_id?: string }
+    // Nothing follows the replaced range, so the fold keeps the whole history
+    // (the in-tree contract for an anchor without `tail_start_id`).
+    expect(part.tail_start_id).toBeUndefined()
+    expect(foldRuntimeCompaction(rows)).toHaveLength(rows.length)
   })
 })
 

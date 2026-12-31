@@ -47,7 +47,20 @@ export type EnsureProfileOptions = {
     headroomTokens?: number
     compactionRetries?: number
     maxOverflowRetries?: number
+    maxTokens?: number
     auto?: boolean
+    /** Map onto DSH's `tool-result-pruner` row: `false` disables the row. */
+    prune?: boolean
+    /** Legacy clip line (`usable × 5%`, floor 350 tokens) in DSH's character unit. */
+    pruneThresholdChars?: number
+    /** Exact provider/model overrides (`compaction-basic`'s `modelPolicies`). */
+    modelPolicies?: Array<{
+      provider: string
+      model: string
+      thresholdRatio?: number
+      retainTokens?: number
+      headroomTokens?: number
+    }>
   }
   /**
    * DSH version this profile targets (e.g. `0.2.2-rc.5` / `0.3.0-rc.2`).
@@ -413,19 +426,47 @@ async function materializeProfile(
     )
   }
 
-  if (options.compaction) {
-    // D-035: OctoAgent's compaction policy mapped onto DSH's compaction-basic
-    // configuration surface. Fields DSH cannot express (summary prompt, shrink
-    // steps, ratio-based summary reserve) stay documented gaps.
-    const config = options.compaction
-    rows.push("- id: compaction-basic", "  config:")
-    if (config.thresholdRatio !== undefined) rows.push(`    thresholdRatio: ${config.thresholdRatio}`)
-    if (config.retainRatio !== undefined) rows.push(`    retainRatio: ${config.retainRatio}`)
-    if (config.headroomTokens !== undefined) rows.push(`    headroomTokens: ${config.headroomTokens}`)
-    if (config.compactionRetries !== undefined) rows.push(`    compactionRetries: ${config.compactionRetries}`)
-    if (config.maxOverflowRetries !== undefined) rows.push(`    maxOverflowRetries: ${config.maxOverflowRetries}`)
-    if (config.auto !== undefined) rows.push(`    auto: ${config.auto}`)
-    rows.push("")
+  // D-035: OctoAgent's compaction policy mapped onto DSH's compaction-basic
+  // configuration surface. Fields DSH cannot express (summary prompt, shrink
+  // steps, ratio-based summary reserve) stay documented gaps. Only the keys
+  // `compaction-basic` owns go on its row; the pruner keys go on theirs.
+  const compaction = options.compaction
+  if (compaction !== undefined) {
+    const basic = [
+      compaction.thresholdRatio === undefined ? undefined : `    thresholdRatio: ${compaction.thresholdRatio}`,
+      compaction.retainRatio === undefined ? undefined : `    retainRatio: ${compaction.retainRatio}`,
+      compaction.headroomTokens === undefined ? undefined : `    headroomTokens: ${compaction.headroomTokens}`,
+      compaction.compactionRetries === undefined ? undefined : `    compactionRetries: ${compaction.compactionRetries}`,
+      compaction.maxOverflowRetries === undefined ? undefined : `    maxOverflowRetries: ${compaction.maxOverflowRetries}`,
+      compaction.maxTokens === undefined ? undefined : `    maxTokens: ${compaction.maxTokens}`,
+      compaction.auto === undefined ? undefined : `    auto: ${compaction.auto}`,
+    ].filter((line): line is string => line !== undefined)
+    if (compaction.modelPolicies !== undefined && compaction.modelPolicies.length > 0) {
+      basic.push("    modelPolicies:")
+      for (const policy of compaction.modelPolicies) {
+        basic.push(`      - provider: ${JSON.stringify(policy.provider)}`, `        model: ${JSON.stringify(policy.model)}`)
+        if (policy.thresholdRatio !== undefined) basic.push(`        thresholdRatio: ${policy.thresholdRatio}`)
+        if (policy.retainTokens !== undefined) basic.push(`        retainTokens: ${policy.retainTokens}`)
+        if (policy.headroomTokens !== undefined) basic.push(`        headroomTokens: ${policy.headroomTokens}`)
+      }
+    }
+    if (basic.length > 0) rows.push("- id: compaction-basic", "  config:", ...basic, "")
+  }
+
+  if (compaction?.prune === false) {
+    // In-tree `compaction.prune: false` turns the per-turn tool-output
+    // pruning off; DSH's pruner is the equivalent model-free pass.
+    rows.push("- id: tool-result-pruner", "  disabled: true", "")
+  } else if (compaction?.pruneThresholdChars !== undefined) {
+    const chars = compaction.pruneThresholdChars
+    rows.push(
+      "- id: tool-result-pruner",
+      "  config:",
+      `    thresholdChars: ${chars}`,
+      `    headChars: ${Math.floor(chars / 2)}`,
+      `    tailChars: ${Math.min(1024, Math.floor(chars / 8))}`,
+      "",
+    )
   }
 
   const patch = rows.join("\n")
@@ -437,6 +478,10 @@ async function materializeProfile(
     "session-log-export",
     "workspace-changes",
     "hmr",
+    // Compaction and its human command are the product's context management;
+    // a disable record in the patch must not silently remove them.
+    "compaction-basic",
+    "command-compact",
   ])
   if (dsh03) {
     requiredIds.add("preset-octo-passthrough")

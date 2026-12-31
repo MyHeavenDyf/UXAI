@@ -14,7 +14,7 @@ type Seen = { type: string; properties: Record<string, unknown> }
 const settle = () => new Promise((resolve) => setTimeout(resolve, 50))
 
 /** Collect bus events published for one directory while `run` emits runtime events. */
-async function observe(directory: string, run: (emit: (event: unknown) => void) => void) {
+async function observe(directory: string, run: (emit: (event: unknown) => void) => void, settleMs = 50) {
   const seen: Seen[] = []
   const unsubscribe = await WithInstance.provide({
     directory,
@@ -40,7 +40,7 @@ async function observe(directory: string, run: (emit: (event: unknown) => void) 
     },
   } as never)
   run((event) => emit(event))
-  await settle()
+  await new Promise((resolve) => setTimeout(resolve, settleMs))
   unsubscribe()
   return seen
 }
@@ -454,5 +454,143 @@ describe("runtime event bridge streaming rows", () => {
     expect(messages.get("msg_after")).toMatchObject({ parentID: continueID })
     expect(parts.some((part) => part.type === "compaction")).toBe(true)
     expect(parts.some((part) => (part.metadata as { compaction_continue?: boolean } | undefined)?.compaction_continue)).toBe(true)
+    expect(seen.some((event) => event.type === "session.compacted")).toBe(true)
+  })
+
+  test("publishes a failed compaction attempt that has no checkpoint", async () => {
+    await using tmp = await tmpdir()
+    RuntimeSessionMap.upsert({ dshSessionID: "ses_dsh", octoSessionID: "ses_octo", directory: tmp.path, migrated: false })
+
+    const seen = await observe(tmp.path, (emit) => {
+      emit({ type: "turn.started", sessionId: "ses_dsh" })
+      emit({
+        type: "raw",
+        sessionId: "ses_dsh",
+        seq: 2,
+        eventType: "compaction/start",
+        data: { compactionId: "cmp1", sourceCommandId: "cmd1", turn: null },
+      })
+      emit({
+        type: "raw",
+        sessionId: "ses_dsh",
+        seq: 3,
+        eventType: "compaction/end",
+        data: { compactionId: "cmp1", sourceCommandId: "cmd1", turn: null, error: "summarization failed" },
+      })
+    })
+
+    const messages = new Map<string, Record<string, unknown>>()
+    const parts: Record<string, unknown>[] = []
+    for (const event of seen) {
+      if (event.type === "message.updated") {
+        const info = event.properties.info as { id: string }
+        messages.set(info.id, event.properties.info as Record<string, unknown>)
+      }
+      if (event.type === "message.part.updated") parts.push(event.properties.part as Record<string, unknown>)
+    }
+    const summaryID = [...messages.keys()].find((id) => id.includes("compaction_summary"))
+    expect(summaryID).toBeDefined()
+    expect(messages.get(summaryID!)).toMatchObject({ role: "assistant", summary: true, finish: "error" })
+    expect(parts.some((part) => part.type === "compaction" && part.auto === false)).toBe(true)
+    expect(parts.some((part) => part.type === "text" && part.text === "/compact")).toBe(true)
+    // A refusal is not a completed compaction.
+    expect(seen.some((event) => event.type === "session.compacted")).toBe(false)
+  })
+
+  test("keeps the post-compaction estimate complete when the turn commits", async () => {
+    await using tmp = await tmpdir({
+      config: {
+        provider: {
+          "octo-bridge-estimate": {
+            npm: "@ai-sdk/openai-compatible",
+            name: "Octo Bridge Estimate",
+            options: { baseURL: "http://127.0.0.1:1/v1", apiKey: "estimate-key" },
+            models: { m: { name: "M", limit: { context: 100_000, input: 80_000, output: 4_000 } } },
+          },
+        },
+      },
+    })
+    RuntimeSessionMap.upsert({ dshSessionID: "ses_dsh", octoSessionID: "ses_octo", directory: tmp.path, migrated: false })
+
+    const seen = await observe(
+      tmp.path,
+      (emit) => {
+        emit({ type: "turn.started", sessionId: "ses_dsh" })
+        emit({
+          type: "message.committed",
+          sessionId: "ses_dsh",
+          event: {
+            type: "assistant/message",
+            seq: 1,
+            time: 10,
+            data: {
+              message: {
+                id: "a1",
+                source: { kind: "model", provider: "octo-bridge-estimate", model: "m" },
+                content: [{ type: "text", text: "before" }],
+              },
+              usage: { inputTokens: 70_000, outputTokens: 100 },
+            },
+          },
+        })
+        emit({ type: "raw", sessionId: "ses_dsh", seq: 2, eventType: "compaction/start", data: { compactionId: "cmp1", turn: 1 } })
+        emit({
+          type: "raw",
+          sessionId: "ses_dsh",
+          seq: 3,
+          eventType: "compaction/summary",
+          data: {
+            compactionId: "cmp1",
+            provider: "octo-bridge-estimate",
+            model: "m",
+            summary: [{ type: "text", text: "summary text" }],
+            shadowedRange: { start: 1, end: 1 },
+            shadowedSeqs: [1],
+            shadowedTokenCount: 60_000,
+            usage: { inputTokens: 70_000, outputTokens: 500 },
+          },
+        })
+        emit({
+          type: "message.committed",
+          sessionId: "ses_dsh",
+          event: {
+            type: "user/message",
+            seq: 4,
+            time: 20,
+            data: { id: "checkpoint", source: { kind: "compact-checkpoint", compactionId: "cmp1" }, content: [] },
+          },
+        })
+        emit({ type: "raw", sessionId: "ses_dsh", seq: 5, eventType: "compaction/end", data: { compactionId: "cmp1", turn: 1 } })
+        emit({
+          type: "message.committed",
+          sessionId: "ses_dsh",
+          event: {
+            type: "assistant/message",
+            seq: 6,
+            time: 40,
+            data: { message: { id: "after", content: [{ type: "text", text: "after compaction" }] } },
+          },
+        })
+      },
+      2_000,
+    )
+
+    const compactionParts = seen
+      .filter((event) => event.type === "message.part.updated")
+      .map((event) => event.properties.part as Record<string, unknown>)
+      .filter((part) => part.type === "compaction")
+    // The anchor is published when its checkpoint commits (no estimate yet),
+    // again at `compaction/end` and once more when the turn commits: both later
+    // snapshots carry the complete estimate, and the last one is what stays.
+    expect(compactionParts.length).toBeGreaterThan(2)
+    expect(compactionParts.filter((part) => part.estimated_limit !== undefined).length).toBeGreaterThanOrEqual(2)
+    expect(compactionParts.at(-1)).toMatchObject({
+      estimated_tokens: 10_500,
+      estimated_limit: 80_000,
+      estimated_model_id: "m",
+    })
+    const estimated = seen.filter((event) => event.type === "session.compaction.estimated")
+    expect(estimated).toHaveLength(1)
+    expect(estimated[0]!.properties).toMatchObject({ sessionID: "ses_octo", tokens: 10_500, limit: 80_000 })
   })
 })

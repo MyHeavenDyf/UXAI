@@ -207,6 +207,12 @@ function createAdapter(base, token, catalog, ctx) {
         if (signal.aborted) controller.abort()
         else signal.addEventListener('abort', onAbort, { once: true })
       }
+      // DSH's summarization request (`purpose: 'compaction'`) is one auxiliary
+      // call: no tools and no system prompt of its own. The host bridge answers
+      // it with the in-tree compaction prompt, model and summary validation, so
+      // the adapter only marks the request and drops what the in-tree engine
+      // never sent.
+      const compaction = options.purpose === 'compaction'
       try {
         const response = await bridgeRequest(
           base,
@@ -221,12 +227,15 @@ function createAdapter(base, token, catalog, ctx) {
             // P0-03). Without it every call looked session-less.
             sessionId: options.sessionId,
             messages: await inlineImages(options.messages ?? [], options.provider, options.model, controller.signal),
-            tools: (options.tools ?? []).map((definition) => ({
-              name: definition.name,
-              description: definition.description,
-              parameters: definition.parameters,
-            })),
-            system: options.system,
+            tools: compaction
+              ? []
+              : (options.tools ?? []).map((definition) => ({
+                  name: definition.name,
+                  description: definition.description,
+                  parameters: definition.parameters,
+                })),
+            ...(compaction || options.system === undefined ? {} : { system: options.system }),
+            ...(compaction ? { purpose: 'compaction' } : {}),
             temperature: options.temperature,
             maxTokens: options.maxTokens,
             reasoningEffort: options.reasoningEffort,

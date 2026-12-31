@@ -178,6 +178,77 @@ describe("runtime profile materialization", () => {
     expect(result.patch).toContain("startupWaitMs: 0")
   })
 
+  test("emits per-model compaction policies and keeps the compaction rows enabled", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "octo-profile-compaction-"))
+    const pluginDir = path.join(root, "fake-plugin")
+    await Bun.write(path.join(pluginDir, "package.json"), JSON.stringify({ name: "x" }))
+    const dshHome = path.join(root, "dsh-home")
+    const profileDir = path.join(dshHome, "profiles", "octo")
+    await mkdir(profileDir, { recursive: true })
+    await writeFile(
+      path.join(profileDir, "package.json"),
+      JSON.stringify({
+        name: "dsh-profile-octo",
+        private: true,
+        dependencies: {},
+        dsh: { profile: { bundles: ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-sdk-app"] } },
+      }),
+    )
+    await writeFile(path.join(profileDir, "cordis.yml"), "[]\n")
+    await writeFile(
+      path.join(profileDir, "cordis.patch.yml"),
+      ["- id: compaction-basic", "  disabled: true", "- id: command-compact", "  disabled: true", ""].join("\n"),
+    )
+
+    const result = await ensureProfile({
+      dshHome,
+      profile: "octo",
+      plugins: [{ name: "@octo-agent-ai/dsh-runtime-plugin", path: pluginDir }],
+      compaction: {
+        thresholdRatio: 0.85,
+        retainRatio: 0.2125,
+        headroomTokens: 0,
+        compactionRetries: 2,
+        auto: true,
+        modelPolicies: [{ provider: "p", model: "m", thresholdRatio: 0.6375, retainTokens: 15000 }],
+      },
+    })
+
+    expect(result.patch).toContain("    modelPolicies:")
+    expect(result.patch).toContain(
+      '      - provider: "p"\n        model: "m"\n        thresholdRatio: 0.6375\n        retainTokens: 15000',
+    )
+    // A disable record must not silently remove the product's context management.
+    expect(result.patch).toMatch(/- id: compaction-basic\n  disabled: false/)
+    expect(result.patch).toMatch(/- id: command-compact\n  disabled: false/)
+  })
+
+  test("maps the tool-output clip line and the prune switch onto the pruner row", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "octo-profile-prune-"))
+    const pluginDir = path.join(root, "fake-plugin")
+    await Bun.write(path.join(pluginDir, "package.json"), JSON.stringify({ name: "x" }))
+    const base = { plugins: [{ name: "@octo-agent-ai/dsh-runtime-plugin", path: pluginDir }] }
+
+    const pruned = await ensureProfile({
+      ...base,
+      dshHome: path.join(root, "dsh-home-on"),
+      profile: "octo",
+      compaction: { prune: true, pruneThresholdChars: 11_560 },
+    })
+    expect(pruned.patch).toMatch(
+      /- id: tool-result-pruner\n  config:\n    thresholdChars: 11560\n    headChars: 5780\n    tailChars: 1024/,
+    )
+
+    const disabled = await ensureProfile({
+      ...base,
+      dshHome: path.join(root, "dsh-home-off"),
+      profile: "octo",
+      compaction: { prune: false },
+    })
+    expect(disabled.patch).toMatch(/- id: tool-result-pruner\n  disabled: true/)
+    expect(disabled.patch).not.toContain("thresholdChars")
+  })
+
   test("mounts the M10-C-1 composition plugins on both DSH versions", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "octo-profile-c1-"))
     created.push(root)

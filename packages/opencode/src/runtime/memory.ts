@@ -234,6 +234,15 @@ function tokenUsage(raw: unknown) {
   }
 }
 
+/** Characters of the text blocks of one summary payload (the checkpoint body DSH lands). */
+function summaryTextLength(summary: unknown) {
+  if (!Array.isArray(summary)) return 0
+  return summary.reduce((total, block) => {
+    const record = asRecord(block)
+    return record.type === "text" ? total + String(record.text ?? "").length : total
+  }, 0)
+}
+
 function isConversationUserMessage(data: Record<string, unknown>) {
   const kind = asRecord(data.source).kind
   // Legacy logs have no source. DSH native user input uses `kind: "user"`
@@ -285,6 +294,12 @@ export function toWithParts(
      */
     after?: number
     resolveSessionID?: (dshSessionID: string) => string | undefined
+    /**
+     * Input tokens of the last routed request before this window, when the
+     * window itself carries no assistant usage (the live bridge projects a
+     * compaction transaction on its own). A post-compaction estimate needs it.
+     */
+    usageBaseline?: number
   } = {},
 ): MessageV2.WithParts[] {
   const out: MessageV2.WithParts[] = []
@@ -447,11 +462,154 @@ export function toWithParts(
     model?: string
     summary?: unknown
     checkpointID?: string
+    /** Heuristic token price of the range the summary replaced (`compaction/summary`). */
+    shadowedTokenCount?: number
+    /** Surface seqs of the range the summary replaced, in surface order (`compaction/summary`). */
+    shadowedSeqs?: number[]
+    /** Provider usage of the summarization request, when DSH reported one. */
+    usage?: ReturnType<typeof tokenUsage>
   }
   const compactions = new Map<string, CompactionState>()
+  /**
+   * Product row id of each DSH surface node that produced one, by event seq.
+   * `compaction/summary` names the replaced range by seq; the product's
+   * `filterCompacted` folds history by the row id of the first retained row
+   * (`tail_start_id`), so the retained tail's first row is looked up here.
+   */
+  const rowIDBySeq = new Map<number, string>()
   /** DSH command lifecycle rows, keyed by DSH commandId (M13). */
   const commands = new Map<string, { row: MessageV2.WithParts; part: MessageV2.Part }>()
   let pendingContinue: string | undefined
+  /** Input tokens (input + cache read/write) of the last routed request this window saw. */
+  let lastUsageTokens: number | undefined
+  /**
+   * `tail_start_id` for one compaction: the first row after the replaced range
+   * that the product would still show. DSH retains a token-priced tail and
+   * never splits a tool-call/result pair, so the first surface seq after the
+   * shadowed range is the retained tail's head; the row it belongs to (or the
+   * next one that produced a row) is the anchor `filterCompacted` keeps from.
+   */
+  const tailStartIDOf = (shadowedSeqs: readonly number[] | undefined) => {
+    if (shadowedSeqs === undefined || shadowedSeqs.length === 0) return undefined
+    const last = Math.max(...shadowedSeqs)
+    // Surface positions are not seq order after a replacement, so the retained
+    // head is the smallest surface seq above the shadowed range.
+    const candidates = [...rowIDBySeq.keys()].filter((seq) => seq > last).sort((left, right) => left - right)
+    for (const seq of candidates) {
+      const id = rowIDBySeq.get(seq)
+      if (id !== undefined) return id
+    }
+    return undefined
+  }
+
+  /**
+   * The product turn a compaction anchors on: a user row carrying the
+   * `compaction` part, plus the `/compact` echo for a manual one. DSH lands the
+   * same shape as a `compact-checkpoint` user message; a failed attempt has no
+   * checkpoint, so the row is synthesized from the transaction state.
+   */
+  const compactionUserRow = (messageID: string, time: number, compactionId: string, state: CompactionState) => {
+    const parts: MessageV2.Part[] = [
+      {
+        id: `prt_${messageID}_0`,
+        sessionID,
+        messageID,
+        type: "compaction",
+        auto: !state.manual,
+        ...(state.shadowedSeqs === undefined ? {} : { tail_start_id: tailStartIDOf(state.shadowedSeqs) }),
+      } as unknown as MessageV2.Part,
+    ]
+    if (state.manual) {
+      parts.push({
+        id: `prt_${messageID}_1`,
+        sessionID,
+        messageID,
+        type: "text",
+        text: "/compact",
+        synthetic: true,
+        time: { start: time, end: time },
+      } as unknown as MessageV2.Part)
+    }
+    out.push({
+      info: {
+        id: messageID,
+        sessionID,
+        role: "user",
+        time: { created: nextCreated(time) },
+        agent,
+        model: { providerID, modelID },
+      } as unknown as MessageV2.Info,
+      parts,
+    })
+    parentID = messageID
+    boundary = time
+    turnAssistant = undefined
+    state.checkpointID = messageID
+    compactions.set(compactionId, state)
+  }
+
+  /** The assistant summary row of one compaction attempt (a failure carries the error). */
+  const compactionSummaryRow = (compactionId: string, time: number, state: CompactionState, error?: string) => {
+    const row = assistantRow(
+      messageIDOf(undefined, `compaction_summary_${compactionId}`),
+      time,
+      {
+        ...(state.provider === undefined ? {} : { provider: state.provider }),
+        ...(state.model === undefined ? {} : { model: state.model }),
+      },
+    )
+    if (Array.isArray(state.summary)) row.parts = contentParts(state.summary, sessionID, row.info.id, time)
+    const info = row.info as unknown as { summary?: boolean; finish?: string; error?: AssistantErrorShape }
+    info.summary = true
+    info.finish = error === undefined ? "stop" : "error"
+    if (error !== undefined) {
+      info.error = failureError({ message: error }, providerID) ?? {
+        name: "APIError",
+        data: { message: error, isRetryable: false },
+      }
+    }
+    // The summarization request's own usage, like the in-tree summary message.
+    if (state.usage !== undefined) (row.info as unknown as { tokens: unknown }).tokens = state.usage
+    boundary = time
+    turnAssistant = row
+  }
+
+  /**
+   * Estimated input tokens of the next request after one compaction: the last
+   * routed request minus the replaced range's shadow price plus the summary.
+   * The in-tree engine dry-runs the next request; DSH logs neither its system
+   * nor tool cost here, so the routed usage is the anchor and the shadow price
+   * (DSH's own fixed estimator) the delta.
+   */
+  const compactionEstimate = (state: CompactionState) => {
+    if (state.shadowedTokenCount === undefined) return undefined
+    const baseline = lastUsageTokens ?? options.usageBaseline
+    if (baseline === undefined) return undefined
+    const summaryTokens =
+      state.usage !== undefined && state.usage.output > 0
+        ? state.usage.output
+        : Math.ceil(summaryTextLength(state.summary) / 4)
+    return {
+      tokens: Math.max(0, baseline - state.shadowedTokenCount + summaryTokens),
+      ...(state.provider === undefined ? {} : { providerID: state.provider }),
+      ...(state.model === undefined ? {} : { modelID: state.model }),
+    }
+  }
+
+  /** Stamp one post-compaction estimate on the anchor row's `compaction` part. */
+  const attachCompactionEstimate = (
+    messageID: string,
+    estimate: { tokens: number; providerID?: string; modelID?: string },
+  ) => {
+    const anchor = out.find((row) => row.info.id === messageID)
+    const part = anchor?.parts.find((item) => item.type === "compaction") as
+      | { estimated_tokens?: number; estimated_provider_id?: string; estimated_model_id?: string }
+      | undefined
+    if (!part) return
+    part.estimated_tokens = estimate.tokens
+    if (estimate.providerID !== undefined) part.estimated_provider_id = estimate.providerID
+    if (estimate.modelID !== undefined) part.estimated_model_id = estimate.modelID
+  }
 
   for (let eventIndex = 0; eventIndex < events.length; eventIndex++) {
     const event = events[eventIndex] as DshEvent
@@ -492,6 +650,10 @@ export function toWithParts(
         modelID = data.model
       }
       if (Array.isArray(data.summary)) state.summary = data.summary
+      if (typeof data.shadowedTokenCount === "number") state.shadowedTokenCount = data.shadowedTokenCount
+      if (Array.isArray(data.shadowedSeqs)) state.shadowedSeqs = data.shadowedSeqs.map(Number).filter(Number.isFinite)
+      const summaryUsage = tokenUsage(data.usage)
+      if (summaryUsage !== undefined) state.usage = summaryUsage
       compactions.set(id, state)
       continue
     }
@@ -499,30 +661,20 @@ export function toWithParts(
     if (event.type === "compaction/end") {
       const id = typeof data.compactionId === "string" ? data.compactionId : `compaction_${event.seq ?? out.length}`
       const state = compactions.get(id)
-      if (state?.checkpointID !== undefined) {
-        const error = typeof data.error === "string" ? data.error : undefined
-        const row = assistantRow(
-          messageIDOf(undefined, `compaction_summary_${id}`),
-          time,
-          {
-            ...(state.provider === undefined ? {} : { provider: state.provider }),
-            ...(state.model === undefined ? {} : { model: state.model }),
-          },
-        )
-        if (Array.isArray(state.summary)) row.parts = contentParts(state.summary, sessionID, row.info.id, time)
-        const info = row.info as unknown as { summary?: boolean; finish?: string; error?: AssistantErrorShape }
-        info.summary = true
-        info.finish = error === undefined ? "stop" : "error"
-        if (error !== undefined) {
-          info.error = failureError({ message: error }, providerID) ?? {
-            name: "APIError",
-            data: { message: error, isRetryable: false },
-          }
-        }
-        boundary = time
-        if (error === undefined) pendingContinue = id
-        turnAssistant = row
+      if (state === undefined) continue
+      const error = typeof data.error === "string" ? data.error : undefined
+      // A failed attempt never reaches DSH's commit stage, so it has no
+      // checkpoint: `compaction/end{error}` is the only durable trace. Without
+      // the synthesized anchor the product would show no compaction at all.
+      if (state.checkpointID === undefined && (error !== undefined || state.summary !== undefined)) {
+        compactionUserRow(messageIDOf(undefined, `compaction_${id}`), time, id, state)
       }
+      if (state.checkpointID === undefined) continue
+      compactionSummaryRow(id, time, state, error)
+      if (error !== undefined) continue
+      pendingContinue = id
+      const estimate = compactionEstimate(state)
+      if (estimate !== undefined) attachCompactionEstimate(state.checkpointID, estimate)
       continue
     }
 
@@ -620,43 +772,7 @@ export function toWithParts(
         const id = typeof source.compactionId === "string" ? source.compactionId : `compaction_${event.seq ?? out.length}`
         const state = compactions.get(id) ?? { manual: typeof source.sourceCommandId === "string" }
         if (typeof source.sourceCommandId === "string") state.manual = true
-        const userID = messageIDOf(data.id, `compaction_${id}`)
-        const parts: MessageV2.Part[] = [
-          {
-            id: `prt_${userID}_0`,
-            sessionID,
-            messageID: userID,
-            type: "compaction",
-            auto: !state.manual,
-          } as unknown as MessageV2.Part,
-        ]
-        if (state.manual) {
-          parts.push({
-            id: `prt_${userID}_1`,
-            sessionID,
-            messageID: userID,
-            type: "text",
-            text: "/compact",
-            synthetic: true,
-            time: { start: time, end: time },
-          } as unknown as MessageV2.Part)
-        }
-        out.push({
-          info: {
-            id: userID,
-            sessionID,
-            role: "user",
-            time: { created: nextCreated(time) },
-            agent,
-            model: { providerID, modelID },
-          } as unknown as MessageV2.Info,
-          parts,
-        })
-        parentID = userID
-        boundary = time
-        turnAssistant = undefined
-        state.checkpointID = userID
-        compactions.set(id, state)
+        compactionUserRow(messageIDOf(data.id, `compaction_${id}`), time, id, state)
         continue
       }
       // DSH writes model context, skill catalogs, time snapshots, goal/team
@@ -666,6 +782,7 @@ export function toWithParts(
       pendingContinue = undefined
       if (pending.length > 0) flush(assistantRow(messageIDOf(undefined, `tools_${event.seq ?? out.length}`), time, {}))
       const id = messageIDOf(data.id, `user_${event.seq ?? out.length}`)
+      if (typeof event.seq === "number") rowIDBySeq.set(event.seq, id)
       parentID = id
       turnAssistant = undefined
       const nextModel = upcomingModels[eventIndex]
@@ -753,6 +870,7 @@ export function toWithParts(
       }
       const message = asRecord(data.message)
       const id = messageIDOf(message.id, `assistant_${event.seq ?? out.length}`)
+      if (typeof event.seq === "number") rowIDBySeq.set(event.seq, id)
       const row = assistantRow(id, time, asRecord(message.source))
       row.parts = contentParts(message.content, sessionID, id, time)
       // Retries may restart from the beginning or continue the visible text.
@@ -766,6 +884,7 @@ export function toWithParts(
       partial = undefined
       const usage = tokenUsage(data.usage)
       if (usage !== undefined) (row.info as unknown as { tokens: unknown }).tokens = usage
+      if (usage !== undefined) lastUsageTokens = usage.input + usage.cache.read + usage.cache.write
       if (data.interrupted === true) {
         ;(row.info as unknown as { error?: AssistantErrorShape }).error = abortedError()
       }
@@ -870,6 +989,16 @@ export function toWithParts(
   }
 
   if (pending.length > 0) flush(assistantRow(messageIDOf(undefined, `tools_${out.length}`), Date.now(), {}, boundary || Date.now()))
+  // The retained tail is only known once every event is projected: the rows
+  // after a compaction may lie past its `compaction/end` in the same log.
+  for (const state of compactions.values()) {
+    if (state.shadowedSeqs === undefined || state.checkpointID === undefined) continue
+    const part = out
+      .find((row) => row.info.id === state.checkpointID)
+      ?.parts.find((item) => item.type === "compaction") as { tail_start_id?: string } | undefined
+    const tail = tailStartIDOf(state.shadowedSeqs)
+    if (part !== undefined && tail !== undefined) part.tail_start_id = tail
+  }
 
   return out
 }

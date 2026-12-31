@@ -17,6 +17,7 @@ import { collectRuntimeEvents } from "./event-log"
 import { extractForRuntimeSession, releaseMemorySessionState, sweepMemorySessionState } from "./memory"
 import { RuntimeSessionMap } from "./session-map"
 import { ensureProfile, isDsh03, readDshVersion } from "./profile"
+import { resolveCompactionPolicy } from "./compaction-policy"
 import { Global } from "@opencode-ai/core/global"
 import { Config } from "@/config/config"
 import { Provider } from "@/provider/provider"
@@ -811,21 +812,6 @@ function pluginRoot() {
 }
 
 /**
- * Compaction policy mapped from OctoAgent's own implementation
- * (`session/overflow.ts` `COMPACTION_THRESHOLD = 0.85`, `session/compaction.ts`
- * preserve-recent share 0.25 and `SUMMARY_RESERVE_MIN = 16_000`) onto DSH's
- * `compaction-basic` configuration surface (decision D-035).
- */
-export const OCTO_COMPACTION_POLICY = {
-  thresholdRatio: 0.85,
-  retainRatio: 0.25,
-  headroomTokens: 16_000,
-  compactionRetries: 1,
-  maxOverflowRetries: 1,
-  auto: true,
-} as const
-
-/**
  * Start (or reuse) the runtime that owns one workspace directory and route.
  *
  * With no `route` the caller asks for "any runtime of this workspace" (history
@@ -944,6 +930,10 @@ async function startRuntime(
       const delegable = (await listRuntimeAgents(directory)).filter(
         (agent) => !agent.hidden && typeof agent.prompt === "string" && agent.prompt.length > 0,
       )
+      // Every provider the model bridge registers: a session may select any of
+      // their models later without restarting the workspace runtime.
+      const bridgeProviders = [...new Set([provider, ...(await configuredProviderIds(directory))])]
+      const compaction = await resolveCompactionPolicy(directory, bridgeProviders)
 
       await ensureProfileOnce(path.join(dshHome, "profiles", profile), () =>
         ensureProfile({
@@ -993,7 +983,7 @@ async function startRuntime(
           ],
           mcpManager: true,
           security: { defaultPreset: "workspace-write" },
-          compaction: OCTO_COMPACTION_POLICY,
+          compaction,
         }),
       )
 
@@ -1045,7 +1035,7 @@ async function startRuntime(
           OCTO_MODEL_BRIDGE_TOKEN: modelBridgeToken,
           // Register every configured provider: a session may select a
           // different provider later without restarting the workspace runtime.
-          OCTO_MODEL_BRIDGE_PROVIDERS: [...new Set([provider, ...(await configuredProviderIds(directory))])].join(","),
+          OCTO_MODEL_BRIDGE_PROVIDERS: bridgeProviders.join(","),
           OCTO_TOOL_BRIDGE_URL: toolBridge.url,
           OCTO_TOOL_BRIDGE_TOKEN: toolBridgeToken,
           OCTO_MCP_BRIDGE_URL: mcpBridge.url,

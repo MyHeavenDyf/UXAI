@@ -19,6 +19,8 @@ import { createSessionRunQueue } from "./session-run-queue"
 import { materializeStudioSessionParts } from "@/studio/studio-history-service"
 import { toWithParts } from "./memory"
 import { HISTORY_PAGE, collectRuntimeEvents, readSessionEvents } from "./event-log"
+import { withCompactionEstimates } from "./compaction-estimate"
+import { foldRuntimeCompaction } from "./compaction-fold"
 import {
   buildMessageViews,
   getProjection,
@@ -737,11 +739,10 @@ export async function getRuntimeSessionMessages(octoSessionID: string): Promise<
   if (!mapping) return undefined
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
   const events = await collectRuntimeEvents(runtime.control, mapping.dshSessionID)
+  const rows = toWithParts(events, octoSessionID, projectionOptions(mapping.directory, mapping.agent))
+  await withCompactionEstimates(mapping.directory, rows)
   // P0-03: product-side edits/deletes/reverts are display-only overlay rows.
-  return MessageOverlay.apply(
-    octoSessionID,
-    toWithParts(events, octoSessionID, projectionOptions(mapping.directory, mapping.agent)),
-  )
+  return MessageOverlay.apply(octoSessionID, rows)
 }
 
 const timeOf = (row: MessageV2.WithParts) => row.info.time.created
@@ -773,6 +774,81 @@ const MIN_PAGE_WINDOW = 200
  * `limit` turns, so even 200 tool calls per turn stay under 100k events.
  */
 const MAX_PAGE_WINDOW_EVENTS = 100_000
+
+/** Events scanned backwards for the head of a compaction transaction that straddles the window. */
+const COMPACTION_LOOKBACK_CHUNK = 1_000
+const COMPACTION_LOOKBACK_MAX = 20_000
+
+/** The compaction transaction one DSH event belongs to, when it belongs to one. */
+function compactionIdOf(raw: unknown) {
+  const event = raw as { type?: string; data?: unknown }
+  const data = asRecord(event.data)
+  if (typeof data.compactionId === "string") return data.compactionId
+  if (event.type !== "user/message") return undefined
+  const source = asRecord(data.source)
+  return source.kind === "compact-checkpoint" && typeof source.compactionId === "string"
+    ? source.compactionId
+    : undefined
+}
+
+/**
+ * Prepend the `compaction/*` events of transactions whose start or summary lies
+ * before a tail window.
+ *
+ * A page reads the newest events only, so a window can begin between
+ * `compaction/start` and `compaction/end`. The projection folds one
+ * transaction's events into the product compaction turn, and without the head
+ * that turn loses its summary (or, for a failed attempt, disappears entirely).
+ * Only the transaction's own events are prepended — they produce no rows of
+ * their own, so the page's row set and cursor are unchanged.
+ */
+export async function withCompactionHeads(
+  control: { events: (sessionId: string, from?: number, limit?: number) => Promise<{ events: unknown[] }> },
+  dshSessionID: string,
+  from: number,
+  events: unknown[],
+) {
+  if (from <= 0) return events
+  const seen = new Map<string, { start: boolean; summary: boolean }>()
+  for (const raw of events) {
+    const id = compactionIdOf(raw)
+    if (id === undefined) continue
+    const type = (raw as { type?: string }).type
+    const state = seen.get(id) ?? { start: false, summary: false }
+    if (type === "compaction/start") state.start = true
+    if (type === "compaction/summary") state.summary = true
+    seen.set(id, state)
+  }
+  const missing = new Set([...seen].filter(([, state]) => !state.start || !state.summary).map(([id]) => id))
+  if (missing.size === 0) return events
+  const head: unknown[] = []
+  let cursor = from
+  let scanned = 0
+  while (cursor > 0 && missing.size > 0 && scanned < COMPACTION_LOOKBACK_MAX) {
+    const start = Math.max(0, cursor - COMPACTION_LOOKBACK_CHUNK)
+    const page = await readSessionEvents(control, dshSessionID, start, cursor - start)
+    for (const raw of page.events) {
+      const type = (raw as { type?: string }).type
+      if (type !== "compaction/start" && type !== "compaction/summary") continue
+      const id = compactionIdOf(raw)
+      if (id === undefined || !missing.has(id)) continue
+      head.push(raw)
+      const state = seen.get(id)!
+      if (type === "compaction/start") state.start = true
+      else state.summary = true
+      if (state.start && state.summary) missing.delete(id)
+    }
+    scanned += cursor - start
+    cursor = start
+  }
+  if (head.length === 0) return events
+  const seqOf = (raw: unknown) => {
+    const seq = (raw as { seq?: unknown }).seq
+    return typeof seq === "number" ? seq : 0
+  }
+  head.sort((left, right) => seqOf(left) - seqOf(right))
+  return [...head, ...events]
+}
 
 /**
  * One page of a DSH session's history, with the same cursor semantics as the
@@ -821,10 +897,14 @@ export async function pageRuntimeSessionMessages(
     const lastSeq = projection?.lastSeq ?? 0
     const from = Math.max(0, lastSeq - windowSize)
     const page = await readSessionEvents(runtime.control, mapping.dshSessionID, from, windowSize + 1)
-    rows = MessageOverlay.apply(
-      octoSessionID,
-      toWithParts(page.events, octoSessionID, projectionOptions(mapping.directory, mapping.agent)),
-    )
+    const events = await withCompactionHeads(runtime.control, mapping.dshSessionID, from, page.events)
+    const projected = toWithParts(events, octoSessionID, projectionOptions(mapping.directory, mapping.agent))
+    await withCompactionEstimates(mapping.directory, projected)
+    // The history view folds everything before the latest completed compaction
+    // (`compaction-fold.ts`). Folding before the page is cut keeps `more` and
+    // the cursor honest: folded rows neither count toward the page nor leave a
+    // cursor pointing into history the product no longer shows.
+    rows = MessageOverlay.apply(octoSessionID, foldRuntimeCompaction(projected))
     // The break conditions are the original ones (`rows.length > limit` or the
     // window already starts at seq 0) plus the event ceiling: at the ceiling the
     // rows already read are returned with the same `more`/cursor computation
@@ -1806,7 +1886,10 @@ export async function readRuntimeMessages(
 ): Promise<{ items: MessageV2.WithParts[]; cursor?: string } | undefined> {
   if (query.limit === undefined || query.limit === 0) {
     const items = await getRuntimeSessionMessages(octoSessionID)
-    return items === undefined ? undefined : { items }
+    // The history view folds everything before the latest completed compaction;
+    // `getRuntimeSessionMessages` itself stays complete because revert, the
+    // single-message read and continue recovery locate rows by id.
+    return items === undefined ? undefined : { items: foldRuntimeCompaction(items) }
   }
   return pageRuntimeSessionMessages(octoSessionID, { limit: query.limit, before: query.before })
 }
@@ -2792,19 +2875,58 @@ export async function commandRuntimeSession(
   if (!mapping) return undefined
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
   await applyRuntimeInsightWorkdir(runtime, mapping)
-  const text = `/${command}${args ? ` ${args}` : ""}`
-  const blocks = await toCommandContentBlocks(text, parts)
-  const context = commandContext(parts)
-  const turn = commandTurnContext(parts)
+  // DSH's `/compact` takes neither arguments nor attachments (the in-tree
+  // command only echoed them), so a compaction command is normalized instead of
+  // being refused. It starts no model turn, so it carries no composer context.
+  const compaction = command === "compact" || command === "summarize"
+  const text = compaction ? "/compact" : `/${command}${args ? ` ${args}` : ""}`
+  const blocks = await toCommandContentBlocks(text, compaction ? [] : parts)
+  const context = compaction ? "" : commandContext(parts)
+  const turn = compaction ? "" : commandTurnContext(parts)
   return runtimeCommandQueue(mapping.dshSessionID, async () => {
     if (context.length > 0) await runtime.control.setContext(mapping.dshSessionID, context)
-    await runtime.control.setTurnContext(mapping.dshSessionID, turn)
+    if (!compaction) await runtime.control.setTurnContext(mapping.dshSessionID, turn)
     try {
-      return await runtime.query(mapping.dshSessionID, blocks)
+      const result = await runtime.query(mapping.dshSessionID, blocks)
+      // The command events are log-only appends; flush so an immediate history
+      // read sees the command and, for a compaction, its durable lifecycle.
+      await runtime.control.flush(mapping.dshSessionID).catch(() => {})
+      RuntimeSessionMap.markMaterialized(mapping.dshSessionID)
+      return compaction ? compactionCommandReceipt(result) : result
     } finally {
-      await runtime.control.setTurnContext(mapping.dshSessionID, "").catch(() => {})
+      if (!compaction) await runtime.control.setTurnContext(mapping.dshSessionID, "").catch(() => {})
     }
   })
+}
+
+/**
+ * The receipt the product's command plane reads for a native compaction.
+ *
+ * The SDK answers a slash command with `{ kind: "command", execution }`, whose
+ * inner `result` is DSH's own outcome: `kind: "error"` for a refusal (busy,
+ * summary, changed, commit, persistence) and `kind: "success"` once the
+ * checkpoint is durable. The product client decides "done" versus "failed"
+ * from an `info` receipt (`summary` + `finish`, an `error` for a refusal), so
+ * the outcome is mirrored onto that shape while the raw acknowledgement is kept
+ * for the client that reads `execution.result`. A result the registry did not
+ * admit as a command is returned untouched.
+ */
+function compactionCommandReceipt(result: unknown) {
+  const record = asRecord(result)
+  if (record.kind !== "command") return result
+  const outcome = asRecord(asRecord(record.execution).result)
+  const refused = outcome.kind === "error"
+  const text = typeof outcome.text === "string" ? outcome.text : undefined
+  return {
+    ...record,
+    info: {
+      summary: true,
+      finish: refused ? "error" : "stop",
+      ...(refused
+        ? { error: { name: "APIError", data: { message: text ?? "compaction failed", isRetryable: false } } }
+        : {}),
+    },
+  }
 }
 
 /**

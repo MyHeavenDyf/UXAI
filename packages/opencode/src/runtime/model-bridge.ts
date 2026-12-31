@@ -9,6 +9,7 @@ import { Effect } from "effect"
 import { mergeDeep } from "remeda"
 import { jsonSchema, streamText, tool, wrapLanguageModel, type ModelMessage, type Tool } from "ai"
 import * as Log from "@opencode-ai/core/util/log"
+import { Agent } from "@/agent/agent"
 import { Plugin } from "@/plugin"
 import { Provider } from "@/provider/provider"
 import { ProviderTransform } from "@/provider/transform"
@@ -22,6 +23,19 @@ import { modelFailure, StreamChunkMapper } from "./model-stream"
 import { runtimeAgentForDSH, runtimeDirectoryForDSH } from "./session-view"
 import { buildRuntimeContext } from "./context"
 import { ModelUsageReport } from "@/model-usage/report"
+import { Token } from "@/util/token"
+import { SystemPrompt } from "@/session/system"
+import {
+  finalizeSummary,
+  needsSummaryRepair,
+  shrinkTranscript,
+  transcriptWithin,
+  SUMMARY_SHRINK_STEPS,
+  summaryBudget,
+  summaryInstruction,
+  summaryRepairInstruction,
+  withSummaryInstruction,
+} from "./compaction-summary"
 
 const log = Log.create({ service: "runtime-model-bridge" })
 
@@ -54,6 +68,8 @@ type BridgeRequest = {
   agent?: string
   /** DSH session id, forwarded to plugin hooks. */
   sessionId?: string
+  /** DSH's auxiliary request purpose; `compaction` is the summarization call. */
+  purpose?: string
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -349,6 +365,264 @@ function toTools(tools: BridgeRequest["tools"]): Record<string, Tool> {
   return out
 }
 
+/** Whether a provider failure means the request itself was too large. */
+function isContextOverflow(error: unknown) {
+  const failure = modelFailure(error)
+  if (failure.status === 413) return true
+  return /context (window|length|limit)|maximum context|too (long|large)|prompt is too long|context_window/i.test(
+    `${failure.code} ${failure.message}`,
+  )
+}
+
+/**
+ * DSH's compaction summary request, answered with the in-tree summarization.
+ *
+ * DSH's `compaction-basic` replays the conversation prefix and appends its own
+ * four-bullet instruction. The in-tree engine summarizes into a fixed
+ * eight-section structure on the hidden `compaction` agent (its prompt, its
+ * configured model, no tools), validates the result, retries once when it is
+ * incomplete or over budget, repairs what is still missing and shrinks the
+ * transcript when the provider refuses it for size. All of that runs here, on
+ * the host side of the model bridge; DSH only sees one successful (or failed)
+ * auxiliary call. The conversation stays a message list instead of the in-tree
+ * engine's single serialized prompt.
+ */
+async function runCompactionSummary(input: {
+  body: BridgeRequest
+  directory: string
+  res: ServerResponse
+  abort: AbortController
+}) {
+  const { body, res, abort } = input
+  const sessionID = typeof body.sessionId === "string" ? body.sessionId : ""
+  const prepared = await WithInstance.provide({
+    directory: input.directory,
+    fn: () =>
+      AppRuntime.runPromise(
+        Effect.gen(function* () {
+          const agents = yield* Agent.Service
+          const plugin = yield* Plugin.Service
+          const provider = yield* Provider.Service
+          // The hidden in-tree `compaction` agent: its prompt is the summarizer's
+          // system prompt and its configured model overrides the routed one.
+          const agent = yield* agents.get("compaction")
+          const providerID = agent?.model?.providerID ?? ProviderID.make(body.provider)
+          const modelID = agent?.model?.modelID ?? ModelID.make(body.model)
+          const model = yield* provider.getModel(providerID, modelID)
+          const language = yield* provider.getLanguage(model)
+          const instanceCtx = yield* InstanceState.context
+          const compacting = yield* plugin.trigger(
+            "experimental.session.compacting",
+            { sessionID },
+            { context: [] as string[], prompt: undefined as string | undefined },
+          )
+          const transcript = structuredClone(body.messages ?? []) as unknown[]
+          yield* plugin.trigger("experimental.chat.messages.transform", {}, { messages: transcript })
+          const budget = summaryBudget(transcript)
+          const instruction = [compacting.prompt ?? summaryInstruction(budget), ...compacting.context]
+            .filter(Boolean)
+            .join("\n\n")
+          const instructionTokens = Token.estimate(instruction)
+          // The in-tree pre-check (`conversationWithin`): fit the request into
+          // the summary model's input cap before sending, degrading the
+          // transcript instead of waiting for the provider to refuse it.
+          const fitted = transcriptWithin(
+            transcript,
+            model.limit.input ?? (model.limit.context > 0 ? model.limit.context : undefined),
+            instructionTokens,
+          )
+          const item = yield* provider.getProvider(providerID)
+          const message = {
+            id: sessionID || "runtime-bridge",
+            role: "user",
+            sessionID: sessionID || "runtime-bridge",
+            agent: "compaction",
+            model: { providerID: model.providerID, modelID: model.id },
+            time: { created: Date.now() },
+          }
+          const transformOptions = ProviderTransform.options({ model, sessionID: "runtime-bridge" })
+          const params = yield* plugin.trigger(
+            "chat.params",
+            { sessionID: message.sessionID, agent: "compaction", model, provider: item, message },
+            {
+              temperature: model.capabilities.temperature ? ProviderTransform.temperature(model) : undefined,
+              topP: ProviderTransform.topP(model),
+              topK: ProviderTransform.topK(model),
+              maxOutputTokens: body.maxTokens ?? ProviderTransform.maxOutputTokens(model),
+              options: transformOptions,
+            },
+          )
+          const { headers } = yield* plugin.trigger(
+            "chat.headers",
+            { sessionID: message.sessionID, agent: "compaction", model, provider: item, message },
+            { headers: {} as Record<string, string> },
+          )
+          return {
+            model,
+            language,
+            instanceCtx,
+            budget,
+            fitted,
+            instruction,
+            system: agent?.prompt ? [agent.prompt] : SystemPrompt.provider(model),
+            messages: fitted.messages === undefined ? [] : withSummaryInstruction(fitted.messages, instruction),
+            params,
+            headers,
+            transformOptions,
+          }
+        }),
+      ),
+  })
+  const write = (chunk: unknown) => writeChunk(res, JSON.stringify(chunk) + "\n")
+  const mapper = new StreamChunkMapper([])
+  res.writeHead(200, { "content-type": "application/x-ndjson; charset=utf-8", "cache-control": "no-store" })
+  if (prepared.fitted.messages === undefined) {
+    // Even the newest turn with every tool output omitted exceeds the summary
+    // model's budget: the in-tree engine refuses before sending anything.
+    const message =
+      "Session too large to compact - the minimal transcript cannot fit the summary model budget. " +
+      "Reduce the attached content or switch to a larger-context model."
+    log.error("compaction transcript exceeds summary model limit", { session: sessionID })
+    await write({ type: "finish", reason: { kind: "error", failure: { message, code: "MODEL_ERROR" } } })
+    if (!res.destroyed) res.end()
+    return
+  }
+  if (prepared.fitted.degraded) {
+    log.warn("compaction transcript degraded to fit summary budget", { session: sessionID })
+  }
+  let transcript = prepared.messages
+  let retried = false
+  let shrink = 0
+  for (;;) {
+    const requestID = Identifier.ascending("request")
+    const startedAt = Date.now()
+    ModelStatus.track.begin(
+      {
+        requestID,
+        ...(sessionID.length > 0 ? { sessionID } : {}),
+        providerID: prepared.model.providerID,
+        modelID: prepared.model.id,
+        kind: "compaction",
+      },
+      prepared.instanceCtx,
+    )
+    ModelStatus.track.sent(requestID, prepared.instanceCtx)
+    let text = ""
+    let usage: unknown
+    let failure: unknown
+    try {
+      const result = streamText({
+        model: wrapLanguageModel({
+          model: prepared.language,
+          middleware: [
+            {
+              specificationVersion: "v3" as const,
+              async transformParams(args) {
+                if (args.type === "stream") {
+                  // @ts-expect-error the AI SDK prompt is mutable here, matching session/llm.ts
+                  args.params.prompt = ProviderTransform.message(args.params.prompt, prepared.model, prepared.transformOptions)
+                }
+                return args.params
+              },
+            },
+          ],
+        }),
+        messages: [
+          ...prepared.system.map((block) => ({ role: "system" as const, content: block })),
+          ...toModelMessages(transcript),
+        ] as never,
+        temperature: prepared.params.temperature,
+        topP: prepared.params.topP,
+        topK: prepared.params.topK,
+        maxOutputTokens: prepared.params.maxOutputTokens,
+        providerOptions: ProviderTransform.providerOptions(prepared.model, prepared.params.options),
+        abortSignal: abort.signal,
+        headers: { ...prepared.model.headers, ...(body.attribution ?? {}), ...prepared.headers },
+        maxRetries: 0,
+      })
+      for await (const part of result.fullStream) {
+        const event = asRecord(part)
+        if (event.type === "text-delta" && typeof event.text === "string") text += event.text
+        else if (event.type === "finish") usage = event.totalUsage ?? event.usage
+        else if (event.type === "error") failure = event.error
+        const reported = modelUsageFromStep(part)
+        if (reported !== undefined) {
+          ModelUsageReport.reportModelUsage({
+            ...reported,
+            provider: prepared.model.providerID,
+            modelId: prepared.model.id,
+            durationMs: Date.now() - startedAt,
+          })
+        }
+      }
+    } catch (error) {
+      failure = error
+    }
+    if (failure !== undefined) {
+      ModelStatus.track.attemptFailed(requestID, failure, prepared.instanceCtx)
+      ModelStatus.track.end(
+        requestID,
+        abort.signal.aborted ? "cancelled" : "failed",
+        prepared.instanceCtx,
+        { durationMs: Date.now() - startedAt },
+      )
+      if (!abort.signal.aborted && isContextOverflow(failure) && shrink < SUMMARY_SHRINK_STEPS.length) {
+        const smaller = shrinkTranscript(transcript, SUMMARY_SHRINK_STEPS[shrink]!)
+        shrink += 1
+        if (smaller !== undefined) {
+          log.warn("compaction summary shrink retry", { session: sessionID, step: SUMMARY_SHRINK_STEPS[shrink - 1] })
+          transcript = smaller
+          continue
+        }
+      }
+      await write({
+        type: "finish",
+        reason: abort.signal.aborted
+          ? { kind: "aborted", failure: { message: "aborted by signal", code: "ABORTED" } }
+          : { kind: "error", failure: modelFailure(failure) },
+      })
+      if (!res.destroyed) res.end()
+      return
+    }
+    ModelStatus.track.firstToken(requestID, Date.now() - startedAt, prepared.instanceCtx)
+    ModelStatus.track.end(requestID, "success", prepared.instanceCtx, { durationMs: Date.now() - startedAt })
+    const { validation, retry } = needsSummaryRepair(text, prepared.budget)
+    if (retry && !retried) {
+      retried = true
+      log.warn("compaction summary retry", { session: sessionID, missing: validation.missing, budget: prepared.budget })
+      transcript = [
+        ...transcript,
+        { role: "assistant", content: [{ type: "text", text }] },
+        {
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: summaryRepairInstruction({ summary: text, missing: validation.missing, budget: prepared.budget }),
+            },
+          ],
+        },
+      ]
+      continue
+    }
+    const finalized = finalizeSummary(text)
+    if ("error" in finalized) {
+      log.error("compaction summary invalid", { session: sessionID, error: finalized.error })
+      await write({ type: "finish", reason: { kind: "error", failure: { message: finalized.error, code: "MODEL_ERROR" } } })
+      if (!res.destroyed) res.end()
+      return
+    }
+    // One buffered text block: DSH's assembler reads the summary, never a partial one.
+    for (const chunk of mapper.push({ type: "text-start", id: "summary" })) await write(chunk)
+    for (const chunk of mapper.push({ type: "text-delta", id: "summary", text: finalized.summary })) await write(chunk)
+    for (const chunk of mapper.push({ type: "text-end", id: "summary" })) await write(chunk)
+    for (const chunk of mapper.push({ type: "finish", finishReason: "stop", totalUsage: usage })) await write(chunk)
+    for (const chunk of mapper.finish()) await write(chunk)
+    if (!res.destroyed) res.end()
+    return
+  }
+}
+
 /**
  * Loopback HTTP bridge that lets the DSH runtime call back into OctoAgent's
  * provider layer (AI SDK v6) and receive Harness `StreamChunk`s as NDJSON.
@@ -431,6 +705,10 @@ export async function startModelBridge(options: ModelBridgeOptions): Promise<Mod
         }
         // P0-02: resolve model/context from the session's own workspace.
         const directory = runtimeDirectoryForDSH(String(body.sessionId ?? "")) ?? options.directory
+        if (body.purpose === "compaction") {
+          await runCompactionSummary({ body, directory, res, abort })
+          return
+        }
 
         const { model, language, instanceCtx } = await WithInstance.provide({
           directory,

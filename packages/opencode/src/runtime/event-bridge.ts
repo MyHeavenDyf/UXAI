@@ -5,9 +5,11 @@ import { Bus } from "@/bus"
 import { MessageV2 } from "@/session/message-v2"
 import { SessionStatus } from "@/session/status"
 import { Todo } from "@/session/todo"
+import { SessionCompaction } from "@/session/compaction"
 import * as Log from "@opencode-ai/core/util/log"
 import type { AgentRuntime } from "./adapter"
 import { isConversationUserEvent, toWithParts } from "./memory"
+import { compactionEstimates, withCompactionEstimates } from "./compaction-estimate"
 import { RuntimeSessionMap } from "./session-map"
 import { Evidence } from "./evidence"
 import { TaskPlan, type ActiveClaim } from "./task-plan"
@@ -123,20 +125,23 @@ export function sweepSessionState(now = Date.now()) {
   return released
 }
 
+/** Publish one batch on the bus of `directory`, in the caller's queue position. */
+function publishNow(directory: string, events: Publishable) {
+  return WithInstance.provide({
+    directory,
+    fn: () =>
+      AppRuntime.runPromise(
+        Effect.gen(function* () {
+          const bus = yield* Bus.Service
+          for (const [definition, payload] of events) yield* bus.publish(definition as never, payload as never)
+        }),
+      ),
+  })
+}
+
 function publish(directory: string, events: Publishable) {
   if (events.length === 0) return
-  enqueuePublish(directory, () =>
-    WithInstance.provide({
-      directory,
-      fn: () =>
-        AppRuntime.runPromise(
-          Effect.gen(function* () {
-            const bus = yield* Bus.Service
-            for (const [definition, payload] of events) yield* bus.publish(definition as never, payload as never)
-          }),
-        ),
-    }),
-  )
+  enqueuePublish(directory, () => publishNow(directory, events))
 }
 
 /** Update the product session-status map (busy/idle) and emit its events. */
@@ -527,6 +532,8 @@ function readExitCode(
   const turnToolEvents = new Map<string, Array<{ type: string; time: number; data: Record<string, unknown> }>>()
   /** Raw compaction events plus the checkpoint user message, replayed until the continuation commits. */
   const compactionEvents = new Map<string, unknown[]>()
+  /** Input tokens (input + cache read/write) of each session's last committed request. */
+  const lastUsageTokens = new Map<string, number>()
   /** M13: DSH command/run + command/done events, projected into command bubbles. */
   const commandEvents = new Map<string, unknown[]>()
   /** Last DSH status seen per session, to avoid duplicate/initial-idle product events. */
@@ -573,6 +580,7 @@ function readExitCode(
     lastAssistantHadError,
     turnToolEvents,
     compactionEvents,
+    lastUsageTokens,
     commandEvents,
     runtimeStatuses,
     pendingApprovals,
@@ -612,6 +620,9 @@ function readExitCode(
     ...(mapping.agent === undefined ? {} : { agent: mapping.agent }),
     after: lastRowCreated.get(mapping.dshSessionID) ?? 0,
     resolveSessionID: (dshSessionID: string) => RuntimeSessionMap.get(dshSessionID)?.octoSessionID,
+    // A compaction transaction is projected on its own, so the post-compaction
+    // estimate needs the routed usage of the request before it.
+    ...(lastUsageTokens.has(mapping.dshSessionID) ? { usageBaseline: lastUsageTokens.get(mapping.dshSessionID) } : {}),
   })
 
   const rememberRows = (sessionID: string, rows: readonly MessageV2.WithParts[]) => {
@@ -623,7 +634,7 @@ function readExitCode(
   const removeProvisional = (directory: string, sessionID: string, messageID: string) =>
     publish(directory, [[MessageV2.Event.Removed, { sessionID, messageID }]])
 
-  const publishRows = (directory: string, rows: readonly MessageV2.WithParts[]) => {
+  const rowEvents = (rows: readonly MessageV2.WithParts[]) => {
     const events: Array<readonly [unknown, unknown]> = []
     for (const row of rows) {
       events.push([MessageV2.Event.Updated, { sessionID: row.info.sessionID, info: row.info }])
@@ -634,7 +645,39 @@ function readExitCode(
         ])
       }
     }
-    publish(directory, events)
+    return events
+  }
+
+  const publishRows = (directory: string, rows: readonly MessageV2.WithParts[]) => {
+    publish(directory, rowEvents(rows))
+  }
+
+  /**
+   * Publish one finished compaction transaction: its rows, the product's
+   * `session.compacted` on success, and `session.compaction.estimated` for every
+   * complete post-compaction estimate (the context ring reads it). The
+   * estimate's limit comes from the workspace's model catalog, so the rows are
+   * enriched first — inside the directory's publish queue, which keeps the
+   * order with the surrounding row events.
+   */
+  const publishCompactionRows = (directory: string, octoSessionID: string, rows: MessageV2.WithParts[]) => {
+    if (rows.length === 0) return
+    enqueuePublish(directory, async () => {
+      const enriched = await withCompactionEstimates(directory, rows)
+      const events = rowEvents(enriched)
+      const compacted = enriched.some(
+        (row) =>
+          row.info.role === "assistant" &&
+          (row.info as { summary?: boolean }).summary === true &&
+          (row.info as { finish?: string }).finish === "stop" &&
+          (row.info as { error?: unknown }).error === undefined,
+      )
+      if (compacted) events.push([SessionCompaction.Event.Compacted, { sessionID: octoSessionID }])
+      for (const estimate of compactionEstimates(enriched)) {
+        events.push([SessionCompaction.Event.Estimated, { sessionID: octoSessionID, ...estimate }])
+      }
+      await publishNow(directory, events)
+    })
   }
 
   const detach = runtime.onAnyEvent((event) => {
@@ -728,7 +771,7 @@ function readExitCode(
         if (event.eventType === "compaction/end") {
           const rows = toWithParts(list, mapping.octoSessionID, projectionOptions(mapping))
           rememberRows(event.sessionId, rows)
-          publishRows(mapping.directory, rows)
+          publishCompactionRows(mapping.directory, mapping.octoSessionID, rows)
         }
       }
       return
@@ -1052,6 +1095,12 @@ function readExitCode(
     if (state) streams.delete(event.sessionId)
 
     const innerType = (event.event as { type?: string }).type
+    if (innerType === "assistant/message") {
+      const usage = asRecord(asRecord((event.event as { data?: unknown }).data).usage)
+      const tokens =
+        (asNumber(usage.inputTokens) ?? 0) + (asNumber(usage.cacheReadTokens) ?? 0) + (asNumber(usage.cacheWriteTokens) ?? 0)
+      if (tokens > 0) lastUsageTokens.set(event.sessionId, tokens)
+    }
     if (innerType === "user/message") {
       const eventData = asRecord((event.event as { data?: unknown }).data)
       const source = asRecord(eventData.source)
@@ -1172,6 +1221,16 @@ function readExitCode(
       }
       for (const part of row.parts) {
         events.push([MessageV2.Event.PartUpdated, { sessionID: row.info.sessionID, part, time: row.info.time.created }])
+      }
+      // A compaction turn replayed into this commit is published a second time
+      // here; its estimate's limit has to be resolved first, or this snapshot
+      // would overwrite the enriched one the `compaction/end` publish queued.
+      if (replayCompaction.length > 0 && row.parts.some((part) => part.type === "compaction")) {
+        enqueuePublish(mapping.directory, async () => {
+          await withCompactionEstimates(mapping.directory, [row])
+          await publishNow(mapping.directory, events)
+        })
+        continue
       }
       publish(mapping.directory, events)
     }

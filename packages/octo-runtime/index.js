@@ -1047,6 +1047,25 @@ export function apply(ctx, config = {}) {
     if (current === undefined || current.known !== true) await applyEngineMask(agent, true)
     return next()
   })
+  // In-tree clip-only fallback (phase 5 parity): when the summary request
+  // itself is refused, the in-tree engine stops summarizing and only clears
+  // oversized tool outputs so the conversation can continue. DSH exposes the
+  // same decision point as a waterfall — a listener that durably changed the
+  // selected input answers true and DSH re-selects and retries. The pruner is
+  // model-free and durable, so it is exactly that change; when it found
+  // nothing to prune the attempt fails honestly, as in-tree does.
+  ctx.on('compaction/summary-error', (payload, next) => {
+    const pruner = ctx.get('toolResultPruner')
+    if (pruner === undefined || typeof pruner.pruneSession !== 'function') return next()
+    let pruned
+    try {
+      pruned = pruner.pruneSession(payload.session)
+    } catch (error) {
+      log('clip-only fallback failed:', String(error?.message ?? error))
+      return next()
+    }
+    return pruned !== undefined && Array.isArray(pruned.pruned) && pruned.pruned.length > 0
+  })
 
   // M14 T1: expose the product-supplied workspace context as DSH dynamic
   // prompt context. This is model-visible without becoming part of the command
