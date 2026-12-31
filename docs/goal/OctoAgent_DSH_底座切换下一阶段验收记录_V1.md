@@ -4,6 +4,7 @@
 -   分支：`exp/harness-base-switch`
 -   验收 SHA：`2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26`（远端基线 `a9352939cc` + 本轮 6 个提交 + 期间远端合入的 4 个提交）
 -   阶段结论：**不通过（最新 SHA 的核心单测存在既有失败；本轮交付的测试调度、H18、M3 与 CI 门禁配置均完成并通过）**
+-   记录提交后的补充提交：`2b3312708`（`octo-gate` 默认运行器）、`1a5f6b2d6` 与 `b4cd38882`（类型检查前生成模型快照），只改 CI 配置，不改产品代码；PR 门禁运行绑定 `b4cd38882`。
 
 ## 1. 基线与执行环境
 
@@ -147,7 +148,7 @@ Runtime 明细：
 
 -   `.github/workflows/test.yml`：保留原有 `ledger`、`unit`、`e2e`、`dsh-runtime`；`dsh-runtime` 增加 JUnit、套件摘要（通过/失败/跳过，绑定 `$GITHUB_SHA`）与产物上传；新增 `octo-gate`（根类型检查、octo 测试类型检查、Manifest 自检、核对器单测，摘要中真实桌面场景保持 `not_run`）。
 -   `.github/workflows/octo-regression.yml`：手动/夜间专项回归（需 macOS x64、Chrome、GUI），上传 `summary.json`、JUnit、trace、日志。
--   运行记录：见文末「CI 运行记录」
+-   运行记录：见第 11 节。
 -   账本四向核对（`ledger` 作业）在最新 SHA 上本来就失败：基线以来 372 个 `fix(` 提交未登记进 `m10/README.md` 提交索引（L-06）。
 
 ## 6. 任务五：M3 本机安装包验收
@@ -182,6 +183,8 @@ Runtime 明细：
 | L-13 | 过程 | M3 的会话由接口准备（项目弹窗需要服务端已知项目），首条消息及后续操作从界面发送 | `m3.installer.ts` 第 4 步 | "从界面创建会话"实际是"接口建会话 + 界面发消息" | 本轮执行者 | 否；已披露 |
 | L-14 | P0 | Runtime 套件在最新 SHA 上 31 个失败：18 个是 `octo-runtime` 插件的 `ctx.inject(['systemPrompt'], …)` 在测试桩上下文上不存在，13 个在原生 Goal/Team、模型切换与插件命令路径 | `cd packages/opencode && OPENCODE_RUNTIME=dsh OCTO_TOOL_BRIDGE_TEST=1 OCTO_MODEL_MATRIX_TEST=1 OCTO_DSH_BIN=… bun test test/runtime --timeout 300000` | 核心单测不通过；CI `dsh-runtime` 作业失败 | runtime / `octo-runtime` / 测试桩维护者 | 是（核心用例失败）；与本轮改动无关 |
 | L-15 | P2 | CI `dsh-runtime` 作业的跳过白名单只有 M9-37，没有 DSH 0.4 版本门控的 5 个 M15 T3 workflow 跳过，该作业会因"未在白名单的跳过"失败；workflow 编排能力在 0.4 上缺失待产品决策 | `.github/workflows/test.yml` 的 `OCTO_DSH_ALLOWED_SKIP_PATTERNS` | CI 作业失败；能力缺口 | 迁移与 CI 维护者 | 阻塞 CI `dsh-runtime` 作业 |
+| L-16 | P2 | 干净检出的根类型检查失败：`src/provider/provider.ts` 引用被 gitignore 的生成文件 `models-snapshot.js`（TS2307） | 干净克隆后 `bun typecheck`；CI 日志见第 11 节第一次运行 | 修复前 PR 门禁与 `typecheck` 工作流在最新 SHA 上必然失败 | opencode / CI | 已修复：`octo-gate` 与 `typecheck.yml` 在类型检查前运行仓库内的生成脚本（`b4cd38882`） |
+| L-17 | P2 | 自托管运行器在本次 PR 期间约 26 分钟内没有接单，`unit`、`e2e`、`dsh-runtime` 没有 CI 运行记录 | PR #1400 的运行页面 | 这三类测试只有本机 macOS 的运行结果 | CI 基础设施 | 否；需要补 CI 运行记录 |
 
 ## 8. 阶段验收门槛对照
 
@@ -191,7 +194,7 @@ Runtime 明细：
 | 最新代码复验 | 结果绑定最新 SHA | 正式运行绑定 `2f8cdec8d161a59e2c9d9f5e1d7c417d40cbeb26`，起止 HEAD 一致，工作区干净 | 通过 |
 | 核心回归 | 核心单测及已具备条件的专项测试通过 | Runtime 31 个失败、App studio 291 个失败；H01–H09、H18 浏览器与安装包专项全部通过 | **不通过** |
 | H18 恢复 | 三类进程、两个时间窗口均有证据 | 6 个安装包变体 + 4 个浏览器变体通过；无重复副作用、无双执行者、无盲目重试 | 通过（桌面变体界面层为观察项） |
-| CI 门禁 | PR 快速门禁实际运行并可阻断失败 | 见文末「CI 运行记录」 | 见文末 |
+| CI 门禁 | PR 快速门禁实际运行并可阻断失败 | `octo-gate` 在真实 PR 上运行：第一次被 TS2307 拦下，修复后通过；`ledger` 因既有账本漂移失败；`unit`、`e2e`、`dsh-runtime` 因自托管运行器未接单没有运行记录 | 通过（门禁本身）；三类既有作业无 CI 运行记录 |
 | 本机安装包 | 本机安装包完成核心链路验收 | 12/12 步通过 | 通过 |
 | 证据完整性 | 日志、摘要、trace 与 SHA 对应 | 摘要、基线、6 份 H18 证据、M3 证据、trace 齐备并与 SHA 对应 | 通过 |
 
@@ -214,3 +217,16 @@ Runtime 明细：
 -   **运行期间仓库变化**：第一次正式重跑期间，有人执行了 `git pull` 合入远端 4 个提交，核对器标记 `HEAD_CHANGED_DURING_RUN`；随后在合入后的 SHA 上重新构建安装包并重跑，本记录的结果来自第二次正式运行。
 -   **构建副作用**：桌面构建会重排 `packages/sdk/js/src/v2/gen/types.gen.ts`（仅类型声明），每次构建后已还原（L-11）。
 -   **未上传的原始材料**：日志、trace 与 JUnit 只保留在本机。
+
+## 11. CI 运行记录（PR #1400）
+
+-   PR：<https://github.com/MyHeavenDyf/UXAI/pull/1400>（`exp/harness-base-switch-next-gate` → `exp/harness-base-switch`）。
+-   三次运行，每次推送触发一次：
+
+| 头提交 | `octo manifest gate` | `ledger four-way check` | 其余 5 个作业 |
+|---|---|---|---|
+| `ee351da69` | 失败：`src/provider/provider.ts(744,18): error TS2307: Cannot find module './models-snapshot.js'`（干净检出缺少被 gitignore 的生成文件） | 失败（既有账本漂移） | 在自托管运行器上排队，未启动 |
+| `2b3312708` | 失败：同一 TS2307（改用 GitHub 托管运行器后实际运行，门禁成功阻断） | 失败 | 排队，未启动 |
+| `b4cd38882` | **通过**（2 分 7 秒） | 失败 | 排队，未启动 |
+
+-   结论：PR 快速门禁在真实 PR 上运行并阻断了失败；`ledger` 的失败是既有账本漂移（L-06）；`unit`、`e2e`、`dsh-runtime` 三个既有作业因自托管运行器未接单而没有 CI 运行记录（L-17），本轮只有本机 macOS 的结果。
