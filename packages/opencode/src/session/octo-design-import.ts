@@ -185,12 +185,17 @@ function requestText(turn: DesignTurn | undefined, parts: readonly PromptPartLik
     .join("\n")
 }
 
-// A title can be generated before the MCP has finished. Never give a title model the transfer code.
+// A possible key only delays the title decision. The actual tool input determines what to hide.
+export function mayContainCode(turn: DesignTurn, parts: readonly PromptPartLike[]) {
+  return !!turn.transfer || requestText(turn, parts).split(/[^\w-]+/).some((word) => !!inputCode(word))
+}
+
 export function localTitle(turn: DesignTurn | undefined, parts: readonly PromptPartLike[]) {
   const text = requestText(turn, parts)
-  const input = turn?.transfer?.input ?? detectDesignInput(text)?.input
+  const input = turn?.sourceCode ?? detectDesignInput(text)?.input
   if (!input && !/##[\w-]{8}##/.test(text)) return
-  const title = redact({ sourceCode: inputCode(input ?? "") }, input ? text.replaceAll(input, "") : text)
+  const code = inputCode(input ?? "")
+  const title = redact({ sourceCode: code }, code ? text.replaceAll(`##${code}##`, "").replaceAll(code, "") : text)
   return title.replace(/\s+/g, " ").trim() || "设计稿预览"
 }
 
@@ -311,7 +316,7 @@ function matchTask(input: Record<string, unknown>, code: string, text: string) {
 }
 
 // 分享口令、fileKey 和 DesignGit 分享码都可能移交后台。只跟随原任务，绝不重新提交 input。
-function inputCode(input: string) {
+export function inputCode(input: string) {
   return /^##([\w-]{8})##$/.exec(input)?.[1] ?? /^(?:[\w-]{8}|[\w-]{16}|_[a-zA-Z0-9]{16})$/.exec(input)?.[0]
 }
 

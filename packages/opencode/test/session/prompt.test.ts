@@ -3505,6 +3505,31 @@ const designTools = Effect.fnUntraced(function* (sessionID: SessionID) {
 })
 
 itDesign.live(
+  "Octo Make leaves template placeholders to the normal title model without a design call",
+  () => provideTmpdirServer(
+    Effect.fnUntraced(function* ({ llm }) {
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const chat = yield* sessions.create({})
+      yield* llm.textMatch((hit) => JSON.stringify(hit.body).includes("生成一个中文标题"), "模板占位符说明")
+      yield* llm.text("##SECTION1##")
+      yield* prompt.prompt({
+        sessionID: chat.id, agent: "octo_make", model: ref,
+        parts: [{ type: "text", text: "解释 ##SECTION1## 的用法", metadata: { octoDesignScope: "project" } }],
+      })
+      const info = yield* sessions.get(chat.id).pipe(
+        Effect.delay("10 millis"), Effect.repeat({ until: (s) => !Session.isDefaultTitle(s.title), times: 100 }),
+      )
+      const hit = (yield* llm.hits).find((hit) => JSON.stringify(hit.body).includes("生成一个中文标题"))
+      expect(JSON.stringify(hit?.body)).toContain("##SECTION1##")
+      expect(info.title).toBe("模板占位符说明")
+    }),
+    { git: true, config: providerCfg },
+  ),
+  30_000,
+)
+
+itDesign.live(
   "Octo first message keeps the design code out of the session title and title model",
   () => provideTmpdirServer(
     Effect.fnUntraced(function* ({ dir, llm }) {

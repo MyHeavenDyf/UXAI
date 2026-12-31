@@ -252,7 +252,7 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Se
 // 按 sessionID 存储前端透传的 extra 数据，供工具 ctx.extra 读取
 const sessionExtras = new Map<string, Record<string, unknown>>()
 
-type DesignTurn = OctoDesignImport.DesignTurn & { ready?: Latch.Latch }
+type DesignTurn = OctoDesignImport.DesignTurn & { ready?: Latch.Latch; titleGate?: Latch.Latch }
 type DesignContext = DesignTurn | ReturnType<typeof OctoDesignImport.designScope>
 
 export const layer = Layer.effect(
@@ -318,8 +318,13 @@ export const layer = Layer.effect(
       }
       const current = yield* sessions.get(sessionID).pipe(Effect.option)
       if (Option.isSome(current) && !current.value.parentID && Session.isDefaultTitle(current.value.title)) {
-        const firstUser = (yield* sessions.messages({ sessionID })).find(isRealTitleMessage)
-        if (firstUser) yield* applyTitle(sessionID, designTitle(firstUser) ?? fallbackTitle(firstUser))
+        const messages = yield* sessions.messages({ sessionID })
+        const firstUser = messages.find(isRealTitleMessage)
+        if (firstUser) {
+          const used = messages.some((msg) => msg.parts.some((part) => part.type === "tool" && part.tool === OctoDesignImport.DESIGN_TOOL))
+          const local = used && OctoDesignImport.localTitle(designTurns.get(firstUser.info.id), firstUser.parts)
+          yield* applyTitle(sessionID, local ? local.slice(0, TITLE_MAX) : fallbackTitle(firstUser))
+        }
       }
       return true
     })
@@ -561,12 +566,6 @@ export const layer = Layer.effect(
       )
     }
 
-    function designTitle(message: MessageV2.WithParts) {
-      const turn = designTurns.get(message.info.id)
-      if (!turn?.preview && !OctoDesignImport.isDesignAgent(message.info.agent)) return
-      return OctoDesignImport.localTitle(turn, message.parts)?.slice(0, TITLE_MAX)
-    }
-
     function fallbackTitle(message: MessageV2.WithParts) {
       const parts = message.parts.filter((part) => !("synthetic" in part && part.synthetic))
       const text =
@@ -603,7 +602,12 @@ export const layer = Layer.effect(
       const idx = input.history.findIndex(isRealTitleMessage)
       const firstUser = input.history[idx]
       if (!firstUser || firstUser.info.role !== "user") return
-      const local = designTitle(firstUser)
+      const turn = designTurns.get(firstUser.info.id)
+      // 只有候选标题等待工具调用或本轮结束，不阻塞主回复。
+      if (turn && !turn.sourceCode && OctoDesignImport.mayContainCode(turn, firstUser.parts)) {
+        yield* (turn.titleGate ??= Latch.makeUnsafe()).await
+      }
+      const local = turn?.sourceCode && OctoDesignImport.localTitle(turn, firstUser.parts)?.slice(0, TITLE_MAX)
       if (local) {
         yield* applyTitle(input.session.id, local)
         return
@@ -1064,6 +1068,10 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           const args = designTool
             ? OctoDesignImport.prepareToolArgs(transfer, requestedArgs, design?.directory ?? input.session.directory)
             : artifactTracking ? structuredClone(requestedArgs) : requestedArgs
+          if (turn && designTool && typeof args.input === "string" && !args.file && !args.task) {
+            turn.sourceCode ??= OctoDesignImport.inputCode(args.input.trim())
+            if (turn.sourceCode) turn.titleGate?.openUnsafe()
+          }
           input.processor.observeTool(opts.toolCallId, { executionStartedAt: Date.now() })
           return runTool(
             ToolCalls.observe({ messageID: input.processor.message.id, sessionID: input.session.id,
@@ -2787,8 +2795,12 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           if (transfer || preview) designTurns.set(message.info.id, { preview, transfer })
         }
         const run = loop({ sessionID: input.sessionID }, identity, interaction, recoveryEligible, recoveryPropagate)
-        if (!designTurns.has(message.info.id)) return yield* run
-        return yield* run.pipe(Effect.ensuring(Effect.sync(() => designTurns.delete(message.info.id))))
+        const turn = designTurns.get(message.info.id)
+        if (!turn) return yield* run
+        return yield* run.pipe(Effect.ensuring(Effect.sync(() => {
+          if (!session.parentID) turn.titleGate?.openUnsafe()
+          designTurns.delete(message.info.id)
+        })))
       },
     )
 
