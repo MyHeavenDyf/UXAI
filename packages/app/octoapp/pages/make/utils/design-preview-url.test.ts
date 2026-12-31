@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test"
 import { base64Encode } from "@opencode-ai/core/util/encode"
-import { checkDesignPreview, designPreviewCandidate, getArtifactServeUrl } from "./artifact-file-api"
+import { checkDesignPreview, designPreviewCandidate, getArtifactServeUrl, probeDesignPreview } from "./artifact-file-api"
 
 test("会话预览标签页和文件面板生成相同的资源根，不暴露本地目录", () => {
   const sdk = "http://localhost:4096"
@@ -54,6 +54,28 @@ test("普通 HTML 保留 artifact/serve 入口", () => {
   const url = getArtifactServeUrl("http://localhost:4096", "/project", "ses_example", "outputs/a/index.html")
   expect(new URL(url).pathname).toBe("/artifact/serve")
   expect(new URL(url).searchParams.get("path")).toBe("outputs/a/index.html")
+})
+
+test("Web 探测只向当前服务发送认证头，页面及相对资源只携带短期票据", async () => {
+  const server = { url: "https://server/base/", username: "guest", password: "private" }
+  const url = designPreviewCandidate("/w/output/D2C_home/index.html", server.url, "/w")!
+  const ticket = crypto.randomUUID()
+  const fetcher = spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json({ kind: "design", ticket }))
+    .mockResolvedValueOnce(Response.json({ kind: "design", ticket: "//elsewhere" }))
+  try {
+    expect(await probeDesignPreview(url.replace("server/", "server.example/"), server)).toEqual({ kind: "blocked" })
+    expect(fetcher).not.toHaveBeenCalled()
+    const result = await probeDesignPreview(url, server)
+    expect(fetcher.mock.calls[0]?.[0]).toBe(url + "?check=1")
+    expect(fetcher.mock.calls[0]?.[1]).toMatchObject({ redirect: "error", headers: { Authorization: "Basic " + btoa("guest:private") } })
+    const root = server.url + "artifact/d2c/t/" + ticket + "/"
+    expect(result).toEqual({ kind: "design", url: root + "index.html" })
+    if (result.kind === "design") expect(new URL("js/script.mjs", result.url).href).toBe(root + "js/script.mjs")
+    expect(await probeDesignPreview(url, server)).toEqual({ kind: "blocked" })
+  } finally {
+    fetcher.mockRestore()
+  }
 })
 
 test("截图不作为设计稿预览入口", () => {

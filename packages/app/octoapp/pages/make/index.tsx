@@ -62,6 +62,7 @@ import { useGlobalSync } from "@/context/global-sync"
 import { dropSessionCaches } from "@/context/global-sync/session-cache"
 import { useGlobalSDK } from "@/context/global-sdk"
 import { SDKProvider, useSDK } from "@/context/sdk"
+import { useServer } from "@/context/server"
 import { Identifier } from "@/utils/id"
 import { captureSourceSnapshot, redactDeliveryError, type SourceBaseline } from "./utils/fastui-delivery-notice"
 import { SyncProvider, useSync } from "@/context/sync"
@@ -196,7 +197,7 @@ import { autoSaveArtifact, inferArtifactFilePath, sanitizeFilename, extractFileC
 import { parseAllArtifactsFromText, dedupeArtifactCards } from "./utils/artifact-cards"
 import { getFileIcon as getFileKindIcon } from "./icons/file-type-icons"
 import { persistTabChanges, tabToOutputCard } from "./utils/tab-persistence"
-import { createDesignPreviewListener, hasPendingDesign } from "./utils/design-preview"
+import { createDesignPreviewListener, designCommandPart, hasPendingDesign } from "./utils/design-preview"
 import { saveSessionTabs, loadSessionTabs } from "./utils/tab-state-store"
 import { keepMountedRowIndices } from "./utils/keep-mounted-rows"
 import { createExpandedTurnRows } from "./utils/expanded-turn-rows"
@@ -351,6 +352,7 @@ function MakeContent() {
   const globalSync = useGlobalSync()
   const globalSDK = useGlobalSDK()
   const sdk = useSDK()
+  const server = useServer()
   const providers = useProviders()
   const permission = usePermission()
   const approvalDraft = createPermissionApprovalDraft()
@@ -402,14 +404,7 @@ function MakeContent() {
   const projectSelection = useProjectSelection()
   // 代码类型工作区:session 只隔离对话不隔离产物 (统一文件树:产物/上传落项目根,标注走 .octo/comments)
   const isProjectScope = () => workspaceKind() === "code"
-  const designMetadata = () => ({ octoDesignScope: isProjectScope() ? "project" : "session" } as const)
-  const artifactFolderPart = (prefix: string, injected: boolean): TextPartInput => ({
-    type: "text",
-    text: injected ? "" : prefix,
-    synthetic: true,
-    ignored: injected,
-    metadata: designMetadata(),
-  })
+  const designScope = () => isProjectScope() ? "project" : "session"
 
   // 评估状态上下文:assessment-state 按此推导评审文件路径与状态文件路径。
   
@@ -4575,11 +4570,11 @@ const sessionMessagesLoaded = createMemo(() => {
     try {
       if (handoff && handoff.childSessionId === planSid && handoff.skills.length > 0) {
         const commandRequest = getCommandRequest(getModelRequest(modelKey))
-        const skillPrompt = `${message}\n\n用户选择的 Skill：\n${handoff.skills.map((skill) => `/${skill.name}`).join("\n")}\n\n请执行并应用上述 Skill，同时严格遵循已确认的设计方案。`
+        const names = handoff.skills.map((skill) => skill.name)
+        const skillPrompt = `${message}\n\n用户选择的 Skill：\n${names.map((name) => `/${name}`).join("\n")}\n\n请执行并应用上述 Skill，同时严格遵循已确认的设计方案。`
         // 与 sendMessage 命令路径同款：前缀作为 synthetic part，服务端排在模板 parts 之后，
         // 渲染端只取第一个 text part（skill 模板文本），前缀不会显示。
-        let prefixInjected = false
-        for (const skill of handoff.skills) {
+        for (const [index, name] of names.entries()) {
           // 记录发送开始时间（每次 skill 命令前重新设置，支持多 skill 逐条追踪）
           messageTimingMap.set(mainSid, {
             startTime: Date.now(),
@@ -4587,14 +4582,13 @@ const sessionMessagesLoaded = createMemo(() => {
           })
           const result = await sdk.client.session.command({
             sessionID: mainSid,
-            command: skill.name,
+            command: name,
             arguments: skillPrompt,
             agent: "octo_make",
             ...commandRequest,
-            parts: [artifactFolderPart(artifactFolderPrefix, prefixInjected)],
+            parts: [designCommandPart(artifactFolderPrefix, designScope(), names, index)],
           })
           if (hasPendingDesign(result.data?.parts)) break
-          prefixInjected = true
         }
       } else {
         // 无 Skill 时走普通 prompt；避免确认消息被 command 分支误拆。
@@ -4606,7 +4600,7 @@ const sessionMessagesLoaded = createMemo(() => {
           agent: "octo_make",
           ...getModelRequest(modelKey),
           extra: MANUAL_INTERACTION,
-          parts: [{ type: "text", text: promptText, metadata: { displayText: cmd, ...designMetadata() } }],
+          parts: [{ type: "text", text: promptText, metadata: { displayText: cmd, octoDesignScope: designScope() } }],
         })
       }
     } catch (err) {
@@ -5620,7 +5614,7 @@ const sessionMessagesLoaded = createMemo(() => {
     }
     const url = designPreviewCandidate(tab.filePath, options.sdkUrl, options.sdkDirectory)
     if (url) {
-      const kind = await checkDesignPreview(url)
+      const kind = await checkDesignPreview(url, server.current?.http)
       if (kind === "blocked") throw new Error("无法验证设计稿预览文件")
       // 只写回导入副本，避免按标题另存一份。
       if (kind === "design") return persistTabChanges(tab, { ...options, projectDir: undefined })
@@ -6020,7 +6014,7 @@ const sessionMessagesLoaded = createMemo(() => {
         // Save full display text (contains all text and @mentions)
         const fullDisplayText = displayText
         let isFirstSkillCommand = true
-        let artifactFolderInjected = false
+        const names = cmdSegments.map((seg) => seg.cmd)
         
         // 添加本地文件清单
         const manifestPart = localManifest.length > 0 
@@ -6028,7 +6022,7 @@ const sessionMessagesLoaded = createMemo(() => {
           : null
 
         const failedCmds: string[] = []
-        for (const seg of cmdSegments) {
+        for (const [index, seg] of cmdSegments.entries()) {
           if (!seg.cmd) continue
 
           // Build parts: file parts + local manifest + optional text part with metadata for skill chips
@@ -6037,8 +6031,7 @@ const sessionMessagesLoaded = createMemo(() => {
 
           // 注入 artifact folder context（仅注入一次）
           if (artifactFolderPrefix) {
-            cmdParts.unshift(artifactFolderPart(artifactFolderPrefix, artifactFolderInjected))
-            artifactFolderInjected = true
+            cmdParts.unshift(designCommandPart(artifactFolderPrefix, designScope(), names, index))
           }
           
           // If this command is a skill from @mention, add metadata for chip display
@@ -6115,7 +6108,7 @@ const sessionMessagesLoaded = createMemo(() => {
         type: "text",
         text: promptText,
         metadata: {
-          ...(artifactFolderPrefix ? designMetadata() : {}),
+          ...(artifactFolderPrefix ? { octoDesignScope: designScope() } : {}),
           ...(displayText ? { displayText } : {}),
           ...(designSystem ? { designSystem } : {}),
         },

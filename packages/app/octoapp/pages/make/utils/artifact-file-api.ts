@@ -2,6 +2,8 @@ import type { OutputCard, OutputCardType } from "../components/insight-turn"
 import { createMemo, createResource } from "solid-js"
 import { base64Encode } from "@opencode-ai/core/util/encode"
 import { directoryHeader } from "@/utils/headers"
+import { type ServerConnection, useServer } from "@/context/server"
+import { authTokenFromCredentials } from "@/utils/server"
 import { fetchWithRetry } from "./retryable-fetch"
 import { extractSubtypeFromFilename } from "./subtype-extractor"
 import { isCodeFile } from "./code-highlight"
@@ -432,28 +434,45 @@ export function designPreviewCandidate(filePath?: string, sdkUrl?: string, direc
   return undefined
 }
 
-export async function checkDesignPreview(url: string) {
+export async function probeDesignPreview(url: string, server?: ServerConnection.HttpBase) {
   try {
-    const response = await fetch(url + "?check=1", { signal: AbortSignal.timeout(5000) })
+    const base = (server?.url ?? "").replace(/\/+$/, "") + "/artifact/d2c/"
+    const password = !url.startsWith("local://") && server?.password
+    if (password && !url.startsWith(base)) return { kind: "blocked" } as const
+    const response = await fetch(url + "?check=1", {
+      signal: AbortSignal.timeout(5000),
+      redirect: "error",
+      headers: password ? { Authorization: `Basic ${authTokenFromCredentials({ username: server?.username, password })}` } : undefined,
+    })
     if (response.ok) {
-      const result: { kind?: unknown } = await response.json()
-      if (result.kind === "design" || result.kind === "plain") return result.kind
+      const result: { kind?: unknown; ticket?: unknown } = await response.json()
+      if (result.kind === "plain") return { kind: "plain" } as const
+      if (result.kind === "design") {
+        if (!password) return { kind: "design", url } as const
+        if (typeof result.ticket === "string" && /^[a-f0-9-]{36}$/.test(result.ticket))
+          return { kind: "design", url: `${base}t/${result.ticket}/index.html` } as const
+      }
     }
   } catch {
     // 校验异常时保持隔离，不能把受限页面降级到普通 HTML 入口。
   }
-  return "blocked" as const
+  return { kind: "blocked" } as const
+}
+
+export async function checkDesignPreview(url: string, server?: ServerConnection.HttpBase) {
+  return (await probeDesignPreview(url, server)).kind
 }
 
 export function createDesignPreviewSource(candidate: () => string | undefined, revision: () => number) {
+  const server = useServer()
   const request = createMemo(() => {
     const url = candidate()
-    return url ? { url, revision: revision() } : undefined
+    return url ? { url, revision: revision(), server: server.current?.http } : undefined
   })
   const [source] = createResource(request, async (input) => {
-    const kind = await checkDesignPreview(input.url)
-    if (kind === "plain") return undefined
-    return kind === "design" ? `${input.url}?v=${input.revision}` : "about:blank"
+    const result = await probeDesignPreview(input.url, input.server)
+    if (result.kind === "plain") return undefined
+    return result.kind === "design" ? `${result.url}?v=${input.revision}` : "about:blank"
   })
   // 切换、刷新文件时也不能先挂载上一份文档或未隔离的 srcdoc。
   return () => {

@@ -54,6 +54,20 @@ export function designPreviewFromPart(part: unknown): DesignPreview | undefined 
   return parseDesignPreview(state.metadata.octoDesignPreview)
 }
 
+// 命令按顺序逐条发送。目录提示只注入一次，尚未发送的命令只放在元数据中。
+export function designCommandPart(prefix: string, scope: DesignPreview["scope"], names: readonly string[], index: number) {
+  return {
+    type: "text" as const,
+    text: index === 0 ? prefix : "",
+    synthetic: true,
+    ignored: index > 0,
+    metadata: {
+      octoDesignScope: scope,
+      ...(index + 1 < names.length ? { octoRemainingSkills: names.slice(index + 1) } : {}),
+    },
+  }
+}
+
 export function hasPendingDesign(parts?: readonly unknown[]) {
   return parts?.some((part) => {
     if (!record(part) || part.type !== "text" || !record(part.metadata)) return false
@@ -103,7 +117,7 @@ function designFileLabel(path: string) {
 }
 
 const designMarker = /\.octo(?![\w.-])|\[设计文件\]/i
-const designPath = /(?:(?:[a-z][:：]|\.{1,2})?[/\\](?:[^:：]*?[/\\])?)?(?:\.octo(?![\w.-])|\[设计文件\])(?:[/\\](?:[^/\\:：]*[/\\])*[^\s/\\:：]*)?/gi
+const designPath = /(?:(?:[a-z][:：]|\.{1,2})?[/\\](?:[^:：]*?[/\\])?)?(?:\.octo(?![\w.-])|\[设计文件\])(?:[/\\](?:[^/\\:：]*[/\\])*(?:[^/\\:：]*\.\w+|[^\s/\\:：]*))?/gi
 const missingFile = /file not found[ \t]*[:：][ \t]*([^\r\n]+)(?:\r?\n\r?\nDid you mean one of these\?(?:\r?\n[^\r\n]+){1,3})?/gi
 
 export function redactDesignPaths(text: string) {

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import {
   createDesignPreviewListener,
+  designCommandPart,
   designInputFromPart,
   designPreviewFromPart,
   hasPendingDesign,
@@ -18,6 +19,16 @@ const preview = {
   kind: "html",
 } as const
 const sessionFile = "/project/.octo/ses_1234567890abcde/outputs/D2C_首页 PC/index.html"
+
+test("每个命令只携带仍未发送的 Skill，后续命令不重复注入工作区提示", () => {
+  const names = ["A", "B C", "A"]
+  const parts = names.map((_, index) => designCommandPart("workspace", "project", names, index))
+  expect(parts.map((part) => part.text)).toEqual(["workspace", "", ""])
+  expect(parts.map((part) => part.ignored)).toEqual([false, true, true])
+  expect(parts.map((part) => part.metadata.octoRemainingSkills)).toEqual([["B C", "A"], ["A"], undefined])
+  expect(parts[2].metadata).toEqual({ octoDesignScope: "project" })
+  expect(designCommandPart("folder", "session", ["A"], 0).metadata).toEqual({ octoDesignScope: "session" })
+})
 
 test("普通发送和确认方案只在本次命令交付设计预览后停止下一项 Skill", () => {
   const pending = { type: "text", metadata: { octo: { designPending: { preview } } } }
@@ -194,6 +205,13 @@ test("仅替换内部设计路径，不改普通项目的错误和输出目录",
     JSON.stringify({ file: "设计文件 screenshot.png" }),
   )
   expect(redactDesignPaths("未找到设计文件 index.html")).toBe("未找到设计文件 index.html")
+})
+
+test("摘要和命令中完整处理带空格的设计文件名，保留后面的普通文案", () => {
+  expect(redactDesignPaths("/work/.octo/Ax12Bc34/首页/图标 1.png")).toBe("设计文件 图标 1.png")
+  expect(redactDesignPaths("读取 /work/.octo/Ax12Bc34/图标 Ax12Bc34.png 失败")).toBe("读取 设计文件 失败")
+  expect(redactDesignPaths('cat "D:\\work\\.octo\\首页 PC\\图标 Ax12Bc34.png"')).toBe('cat "设计文件"')
+  expect(redactDesignPaths("/work/output/图标 Ax12Bc34.png")).toBe("/work/output/图标 Ax12Bc34.png")
 })
 
 test("后续设计稿结果和任务查询中不展示 fileKey 或 DesignGit 分享码", () => {

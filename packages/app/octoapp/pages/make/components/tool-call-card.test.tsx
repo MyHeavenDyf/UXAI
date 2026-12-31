@@ -39,6 +39,7 @@ test("工具摘要和悬浮提示隐藏设计路径，保留真实参数和普�
     { ...call("read", "error", "read"), filePath: path, error: `File not found: ${path}\n\nDid you mean one of these?\n${path}.bak` },
     { ...call("edit", "done", "edit"), filePath: "src/output/index.html" },
     { ...call("read-placeholder", "error", "read"), filePath: path, error: "File not found: D:\\octo-new-project\\[设计文件]" },
+    { ...call("edit-spaces", "done", "edit"), filePath: "/work/.octo/首页/图标 ABC123xy.png" },
   ]
   const original = structuredClone(tools)
   const container = document.createElement("div")
@@ -53,6 +54,7 @@ test("工具摘要和悬浮提示隐藏设计路径，保留真实参数和普�
     expect(rows[3].textContent).toContain("未找到设计文件 index.html")
     expect(rows[4].title).toBe("src/output/index.html")
     expect(rows[5].textContent).toContain("未找到设计文件或目录")
+    expect(rows[6].title).toBe("设计文件")
     expect(tools).toEqual(original)
   } finally {
     dispose()
