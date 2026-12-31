@@ -25,7 +25,7 @@ import { createIndexHtmlZip } from "./html-assets-zip"
 import { extractSubtypeFromFilename } from "./subtype-extractor"
 import { getSubtypeConfig } from "./subtype-config"
 import { createReportedSet } from "./track-dedup"
-import { checkDesignPreview, designPreviewCandidate } from "./artifact-file-api"
+import { checkDesignPreview, isElectronDesktop, pathToLocalUrl } from "./artifact-file-api"
 import { getDesktopApi } from "../lib/electron-api"
 import { showOctoToast } from "../components/octo-toast"
 
@@ -122,10 +122,9 @@ export interface ArchiveCodeHtmlFileOptions {
  */
 export function archiveCodeHtmlFile(options: ArchiveCodeHtmlFileOptions): boolean {
   if (!options.enabled()) return false
-  // 归档依赖桌面读盘。探测期间保留本轮追踪，只有确认无导入标记才走普通上传。
-  const url = designPreviewCandidate(options.filePath)
-  if (!url) return scheduleCodeArchive(options)
-  void checkDesignPreview(url).then((kind) => {
+  // 改名、移动或另存的 HTML 也要检查目录标记，不能只探测预览入口 index.html。
+  if (!isElectronDesktop()) return scheduleCodeArchive(options)
+  void checkDesignPreview(pathToLocalUrl(options.filePath)).then((kind) => {
     if (kind === "plain" && options.enabled() && scheduleCodeArchive(options)) return
     options.onSettled({ success: false, message: "skipped" })
   })
@@ -160,6 +159,11 @@ function scheduleCodeArchive(options: ArchiveCodeHtmlFileOptions): boolean {
       const info = { title: fileName.replace(/\.html?$/i, ""), subtype, mode: "code" as const }
       let uploaded: AutoArchiveResult
       try {
+        // 防抖期间同一路径可能已被导入副本替换，按实际读盘时的归属再确认。
+        if (!options.enabled() || await checkDesignPreview(pathToLocalUrl(filePath)) !== "plain") {
+          options.onSettled({ success: false, message: "skipped" })
+          return
+        }
         // code 模式磁盘权威：write 工具刚落盘的最终态；读盘失败即本轮产物未就绪，跳过
         const buf = await readFileBuffer(filePath)
         if (!buf) {

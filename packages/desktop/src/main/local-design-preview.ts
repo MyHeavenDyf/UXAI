@@ -26,12 +26,12 @@ export async function localDesignPreview(file: string, check: boolean, sidecar: 
   const match = /^(.*)\/(output|\.octo\/(ses_[\w-]+)\/outputs)\/(?!\.)([^/]+)\/(.+)$/i.exec(resolve(file).split(sep).join("/"))
   const [, prefix, scope, session, folder, name] = match ?? []
   const directory = match && resolve(prefix + "/")
-  const probe = check && name === "index.html"
   const headers = { "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" }
   if (!directory || !(await hasDesignMarker(join(directory, scope, folder)))) {
     if (/\.(?:html?|svg)$/i.test(file) && (await inDesignImport(file))) return new Response(null, { status: 404 })
-    return probe ? Response.json({ kind: "plain" }, { headers }) : undefined
+    return check && /\.html?$/i.test(file) ? Response.json({ kind: "plain" }, { headers }) : undefined
   }
+  if (check && name !== "index.html") return new Response(null, { status: 404 })
   if (!sidecar) return new Response(null, { status: 503 })
 
   const workspace = Buffer.from(directory).toString("base64url")
@@ -39,7 +39,7 @@ export async function localDesignPreview(file: string, check: boolean, sidecar: 
   const path = [folder, ...name.split("/")].map(encodeURIComponent).join("/")
   const url = new URL(`http://127.0.0.1:${sidecar.port}/artifact/d2c/${key}/${path}`)
   url.searchParams.set("desktop", workspace)
-  if (!probe) return name === "index.html" ? new Response(null, { status: 404 }) : serve(url, sidecar, request)
+  if (!check) return name === "index.html" ? new Response(null, { status: 404 }) : serve(url, sidecar, request)
   url.searchParams.set("check", "1")
   const response = await serve(url, sidecar, request)
   if (!response.ok || (await response.json())?.kind !== "design") return new Response(null, { status: 404 })

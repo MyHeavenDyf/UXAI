@@ -96,7 +96,13 @@ describe("archiveCodeHtmlFile（管线门禁）", () => {
     Object.defineProperty(window, "api", { configurable: true, value: {} })
     const fetcher = spyOn(globalThis, "fetch")
     try {
-      for (const filePath of ["/w/output/D2C_首页/index.html", "/w/.octo/ses_123/outputs/D2C_首页 PC (2)/index.html"]) {
+      for (const filePath of [
+        "/w/output/D2C_首页/index.html",
+        "/w/.octo/ses_123/outputs/D2C_首页 PC (2)/index.html",
+        "/w/output/D2C_首页/home.html",
+        "/w/归档/副本/step.HTM",
+        "/w/home.html",
+      ]) {
         for (const kind of ["plain", "design", "invalid"]) {
           fetcher.mockResolvedValueOnce(kind === "invalid" ? new Response(null, { status: 404 }) : Response.json({ kind }))
           let checks = 0
