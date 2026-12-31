@@ -205,3 +205,13 @@ R4 结果:PASS 2(派发 octo_code 全链 23s 零错——子会话创建/卡片�
 - **SSE 修复复验**:985d76086 生效——R4 全程所有事件 ≤1s 实时、零刷新兜底(R3 观察的"半数不实时"确认为修复前同源)。
 - 记录 P2(未修,归属渲染三重断链):①子会话无 session.created SSE(REST children 有 parentID 但前端列表不装载)②children Info 无 agent 字段,VISIBLE_CHILD_AGENTS 恒过滤 ③activation 使子任务卡片瞬时 done,两条装载路径均不可达;附 preset 枚举缺 octo_code/octo_design。修复方向详 R4 报告,涉及前端列表 store+children Info 输出+卡片状态驱动,留待前端专项。
 - 备查:卡片恒显「完成」、子会话无标题不可发现、中止后 footer 混合态;DSH 0.4 子代理为原生 subagent 工具+会话内后台代理(异步 activation+send_message),与经典 task 工具路径不同,手册预期按实际架构校正。
+
+### 第十七批(R5 Teams 域:3 PASS + P1 开关 404 修复)
+
+R5 结果:PASS 3(看板渲染+实时更新 ≤2.4s 含容错改派实证;agent-instances+协作面板全 live 含查看/引用/进入;子代理控制 ≤4s 生效含中断确认弹层)/ FAIL 1(团队开关链路——开关 UI 正常但启用请求 404)。
+
+- **已修 P1(本批提交)团队开关 404**:前端 `runtime-composition.ts` 的 team 系列 wrapper(teamTasks/teamTaskCreate/teamTaskUpdate/teamTaskEnabled)**缺 `?directory=` 参数**——sidecar 的归属检查(runtimeSessionOwnedBy)要求 directory 匹配,缺参即 404 SessionNotMapped。GET 侧无此检查所以读侧正常,掩盖了写侧 bug。修复:四个 wrapper 补 directory 参数(调用侧三处同步:sdk.directory)。**实机验证:开启开关→发送→无 HTTP 错误**(修复前同操作 404 两次复现)。
+- **记录 P2(未修,产品次序约束)**:即便补上 directory,空白未发首条的会话也 409 SessionNotLive(ensureLive 对 blank 会话走 lazy 不启 Agent,而 DSH setEnabled 要求 live Agent)——「先启用后发首条」在 0.4 上不可实现。建议改时序:先发首条再启用,或复用插件已有的 ensureTeamEnabled 自动启用。此为产品决策。
+- 0.4 语义澄清(手册校正):团队启用为根会话级(agentTeams.setEnabled root-only,落 journal team/mode),非 profile 级;profile 只按引擎掩码工具暴露;启用是看板工具可见性的前置(启用前模型走 subagent 派发)。
+- 方案 V1.1 的"board SSE"表述与实际不符——更新机制=根会话事件流触发 REST 重拉(4s 轮询分辨率上界+300ms 去抖),无看板专用 SSE 事件类型。
+- 备查:成员行显示原始 dsh:uuid(agent 名未传播,R4 同源);开关失败残留空会话;子会话 events 404 console 噪音。

@@ -907,15 +907,17 @@ export function useRuntimeComposition() {
       )
     },
     /** M13 native shared task board and Team mode. */
-    teamTasks(sessionID: string) {
-      return request<RuntimeTeamTasks>(`/experimental/runtime/session/${encodeURIComponent(sessionID)}/team-tasks`)
+    teamTasks(sessionID: string, directory?: string) {
+      const query = directory === undefined ? "" : `?directory=${encodeURIComponent(directory)}`
+      return request<RuntimeTeamTasks>(`/experimental/runtime/session/${encodeURIComponent(sessionID)}/team-tasks${query}`)
     },
     teamTaskCreate(
       sessionID: string,
       input: { subject: string; description: string; blockedBy?: string[]; writeScopes?: string[] },
+      directory: string,
     ) {
       return request<{ live: boolean; task: RuntimeTeamTask }>(
-        `/experimental/runtime/session/${encodeURIComponent(sessionID)}/team-tasks`,
+        `/experimental/runtime/session/${encodeURIComponent(sessionID)}/team-tasks?directory=${encodeURIComponent(directory)}`,
         { method: "POST", body: input },
       )
     },
@@ -931,15 +933,17 @@ export function useRuntimeComposition() {
         writeScopes?: string[]
         owner?: string
       },
+      directory: string,
     ) {
       return request<{ live: boolean; task: RuntimeTeamTask }>(
-        `/experimental/runtime/session/${encodeURIComponent(sessionID)}/team-tasks/update`,
+        `/experimental/runtime/session/${encodeURIComponent(sessionID)}/team-tasks/update?directory=${encodeURIComponent(directory)}`,
         { method: "POST", body: input },
       )
     },
-    teamTaskEnabled(sessionID: string, enabled: boolean) {
+    teamTaskEnabled(sessionID: string, enabled: boolean, directory?: string) {
+      const query = directory === undefined ? "" : `?directory=${encodeURIComponent(directory)}`
       return request<{ live: boolean; enabled: boolean }>(
-        `/experimental/runtime/session/${encodeURIComponent(sessionID)}/team-tasks/enabled`,
+        `/experimental/runtime/session/${encodeURIComponent(sessionID)}/team-tasks/enabled${query}`,
         { method: "POST", body: { enabled } },
       )
     },

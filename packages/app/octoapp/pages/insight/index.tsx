@@ -2632,7 +2632,7 @@ function InsightContent() {
     }
     if (teamOnFirstTurn) {
       try {
-        await composition.teamTaskEnabled(sid, true)
+        await composition.teamTaskEnabled(sid, true, sdk.directory)
         setPendingTeamEnabled(false)
       } catch (error) {
         setComposerContent(

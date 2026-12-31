@@ -5513,7 +5513,7 @@ const sessionMessagesLoaded = createMemo(() => {
 
         if (pendingTeamEnabled()) {
           try {
-            await composition.teamTaskEnabled(session.id, true)
+            await composition.teamTaskEnabled(session.id, true, sdk.directory)
             setPendingTeamEnabled(false)
           } catch (error) {
             if (submittedDraft) restoreSubmittedDraft(submittedDraft, mentions)

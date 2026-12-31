@@ -662,6 +662,7 @@ export function NativeTeamToggle(props: { sessionID: string }): JSX.Element {
   const composition = useRuntimeComposition()
   const sync = useSync()
   const language = useLanguage()
+  const sdk = useSDK()
   const runtime = createMemo(() => runtimeSession(sync, props.sessionID))
   const [team, setTeam] = createSignal<RuntimeTeamTasks>()
   const [busy, setBusy] = createSignal(false)
@@ -678,7 +679,7 @@ export function NativeTeamToggle(props: { sessionID: string }): JSX.Element {
     if (!runtime()) return
     const ticket = ++read
     try {
-      const next = await composition.teamTasks(sessionID)
+      const next = await composition.teamTasks(sessionID, sdk.directory)
       if (ticket !== read || sessionID !== props.sessionID || !runtime()) return
       setTeam(next)
     } catch (cause) {
@@ -714,7 +715,7 @@ export function NativeTeamToggle(props: { sessionID: string }): JSX.Element {
     setError(undefined)
     setNotice(undefined)
     try {
-      await composition.teamTaskEnabled(sessionID, enabled)
+      await composition.teamTaskEnabled(sessionID, enabled, sdk.directory)
       if (ticket !== write || sessionID !== props.sessionID) return
       setConfirming(false)
       setConfirmSessionID(undefined)
@@ -1150,7 +1151,7 @@ export function NativeCollabPanel(props: {
     const current = () => ticket === probeEpoch && props.sessionID === requestedSession && runtime()
     try {
       const [teamResult, agentResult] = await Promise.allSettled([
-        composition.teamTasks(requestedSession),
+        composition.teamTasks(requestedSession, sdk.directory),
         composition.agentInstances(requestedSession),
       ])
       if (!current()) return
@@ -1212,7 +1213,7 @@ export function NativeCollabPanel(props: {
     try {
       const failures: ReadFailures = {}
       const [teamResult, agentResult] = await Promise.allSettled([
-        composition.teamTasks(requestedSession),
+        composition.teamTasks(requestedSession, sdk.directory),
         composition.agentInstances(requestedSession),
       ])
       if (epoch !== refreshEpoch || props.sessionID !== requestedSession) return
