@@ -1,6 +1,6 @@
 import type { Message, Part } from "@opencode-ai/sdk/v2/client"
 import type { StudioAspectRatio, StudioCapability, StudioGenerationLayer, StudioGenerationResult, StudioImage, StudioInputImage } from "./types"
-import { getDefaultDimensions, isPromptExpansionGeneration, STUDIO_VIDEO_RESOLUTION_KEY, studioGenerationLabel, studioGenerationTitle, type StudioVideoQualityMode } from "./studio-shared"
+import { getDefaultDimensions, isPromptExpansionGeneration, STUDIO_VIDEO_RESOLUTION_KEY, studioGenerationLabel, studioGenerationTitle, type StudioPendingResult, type StudioVideoQualityMode } from "./studio-shared"
 import { expansionPreviewParts, previewMetadata, promptMetadata } from "./studio-prompt-state"
 
 const SKIP_PART_TYPES = new Set(["patch", "step-start", "step-finish"])
@@ -311,6 +311,16 @@ function inputImageRef(value: unknown) {
   const trimmed = value.trim()
   if (!trimmed || /^data:video\//i.test(trimmed)) return
   return trimmed
+}
+
+export function studioPendingTurnDisplayID(
+  turn: Pick<StudioTurnData, "id" | "result">,
+  pending: Pick<StudioPendingResult, "id" | "displayTurnID">,
+) {
+  if (!pending.displayTurnID) return turn.id
+  if (turn.id === pending.id || turn.id === `studio_${pending.id}` || turn.result?.id === pending.id)
+    return pending.displayTurnID
+  return turn.id
 }
 
 export function buildStudioInputImages(input: {

@@ -657,10 +657,42 @@
   cursor: grabbing;
 }
 
-/* 选中非文本图层时的白色虚线选中框 */
-.studio-layer-separation-composite .studio-layer-separation-composite-layer.is-selected {
-  outline: 1.5px dashed #ffffff;
-  outline-offset: 2px;
+/* 选中图层的虚线框：与涂鸦编辑里选中元素的一致（1px、#c3c3da、6px 实线 4px 间隔），贴着图层范围 */
+.studio-layer-separation-composite .studio-layer-separation-composite-selection {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.studio-layer-separation-composite .studio-layer-separation-composite-selection rect {
+  fill: none;
+  stroke: #c3c3da;
+  stroke-width: 1;
+  stroke-dasharray: 6 4;
+}
+
+/* 图层编辑弹框里选中图层的缩放手柄：可见部分是 8px 白色小方块加 1px 蓝色边框，与涂鸦编辑里的一致；
+   外圈再多出 1px 作为鼠标响应范围（涂鸦编辑里手柄的命中范围是中心 ±5px） */
+.studio-layer-separation-composite .studio-layer-separation-composite-handle {
+  position: absolute;
+  z-index: 2;
+  width: 10px;
+  height: 10px;
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.studio-layer-separation-composite .studio-layer-separation-composite-handle::after {
+  content: "";
+  position: absolute;
+  inset: 1px;
+  box-sizing: border-box;
+  border: 1px solid #387bff;
+  background: #ffffff;
 }
 
 .studio-canvas-image-wrapper .studio-layer-separation-composite {

@@ -77,7 +77,9 @@ export function studioThumbnailDimensions(sourceWidth: number, sourceHeight: num
 }
 
 function taskKey(input: StudioThumbnailQueueInput) {
-  return `${input.sdkUrl}:${input.directory}:${input.generationID}:${input.mediaIndex}`
+  // 来源切换（如图层分离原图失效回退到结果图）后展示的 source 会变化：
+  // 任务/结果/终态失败缓存必须按来源隔离，不能让旧来源的结果或失败状态影响新来源
+  return `${input.sdkUrl}:${input.directory}:${input.generationID}:${input.mediaIndex}:${input.source}`
 }
 
 function scopeKey(input: Pick<StudioThumbnailQueueInput, "sdkUrl" | "directory">) {
@@ -185,6 +187,7 @@ async function imageContent(input: StudioThumbnailQueueInput, signal: AbortSigna
       `Studio thumbnail source failed with status ${response.status}.`,
       await responseRetryable(response, retryableStatus(response.status)),
     )
+  const sourceToken = response.headers.get("x-studio-thumbnail-source") ?? undefined
   const blob = await response.blob()
   octoInfo("[studio.thumbnail] image source loaded", {
     generationID: input.generationID,
@@ -194,7 +197,7 @@ async function imageContent(input: StudioThumbnailQueueInput, signal: AbortSigna
   if (typeof createImageBitmap === "function") {
     const bitmap = await createImageBitmap(blob, { imageOrientation: "from-image" })
     try {
-      return await canvasContent(bitmap, bitmap.width, bitmap.height)
+      return { content: await canvasContent(bitmap, bitmap.width, bitmap.height), sourceToken }
     } finally {
       bitmap.close()
     }
@@ -207,7 +210,7 @@ async function imageContent(input: StudioThumbnailQueueInput, signal: AbortSigna
       element.onerror = () => reject(new Error("Studio thumbnail source could not be decoded."))
       element.src = url
     })
-    return await canvasContent(image, image.naturalWidth, image.naturalHeight)
+    return { content: await canvasContent(image, image.naturalWidth, image.naturalHeight), sourceToken }
   } finally {
     URL.revokeObjectURL(url)
   }
@@ -270,7 +273,7 @@ function videoContent(source: string, signal: AbortSignal) {
   })
 }
 
-async function save(input: StudioThumbnailQueueInput, content: string, signal: AbortSignal) {
+async function save(input: StudioThumbnailQueueInput, content: string, signal: AbortSignal, sourceToken?: string) {
   octoInfo("[studio.thumbnail] media encoded", {
     generationID: input.generationID,
     mediaIndex: input.mediaIndex,
@@ -284,7 +287,7 @@ async function save(input: StudioThumbnailQueueInput, content: string, signal: A
     {
       method: "POST",
       headers: { "content-type": "application/json", ...authHeaders(input) },
-      body: JSON.stringify({ content }),
+      body: JSON.stringify(sourceToken ? { content, sourceToken } : { content }),
       signal,
     },
   )
@@ -325,11 +328,9 @@ function queue(input: StudioThumbnailQueueInput, kind: "image" | "video") {
           mediaIndex: input.mediaIndex,
           attempt,
         })
-        const content =
-          kind === "image"
-            ? await imageContent(input, controller.signal)
-            : await videoContent(input.source, controller.signal)
-        return await save(input, content, controller.signal)
+        const image = kind === "image" ? await imageContent(input, controller.signal) : undefined
+        const content = image ? image.content : await videoContent(input.source, controller.signal)
+        return await save(input, content, controller.signal, image?.sourceToken)
       } catch (error) {
         if (controller.signal.aborted) {
           octoInfo("[studio.thumbnail] media generation aborted", {
@@ -384,7 +385,8 @@ function queue(input: StudioThumbnailQueueInput, kind: "image" | "video") {
   })
   void task
     .then((url) => {
-      if (url) results.set(key, url)
+      // 已被 forget/invalidate 丢弃的旧任务不能再写回结果缓存
+      if (url && tasks.get(key) === task) results.set(key, url)
     })
     .finally(() => {
       if (tasks.get(key) === task) tasks.delete(key)
@@ -401,6 +403,23 @@ export function queueStudioVideoThumbnail(input: StudioThumbnailQueueInput) {
   return queue(input, "video")
 }
 
+// 丢弃某个来源的客户端缓存与进行中的任务：服务端把缩略图重置为 pending（例如原图切换、
+// 存量缩略图失效）后必须重新取源生成，不能复用旧结果或长期停在旧终态失败。
+function discardStudioThumbnail(key: string, reason: string) {
+  const controller = controllers.get(key)
+  if (controller) {
+    controller.abort(new DOMException(reason, "AbortError"))
+    controllers.delete(key)
+  }
+  tasks.delete(key)
+  results.delete(key)
+  terminalFailures.delete(key)
+}
+
+export function forgetStudioThumbnail(input: StudioThumbnailQueueInput) {
+  discardStudioThumbnail(taskKey(input), "Studio thumbnail was reset by the server")
+}
+
 export async function invalidateStudioThumbnail(input: StudioThumbnailQueueInput) {
   const response = await fetch(
     new URL(
@@ -410,8 +429,7 @@ export async function invalidateStudioThumbnail(input: StudioThumbnailQueueInput
     { method: "POST", headers: authHeaders(input) },
   )
   if (!response.ok) throw new Error(`Studio thumbnail invalidation failed with status ${response.status}.`)
-  results.delete(taskKey(input))
-  terminalFailures.delete(taskKey(input))
+  discardStudioThumbnail(taskKey(input), "Studio thumbnail was invalidated")
 }
 
 export function stopStudioThumbnailQueue(input: Pick<StudioThumbnailQueueInput, "sdkUrl" | "directory">) {

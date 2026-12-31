@@ -7,6 +7,7 @@ import {
   boardCovers,
 } from "@/studio/studio-board-service"
 import { Hono } from "hono"
+import type { Context } from "hono"
 import { describeRoute, resolver, validator } from "hono-openapi"
 import { streamSSE } from "hono/streaming"
 import z from "zod"
@@ -14,6 +15,15 @@ import { lazy } from "@/util/lazy"
 import { cancelGeneration, createEditorEntry, createGeneration, createPromptGen, createStyleDescriptionGenStream, decomposeLayers, deleteTemplate, getGeneration, getTemplateDetail, listTemplates, publishTemplate, rebootGeneration, refreshGeneration, searchTemplateUsers, updateTemplate } from "@/studio/studio-service"
 import { deleteStudioHistoryMedia, listStudioHistoryExcludedIds, listStudioHistoryMedia, rematerializeStudioSessionMedia, snapshotSessionMedia, splitHistoryFilter, studioHistoryRevision } from "@/studio/studio-history-service"
 import { Instance } from "@/project/instance"
+import {
+  ensureStudioSessionThumbnails,
+  invalidateStudioMediaThumbnail,
+  isStudioThumbnailTerminalError,
+  loadStudioThumbnailSource,
+  saveStudioMediaThumbnail,
+  saveStudioVideoPoster,
+  STUDIO_THUMBNAIL_SOURCE_HEADER,
+} from "@/studio/studio-media-thumbnail"
 import { fetchPromptTags } from "@/tool/internel_image_generate"
 import { errors } from "../../error"
 import { configureModelsApiHeaders } from "@/plugin/model-headers"
@@ -176,6 +186,18 @@ async function studioResponse(work: () => Promise<unknown>, status = 200) {
     if (error instanceof RecommendationError) return Response.json(error.body(), { status: error.status })
     throw error
   }
+}
+
+// 缩略图相关端点在 HttpApi 侧标记为 exclude，不进入 OpenAPI/SDK；legacy 路由保持同样的隐藏行为，
+// 但错误体与 retryable 语义和 HttpApi 的 ApiStudioGenerationError 一致。
+function studioThumbnailFailure(c: Context, error: unknown) {
+  return c.json({
+    name: "StudioGenerationError",
+    data: {
+      message: error instanceof Error ? error.message : String(error),
+      retryable: !isStudioThumbnailTerminalError(error),
+    },
+  }, 400)
 }
 
 function recommendationBody(schema: typeof initializeSchema | typeof submissionSchema) {
@@ -591,6 +613,120 @@ export const StudioRoutes = lazy(() =>
   .post("/generations/:generationID/cancel", async (c) => c.json(await cancelGeneration(c.req.param("generationID"))))
   .post("/generations/:generationID/reboot", (c) => studioResponse(() => rebootGeneration(c.req.param("generationID"), c.req.query("operationID"))))
   .post("/generations/:generationID/refresh", (c) => studioResponse(() => refreshGeneration(c.req.param("generationID"))))
+  .post(
+    "/generations/:generationID/video-poster",
+    describeRoute({
+      hide: true,
+      summary: "Save Studio video poster",
+      description: "Persists a browser-captured video frame without changing generation status.",
+      operationId: "studio.generations.video-poster.save",
+      responses: { 200: { description: "Saved Studio video poster" } },
+    }),
+    validator("json", z.object({ mediaIndex: z.number(), content: z.string(), sourceToken: z.string().optional() })),
+    async (c) => {
+      const payload = c.req.valid("json")
+      try {
+        return c.json(await saveStudioVideoPoster({
+          generationID: c.req.param("generationID"),
+          mediaIndex: payload.mediaIndex,
+          content: payload.content,
+          sourceToken: payload.sourceToken,
+        }))
+      } catch (error) {
+        return studioThumbnailFailure(c, error)
+      }
+    },
+  )
+  .get(
+    "/generations/:generationID/media/:mediaIndex/thumbnail-source",
+    describeRoute({
+      hide: true,
+      summary: "Read Studio thumbnail source",
+      description: "Returns the persisted generation image bytes for same-origin browser thumbnail generation.",
+      operationId: "studio.generations.thumbnail-source.get",
+      responses: { 200: { description: "Studio thumbnail source" } },
+    }),
+    async (c) => {
+      try {
+        const source = await loadStudioThumbnailSource({
+          generationID: c.req.param("generationID"),
+          mediaIndex: Number(c.req.param("mediaIndex")),
+        })
+        return new Response(new Uint8Array(source.bytes), {
+          status: 200,
+          headers: {
+            "Content-Type": source.contentType,
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            [STUDIO_THUMBNAIL_SOURCE_HEADER]: source.sourceToken,
+          },
+        })
+      } catch (error) {
+        return studioThumbnailFailure(c, error)
+      }
+    },
+  )
+  .post(
+    "/generations/:generationID/media/:mediaIndex/thumbnail",
+    describeRoute({
+      hide: true,
+      summary: "Save Studio media thumbnail",
+      description: "Persists a browser-generated WebP thumbnail without changing generation status.",
+      operationId: "studio.generations.thumbnail.save",
+      responses: { 200: { description: "Saved Studio media thumbnail" } },
+    }),
+    validator("json", z.object({ content: z.string(), sourceToken: z.string().optional() })),
+    async (c) => {
+      const payload = c.req.valid("json")
+      try {
+        return c.json(await saveStudioMediaThumbnail({
+          generationID: c.req.param("generationID"),
+          mediaIndex: Number(c.req.param("mediaIndex")),
+          content: payload.content,
+          sourceToken: payload.sourceToken,
+        }))
+      } catch (error) {
+        return studioThumbnailFailure(c, error)
+      }
+    },
+  )
+  .post(
+    "/generations/:generationID/media/:mediaIndex/thumbnail/invalidate",
+    describeRoute({
+      hide: true,
+      summary: "Invalidate Studio media thumbnail",
+      description: "Removes a thumbnail that the browser could not decode and queues it for regeneration.",
+      operationId: "studio.generations.thumbnail.invalidate",
+      responses: { 200: { description: "Invalidated Studio media thumbnail" } },
+    }),
+    async (c) => {
+      try {
+        return c.json(await invalidateStudioMediaThumbnail({
+          generationID: c.req.param("generationID"),
+          mediaIndex: Number(c.req.param("mediaIndex")),
+        }))
+      } catch (error) {
+        return studioThumbnailFailure(c, error)
+      }
+    },
+  )
+  .post(
+    "/sessions/:sessionID/thumbnails/ensure",
+    describeRoute({
+      hide: true,
+      summary: "Ensure Studio session thumbnails",
+      description: "Queues missing image thumbnails for a Studio session without waiting for processing.",
+      operationId: "studio.sessions.thumbnails.ensure",
+      responses: { 200: { description: "Queued Studio thumbnail jobs" } },
+    }),
+    async (c) => {
+      try {
+        return c.json(await ensureStudioSessionThumbnails(c.req.param("sessionID")))
+      } catch (error) {
+        return studioThumbnailFailure(c, error)
+      }
+    },
+  )
   .get("/generations/:generationID", async (c) => c.json(await getGeneration(c.req.param("generationID"))))
   .get(
     "/history",

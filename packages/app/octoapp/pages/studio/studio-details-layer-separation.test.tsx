@@ -160,14 +160,37 @@ test("layer visibility toggles hidden state and restores layer actions", () => {
       detailsItem().querySelector<HTMLButtonElement>(".studio-layer-details-action--visibility")!
     visibility().click()
     expect(detailsItem().classList.contains("studio-layer-details-item--hidden")).toBe(true)
-    expect(visibility().getAttribute("title")).toBe("显示图层")
+    expect(visibility().getAttribute("aria-label")).toBe("显示图层")
     expect(visibility().querySelector("img")?.getAttribute("src")).toContain("eye_slash.png")
     visibility().click()
     expect(detailsItem().classList.contains("studio-layer-details-item--hidden")).toBe(false)
-    expect(visibility().getAttribute("title")).toBe("隐藏图层")
+    expect(visibility().getAttribute("aria-label")).toBe("隐藏图层")
     expect(visibility().querySelector("img")?.getAttribute("src")).toContain("enhance_eyes.png")
     detailsItem().querySelector<HTMLButtonElement>(".studio-layer-details-action--edit")!.click()
     expect(edited).toEqual([layer])
+
+    const hover = (selector: string, iconLeft = 0) => {
+      const button = detailsItem().querySelector<HTMLButtonElement>(selector)!
+      button.getBoundingClientRect = () =>
+        ({ left: iconLeft, top: 300, width: 16, height: 16, right: iconLeft + 16, bottom: 316, x: iconLeft, y: 300, toJSON: () => ({}) }) as DOMRect
+      button.dispatchEvent(new MouseEvent("mouseenter"))
+      const tooltip = document.body.querySelector<HTMLElement>(".studio-layer-action-tooltip")!
+      const result = {
+        text: tooltip.textContent,
+        arrowLeft: tooltip.querySelector<HTMLElement>(".studio-layer-action-tooltip-arrow")!.style.left,
+      }
+      button.dispatchEvent(new MouseEvent("mouseleave"))
+      return result
+    }
+    expect(hover(".studio-layer-details-action--edit").text).toBe("图层编辑")
+    expect(hover(".studio-layer-details-action--download").text).toBe("下载图层")
+    expect(hover(".studio-layer-details-action--visibility").text).toBe("隐藏图层")
+    // 图标不在窗口边缘时提示框以图标为中心，小三角形在提示框里居中
+    expect(hover(".studio-layer-details-action--edit", 500).arrowLeft).toBe("34px")
+    // 图标靠近窗口右边缘时提示框整体左移，小三角形在提示框里靠右一些，仍然对准图标
+    expect(hover(".studio-layer-details-action--visibility", 1000).arrowLeft).toBe("60px")
+    visibility().click()
+    expect(hover(".studio-layer-details-action--visibility").text).toBe("显示图层")
   } finally {
     view.dispose()
   }

@@ -1793,8 +1793,9 @@ button.studio-doodle-edit-nav-item {
   outline-offset: 2px;
 }
 
-/* 图层编辑弹框内统一使用系统默认鼠标样式（包括可拖动图层与按钮） */
-.studio-doodle-edit-dialog,
-.studio-doodle-edit-dialog * {
+/* 图层编辑弹框内除缩放手柄外统一使用系统默认鼠标样式（包括可拖动图层与按钮）；
+   缩放手柄保留组件设置的调整大小箭头（四角为斜向双箭头、四边为单方向箭头），与涂鸦编辑一致 */
+.studio-layer-edit-dialog,
+.studio-layer-edit-dialog *:not(.studio-layer-separation-composite-handle) {
   cursor: default !important;
 }

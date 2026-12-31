@@ -142,6 +142,62 @@ test("layer separation composite hides and restores layer visibility", () => {
   }
 })
 
+// 与涂鸦编辑里上传的图片相同：选中的图层四角和四边显示缩放手柄，拖动四角时对角固定并保持宽高比，拖动四边只拉伸该方向
+test("layer separation composite resizes the selected layer from its handles", () => {
+  const id = "studio_gen_layer_resize"
+  const container = document.createElement("div")
+  document.body.append(container)
+  const gestures: string[] = []
+  const unmount = render(
+    () =>
+      createComponent(StudioLayerSeparationComposite, {
+        result: result({
+          id,
+          layers: [{ image: `${LAYER_IMAGE}1`, zIndex: 1, name: "素材 1", boundingBox: { normalized: [100, 200, 400, 600] } }],
+        }),
+        layerDraggable: true,
+        layerResizable: true,
+        selectedLayerZIndex: 1,
+        onLayerDragStart: () => gestures.push("start"),
+        onLayerDragEnd: () => gestures.push("end"),
+      }),
+    container,
+  )
+  try {
+    const composite = container.querySelector<HTMLElement>(".studio-layer-separation-composite")!
+    composite.getBoundingClientRect = () =>
+      ({ x: 0, y: 0, left: 0, top: 0, right: 500, bottom: 250, width: 500, height: 250, toJSON: () => ({}) })
+    const handles = Array.from(container.querySelectorAll<HTMLElement>(".studio-layer-separation-composite-handle"))
+    expect(handles.map((handle) => handle.dataset.layerHandle)).toEqual(["nw", "ne", "se", "sw", "n", "e", "s", "w"])
+    expect(handles.find((handle) => handle.dataset.layerHandle === "se")?.style.cursor).toBe("nwse-resize")
+    const drag = (handle: string, from: [number, number], to: [number, number]) => {
+      const element = handles.find((item) => item.dataset.layerHandle === handle)!
+      element.setPointerCapture = () => {}
+      const pointer = (type: string, [clientX, clientY]: [number, number]) =>
+        element.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, button: 0, pointerId: 1, clientX, clientY }))
+      pointer("pointerdown", from)
+      pointer("pointermove", to)
+      pointer("pointerup", to)
+    }
+    // 图层原来是 left 10%、top 20%、宽 30%（150px）、高 40%（100px）。拖动右下角手柄：左上角固定，保持宽高比
+    drag("se", [200, 150], [275, 170])
+    const layer = container.querySelector<HTMLImageElement>(".studio-layer-separation-composite-layer")!
+    expect([layer.style.left, layer.style.top, layer.style.width, layer.style.height]).toEqual(["10%", "20%", "45%", "60%"])
+    expect(getStudioLayerPosition(id, 1)).toEqual({ left: 10, top: 20, width: 45, height: 60 })
+    // 拖动右边中点的手柄：只拉宽，高度不变
+    drag("e", [275, 125], [300, 125])
+    expect([layer.style.width, layer.style.height]).toEqual(["50%", "60%"])
+    // 拖动左上角手柄：右下角（left 60%、top 80%）固定
+    drag("nw", [50, 50], [75, 80])
+    expect(getStudioLayerPosition(id, 1)).toEqual({ left: 15, top: 26, width: 45, height: 54 })
+    // 每次有效的拖动各记录一次开始和结束
+    expect(gestures).toEqual(["start", "end", "start", "end", "start", "end"])
+  } finally {
+    unmount()
+    container.remove()
+  }
+})
+
 test("layer separation composite can ignore shared layer visibility for result thumbnails", () => {
   const id = "studio_gen_layer_visibility_ignored"
   const container = document.createElement("div")

@@ -631,7 +631,11 @@ export const StudioApi = HttpApi.make("studio")
         ),
         HttpApiEndpoint.post("saveGenerationVideoPoster", StudioPaths.generationVideoPoster, {
           params: { generationID: Schema.String },
-          payload: Schema.Struct({ mediaIndex: Schema.Number, content: Schema.String }),
+          payload: Schema.Struct({
+            mediaIndex: Schema.Number,
+            content: Schema.String,
+            sourceToken: Schema.optional(Schema.String),
+          }),
           success: described(Schema.Struct({ thumbnailUrl: Schema.String }), "Saved Studio video poster"),
           error: [HttpApiError.BadRequest, ApiStudioGenerationError],
         }).annotateMerge(
@@ -656,7 +660,7 @@ export const StudioApi = HttpApi.make("studio")
         ),
         HttpApiEndpoint.post("saveGenerationThumbnail", StudioPaths.generationThumbnail, {
           params: { generationID: Schema.String, mediaIndex: Schema.String },
-          payload: Schema.Struct({ content: Schema.String }),
+          payload: Schema.Struct({ content: Schema.String, sourceToken: Schema.optional(Schema.String) }),
           success: described(Schema.Struct({ thumbnailUrl: Schema.String }), "Saved Studio media thumbnail"),
           error: [HttpApiError.BadRequest, ApiStudioGenerationError],
         }).annotateMerge(

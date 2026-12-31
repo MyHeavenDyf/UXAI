@@ -1068,6 +1068,28 @@ export function StudioDetails(props: {
   } | null>(null)
   const [layerTooltipLayout, setLayerTooltipLayout] = createSignal<{ top: number; arrowTop: number } | null>(null)
   let layerTooltipRef: HTMLDivElement | undefined
+  const [layerActionTooltip, setLayerActionTooltip] = createSignal<{
+    text: string
+    left: number
+    arrowLeft: number
+    top: number
+  } | null>(null)
+  const showLayerActionTooltip = (event: Event, text: string) => {
+    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+    // 图标在右侧详情面板里，靠近窗口右边缘：提示框不换行，按文字长度估算宽度后夹在窗口内，
+    // 避免被右边缘挤到换行、变高后盖住图标导致提示闪烁；提示框被左移后小三角形仍对准图标中心
+    const center = rect.left + rect.width / 2
+    const halfWidth = (text.length * 12 + 20) / 2
+    const left = Math.min(Math.max(center, halfWidth + 8), Math.max(halfWidth + 8, window.innerWidth - halfWidth - 8))
+    // 提示框以 left 为中心定位（translateX(-50%)）：小三角形相对提示框左边缘的位置 = 图标中心 - 提示框左边缘
+    setLayerActionTooltip({
+      text,
+      left,
+      arrowLeft: Math.min(Math.max(center - left + halfWidth, 6), halfWidth * 2 - 6),
+      top: Math.max(4, rect.top - 38),
+    })
+  }
+  const hideLayerActionTooltip = () => setLayerActionTooltip(null)
   const layerSize = (layer: StudioGenerationLayer) => {
     const size = typeof layer.size === "string" ? layer.size.trim().replace(/[xX×]/g, "*") : ""
     return size || "-"
@@ -1211,7 +1233,10 @@ export function StudioDetails(props: {
                   class="studio-layer-details-item"
                   classList={{ "studio-layer-details-item--hidden": layerHidden(layer) }}
                   onMouseEnter={(event) => showLayerTooltip(event.currentTarget, layer)}
-                  onMouseLeave={() => setLayerTooltip(null)}
+                  onMouseLeave={() => {
+                    setLayerTooltip(null)
+                    hideLayerActionTooltip()
+                  }}
                 >
                   <div class="studio-layer-details-canvas">
                     <img src={mediaSrc(layer.image)} alt={layer.name ?? ""} loading="lazy" decoding="async" />
@@ -1222,7 +1247,10 @@ export function StudioDetails(props: {
                       type="button"
                       class="studio-layer-details-action studio-layer-details-action--edit"
                       aria-label="图层编辑"
-                      title="图层编辑"
+                      onMouseEnter={(event) => showLayerActionTooltip(event, "图层编辑")}
+                      onMouseLeave={hideLayerActionTooltip}
+                      onFocus={(event) => showLayerActionTooltip(event, "图层编辑")}
+                      onBlur={hideLayerActionTooltip}
                       onClick={() => props.onLayerEdit?.(layer)}
                     >
                       <img src={layerRtPng} alt="" aria-hidden="true" />
@@ -1231,7 +1259,10 @@ export function StudioDetails(props: {
                       type="button"
                       class="studio-layer-details-action studio-layer-details-action--download"
                       aria-label="下载图层"
-                      title="下载图层"
+                      onMouseEnter={(event) => showLayerActionTooltip(event, "下载图层")}
+                      onMouseLeave={hideLayerActionTooltip}
+                      onFocus={(event) => showLayerActionTooltip(event, "下载图层")}
+                      onBlur={hideLayerActionTooltip}
                       onClick={() => void downloadLayer(layer)}
                     >
                       <img src={downloadLayerPng} alt="" aria-hidden="true" />
@@ -1240,7 +1271,10 @@ export function StudioDetails(props: {
                       type="button"
                       class="studio-layer-details-action studio-layer-details-action--visibility"
                       aria-label={layerHidden(layer) ? "显示图层" : "隐藏图层"}
-                      title={layerHidden(layer) ? "显示图层" : "隐藏图层"}
+                      onMouseEnter={(event) => showLayerActionTooltip(event, layerHidden(layer) ? "显示图层" : "隐藏图层")}
+                      onMouseLeave={hideLayerActionTooltip}
+                      onFocus={(event) => showLayerActionTooltip(event, layerHidden(layer) ? "显示图层" : "隐藏图层")}
+                      onBlur={hideLayerActionTooltip}
                       onClick={() => toggleLayerVisibility(layer)}
                     >
                       <img src={layerHidden(layer) ? eyeSlashPng : enhanceEyesPng} alt="" aria-hidden="true" />
@@ -1313,6 +1347,22 @@ export function StudioDetails(props: {
               class="studio-layer-details-tooltip-arrow"
               style={{ top: `${(layerTooltipLayout() ?? { top: tooltip().anchorY, arrowTop: 0 }).arrowTop}px` }}
             />
+          </div>
+        )}
+      </Show>
+      <Show when={layerActionTooltip()}>
+        {(tooltip) => (
+          <div
+            class="studio-custom-tooltip studio-layer-action-tooltip fixed z-[1000]"
+            role="tooltip"
+            style={{
+              left: `${tooltip().left}px`,
+              top: `${tooltip().top}px`,
+              transform: "translateX(-50%)",
+            }}
+          >
+            {tooltip().text}
+            <span class="studio-layer-action-tooltip-arrow" aria-hidden="true" style={{ left: `${tooltip().arrowLeft}px` }} />
           </div>
         )}
       </Show>

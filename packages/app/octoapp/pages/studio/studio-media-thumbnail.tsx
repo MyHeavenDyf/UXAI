@@ -4,7 +4,12 @@ import { useProjectDir } from "@/hooks/use-project-dir"
 import { useServer } from "@/context/server"
 import { isVideoMedia } from "./studio-shared"
 import { formatStudioThumbnailDuration, isStudioThumbnailUrl, originalMediaSrc, thumbnailMediaSrc } from "./studio-media"
-import { invalidateStudioThumbnail, queueStudioImageThumbnail, queueStudioVideoThumbnail } from "./studio-thumbnail-generation"
+import {
+  forgetStudioThumbnail,
+  invalidateStudioThumbnail,
+  queueStudioImageThumbnail,
+  queueStudioVideoThumbnail,
+} from "./studio-thumbnail-generation"
 import type { StudioImage } from "./types"
 
 const mediaThumbnailStatuses = new Map<string, string>()
@@ -26,9 +31,21 @@ export function StudioMediaThumbnail(props: {
   const [invalidThumbnail, setInvalidThumbnail] = createSignal(false)
   const [actualDuration, setActualDuration] = createSignal<number>()
   let thumbnailAttempted = false
+  let thumbnailAttemptKey: string | undefined
   let thumbnailInvalidating = false
+  let thumbnailAttemptVersion = 0
   let disposed = false
   let thumbnailValidation: { url: string; image: HTMLImageElement } | undefined
+  // 同一个组件实例切换媒体/来源/服务端后，旧异步任务和旧校验回调不能再回写当前状态
+  const currentAttemptKey = () =>
+    `${server.current?.http.url ?? "unknown"}:${projectDir()}:${props.generationID ?? ""}|${props.mediaIndex ?? ""}|${isVideoMedia(props.image) ? "video" : "image"}|${originalMediaSrc(props.image)}|${props.image.thumbnailStatus ?? ""}|${props.image.thumbnailUrl ?? ""}`
+  const isCurrentAttempt = (version: number) => !disposed && thumbnailAttemptVersion === version
+  function clearThumbnailValidation() {
+    if (!thumbnailValidation) return
+    thumbnailValidation.image.onload = null
+    thumbnailValidation.image.onerror = null
+    thumbnailValidation = undefined
+  }
   const source = () => invalidThumbnail()
     ? (isVideoMedia(props.image) ? undefined : originalMediaSrc(props.image))
     : generatedThumbnail() ?? thumbnailMediaSrc(props.image)
@@ -98,11 +115,8 @@ export function StudioMediaThumbnail(props: {
       props.mediaIndex === undefined ||
       thumbnailValidation?.url === url
     ) return
-    if (thumbnailValidation) {
-      thumbnailValidation.image.onload = null
-      thumbnailValidation.image.onerror = null
-      thumbnailValidation = undefined
-    }
+    clearThumbnailValidation()
+    const version = thumbnailAttemptVersion
     const generationID = props.generationID
     const mediaIndex = props.mediaIndex
     const validation = new Image()
@@ -116,7 +130,7 @@ export function StudioMediaThumbnail(props: {
     }
     validation.onload = () => {
       if (!finishValidation()) return
-      if (props.generationID !== generationID || props.mediaIndex !== mediaIndex) return
+      if (!isCurrentAttempt(version) || props.generationID !== generationID || props.mediaIndex !== mediaIndex) return
       setThumbnailFailed(false)
       setGeneratedThumbnail(validation.src)
       setDisplayedSource(validation.src)
@@ -124,7 +138,7 @@ export function StudioMediaThumbnail(props: {
     }
     validation.onerror = () => {
       if (!finishValidation()) return
-      if (props.generationID !== generationID || props.mediaIndex !== mediaIndex) return
+      if (!isCurrentAttempt(version) || props.generationID !== generationID || props.mediaIndex !== mediaIndex) return
       rejectThumbnail(url)
     }
     validation.src = reloadThumbnailUrl(url)
@@ -132,10 +146,7 @@ export function StudioMediaThumbnail(props: {
 
   onCleanup(() => {
     disposed = true
-    if (!thumbnailValidation) return
-    thumbnailValidation.image.onload = null
-    thumbnailValidation.image.onerror = null
-    thumbnailValidation = undefined
+    clearThumbnailValidation()
   })
 
   function rejectThumbnail(url: string) {
@@ -149,6 +160,7 @@ export function StudioMediaThumbnail(props: {
     const current = server.current
     const directory = projectDir()
     if (!current || !directory) return
+    const version = thumbnailAttemptVersion
     thumbnailInvalidating = true
     setInvalidThumbnail(true)
     setGeneratedThumbnail(undefined)
@@ -163,12 +175,14 @@ export function StudioMediaThumbnail(props: {
       mediaIndex: props.mediaIndex,
       source: originalMediaSrc(props.image),
     }).then(() => {
-      if (disposed) return
+      if (!isCurrentAttempt(version)) return
       thumbnailAttempted = false
       thumbnailInvalidating = false
       captureThumbnail()
     }).catch((error) => {
       if (disposed) return
+      // 失效请求失败时同样要解除阻塞，否则该组件后续再也无法重新生成缩略图
+      if (thumbnailAttemptVersion === version) thumbnailInvalidating = false
       console.error("[studio.thumbnail] invalid thumbnail could not be requeued", {
         generationID: props.generationID,
         mediaIndex: props.mediaIndex,
@@ -177,16 +191,16 @@ export function StudioMediaThumbnail(props: {
     })
   }
 
-  const showThumbnail = (url: string) => {
+  const showThumbnail = (url: string, version: number) => {
     const loader = new Image()
     loader.onload = () => {
-      if (disposed) return
+      if (!isCurrentAttempt(version)) return
       setThumbnailFailed(false)
       setInvalidThumbnail(false)
       setGeneratedThumbnail(url)
     }
     loader.onerror = () => {
-      if (disposed) return
+      if (!isCurrentAttempt(version)) return
       console.error("[studio.thumbnail] thumbnail preload failed", {
         generationID: props.generationID,
         mediaIndex: props.mediaIndex,
@@ -209,9 +223,10 @@ export function StudioMediaThumbnail(props: {
     const current = server.current
     const directory = projectDir()
     if (!current || !directory) return
+    const version = thumbnailAttemptVersion
     thumbnailAttempted = true
     const queue = isVideoMedia(props.image) ? queueStudioVideoThumbnail : queueStudioImageThumbnail
-    void queue({
+    const input = {
       sdkUrl: current.http.url,
       username: current.http.username,
       password: current.http.password,
@@ -219,10 +234,15 @@ export function StudioMediaThumbnail(props: {
       generationID: props.generationID,
       mediaIndex: props.mediaIndex,
       source: originalMediaSrc(props.image),
-    }).then((url) => {
-      if (!url) return
-      showThumbnail(url)
+    }
+    // 服务端状态仍是 pending/failed 时说明需要由浏览器回传当前来源的缩略图，
+    // 清掉同来源的旧本地结果缓存后重新取源生成
+    forgetStudioThumbnail(input)
+    void queue(input).then((url) => {
+      if (!url || !isCurrentAttempt(version)) return
+      showThumbnail(url, version)
     }).catch((error) => {
+      if (disposed) return
       console.error("[studio.thumbnail] media task failed; keeping original", {
         kind: isVideoMedia(props.image) ? "video" : "image",
         generationID: props.generationID,
@@ -233,7 +253,19 @@ export function StudioMediaThumbnail(props: {
   }
 
   createEffect(() => {
+    const attemptKey = currentAttemptKey()
+    if (thumbnailAttemptKey === attemptKey) return
+    thumbnailAttemptKey = attemptKey
+    thumbnailAttemptVersion += 1
+    clearThumbnailValidation()
+    thumbnailAttempted = false
+    thumbnailInvalidating = false
+    setGeneratedThumbnail(undefined)
+    setInvalidThumbnail(false)
+    setThumbnailFailed(false)
+    setFailed(false)
     if (isVideoMedia(props.image)) return
+    if ((props.image.thumbnailStatus ?? "") === "ready") return
     captureThumbnail()
   })
 

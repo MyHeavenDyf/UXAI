@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import fs from "node:fs"
 import path from "node:path"
 import { eq } from "@/storage/db"
 import * as Database from "@/storage/db"
@@ -8,10 +9,13 @@ import { MessageID, PartID, SessionID } from "@/session/schema"
 import { Identifier } from "@/id/id"
 import { StudioGenerationTable } from "@/studio/studio-generation.sql"
 import { StudioMediaThumbnailTable } from "@/studio/studio-media-thumbnail.sql"
+import { listStudioHistoryMedia, materializeStudioGeneration } from "../../src/studio/studio-history-service"
 import {
   enqueueStudioMediaThumbnails,
   ensureStudioSessionThumbnails,
   invalidateStudioMediaThumbnail,
+  isStudioThumbnailSourceChangedError,
+  isStudioThumbnailTerminalError,
   loadStudioThumbnailSource,
   prepareStudioThumbnailMedia,
   saveStudioMediaThumbnail,
@@ -158,6 +162,142 @@ describe("Studio media thumbnails", () => {
       const source = await loadStudioThumbnailSource({ generationID, mediaIndex: 0 })
       expect(source.contentType).toBe("image/png")
       expect(source.bytes.byteLength).toBeGreaterThan(0)
+    })
+  })
+
+  // 图层分离的首图在「我的资产」里显示发送前上传的原图：浏览器生成缩略图时，来源接口返回这张原图，
+  // 生成的缩略图回写到历史行；不沿用结果图片（拆出的底图）
+  test("uses the uploaded original image as the thumbnail source for layer separation", async () => {
+    await withGeneration(image, async ({ generationID, sessionID }) => {
+      const uploadDir = path.join(Instance.directory, ".octo", sessionID, "uploads")
+      fs.mkdirSync(uploadDir, { recursive: true })
+      const original = path.join(uploadDir, "reference-1.png")
+      fs.writeFileSync(original, Buffer.from(image.split(",")[1]!, "base64"))
+      Database.use((db) =>
+        db
+          .update(StudioGenerationTable)
+          .set({
+            request: { input: { capability: "image.layer-separation", referenceImages: [original] } },
+            result: {
+              id: generationID,
+              capability: "image.layer-separation",
+              layers: [{ zIndex: 1, image: "https://example.com/layers-1.png" }],
+              images: [{ id: `${generationID}-0`, kind: "image", url: image, remoteUrl: image, thumbnailStatus: "pending" }],
+            },
+          })
+          .where(eq(StudioGenerationTable.id, generationID))
+          .run(),
+      )
+      materializeStudioGeneration(Instance.directory, generationID)
+      expect(listStudioHistoryMedia(Instance.directory).items[0]).toMatchObject({
+        url: original,
+        thumbnailStatus: "pending",
+      })
+
+      expect(enqueueStudioMediaThumbnails(generationID)).toBe(1)
+      expect(Database.use((db) =>
+        db.select().from(StudioMediaThumbnailTable).where(eq(StudioMediaThumbnailTable.generation_id, generationID)).get(),
+      )?.source_url).toBe(original)
+      // 来源接口返回的是上传原图，而不是结果里的底图
+      const source = await loadStudioThumbnailSource({ generationID, mediaIndex: 0 })
+      expect(source.contentType).toBe("image/png")
+      expect(Buffer.from(source.bytes).equals(fs.readFileSync(original))).toBe(true)
+
+      // 浏览器按原图生成的缩略图回写到历史行，缩略图来源记录同步更新为原图
+      await saveStudioMediaThumbnail({
+        generationID,
+        mediaIndex: 0,
+        content: webp.toString("base64"),
+        sourceToken: source.sourceToken,
+      })
+      expect(listStudioHistoryMedia(Instance.directory).items[0]).toMatchObject({
+        url: original,
+        thumbnailUrl: `.octo/${sessionID}/thumbnails/${generationID}-0.webp`,
+        thumbnailStatus: "ready",
+      })
+      expect(Database.use((db) =>
+        db.select().from(StudioMediaThumbnailTable).where(eq(StudioMediaThumbnailTable.generation_id, generationID)).get(),
+      )?.source_url).toBe(original)
+    })
+  })
+
+  // 原图失效回退到结果图重新生成时，目标文件路径不变：新缩略图必须覆盖已存在的旧原图缩略图文件，
+  // 否则浏览器仍会读到旧来源的缩略图
+  test("overwrites an existing thumbnail file and tracks the new source when the source image changes", async () => {
+    await withGeneration(image, async ({ generationID, sessionID }) => {
+      const uploadDir = path.join(Instance.directory, ".octo", sessionID, "uploads")
+      fs.mkdirSync(uploadDir, { recursive: true })
+      const original = path.join(uploadDir, "reference-switch.png")
+      fs.writeFileSync(original, Buffer.from(image.split(",")[1]!, "base64"))
+      Database.use((db) =>
+        db
+          .update(StudioGenerationTable)
+          .set({
+            request: { input: { capability: "image.layer-separation", referenceImages: [original] } },
+            result: {
+              id: generationID,
+              capability: "image.layer-separation",
+              images: [{ id: `${generationID}-0`, kind: "image", url: image, remoteUrl: image, thumbnailStatus: "pending" }],
+            },
+          })
+          .where(eq(StudioGenerationTable.id, generationID))
+          .run(),
+      )
+      materializeStudioGeneration(Instance.directory, generationID)
+      const first = Buffer.from([...webp, 1])
+      const second = Buffer.from([...webp, 2])
+      const firstSource = await loadStudioThumbnailSource({ generationID, mediaIndex: 0 })
+      const saved = await saveStudioMediaThumbnail({
+        generationID,
+        mediaIndex: 0,
+        content: first.toString("base64"),
+        sourceToken: firstSource.sourceToken,
+      })
+      const file = path.join(Instance.directory, saved.thumbnailUrl)
+      expect(fs.readFileSync(file).equals(first)).toBe(true)
+      expect(Database.use((db) =>
+        db.select().from(StudioMediaThumbnailTable).where(eq(StudioMediaThumbnailTable.generation_id, generationID)).get(),
+      )?.source_url).toBe(original)
+
+      // 原图被删除后来源回退到结果图，新缩略图覆盖旧文件并更新来源记录
+      fs.rmSync(original)
+      const secondSource = await loadStudioThumbnailSource({ generationID, mediaIndex: 0 })
+      await saveStudioMediaThumbnail({
+        generationID,
+        mediaIndex: 0,
+        content: second.toString("base64"),
+        sourceToken: secondSource.sourceToken,
+      })
+      expect(fs.readFileSync(file).equals(second)).toBe(true)
+      expect(Database.use((db) =>
+        db.select().from(StudioMediaThumbnailTable).where(eq(StudioMediaThumbnailTable.generation_id, generationID)).get(),
+      )?.source_url).toBe(image)
+    })
+  })
+
+  test("keeps the result image as the thumbnail source when the layer separation original image is unavailable", async () => {
+    await withGeneration(image, async ({ generationID, sessionID }) => {
+      const original = path.join(Instance.directory, ".octo", sessionID, "uploads", "missing.png")
+      Database.use((db) =>
+        db
+          .update(StudioGenerationTable)
+          .set({
+            request: { input: { capability: "image.layer-separation", referenceImages: [original] } },
+            result: {
+              id: generationID,
+              capability: "image.layer-separation",
+              images: [{ id: `${generationID}-0`, kind: "image", url: image, remoteUrl: image, thumbnailStatus: "pending" }],
+            },
+          })
+          .where(eq(StudioGenerationTable.id, generationID))
+          .run(),
+      )
+      enqueueStudioMediaThumbnails(generationID)
+      expect(Database.use((db) =>
+        db.select().from(StudioMediaThumbnailTable).where(eq(StudioMediaThumbnailTable.generation_id, generationID)).get(),
+      )?.source_url).toBe(image)
+      const source = await loadStudioThumbnailSource({ generationID, mediaIndex: 0 })
+      expect(source.contentType).toBe("image/png")
     })
   })
 
@@ -357,6 +497,139 @@ describe("Studio media thumbnails", () => {
             .map((item) => item.status),
         ),
       ).toEqual(["succeeded", "succeeded"])
+    })
+  })
+
+  // 保存请求携带取源时返回的来源标识：取源后原图被删除/切换时旧标识失效，保存应可重试而
+  // 不是终态失败；重试重新取源后保存成功。图层分离原图的缩略图只回写历史行，不写回结果首图。
+  // 同一目标文件的保存与失效必须按到达顺序串行，避免失效与保存交错导致状态和磁盘文件不一致
+  test("serializes save and invalidate on the same thumbnail target", async () => {
+    await withGeneration(image, async ({ generationID, sessionID }) => {
+      enqueueStudioMediaThumbnails(generationID)
+      const content = webp.toString("base64")
+      const file = path.join(Instance.directory, ".octo", sessionID, "thumbnails", `${generationID}-0.webp`)
+      const [saved] = await Promise.all([
+        saveStudioMediaThumbnail({ generationID, mediaIndex: 0, content }),
+        invalidateStudioMediaThumbnail({ generationID, mediaIndex: 0 }),
+      ])
+      expect(saved.thumbnailUrl).toBe(`.octo/${sessionID}/thumbnails/${generationID}-0.webp`)
+      expect(fs.existsSync(file)).toBe(false)
+      expect(
+        Database.use((db) =>
+          db.select().from(StudioMediaThumbnailTable).where(eq(StudioMediaThumbnailTable.generation_id, generationID)).get(),
+        )?.status,
+      ).toBe("queued")
+
+      await saveStudioMediaThumbnail({ generationID, mediaIndex: 0, content })
+      expect(fs.existsSync(file)).toBe(true)
+      expect(
+        Database.use((db) =>
+          db.select().from(StudioMediaThumbnailTable).where(eq(StudioMediaThumbnailTable.generation_id, generationID)).get(),
+        )?.status,
+      ).toBe("succeeded")
+    })
+  })
+
+  test("validates the thumbnail source token and keeps layer separation result media separate", async () => {
+    await withGeneration(image, async ({ generationID, sessionID }) => {
+      const uploadDir = path.join(Instance.directory, ".octo", sessionID, "uploads")
+      fs.mkdirSync(uploadDir, { recursive: true })
+      const original = path.join(uploadDir, "reference-token.png")
+      fs.writeFileSync(original, Buffer.from(image.split(",")[1]!, "base64"))
+      Database.use((db) =>
+        db
+          .update(StudioGenerationTable)
+          .set({
+            request: { input: { capability: "image.layer-separation", referenceImages: [original] } },
+            result: {
+              id: generationID,
+              capability: "image.layer-separation",
+              layers: [{ zIndex: 1, image: "https://example.com/layers-1.png" }],
+              images: [{ id: `${generationID}-0`, kind: "image", url: image, remoteUrl: image, thumbnailStatus: "pending" }],
+            },
+          })
+          .where(eq(StudioGenerationTable.id, generationID))
+          .run(),
+      )
+      materializeStudioGeneration(Instance.directory, generationID)
+      enqueueStudioMediaThumbnails(generationID)
+
+      const source = await loadStudioThumbnailSource({ generationID, mediaIndex: 0 })
+      expect(source.sourceToken).toBeString()
+      await saveStudioMediaThumbnail({
+        generationID,
+        mediaIndex: 0,
+        content: webp.toString("base64"),
+        sourceToken: source.sourceToken,
+      })
+      expect(listStudioHistoryMedia(Instance.directory).items[0]).toMatchObject({
+        url: original,
+        thumbnailStatus: "ready",
+      })
+      const generation = Database.use((db) =>
+        db.select().from(StudioGenerationTable).where(eq(StudioGenerationTable.id, generationID)).get(),
+      )
+      const media = Array.isArray(generation?.result?.images) ? generation.result.images[0] : undefined
+      expect(media).toMatchObject({ thumbnailStatus: "pending" })
+      expect(media?.thumbnailUrl).toBeUndefined()
+
+      // 原图在取源后被删除：旧来源标识不能再写入
+      fs.rmSync(original)
+      const error = await saveStudioMediaThumbnail({
+        generationID,
+        mediaIndex: 0,
+        content: webp.toString("base64"),
+        sourceToken: source.sourceToken,
+      }).then(() => undefined, (reason: unknown) => reason)
+      expect(isStudioThumbnailSourceChangedError(error)).toBe(true)
+      expect(isStudioThumbnailTerminalError(error)).toBe(false)
+      expect(Database.use((db) =>
+        db.select().from(StudioMediaThumbnailTable).where(eq(StudioMediaThumbnailTable.generation_id, generationID)).get(),
+      )?.status).toBe("queued")
+
+      // 重新取源得到结果图来源标识后保存成功
+      const fallbackSource = await loadStudioThumbnailSource({ generationID, mediaIndex: 0 })
+      expect(fallbackSource.sourceToken).not.toBe(source.sourceToken)
+      await saveStudioMediaThumbnail({
+        generationID,
+        mediaIndex: 0,
+        content: webp.toString("base64"),
+        sourceToken: fallbackSource.sourceToken,
+      })
+      expect(Database.use((db) =>
+        db.select().from(StudioMediaThumbnailTable).where(eq(StudioMediaThumbnailTable.generation_id, generationID)).get(),
+      )?.source_url).toBe(image)
+    })
+  })
+
+  test("rejects local thumbnail sources outside the session uploads directory", async () => {
+    await withGeneration(image, async ({ generationID, sessionID }) => {
+      const uploadDir = path.join(Instance.directory, ".octo", sessionID, "uploads")
+      fs.mkdirSync(uploadDir, { recursive: true })
+      const outside = path.join(Instance.directory, ".octo", sessionID, "outside.png")
+      fs.writeFileSync(outside, Buffer.from(image.split(",")[1]!, "base64"))
+      const traversal = path.join(uploadDir, "..", "outside.png")
+      for (const reference of [outside, traversal, "../outside.png"]) {
+        Database.use((db) =>
+          db
+            .update(StudioGenerationTable)
+            .set({
+              request: { input: { capability: "image.layer-separation", referenceImages: [reference] } },
+              result: {
+                id: generationID,
+                capability: "image.layer-separation",
+                images: [{ id: `${generationID}-0`, kind: "image", url: image, remoteUrl: image, thumbnailStatus: "pending" }],
+              },
+            })
+            .where(eq(StudioGenerationTable.id, generationID))
+            .run(),
+        )
+        const error = await loadStudioThumbnailSource({ generationID, mediaIndex: 0 }).then(
+          () => undefined,
+          (reason: unknown) => reason,
+        )
+        expect(isStudioThumbnailTerminalError(error)).toBe(true)
+      }
     })
   })
 })
