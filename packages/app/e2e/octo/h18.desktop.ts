@@ -31,6 +31,12 @@ test(`H18 ${target} ${faultWindow}`, async ({}, info) => {
   const archive = await readFile(path.resolve(exe, "../../Resources/app.asar"))
   expect(archive.includes("OCTO_TEST_USER_DATA") && archive.includes("OCTO_TEST_SKIP_MIGRATION")).toBe(true)
   const resources = path.resolve(exe, "../../Resources")
+  const buildInfo = JSON.parse(await readFile(path.join(resources, "build-info.json"), "utf8")) as {
+    commit?: string
+    dirty?: boolean
+  }
+  expect(buildInfo.commit, "package build commit must match the frozen HEAD").toBe(process.env.OCTO_HEAD)
+  expect(buildInfo.dirty, "package must be built from a clean worktree").toBe(false)
   expect(["dsh", "service", "desktop"]).toContain(target)
   process.env.OCTO_NODE_BIN = path.join(resources, "node/bin/node")
   process.env.OCTO_DSH_BIN = path.join(resources, "dsh/node_modules/@deepseek-ai/dsh/lib/bin.js")
@@ -73,6 +79,7 @@ test(`H18 ${target} ${faultWindow}`, async ({}, info) => {
     window: faultWindow,
     executor,
     head: process.env.OCTO_HEAD ?? "",
+    buildInfo,
     gate: "G2",
     mode: "B",
     priority: "P0",

@@ -32,6 +32,11 @@ test("M3 installer acceptance", async ({}, info) => {
     dsh: { version: string; bin: string }
     node: { version: string; bin: string }
   }
+  const buildInfo = JSON.parse(await readFile(path.join(resources, "build-info.json"), "utf8")) as {
+    commit?: string
+    dirty?: boolean
+    version?: string
+  }
   const node = await realpath(path.join(resources, manifest.node.bin))
   const dsh = await realpath(path.join(resources, manifest.dsh.bin))
   process.env.OCTO_NODE_BIN = node
@@ -69,6 +74,7 @@ test("M3 installer acceptance", async ({}, info) => {
   const steps: Step[] = []
   const evidence: Record<string, unknown> = {
     installer: { path: installer, size: installerSize, sha256: installerSha256 },
+    buildInfo,
     head: process.env.OCTO_HEAD ?? "",
     gate: "G1",
     mode: "B",
@@ -109,6 +115,8 @@ test("M3 installer acceptance", async ({}, info) => {
       for (const binary of [node, dsh]) expect(binary.startsWith(resources + path.sep)).toBe(true)
       expect(JSON.parse(await readFile(path.resolve(dsh, "../../package.json"), "utf8")).version).toBe(manifest.dsh.version)
       expect(execFileSync(node, ["-p", "process.versions.node"], { encoding: "utf8" }).trim()).toBe(manifest.node.version)
+      expect(buildInfo.commit, "package build commit must match the frozen HEAD").toBe(process.env.OCTO_HEAD)
+      expect(buildInfo.dirty, "package must be built from a clean worktree").toBe(false)
       evidence.app = {
         exe,
         resources,
