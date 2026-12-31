@@ -374,6 +374,11 @@ jobs:
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
 
+      - name: Generate the models snapshot
+        # provider.ts imports the generated, gitignored snapshot; a clean checkout has none.
+        working-directory: packages/opencode
+        run: bun script/generate.ts
+
       - name: Typecheck
         run: bun typecheck
 
