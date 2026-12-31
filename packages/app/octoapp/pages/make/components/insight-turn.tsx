@@ -874,6 +874,8 @@ export function InsightTurn(props: {
   embedded?: boolean
   /** 顶层主会话启用「执行详情」折叠；默认 false，保护 critic 卡片等既有调用方。 */
   collapsibleDetails?: boolean
+  /** 子任务卡收起时连同正文一起隐藏；默认只隐藏过程、保留成果。评审卡片用：深评子任务的正文是过程说明，成果在报告里。 */
+  collapseSubtaskContent?: boolean
   /** 父任务卡传入的受控展开值，仅用于 embedded 子轮次。 */
   detailsOpen?: boolean
   /** 轮次内任意执行详情被用户展开时通知父级，供虚拟列表保持该行挂载。 */
@@ -2901,6 +2903,7 @@ export function InsightTurn(props: {
                   }
                   const childActive = () => t().active
                   const hasProcess = () => t().hasProcess
+                  const collapsible = () => hasProcess() || (!!props.collapseSubtaskContent && hasContent())
                   const childHasUnresolvedToolError = () => t().hasToolError
                   return (
                     <div
@@ -2917,13 +2920,13 @@ export function InsightTurn(props: {
                       <button
                         type="button"
                         onClick={() => {
-                          if (hasProcess()) setSubtaskExpandState(key, !expanded())
+                          if (collapsible()) setSubtaskExpandState(key, !expanded())
                         }}
-                        aria-expanded={hasProcess() ? expanded() : undefined}
+                        aria-expanded={collapsible() ? expanded() : undefined}
                         class="w-full px-2.5 py-1.5 flex items-center gap-2 text-xs text-left"
                         style={{ background: "transparent" }}
                       >
-                        <Show when={hasProcess()}>
+                        <Show when={collapsible()}>
                           <svg width="12" height="12" viewBox="0 0 12 12" fill="none"
                             style={{ transform: expanded() ? "rotate(90deg)" : "rotate(0deg)", transition: "transform 0.15s", color: "var(--octo-text-disabled)" }}>
                             <path d="M4 2l4 4-4 4" stroke="currentColor" stroke-width="1.5" fill="none" />
@@ -2985,7 +2988,7 @@ export function InsightTurn(props: {
                         </Show>
                       </button>
                       </Show>
-                      {/* 折叠时保持子轮次挂载；成果始终渲染，只有过程受 expanded 控制 */}
+                      {/* 折叠时保持子轮次挂载；成果始终渲染，只有过程受 expanded 控制(collapseSubtaskContent 时整段隐藏) */}
                       <Show when={showResultLabel()}>
                         <div data-subtask-label class="px-2.5 pt-1 text-[11px]" style={{ color: "var(--octo-text-disabled)" }}>
                           {progressTaskLabel(t().taskDescription)}
@@ -2993,7 +2996,9 @@ export function InsightTurn(props: {
                       </Show>
                       <Show when={hasContent()}>
                         <div
+                          data-subtask-content
                           style={{
+                            display: props.collapseSubtaskContent && !expanded() ? "none" : undefined,
                             "border-top": showHeader() ? "1px solid var(--octo-border-default)" : "none",
                           }}
                         >

@@ -42,6 +42,7 @@ function setup(overrides: Partial<CriticFixDeps> = {}) {
     startErrors: {} as Record<string, string>,
     closed: [] as string[],
     events: [] as string[],
+    decided: [] as string[],
     started: new Set<string>(),
     restoring: false,
     /** 服务端正在运行的会话;Error 表示查询失败 */
@@ -95,6 +96,7 @@ function setup(overrides: Partial<CriticFixDeps> = {}) {
     },
     setStartError: (id, message) => (s.startErrors[id] = message),
     hasStarted: (id) => s.started.has(id),
+    onDecided: (decision) => s.decided.push(decision),
     refresh: () => {},
     errorMessage: (err, fallback) => (err instanceof Error ? err.message : fallback),
     notify: (t) => s.toasts.push(t.title),
@@ -508,6 +510,26 @@ describe("重新修改与旧修改稿清理", () => {
     expect(s.toasts).toEqual(["无法重新修改"])
     expect(s.created).toHaveLength(1)
   })
+})
+
+test("埋点只记生效的选择:取消、失败的不算,连点只记一次", async () => {
+  const { s, fixer, toPending } = setup()
+  const first = await toPending()
+  s.files.set(PAGE, "x1")
+  s.adoptAnswer = async () => false
+  await fixer.adopt(first.id)
+  expect(s.decided).toEqual([])
+  s.adoptAnswer = async () => true
+  await Promise.all([fixer.adopt(first.id), fixer.adopt(first.id)])
+  expect(s.decided).toEqual(["adopted"])
+
+  const kept = setup()
+  await kept.fixer.discard((await kept.toPending()).id)
+  expect(kept.s.decided).toEqual(["discarded"])
+
+  const failed = setup({ writeBack: async () => Promise.reject(new Error("EACCES")) })
+  await failed.fixer.adopt((await failed.toPending()).id)
+  expect(failed.s.decided).toEqual([])
 })
 
 test("采用后若删稿失败,状态仍是已采用", async () => {
