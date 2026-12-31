@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { lstat, open, realpath } from "node:fs/promises"
 import path from "node:path"
 import { Readable } from "node:stream"
@@ -23,6 +24,20 @@ const base = "/artifact/d2c/"
 export const route = `${base}*` as const
 
 const bridges = [injectSandboxShim, injectEditBridgeStyle, injectEditBridge, injectInspectStyleBridge, injectPickerBridge]
+
+// Octo's flex-tailwind export depends on three static files. Pin the HTTPS
+// asset directory by its SHA-256 so the private deployment URL stays out of source.
+const octoAssetRoot = "e5d9f83916d32f630cc97ff165ec17cd7d5bdc99eff8b0ecc2e1be2a6501fdc3"
+function prepareExport(html: string, headers: Record<string, string>) {
+  const script = html.match(/(https:\/\/[\w./-]+)\/tailwindcss-3-4-17\/index\.js(?=["'])/)
+  if (!script || createHash("sha256").update(script[1]).digest("hex") !== octoAssetRoot) return html
+  const fonts = ["HarmonyOS_Sans_SC_Medium.woff2", "HMSymbolVF.ttf"].map((file) => script[1] + "/fonts/" + file)
+  headers["Content-Security-Policy"] = headers["Content-Security-Policy"].replace("script-src 'self'", "script-src 'self' " + script[0]) +
+    "; font-src 'self' data: blob: " + fonts.join(" ")
+  // The exporter still references HTTP fonts. Only upgrade these two URLs in the served copy.
+  return fonts.reduce((doc, url) => doc.replaceAll(url.replace("https:", "http:"), url), html)
+}
+
 const extraMime: Record<string, string> = {
   ".avif": "image/avif",
   ".bmp": "image/bmp",
@@ -94,7 +109,6 @@ async function readPreview(url: string, range?: string, authorization?: string) 
   const [scope, key, folder, ...parts] = pathname.slice(base.length).split("/").map(decodeURIComponent)
   if (scope !== "session" && scope !== "output") return undefined
   if (!parts.length || [folder, ...parts].some((p) => !p || /^\.|[\\/:*?"<>|\x00-\x1f]|[. ]$/.test(p))) return undefined
-  if (!/^D2C_.{1,48}(?: \((?:[2-9]|[1-9]\d+)\))?$/u.test(folder)) return undefined
   const name = parts.join("/")
   const html = name === OctoDesignImport.htmlEntry
   const check = searchParams.get("check") === "1" && html
@@ -168,7 +182,7 @@ async function readPreview(url: string, range?: string, authorization?: string) 
     const bytes = await handle.readFile()
     // Electron adds its own editing bridges to the validated document.
     const body = html
-      ? (desktop === null ? bridges : []).reduce((doc, inject) => inject(doc), decodeHtmlBytes(bytes))
+      ? (desktop === null ? bridges : []).reduce((doc, inject) => inject(doc), prepareExport(decodeHtmlBytes(bytes), headers))
       : new Uint8Array(bytes)
     return new Response(body, { headers })
   } finally {

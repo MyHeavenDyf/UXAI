@@ -3,7 +3,7 @@ import { expect } from "bun:test"
 import { Config, ConfigProvider, Effect, Layer } from "effect"
 import { HttpClient, HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
 import * as Socket from "effect/unstable/socket/Socket"
-import { link, symlink } from "node:fs/promises"
+import { link, rename, symlink } from "node:fs/promises"
 import path from "node:path"
 import { base64Encode } from "@opencode-ai/core/util/encode"
 import { Flag } from "@opencode-ai/core/flag/flag"
@@ -102,7 +102,8 @@ for (const backend of ["Hono", "Effect"] as const) {
       const { id: sessionID } = yield* sessions.create().pipe(provideInstance(dir))
       const source = path.join(dir, ".octo", "AbCd1234", "设计 示例")
       const files = {
-        "index.html": '<html><head><link rel="stylesheet" href="css/app.css"></head><body>ok</body></html>',
+        "index.html": '<html><head><link rel="stylesheet" href="css/app.css">' +
+          '<script src="https://example.org/tailwindcss-3-4-17/index.js"></script></head><body>ok</body></html>',
         "css/app.css": 'body{background:url("../assets/图.png")}',
         "js/main.MJS": "export default 1",
         "assets/图.png": "png",
@@ -146,6 +147,12 @@ for (const backend of ["Hono", "Effect"] as const) {
         }
         const marker = path.join(root, ".octo-d2c.json")
         const tag = yield* Effect.promise(() => Bun.file(marker).text())
+        const renamed = path.join(root, "../Renamed")
+        yield* Effect.promise(() => rename(root, renamed))
+        expect(yield* (yield* request("../Renamed/index.html?check=1")).json).toEqual({ kind: "design" })
+        expect((yield* request("../Renamed/index.html")).headers["content-security-policy"]).toContain("sandbox allow-scripts;")
+        expect((yield* request("../Renamed/assets/图.png")).status).toBe(200)
+        yield* Effect.promise(() => rename(renamed, root))
         expect(yield* (yield* request("index.html?check=1")).json).toEqual({ kind: "design" })
         expect((yield* request("../D2C_missing/index.html?check=1")).status).toBe(404)
         yield* write(path.join(root, "../D2C_other/index.html"), "unmarked")
@@ -190,6 +197,7 @@ for (const backend of ["Hono", "Effect"] as const) {
         const page = yield* request("index.html")
         expect(page.status).toBe(200)
         expect(page.headers["content-security-policy"]).toContain("sandbox allow-scripts;")
+        expect(page.headers["content-security-policy"]).not.toContain("example.org")
         expect(page.headers["content-security-policy"]).toContain("default-src 'self' data: blob:; script-src 'self' 'unsafe-inline';")
         expect(yield* page.text).toContain('href="css/app.css"')
         expect(yield* (yield* request("css/app.css")).text).toContain("../assets/图.png")

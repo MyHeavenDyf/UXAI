@@ -28,13 +28,11 @@ function validName(name: unknown): name is string {
 
 const copyNumber = / \((?:[2-9]|[1-9]\d+)\)$/
 
-// 项目和会话工作区统一使用 D2C_页面名（同名追加序号）。
+// 用户可以重命名副本目录。这里仅筛选输出目录的入口，是否为设计稿由服务校验导入标记。
 export function isDesignPreviewFile(path?: string): boolean {
-  const normalized = path?.replace(/\\/g, "/")
-  const folder = normalized?.match(
-    /^(?:(?:[a-zA-Z]:)?\/(?:.*\/)?)?(?:output|\.octo\/ses_[\w-]+\/outputs)\/D2C_([^/]+)\/index\.html$/,
-  )?.[1]
-  return !!folder && (validName(folder.replace(copyNumber, "")) || validName(folder))
+  return !!path && /^(?:(?:[a-zA-Z]:)?\/(?:.*\/)?)?(?:output|\.octo\/ses_[\w-]+\/outputs)\/(?!\.)[^/]+\/index\.html$/.test(
+    path.replace(/\\/g, "/"),
+  )
 }
 
 export function designInputFromPart(part: unknown): Record<string, unknown> | undefined {

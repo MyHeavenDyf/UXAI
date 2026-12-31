@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { localDesignPreview } from "./local-design-preview"
 
 test("local D2C requests use the verified workspace, sidecar MIME and sandbox without changing ordinary HTML", async () => {
-  const folder = "D2C_首页 (2)"
+  const folder = "已改名的首页 (2)"
   const csp = "sandbox allow-scripts; default-src 'self' data: blob:; script-src 'self' 'unsafe-inline'"
   const server = Bun.serve({
     hostname: "127.0.0.1",

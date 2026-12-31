@@ -25,7 +25,10 @@ test("项目工作区 D2C 页面使用工作区定位相对资源，文件面板
   expect(new URL("assets/a.png", tab).href).toBe(
     `${sdk}/artifact/d2c/output/${base64Encode(directory)}/${encodeURIComponent(folder)}/assets/a.png`,
   )
-  for (const other of ["output/首页/index.html", "output/0123456789ab/首页-012345abcdef/index.html", "src/" + path, "output/" + path]) {
+  expect(designPreviewCandidate(directory + "/output/首页/index.html", sdk, directory)).toBe(
+    `${sdk}/artifact/d2c/output/${base64Encode(directory)}/${encodeURIComponent('首页')}/index.html`,
+  )
+  for (const other of ["output/0123456789ab/首页-012345abcdef/index.html", "src/" + path, "output/" + path]) {
     expect(designPreviewCandidate(directory + "/" + other, sdk, directory)).toBeUndefined()
   }
 })

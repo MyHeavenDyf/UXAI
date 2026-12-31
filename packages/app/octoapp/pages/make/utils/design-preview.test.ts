@@ -232,13 +232,14 @@ test("拒绝目录穿越、旧格式路径和不匹配的文件类型", () => {
     preview.path,
     ".octo/a2x-3Y_4/" + preview.path,
     "/repo/output/1234567890ab/首页 PC-adc644022caf/index.html",
-    "/repo/.octo/ses_1234567890abcde/outputs/首页 PC-adc644022caf/index.html",
-    "/repo/output/首页/index.html",
-    "/repo/output/D2C_/index.html",
+    "/repo/output/../index.html",
+    "/repo/output/.hidden/index.html",
     "/repo/output/D2C_首页/dir/index.html",
     "/repo/output/D2C_首页/index.html.bak",
   ])
     expect(isDesignPreviewFile(path)).toBe(false)
+  expect(isDesignPreviewFile("/repo/.octo/ses_1234567890abcde/outputs/已改名/index.html")).toBe(true)
+  expect(isDesignPreviewFile("/repo/output/首页/index.html")).toBe(true)
 })
 
 test("设计文件找不到时展示文件名，隐藏 Windows 路径、目录建议和旧占位符", () => {

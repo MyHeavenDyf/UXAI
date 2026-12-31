@@ -23,7 +23,7 @@ export async function localDesignPreview(file: string, check: boolean, sidecar: 
     if (!url.pathname.startsWith(root.pathname)) return new Response(null, { status: 404 })
     return serve(url, sidecar, request)
   }
-  const match = /^(.*)\/(output|\.octo\/(ses_[\w-]+)\/outputs)\/(D2C_[^/]+)\/(.+)$/i.exec(resolve(file).split(sep).join("/"))
+  const match = /^(.*)\/(output|\.octo\/(ses_[\w-]+)\/outputs)\/(?!\.)([^/]+)\/(.+)$/i.exec(resolve(file).split(sep).join("/"))
   if (!match) return
   const [, prefix, scope, session, folder, name] = match
   const directory = resolve(prefix + "/")
