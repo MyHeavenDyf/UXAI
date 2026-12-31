@@ -1091,6 +1091,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             : artifactTracking ? structuredClone(requestedArgs) : requestedArgs
           if (turn && designTool && typeof args.input === "string" && !args.file && !args.task) {
             const code = OctoDesignImport.inputCode(args.input.trim())
+            // The MCP writes into projectRoot/.octo before the importer can validate its result.
+            if (code && design) args.projectRoot = design.directory
             if (code) (turn.sourceCodes ??= new Set()).add(code)
           }
           input.processor.observeTool(opts.toolCallId, { executionStartedAt: Date.now() })

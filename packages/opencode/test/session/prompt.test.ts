@@ -3808,7 +3808,8 @@ itDesign.live(
         yield* Effect.promise(() => Bun.write(source, "original"))
         // 即使派发给 octo_code 且用户表述非固定句式，只要 octo-mcp 落盘 HTML 就立即停下并总结剩余需求。
         yield* llm.tool("task", { description: "import design", prompt: text, subagent_type: "octo_code" })
-        yield* llm.tool(designTool, { input: "d4Sc9e87", projectRoot: dir })
+        // A delegated model may confuse the artifact folder with the workspace root.
+        yield* llm.tool(designTool, { input: "d4Sc9e87", projectRoot: path.join(dir, ".octo", chat.id, "outputs") })
         yield* llm.text("设计稿已导入，右侧可以查看原始页面。\n\n以下需求尚未执行：\n- 将顶部导航改为深色\n- 增加搜索框\n\n确认预览后，回复「继续」即可进行修改。")
         const reply = yield* prompt.prompt({ ...request, parts: [{ type: "text", text, metadata }] })
         const [child] = yield* sessions.children(chat.id)
