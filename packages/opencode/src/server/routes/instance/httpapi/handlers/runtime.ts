@@ -22,6 +22,7 @@ import { engineForSession } from "@/runtime/engine"
 import { RuntimeSessionMap } from "@/runtime/session-map"
 import { fromSessionEvent } from "@/runtime/events"
 import {
+  abortAndConfirmSessionDetailed,
   createRuntimeTeamTask,
   exportRuntimeSessionLog,
   getRuntimeCapabilities,
@@ -627,6 +628,18 @@ export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", 
           // that really owns the session, never "any runtime of this process".
           const runtime = yield* Effect.promise(() => runtimeForSession(mapping.dshSessionID, mapping.directory))
           return yield* Effect.promise(() => runtime.cancel(mapping.dshSessionID))
+        }),
+      )
+      .handle("stop", (ctx) =>
+        Effect.gen(function* () {
+          if (!runtimeEnabled()) return yield* Effect.fail(disabled())
+          const sessionID = ctx.params.sessionID
+          const mapping = mappingFor(sessionID)
+          if (!mapping) return yield* Effect.fail(notMapped(sessionID))
+          // C05: `cancel` only acknowledges; a stop has to say whether the family
+          // really went idle and no turn started after the request.
+          const outcome = yield* Effect.promise(() => abortAndConfirmSessionDetailed(sessionID))
+          return { outcome }
         }),
       )
       .handleRaw(

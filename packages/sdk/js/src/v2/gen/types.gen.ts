@@ -2147,6 +2147,7 @@ export type RuntimeStatus = {
   error?: string
   profile?: string
   dshHome?: string
+  dshVersion?: string
 }
 
 export type RuntimeDisabledError = {
@@ -11995,6 +11996,42 @@ export type RuntimeCancelResponses = {
 }
 
 export type RuntimeCancelResponse = RuntimeCancelResponses[keyof RuntimeCancelResponses]
+
+export type RuntimeStopData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/runtime/session/{sessionID}/stop"
+}
+
+export type RuntimeStopErrors = {
+  /**
+   * RuntimeSessionNotMappedError
+   */
+  404: RuntimeSessionNotMappedError
+  /**
+   * RuntimeDisabledError
+   */
+  503: RuntimeDisabledError
+}
+
+export type RuntimeStopError = RuntimeStopErrors[keyof RuntimeStopErrors]
+
+export type RuntimeStopResponses = {
+  /**
+   * Confirmed stop outcome
+   */
+  200: {
+    outcome: "stopped" | "unconfirmed" | "no-runtime" | "unavailable"
+  }
+}
+
+export type RuntimeStopResponse = RuntimeStopResponses[keyof RuntimeStopResponses]
 
 export type RuntimeProjectionData = {
   body?: never

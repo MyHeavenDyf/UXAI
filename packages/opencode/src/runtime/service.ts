@@ -73,6 +73,8 @@ export type RuntimeStatus = {
   error?: string
   profile?: string
   dshHome?: string
+  /** C22: the DSH version the last started runtime launched, for diagnostics. */
+  dshVersion?: string
   modelBridge?: string
   toolBridge?: string
   mcpBridge?: string
@@ -150,6 +152,8 @@ const starting = new Map<string, Promise<RuntimeEntry>>()
 /** dshSessionID → runtime key that serves its turns (refreshed on every prompt). */
 const sessionOwners = new Map<string, string>()
 let lastError: string | undefined
+/** C22: the DSH version the last started runtime launched, for diagnostics. */
+let lastDshVersion: string | undefined
 /**
  * Periodic lease-expiry sweep for running steps whose owner is gone or silent.
  *
@@ -695,6 +699,7 @@ export function runtimeStatus(): RuntimeStatus {
     ...(lastError === undefined ? {} : { error: lastError }),
     ...(primary === undefined ? {} : { profile: primary.profile }),
     ...(Flag.OPENCODE_RUNTIME_DSH_HOME === undefined ? {} : { dshHome: Flag.OPENCODE_RUNTIME_DSH_HOME }),
+    ...(lastDshVersion === undefined ? {} : { dshVersion: lastDshVersion }),
     ...(primary === undefined ? {} : { modelBridge: primary.bridges.model.url }),
     ...(primary === undefined ? {} : { toolBridge: primary.bridges.tool.url }),
     ...(primary === undefined ? {} : { mcpBridge: primary.bridges.mcp.url }),
@@ -941,6 +946,7 @@ async function startRuntime(
       // M10-B-2: 0.3 moved several rows into the bundles and changed their shapes, so
       // the profile is written for the DSH version this runtime actually launches.
       const dshVersion = await readDshVersion(dshBin)
+      lastDshVersion = dshVersion
       const startupWaitMs = parseStartupWaitMs(Flag.OPENCODE_RUNTIME_STARTUP_WAIT_MS)
       const provider = route.provider
       const model = route.model

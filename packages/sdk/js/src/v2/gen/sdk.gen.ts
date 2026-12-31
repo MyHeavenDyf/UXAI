@@ -252,6 +252,8 @@ import type {
   RuntimeSessionToolsErrors,
   RuntimeSessionToolsResponses,
   RuntimeStatusResponses,
+  RuntimeStopErrors,
+  RuntimeStopResponses,
   RuntimeSubagentInterruptErrors,
   RuntimeSubagentInterruptResponses,
   RuntimeSubagentTreeErrors,
@@ -9138,6 +9140,33 @@ export class Runtime2 extends HeyApiClient {
     )
     return (options?.client ?? this.client).post<RuntimeCancelResponses, RuntimeCancelErrors, ThrowOnError>({
       url: "/experimental/runtime/session/{sessionID}/cancel",
+      ...options,
+      ...params,
+    })
+  }
+
+  public stop<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<RuntimeStopResponses, RuntimeStopErrors, ThrowOnError>({
+      url: "/experimental/runtime/session/{sessionID}/stop",
       ...options,
       ...params,
     })

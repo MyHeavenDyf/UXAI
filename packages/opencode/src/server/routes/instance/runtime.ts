@@ -18,6 +18,7 @@ import {
 import { Instance } from "@/project/instance"
 import { buildMessageViews, readTokenUsage } from "@/runtime/read-model"
 import {
+  abortAndConfirmSessionDetailed,
   createRuntimeTeamTask,
   exportRuntimeSessionLog,
   getRuntimeAgentInstances,
@@ -851,6 +852,35 @@ export const RuntimeRoutes = () =>
         // really owns the session, never "any runtime of this process".
         const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
         return c.json(await runtime.cancel(mapping.dshSessionID))
+      },
+    )
+    .post(
+      "/session/:sessionID/stop",
+      describeRoute({
+        summary: "Stop a DSH session family and confirm the outcome",
+        description:
+          "Drains admitted submits, aborts the session family, clears its queue and reports whether the stop was confirmed. `unconfirmed` and `unavailable` mean a turn may still run, so the caller must not report a stop as finished for them.",
+        operationId: "runtime.stop",
+        responses: {
+          200: {
+            description: "Confirmed stop outcome",
+            content: {
+              "application/json": {
+                schema: resolver(z.object({ outcome: z.enum(["stopped", "unconfirmed", "no-runtime", "unavailable"]) })),
+              },
+            },
+          },
+        },
+      }),
+      validator("param", z.object({ sessionID: SessionID.zod })),
+      async (c) => {
+        if (!runtimeEnabled()) return c.json(disabled(), 503)
+        const { sessionID } = c.req.valid("param")
+        const mapping = mappingFor(sessionID)
+        if (!mapping) return c.json(notMapped(sessionID), 404)
+        // C05: `cancel` only acknowledges; a stop has to say whether the family
+        // really went idle and no turn started after the request.
+        return c.json({ outcome: await abortAndConfirmSessionDetailed(sessionID) })
       },
     )
     .get(

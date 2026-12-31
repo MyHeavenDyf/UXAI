@@ -15,6 +15,7 @@ export const RuntimePaths = {
   usage: "/experimental/runtime/session/:sessionID/usage",
   prompt: "/experimental/runtime/session/:sessionID/prompt",
   cancel: "/experimental/runtime/session/:sessionID/cancel",
+  stop: "/experimental/runtime/session/:sessionID/stop",
   events: "/experimental/runtime/session/:sessionID/events",
   trace: "/experimental/runtime/session/:sessionID/trace",
   workflowTrace: "/experimental/runtime/session/:sessionID/workflow-trace",
@@ -52,6 +53,8 @@ const RuntimeStatus = Schema.Struct({
   error: Schema.optional(Schema.String),
   profile: Schema.optional(Schema.String),
   dshHome: Schema.optional(Schema.String),
+  /** C22: the DSH version the last started runtime launched. */
+  dshVersion: Schema.optional(Schema.String),
 }).annotate({ identifier: "RuntimeStatus" })
 
 const UnknownRecord = Schema.Record(Schema.String, Schema.Unknown)
@@ -247,6 +250,17 @@ export const RuntimeApi = HttpApi.make("runtime").add(
       HttpApiEndpoint.post("cancel", RuntimePaths.cancel, {
         params: { sessionID: Schema.String },
         success: described(Schema.Struct({ accepted: Schema.Boolean }), "Cancellation acknowledgement"),
+        error: [RuntimeDisabledError, RuntimeSessionNotMappedError],
+      }),
+      // C05: `cancel` only acknowledges. A stop confirms whether the family
+      // really went idle and no turn started after the request, so the UI can
+      // tell a finished stop from one that may still be running.
+      HttpApiEndpoint.post("stop", RuntimePaths.stop, {
+        params: { sessionID: Schema.String },
+        success: described(
+          Schema.Struct({ outcome: Schema.Literals(["stopped", "unconfirmed", "no-runtime", "unavailable"]) }),
+          "Confirmed stop outcome",
+        ),
         error: [RuntimeDisabledError, RuntimeSessionNotMappedError],
       }),
       HttpApiEndpoint.get("projection", RuntimePaths.projection, {

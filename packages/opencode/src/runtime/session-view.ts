@@ -775,6 +775,25 @@ const MIN_PAGE_WINDOW = 200
 const MAX_PAGE_WINDOW_EVENTS = 100_000
 
 /**
+ * L-03: whether the tail window must grow before this page can be answered.
+ *
+ * The decision has to use the rows that survive the `before` filter. A window
+ * anchored at the tail can hold plenty of rows newer than the cursor and still
+ * contain no older row, which answered "no more history" while older events
+ * existed — the reason a long session could not reach its earliest messages.
+ */
+export function pageWindowNeedsGrowth(input: {
+  olderRows: number
+  limit: number
+  from: number
+  windowSize: number
+}) {
+  if (input.olderRows > input.limit) return false
+  if (input.from === 0) return false
+  return input.windowSize < MAX_PAGE_WINDOW_EVENTS
+}
+
+/**
  * One page of a DSH session's history, with the same cursor semantics as the
  * in-tree reader: `before` is an opaque cursor over `(time, id)`, the page holds
  * the newest `limit` rows older than it, and `cursor` points at the oldest row
@@ -814,33 +833,35 @@ export async function pageRuntimeSessionMessages(
   // cursor page's window is never smaller than before this change (and never
   // smaller than the window that produced its cursor), so the boundary a
   // cursor walk sees is unchanged.
+  const boundaryInput = input.before ? MessageV2.cursor.decode(input.before) : undefined
+  // Same comparator as the sort below: id ties are broken by `localeCompare`.
+  const olderThanBoundary = (rows: MessageV2.WithParts[]) =>
+    boundaryInput
+      ? rows.filter(
+          (row) =>
+            timeOf(row) < boundaryInput.time ||
+            (timeOf(row) === boundaryInput.time && row.info.id.localeCompare(boundaryInput.id) < 0),
+        )
+      : rows
   let windowSize =
     input.before === undefined ? Math.max(MIN_PAGE_WINDOW, input.limit * 4) : Math.max(HISTORY_PAGE, input.limit * 8)
-  let rows: MessageV2.WithParts[] = []
+  let older: MessageV2.WithParts[] = []
   for (;;) {
     const lastSeq = projection?.lastSeq ?? 0
     const from = Math.max(0, lastSeq - windowSize)
     const page = await readSessionEvents(runtime.control, mapping.dshSessionID, from, windowSize + 1)
-    rows = MessageOverlay.apply(
+    const rows = MessageOverlay.apply(
       octoSessionID,
       toWithParts(page.events, octoSessionID, projectionOptions(mapping.directory, mapping.agent)),
     )
-    // The break conditions are the original ones (`rows.length > limit` or the
-    // window already starts at seq 0) plus the event ceiling: at the ceiling the
-    // rows already read are returned with the same `more`/cursor computation
-    // below, instead of doubling until the whole log is read.
-    if (rows.length > input.limit || from === 0 || windowSize >= MAX_PAGE_WINDOW_EVENTS) break
+    // L-03: grow until the window reaches below the cursor, not merely until it
+    // holds `limit` rows. At the ceiling the rows already read are returned
+    // with the same `more`/cursor computation below, instead of doubling until
+    // the whole log is read.
+    older = olderThanBoundary(rows)
+    if (!pageWindowNeedsGrowth({ olderRows: older.length, limit: input.limit, from, windowSize })) break
     windowSize *= 2
   }
-  const boundaryInput = input.before ? MessageV2.cursor.decode(input.before) : undefined
-  // Same comparator as the sort below: id ties are broken by `localeCompare`.
-  const older = boundaryInput
-    ? rows.filter(
-        (row) =>
-          timeOf(row) < boundaryInput.time ||
-          (timeOf(row) === boundaryInput.time && row.info.id.localeCompare(boundaryInput.id) < 0),
-      )
-    : rows
   const ordered = [...older].sort((a, b) => timeOf(a) - timeOf(b) || a.info.id.localeCompare(b.info.id))
   const more = ordered.length > input.limit
   const items = more ? ordered.slice(ordered.length - input.limit) : ordered
