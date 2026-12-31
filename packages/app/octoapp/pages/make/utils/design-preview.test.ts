@@ -68,11 +68,16 @@ test("本轮确认设计来源后才隐藏消息、子任务与文件路径，�
     const labeled = designTurnRedactor("分享口令 AbCdEfGh", source)!
     expect(labeled("读取 abcdefgh.zip")).toBe("读取 ***.zip")
   }
+  const make = [{ type: "text", metadata: { octoDesignScope: "project" } }]
   expect(designTurnRedactor("保留模板 ##SECTION1##", [])).toBeUndefined()
-  expect(designTurnRedactor("##AbCd1234##", [])!("##AbCd1234##")).toBe("***")
+  expect(designTurnRedactor("##AbCd1234##", [])).toBeUndefined()
+  for (const parts of [[], make]) {
+    expect(designTurnRedactor("Design 文档，保留 ##abcdefgh##", [], parts)).toBeUndefined()
+  }
+  expect(designTurnRedactor("##AbCd1234##", [], make)!("##AbCd1234##")).toBe("***")
   expect(designTurnRedactor("对照设计稿读取 report12.md", [])).toBeUndefined()
-  expect(designTurnRedactor("分享口令 AbCdEfGh", [])!("分享口令 AbCdEfGh")).toBe("分享口令 ***")
-  expect(designTurnRedactor("下载 ##AbCd1234## 的设计稿", [])!("AbCd1234")).toBe("***")
+  expect(designTurnRedactor("分享口令 AbCdEfGh", [], make)!("分享口令 AbCdEfGh")).toBe("分享口令 ***")
+  expect(designTurnRedactor("下载 ##AbCd1234## 的设计稿", [pending], make)!("AbCd1234")).toBe("***")
   for (const redact of [designTurnRedactor("##a2x-3Y_4##", [pending]), designTurnRedactor("说明", [wrapped])]) {
     expect(redact!("子任务 a2x-3Y_4")).toBe("子任务 ***")
   }

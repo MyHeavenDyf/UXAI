@@ -1730,7 +1730,7 @@ export function InsightTurn(props: {
     const current = designTurnRedactor(userText(), [
       ...assistantParts(),
       ...subtasks().flatMap((task) => task.childMessages.flatMap((message) => partStore[message.id] ?? [])),
-    ])
+    ], partStore[props.messageID])
     const previous = previousCopy()
     return current && previous ? (text: string) => current(previous(text)) : current ?? previous
   })
