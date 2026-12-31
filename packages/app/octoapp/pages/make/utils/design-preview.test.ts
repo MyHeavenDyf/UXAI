@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import {
   createDesignPreviewListener,
   designCommandPart,
+  designCopyRedactor,
   designInputFromPart,
   designPreviewFromPart,
   designTurnRedactor,
@@ -65,9 +66,26 @@ test("本轮确认设计来源后才隐藏消息、子任务与文件路径，�
     expect(redact(text)).toBe("*** 示例")
     expect(redact(path)).toBe("设计文件 index.html")
   }
-  for (const redact of [designTurnRedactor("##a2x-3Y_4##", []), designTurnRedactor("说明", [wrapped])]) {
+  expect(designTurnRedactor("保留模板 ##SECTION1##", [])).toBeUndefined()
+  for (const redact of [designTurnRedactor("##a2x-3Y_4##", [pending]), designTurnRedactor("说明", [wrapped])]) {
     expect(redact!("子任务 a2x-3Y_4")).toBe("子任务 ***")
   }
+})
+
+test("后续编辑仅隐藏当前工作区和会话内已确认副本的目录，不改普通模板、同名文件或其他副本", () => {
+  const pending = { type: "text", metadata: { octo: { designPending: { preview } } } }
+  const redact = designCopyRedactor([pending], preview.sessionID, "/project")!
+  expect(redact(sessionFile)).toBe(preview.path)
+  expect(redact(sessionFile.replace("index.html", "assets/icon.svg"))).toBe("D2C_首页 PC/assets/icon.svg")
+  expect(redact(sessionFile.slice("/project/".length))).toBe(preview.path)
+  for (const text of ["##SECTION1##", sessionFile.replace("首页 PC", "首页 PC (2)"), sessionFile.replace("/project", "/other"), sessionFile.replace(preview.sessionID, "ses_other")]) {
+    expect(redact(text)).toBe(text)
+  }
+  expect(designCopyRedactor([pending], "ses_other", "/project")).toBeUndefined()
+  expect(designCopyRedactor([part], preview.sessionID, "/project")).toBeUndefined()
+  expect(designCopyRedactor([pending], preview.sessionID, "D:\\工作区")!(
+    sessionFile.replace("/project", "D:\\工作区").replaceAll("/", "\\"),
+  )).toBe("D2C_首页 PC\\index.html")
 })
 
 test("仅实时完成时打开当前主会话，重放、重试或已切走的会话不抢焦点", () => {

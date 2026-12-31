@@ -1,5 +1,6 @@
 import type { AssistantMessage, Message } from "@opencode-ai/sdk/v2/client"
 import type { SessionStatus } from "@opencode-ai/sdk/v2"
+import { Binary } from "@opencode-ai/core/util/binary"
 import { useData, useI18n } from "@opencode-ai/ui/context"
 import { isRecoveryContinuing, latestAssistantError, resolveErrorPresentation } from "@opencode-ai/ui/error-presentation"
 import { Spinner } from "@opencode-ai/ui/spinner"
@@ -47,7 +48,7 @@ import { ExpandableBubble } from "@/components/expandable-bubble"
 import { ToolCallGroupCard, type ToolCallInfo } from "./tool-call-card"
 import { resolveToolStatus, type ToolStatusContext } from "../utils/tool-interruption"
 import { FileOpsSummary } from "./file-ops-summary"
-import { designTurnRedactor } from "../utils/design-preview"
+import { designCopyRedactor, designTurnRedactor } from "../utils/design-preview"
 import { getFileIcon } from "../icons/file-type-icons"
 import { kindFromMime, mimeFromFilename } from "./attachment-bar"
 import { isElectronDesktop, pathToLocalUrl } from "../utils/artifact-file-api"
@@ -691,7 +692,7 @@ function WaitingPill(props: {
 
 const PRODUCED_FILES_MAX_VISIBLE = 3
 
-function ProducedFilesList(props: { files: Array<{ path: string; name: string }>; onOpenFile?: (path: string) => void }): JSX.Element {
+function ProducedFilesList(props: { files: Array<{ path: string; name: string }>; onOpenFile?: (path: string) => void; redactText: (text: string) => string }): JSX.Element {
   const [expanded, setExpanded] = createSignal(false)
   const hasOverflow = createMemo(() => props.files.length > PRODUCED_FILES_MAX_VISIBLE)
   const visibleFiles = createMemo(() =>
@@ -743,7 +744,7 @@ function ProducedFilesList(props: { files: Array<{ path: string; name: string }>
           {(file) => (
             <button
               type="button"
-              title={file.path}
+              title={props.redactText(file.path)}
               onClick={() => props.onOpenFile?.(file.path)}
               class="flex items-center gap-1.5 text-xs"
               style={{ background: "transparent", border: "none", padding: 0, cursor: "pointer", "text-align": "left" }}
@@ -752,7 +753,7 @@ function ProducedFilesList(props: { files: Array<{ path: string; name: string }>
                 <rect x="2" y="1" width="8" height="10" rx="1" stroke="currentColor" stroke-width="1" />
                 <path d="M5 4h3M5 6h3M5 8h2" stroke="currentColor" stroke-width="0.7" />
               </svg>
-              <span class="truncate" style={{ color: "var(--octo-text-primary)" }}>{file.name}</span>
+              <span class="truncate" style={{ color: "var(--octo-text-primary)" }}>{props.redactText(file.name)}</span>
             </button>
           )}
         </For>
@@ -1713,11 +1714,18 @@ export function InsightTurn(props: {
     subtaskViews.clear()
   })
 
+  // 与后端的副本交接一致，仅检查紧邻本轮的上一条助手消息。
+  const previousCopy = createMemo(() => {
+    const messages = msgStore?.[props.sessionID] ?? []
+    const current = Binary.search(messages, props.messageID, (message) => message.id)
+    const previous = current.found && messages[current.index - 1]
+    if (previous && previous.role === "assistant") return designCopyRedactor(partStore[previous.id], props.sessionID, data.directory)
+  })
   // 只看本轮已切分的子任务，复用子会话时不继承历史设计稿。仅处理显示副本。
   const redact = createMemo(() => props.redactText ?? designTurnRedactor(userText(), [
     ...assistantParts(),
     ...subtasks().flatMap((task) => task.childMessages.flatMap((message) => partStore[message.id] ?? [])),
-  ]))
+  ]) ?? previousCopy())
   function display(text: string) {
     return redact()?.(text) ?? text
   }
@@ -2680,8 +2688,8 @@ export function InsightTurn(props: {
                     <div class="flex items-center justify-between" style={{ gap: "8px" }}>
                       <div class="flex items-center" style={{ gap: "6px", "min-width": "0" }}>
                         {artifact.created ? <IconTrash size={14} /> : <IconEdit size={14} />}
-                        <span class="truncate" title={artifact.path} style={{ "text-decoration": "line-through", color: "rgba(0,0,0,0.6)", "font-size": "14px", "line-height": "22px" }}>
-                          {artifact.path.split(/[/\\]/).pop()}
+                        <span class="truncate" title={display(artifact.path)} style={{ "text-decoration": "line-through", color: "rgba(0,0,0,0.6)", "font-size": "14px", "line-height": "22px" }}>
+                          {display(artifact.path).split(/[/\\]/).pop()}
                         </span>
                       </div>
                       <span style={{ color: "rgba(0,0,0,0.6)", "font-size": "14px", "line-height": "22px", "flex-shrink": "0" }}>{artifact.created ? "将被删除" : "将被修改"}</span>
@@ -3113,7 +3121,7 @@ export function InsightTurn(props: {
 
       {/* 产出文件列表 */}
       <Show when={!showGenerating() && producedFiles().length > 0}>
-        <ProducedFilesList files={producedFiles()} onOpenFile={props.onOpenLocalFile} />
+        <ProducedFilesList files={producedFiles()} onOpenFile={props.onOpenLocalFile} redactText={display} />
       </Show>
         </div>
       </Show>
@@ -3278,7 +3286,7 @@ export function InsightTurn(props: {
           const isPartial = genCard.content.length === 0
           return (
             <div
-              title={genCard.type === "link" ? genCard.content : undefined}
+              title={genCard.type === "link" ? display(genCard.content) : undefined}
               style={{
                 "border-radius": "12px",
                 padding: "16px 20px",
@@ -3293,7 +3301,7 @@ export function InsightTurn(props: {
                   <img src={cardTypeIconSrc(genCard.type)} width={28} height={28} alt="" />
                 </span>
                 <div class="flex flex-col min-w-0 flex-1" style={{ gap: "0" }}>
-                  <span class="truncate" style={{ color: "rgb(25,25,25)", "font-size": "14px", "line-height": "22px", "font-weight": 500 }}>{genCard.title}</span>
+                  <span class="truncate" style={{ color: "rgb(25,25,25)", "font-size": "14px", "line-height": "22px", "font-weight": 500 }}>{display(genCard.title)}</span>
                   <span style={{ color: "#777", "font-size": "12px", "line-height": "22px" }}>
                     {isPartial ? "等待内容…" : "生成中…"}
                   </span>

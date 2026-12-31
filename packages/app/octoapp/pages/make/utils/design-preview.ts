@@ -68,12 +68,18 @@ export function designCommandPart(prefix: string, scope: DesignPreview["scope"],
   }
 }
 
-export function hasPendingDesign(parts?: readonly unknown[]) {
-  return parts?.some((part) => {
-    if (!record(part) || part.type !== "text" || !record(part.metadata)) return false
+function pendingPreview(parts?: readonly unknown[]) {
+  for (const part of parts ?? []) {
+    if (!record(part) || part.type !== "text" || !record(part.metadata)) continue
     const octo = part.metadata.octo
-    return record(octo) && record(octo.designPending) && !!parseDesignPreview(octo.designPending.preview)
-  }) ?? false
+    if (!record(octo) || !record(octo.designPending)) continue
+    const preview = parseDesignPreview(octo.designPending.preview)
+    if (preview) return preview
+  }
+}
+
+export function hasPendingDesign(parts?: readonly unknown[]) {
+  return !!pendingPreview(parts)
 }
 
 function parseDesignPreview(preview: unknown): DesignPreview | undefined {
@@ -163,8 +169,8 @@ export function redactDesignText(text: string, input?: Record<string, unknown>) 
 
 export function designTurnRedactor(userText: string, parts: readonly unknown[]) {
   const inputs = parts.map(designInputFromPart).filter((input) => input !== undefined)
+  if (!inputs.length && !hasPendingDesign(parts)) return
   const wrapped = Array.from(userText.matchAll(/##([\w-]{8})##/g), (m) => m[1])
-  if (!inputs.length && !wrapped.length && !hasPendingDesign(parts)) return
   // 后端可能补齐工具参数。仅在已确认来源、且参数中没有口令时从本轮用户文本取候选值。
   const bare = inputs.some((input) => input.input) || wrapped.length ? [] :
     userText.split(/[^\w-]+/).filter((word) => designCode.test(word) && /[a-z]/i.test(word) && /\d/.test(word))
@@ -172,6 +178,18 @@ export function designTurnRedactor(userText: string, parts: readonly unknown[]) 
   return (text: string) => sources.length
     ? sources.reduce((value, input) => redactDesignText(value, input), text)
     : redactDesignText(text)
+}
+
+// 继续编辑时只隐藏已交付副本的内部前缀，不把本轮普通文本视为口令。
+export function designCopyRedactor(parts: readonly unknown[] | undefined, sessionID: string, directory: string) {
+  const preview = pendingPreview(parts)
+  if (!preview || preview.sessionID !== sessionID || !directory) return
+  const folder = preview.path.slice(0, preview.path.lastIndexOf("/"))
+  const relative = preview.scope === "session" ? `.octo/${sessionID}/outputs/${folder}` : folder
+  const pattern = (path: string) => path.split(/[/\\]/).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(String.raw`[/\\]+`)
+  const root = pattern(directory.replace(/[/\\]+$/, ""))
+  const prefix = new RegExp(String.raw`(?<![\w./\\-])(?:(?:${root}|\.)[/\\]+)?${pattern(relative)}(?=[/\\]|$)`, "g")
+  return (text: string) => text.replace(prefix, () => folder)
 }
 
 export function designToolRedactor(calls: readonly { name: string; input?: Record<string, unknown> }[]) {
