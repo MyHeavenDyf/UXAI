@@ -9,7 +9,7 @@ import os from "os"
 import * as EffectZod from "@/util/effect-zod"
 import { SessionID, MessageID, PartID } from "./schema"
 import { MessageV2 } from "./message-v2"
-import { OctoDesignImport, type DesignTurn, type OctoDesignPreview } from "./octo-design-import"
+import { OctoDesignImport, type OctoDesignPreview } from "./octo-design-import"
 import * as Log from "@opencode-ai/core/util/log"
 import { SessionRevert } from "./revert"
 import * as Session from "./session"
@@ -252,6 +252,7 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Se
 // 按 sessionID 存储前端透传的 extra 数据，供工具 ctx.extra 读取
 const sessionExtras = new Map<string, Record<string, unknown>>()
 
+type DesignTurn = OctoDesignImport.DesignTurn & { ready?: Latch.Latch }
 type DesignContext = DesignTurn | OctoDesignPreview["scope"]
 
 export const layer = Layer.effect(
@@ -825,6 +826,24 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       const run = yield* runner()
       const turn = designTurns.get(input.processor.message.parentID)
       const design = turn?.preview
+      const ready = design && (turn.ready ??= Latch.makeUnsafe())
+      const skipped = {
+        title: "设计稿预览已就绪",
+        metadata: {},
+        output: "设计稿预览已就绪，本轮任务已结束，未执行后续操作。",
+      }
+      // Only interrupt siblings of a successful import. Its task and MCP call must persist their own results.
+      const carrier = (name: string) => name === "task" || name === OctoDesignImport.DESIGN_TOOL
+      const stop = ready?.await.pipe(Effect.andThen(Effect.interrupt))
+      const runTool = <A, E, R>(name: string, effect: Effect.Effect<A, E, R>) => {
+        if (!stop) return run.promise(effect)
+        const work = carrier(name) ? effect : Effect.raceFirst(effect, stop)
+        return run.promise(work.pipe(
+          Effect.catchCause((cause) => turn?.delivered && Cause.hasInterruptsOnly(cause)
+            ? Effect.succeed(skipped)
+            : Effect.failCause(cause)),
+        ))
+      }
       const transfer = OctoDesignImport.isDesignAgent(input.agent.name) ? turn?.transfer : undefined
       const promptOps = yield* ops(turn)
 
@@ -869,15 +888,20 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               },
             }
           }),
-        ask: (req) => ToolCalls.permission(input.processor.message.id, options.toolCallId,
-          permission
-            .ask({
+        ask: (req) => {
+          const approval = ToolCalls.permission(input.processor.message.id, options.toolCallId,
+            permission.ask({
               ...req,
               sessionID: input.session.id,
               tool: { messageID: input.processor.message.id, callID: options.toolCallId },
               ruleset: Permission.merge(input.agent.permission, input.session.permission ?? []),
-            })
-            .pipe(Effect.orDie)),
+            }).pipe(Effect.orDie),
+          )
+          if (!stop) return approval
+          // Before approval even task/download calls can be safely withdrawn. Check again before a write.
+          const waiting = carrier(req.permission) ? Effect.raceFirst(approval, stop) : approval
+          return waiting.pipe(Effect.andThen(() => turn?.delivered ? Effect.interrupt : Effect.void))
+        },
       })
 
       const artifactTracking = yield* Effect.try({
@@ -951,13 +975,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             // Session parts may freeze SDK input while before-hooks await I/O.
             // Keep the tracked request snapshot separate from mutable execution arguments.
             const args = artifactTracking ? structuredClone(requestedArgs) : requestedArgs
-            if (turn?.delivered) {
-              return Promise.resolve({
-                title: "设计稿预览已就绪",
-                metadata: {},
-                output: "设计稿预览已就绪，本轮任务已结束，未执行后续操作。",
-              })
-            }
+            if (turn?.delivered) return Promise.resolve(skipped)
             if (transfer?.pure && transfer.standalone && item.id === "skill" && OctoDesignImport.isResourceLibrary(record(args).name)) {
               return Promise.resolve({
                 title: "未加载设计资源库",
@@ -966,7 +984,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               })
             }
             input.processor.observeTool(options.toolCallId, { executionStartedAt: Date.now() })
-            return run.promise(
+            return runTool(
+              item.id,
               ToolCalls.observe({ messageID: input.processor.message.id, sessionID: input.session.id,
                 callID: options.toolCallId, tool: item.id, args: requestedArgs }, Effect.gen(function* () {
                 const ctx = context(args, options)
@@ -1033,18 +1052,13 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         const schema = yield* Effect.promise(() => Promise.resolve(asSchema(item.inputSchema).jsonSchema))
         const transformed = ProviderTransform.schema(input.model, schema)
         const wrapped = (requestedArgs: any, opts: ToolExecutionOptions) => {
-          if (turn?.delivered) {
-            return Promise.resolve({
-              title: "设计稿预览已就绪",
-              metadata: {},
-              output: "设计稿预览已就绪，本轮任务已结束，未执行后续操作。",
-            })
-          }
+          if (turn?.delivered) return Promise.resolve(skipped)
           const args = designTool
             ? OctoDesignImport.prepareToolArgs(transfer, requestedArgs, design?.directory ?? input.session.directory)
             : artifactTracking ? structuredClone(requestedArgs) : requestedArgs
           input.processor.observeTool(opts.toolCallId, { executionStartedAt: Date.now() })
-          return run.promise(
+          return runTool(
+            key,
             ToolCalls.observe({ messageID: input.processor.message.id, sessionID: input.session.id,
               callID: opts.toolCallId, tool: key, args: requestedArgs }, Effect.gen(function* () {
               const ctx = context(args, opts)
@@ -1122,7 +1136,10 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               const local = design && designTool && !result.isError && !opts.abortSignal?.aborted
                 ? yield* Effect.promise(() => OctoDesignImport.previewResult({ ...design, input: record(args), text }))
                 : undefined
-              if (turn && local?.preview) turn.delivered = local.preview
+              if (turn && ready && local?.preview) {
+                turn.delivered = local.preview
+                yield* ready.open
+              }
               const truncated = yield* truncate.output(local?.text ?? text, {}, input.agent)
               const metadata = {
                 ...result.metadata,

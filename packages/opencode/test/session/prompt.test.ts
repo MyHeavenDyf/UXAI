@@ -3639,6 +3639,65 @@ itDesign.live(
 )
 
 itDesign.live(
+  "Octo delivery withdraws a concurrent edit approval but keeps the next ordinary edit usable",
+  () =>
+    provideTmpdirServer(
+      ({ dir, llm }) => Effect.gen(function* () {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const permission = yield* Permission.Service
+        const chat = yield* sessions.create({
+          title: "Concurrent design and edit",
+          permission: [designTool, "edit"].map((permission) => ({ permission, pattern: "*", action: "ask" as const })),
+        })
+        const filePath = path.join(dir, "nav.html")
+        yield* Effect.promise(() => Bun.write(filePath, "original"))
+        yield* Effect.promise(() => Bun.write(path.join(dir, ".octo", "订单详情", "index.html"), "page"))
+        const edit = { filePath, oldString: "original", newString: "dark" }
+        const send = (text: string) => prompt.prompt({
+          sessionID: chat.id, agent: "octo_design", model: ref,
+          parts: [{ type: "text", text, metadata: { octoDesignScope: "project" } }],
+        }).pipe(Effect.forkChild)
+        const pending = (count: number) => permission.list().pipe(
+          Effect.delay("10 millis"), Effect.repeat({ until: (list) => list.length === count, times: 300 }),
+        )
+        // Hold both calls at real permission prompts so delivery always wins the race.
+        const tool_calls = [
+          { name: designTool, arguments: JSON.stringify({ input: "d4Sc9e87", projectRoot: dir }) },
+          { name: "edit", arguments: JSON.stringify(edit) },
+        ].map((call, index) => ({ index, type: "function", id: "call_" + index, function: call }))
+        yield* llm.push(raw({ chunks: [{ choices: [{ delta: { role: "assistant", tool_calls }, finish_reason: "tool_calls" }] }] }))
+        yield* llm.text("预览就绪，导航待修改")
+        const first = yield* send("把设计稿 d4Sc9e87 还原一下，然后把顶部导航改成深色")
+        const asks = yield* pending(2)
+        expect(asks.map((ask) => ask.permission).sort()).toEqual(["edit", designTool])
+        const approve = (name: string) => permission.reply({ requestID: asks.find((ask) => ask.permission === name)!.id, reply: "once" })
+        expect(yield* approve(designTool)).toBe(true)
+        const waiting = yield* pending(0)
+        const late = yield* approve("edit")
+        yield* Fiber.join(first)
+        expect(yield* Effect.promise(() => Bun.file(filePath).text())).toBe("original")
+        expect(waiting).toEqual([])
+        expect(late).toBe(false)
+        const done = yield* designTools(chat.id)
+        expect(done.find((p) => p.tool === designTool)?.state.metadata.octoDesignPreview).toBeDefined()
+        expect(done.find((p) => p.tool === "edit")?.state.output).toContain("未执行后续操作")
+        expect((yield* llm.inputs)[1].tools).toBeUndefined()
+
+        yield* llm.tool("edit", edit)
+        yield* llm.text("已修改")
+        const next = yield* send("修改 nav.html")
+        const [normal] = yield* pending(1)
+        expect(yield* permission.reply({ requestID: normal.id, reply: "once" })).toBe(true)
+        yield* Fiber.join(next)
+        expect(yield* Effect.promise(() => Bun.file(filePath).text())).toBe("dark")
+      }),
+      { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+itDesign.live(
   "Octo summary failure falls back to fixed preview notice without retrying",
   () =>
     provideTmpdirServer(
