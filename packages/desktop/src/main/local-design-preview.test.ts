@@ -6,7 +6,7 @@ import { localDesignPreview } from "./local-design-preview"
 
 test("local D2C requests use the verified workspace, sidecar MIME and sandbox without changing ordinary HTML", async () => {
   const folder = "D2C_首页 (2)"
-  const csp = "sandbox allow-scripts"
+  const csp = "sandbox allow-scripts; default-src 'self' data: blob:; script-src 'self' 'unsafe-inline'"
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -47,7 +47,7 @@ test("local D2C requests use the verified workspace, sidecar MIME and sandbox wi
     const load = (name: string) => localDesignPreview("", false, cfg, new Request(new URL(name, host + "/index.html")))
     const page = await load("index.html")
     expect(await page?.text()).toBe("verified")
-    expect(page?.headers.get("Content-Security-Policy")).toContain(csp + "; default-src " + host)
+    expect(page?.headers.get("Content-Security-Policy")).toContain("sandbox allow-scripts; default-src " + host)
     expect(page?.headers.get("Content-Security-Policy")).toContain("script-src " + host)
     expect(await (await load("img/photo.png"))?.text()).toBe("image")
     expect((await load("../other.png"))?.status).toBe(404)

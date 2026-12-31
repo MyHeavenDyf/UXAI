@@ -190,6 +190,7 @@ for (const backend of ["Hono", "Effect"] as const) {
         const page = yield* request("index.html")
         expect(page.status).toBe(200)
         expect(page.headers["content-security-policy"]).toContain("sandbox allow-scripts;")
+        expect(page.headers["content-security-policy"]).toContain("default-src 'self' data: blob:; script-src 'self' 'unsafe-inline';")
         expect(yield* page.text).toContain('href="css/app.css"')
         expect(yield* (yield* request("css/app.css")).text).toContain("../assets/图.png")
         expect(yield* (yield* request("css/../assets/图.png?v=1")).text).toBe("png")

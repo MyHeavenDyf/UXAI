@@ -72,8 +72,7 @@ async function serve(url: URL, sidecar: PreviewSidecar, request?: Request) {
     const host = request && new URL(request.url).hostname
     if (!host || !isDesignHost(host)) return new Response(null, { status: 404 })
     const headers = new Headers(response.headers)
-    const origin = "local://" + host
-    headers.set("Content-Security-Policy", csp + `; default-src ${origin} data: blob:; script-src ${origin} 'unsafe-inline'; style-src ${origin} 'unsafe-inline'; form-action 'none'`)
+    headers.set("Content-Security-Policy", csp.replaceAll("'self'", "local://" + host))
     return new Response(response.body, { headers })
   }
   return response
