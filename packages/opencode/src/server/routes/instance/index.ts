@@ -95,6 +95,7 @@ export const InstanceRoutes = (upgrade: UpgradeWebSocket, opts?: CorsOptions): H
       "uiplustoken",
       "X-Auth-Token",
       "x-opencode-w3-account",
+      "x-opencode-auth-generation",
       "x-opencode-models-api-source",
       "x-opencode-models-api-url",
     ],

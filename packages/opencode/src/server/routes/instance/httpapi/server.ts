@@ -129,6 +129,7 @@ const cors = (corsOptions?: CorsOptions) =>
         "uiplustoken",
         "X-Auth-Token",
         "x-opencode-w3-account",
+        "x-opencode-auth-generation",
         "x-opencode-models-api-source",
         "x-opencode-models-api-url",
       ],
