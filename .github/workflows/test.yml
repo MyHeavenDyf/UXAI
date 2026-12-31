@@ -357,7 +357,8 @@ jobs:
     name: octo manifest gate
     # PR 快速门禁：类型检查、Manifest 完整性与核对器负向对照。真实桌面场景需要
     # Chrome、DSH 运行时与安装包，本作业不执行，摘要中保持 not_run，不折算为通过。
-    runs-on: ${{ vars.CI_LINUX_RUNNER || 'blacksmith-4vcpu-ubuntu-2404' }}
+    # 默认用 GitHub 托管运行器：作业很轻，不应被自托管运行器的排队挡住。
+    runs-on: ${{ vars.OCTO_GATE_RUNNER || 'ubuntu-latest' }}
     defaults:
       run:
         shell: bash
