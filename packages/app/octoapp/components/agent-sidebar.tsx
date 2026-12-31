@@ -126,6 +126,7 @@ export type AgentSidebarProps = {
   sectionTitle: string
   sectionIcon?: () => JSX.Element
   newButtonText?: string
+  newButtonIconSrc?: string
   trackerModule?: string
   /** Rendered above the main section. Receives the full session list and handlers so callers can render grouped sessions. */
   beforeSection?: (api: BeforeSectionApi) => JSX.Element
@@ -1280,6 +1281,7 @@ export function AgentSidebar(props: AgentSidebarProps) {
         showBottomNav={props.showBottomNav}
         showMemoryEntry={props.showMemoryEntry}
         newButtonText={props.newButtonText ?? "新建对话"}
+        newButtonIconSrc={props.newButtonIconSrc}
         onNewClick={newSession}
         sectionTitle={props.sectionTitle}
         hideSectionHeader={!!props.renderRecent}

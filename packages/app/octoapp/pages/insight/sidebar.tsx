@@ -9,6 +9,7 @@ import { tracker } from "@/utils/tracker"
 import { trackInsight } from "./utils/interaction-tracking"
 import type { Session } from "@opencode-ai/sdk/v2/client"
 import { MakeSidebarV2 } from "@/pages/make/sidebar-v2"
+import publicBrushSvg from "@/pages/_shell/icons/ic_public_brush.svg"
 import { useConversationEntry } from "@/hooks/use-conversation-entry"
 
 export const SIDEBAR_WIDTH_KEY = "octo:insight:sidebar-width"
@@ -125,6 +126,7 @@ export function InsightSidebar(props: { top?: JSX.Element; bottom?: JSX.Element;
         buildDeleteFallback={() => "/insight"}
         sectionTitle="最近"
         newButtonText="新建对话"
+        newButtonIconSrc={sidebar.enabled("insight") ? publicBrushSvg : undefined}
         onNewSession={() => {
           conversation.startNewCurrent()
           return false

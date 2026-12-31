@@ -25,6 +25,8 @@ export type GroupContextMenuProps = {
   onMoveGroup?: (group: MakeGroup, targetGroupId: string | null) => void
   /** Hide the "项目根级" target for virtual containers (e.g. ungrouped). */
   hideRootTarget?: boolean
+  /** V2 primary menu: show the "移除对话分组" action instead of the "移动到分组" submenu. */
+  showMoveToGroup?: boolean
   /** Custom backdrop right-click handler. Used by the sidebar to re-target the
    *  menu to another group on right-click. Defaults to closing the menu. */
   onContextMenuBackdrop?: (e: MouseEvent) => void
@@ -200,41 +202,79 @@ export function GroupContextMenu(props: GroupContextMenuProps) {
                 <img src={squareAndPencilPng} style={{ width: "14px", height: "14px", "flex-shrink": "0" }} alt="" draggable={false} />
                 <span data-slot="dropdown-menu-item-label">重命名</span>
               </button>
-              <div class="relative">
-                <button
-                  data-slot="dropdown-menu-item"
-                  class="flex w-full items-center gap-2"
-                  style={{ "justify-content": "space-between" }}
-                  onClick={() => setSubmenuOpen((value) => !value)}
-                >
-                  <span class="flex items-center gap-2">
-                    <img src={arrowRightFolderCirclePng} style={{ width: "14px", height: "14px", "flex-shrink": "0" }} alt="" draggable={false} />
-                    <span data-slot="dropdown-menu-item-label">移动到分组</span>
-                  </span>
-                  <Icon name="chevron-right" size="small" style={{ width: "14px", height: "14px", color: "rgba(0,0,0,0.4)" }} />
-                </button>
-                <Show when={submenuOpen()}>
-                  <div
-                    data-component="dropdown-menu-content"
-                    data-context-menu
-                    data-v2-menu
-                    class="absolute"
-                    style={{
-                      left: "calc(100% + 4px)",
-                      top: "-4px",
-                      width: "200px",
-                      "max-height": "220px",
-                      padding: "4px",
-                      display: "flex",
-                      "flex-direction": "column",
-                      gap: "4px",
-                      overflow: "auto",
-                      "background-color": "#fff",
+              <Show
+                when={props.showMoveToGroup !== false}
+                fallback={
+                  <button
+                    data-slot="dropdown-menu-item"
+                    class="flex items-center gap-2"
+                    onClick={() => {
+                      const g = props.group
+                      if (!g) return
+                      props.onClose()
+                      props.onRemove(g)
                     }}
-                    onClick={(e) => e.stopPropagation()}
                   >
-                    <For each={(props.groups ?? []).filter((target) => target.id !== props.group?.id)}>
-                      {(target) => (
+                    <img src={trashPng} style={{ width: "14px", height: "14px", "flex-shrink": "0" }} alt="" draggable={false} />
+                    <span data-slot="dropdown-menu-item-label">移除对话分组</span>
+                  </button>
+                }
+              >
+                <div class="relative">
+                  <button
+                    data-slot="dropdown-menu-item"
+                    class="flex w-full items-center gap-2"
+                    style={{ "justify-content": "space-between" }}
+                    onClick={() => setSubmenuOpen((value) => !value)}
+                  >
+                    <span class="flex items-center gap-2">
+                      <img src={arrowRightFolderCirclePng} style={{ width: "14px", height: "14px", "flex-shrink": "0" }} alt="" draggable={false} />
+                      <span data-slot="dropdown-menu-item-label">移动到分组</span>
+                    </span>
+                    <Icon name="chevron-right" size="small" style={{ width: "14px", height: "14px", color: "rgba(0,0,0,0.4)" }} />
+                  </button>
+                  <Show when={submenuOpen()}>
+                    <div
+                      data-component="dropdown-menu-content"
+                      data-context-menu
+                      data-v2-menu
+                      class="absolute"
+                      style={{
+                        left: "calc(100% + 4px)",
+                        top: "-4px",
+                        width: "200px",
+                        "max-height": "220px",
+                        padding: "4px",
+                        display: "flex",
+                        "flex-direction": "column",
+                        gap: "4px",
+                        overflow: "auto",
+                        "background-color": "#fff",
+                      }}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <For each={(props.groups ?? []).filter((target) => target.id !== props.group?.id)}>
+                        {(target) => (
+                          <button
+                            data-slot="dropdown-menu-item"
+                            class="flex items-center gap-2"
+                            onClick={() => {
+                              const g = props.group
+                              if (!g) return
+                              props.onClose()
+                              props.onMoveGroup?.(g, target.id)
+                            }}
+                          >
+                            <Icon name="folder" size="small" style={{ color: "rgba(0,0,0,0.6)" }} />
+                            <span data-slot="dropdown-menu-item-label">{target.name}</span>
+                          </button>
+                        )}
+                      </For>
+                      <Show when={(props.groups ?? []).filter((target) => target.id !== props.group?.id).length === 0}>
+                        <div class="px-2 py-1 text-[11px]" style={{ color: "#999" }}>暂无其他分组</div>
+                      </Show>
+                      <Show when={!props.hideRootTarget}>
+                        <div style={{ height: "1px", background: "rgba(0,0,0,0.08)", margin: "4px 0" }} />
                         <button
                           data-slot="dropdown-menu-item"
                           class="flex items-center gap-2"
@@ -242,36 +282,17 @@ export function GroupContextMenu(props: GroupContextMenuProps) {
                             const g = props.group
                             if (!g) return
                             props.onClose()
-                            props.onMoveGroup?.(g, target.id)
+                            props.onMoveGroup?.(g, null)
                           }}
                         >
                           <Icon name="folder" size="small" style={{ color: "rgba(0,0,0,0.6)" }} />
-                          <span data-slot="dropdown-menu-item-label">{target.name}</span>
+                          <span data-slot="dropdown-menu-item-label">项目根级</span>
                         </button>
-                      )}
-                    </For>
-                    <Show when={(props.groups ?? []).filter((target) => target.id !== props.group?.id).length === 0}>
-                      <div class="px-2 py-1 text-[11px]" style={{ color: "#999" }}>暂无其他分组</div>
-                    </Show>
-                    <Show when={!props.hideRootTarget}>
-                      <div style={{ height: "1px", background: "rgba(0,0,0,0.08)", margin: "4px 0" }} />
-                      <button
-                        data-slot="dropdown-menu-item"
-                        class="flex items-center gap-2"
-                        onClick={() => {
-                          const g = props.group
-                          if (!g) return
-                          props.onClose()
-                          props.onMoveGroup?.(g, null)
-                        }}
-                      >
-                        <Icon name="folder" size="small" style={{ color: "rgba(0,0,0,0.6)" }} />
-                        <span data-slot="dropdown-menu-item-label">项目根级</span>
-                      </button>
-                    </Show>
-                  </div>
-                </Show>
-              </div>
+                      </Show>
+                    </div>
+                  </Show>
+                </div>
+              </Show>
             </Show>
           </div>
         </div>

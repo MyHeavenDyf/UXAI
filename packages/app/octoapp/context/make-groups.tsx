@@ -224,6 +224,11 @@ export function GlobalMakeGroupsProvider(props: ParentProps<{ namespace?: string
   const removeGroup = async (groupId: string) => {
     const id = groupProjectId()
     await sidebar.dissolveGroup(id, groupId, scope)
+    setMapping(produce((draft) => {
+      for (const [sessionId, value] of Object.entries(draft)) {
+        if (value.groupId === groupId) delete draft[sessionId]
+      }
+    }))
     await loadGroups(id)
   }
 

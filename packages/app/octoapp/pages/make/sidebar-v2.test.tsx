@@ -425,15 +425,15 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     await Bun.sleep(0)
     expect(container.textContent).toContain("p1")
     expect(container.querySelector('[data-sidebar-project="p1"]')?.textContent).not.toContain("最近")
-    const newSessionButton = container.querySelector<HTMLButtonElement>(
-      '[data-sidebar-project="p1"] [aria-label="在该项目新建会话"]',
+    const addGroupButton = container.querySelector<HTMLButtonElement>(
+      '[data-sidebar-project="p1"] [aria-label="添加分组"]',
     )
-    expect(newSessionButton?.getAttribute("class")).toContain("opacity-0")
-    expect(newSessionButton?.getAttribute("class")).toContain("group-hover:opacity-100")
-    expect(newSessionButton?.getAttribute("class")).toContain("h-[24px]")
-    expect(newSessionButton?.getAttribute("class")).toContain("w-[24px]")
-    expect(newSessionButton?.getAttribute("class")).toContain("rounded-[6px]")
-    expect(newSessionButton?.getAttribute("class")).toContain("hover:bg-[rgba(0,0,0,0.05)]")
+    expect(addGroupButton?.getAttribute("class")).toContain("opacity-0")
+    expect(addGroupButton?.getAttribute("class")).toContain("group-hover:opacity-100")
+    expect(addGroupButton?.getAttribute("class")).toContain("h-[24px]")
+    expect(addGroupButton?.getAttribute("class")).toContain("w-[24px]")
+    expect(addGroupButton?.getAttribute("class")).toContain("rounded-[6px]")
+    expect(addGroupButton?.getAttribute("class")).toContain("hover:bg-[rgba(0,0,0,0.05)]")
     const projectMenuButton = container.querySelector<HTMLButtonElement>(
       '[data-sidebar-project="p1"] [aria-label="项目操作"]',
     )
@@ -446,12 +446,12 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     expect(projectMenuIcon?.getAttribute("width")).toBe("16")
     expect(projectMenuIcon?.getAttribute("height")).toBe("16")
     expect(projectMenuIcon?.querySelectorAll("circle")).toHaveLength(3)
-    const newSessionIcon = container.querySelector<HTMLImageElement>(
-      '[data-sidebar-project="p1"] [aria-label="在该项目新建会话"] img',
+    const addGroupIcon = container.querySelector<HTMLImageElement>(
+      '[data-sidebar-project="p1"] [aria-label="添加分组"] img',
     )
-    expect(newSessionIcon?.getAttribute("src")).toContain("ic_public_plus_line.svg")
-    expect(newSessionIcon?.style.width).toBe("16px")
-    expect(newSessionIcon?.style.height).toBe("16px")
+    expect(addGroupIcon?.getAttribute("src")).toContain("ic_public_plus_line.svg")
+    expect(addGroupIcon?.style.width).toBe("16px")
+    expect(addGroupIcon?.style.height).toBe("16px")
     const projectHeaderImages = Array.from(
       container.querySelectorAll<HTMLImageElement>('[data-sidebar-project="p1"] > div > button:first-child img'),
     )
@@ -469,6 +469,13 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     )
     addProjectButton!.click()
     expect(addProjectButton!.querySelector("img")?.getAttribute("src")).toContain("folder_badge_plus.svg")
+    expect(addProjectButton!.getAttribute("class")).toContain("hover:bg-[rgba(0,0,0,0.05)]")
+    expect(addProjectButton!.getAttribute("class")).toContain("transition-colors")
+    const scheduleShortcutButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "定时任务",
+    )
+    expect(scheduleShortcutButton?.getAttribute("class")).toContain("hover:bg-[rgba(0,0,0,0.05)]")
+    expect(scheduleShortcutButton?.getAttribute("class")).toContain("transition-colors")
     const newConversationButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
       (button) => button.textContent?.trim() === "新建对话",
     )
@@ -505,6 +512,8 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     expect(loadSummaryCalls).toBe(1)
     expect(container.textContent).toContain("Group One")
     expect(container.querySelector('[data-group-id="g1"] [aria-label="分组操作"]')?.getAttribute("class")).toContain("group-hover:opacity-100")
+    expect(container.querySelector('[data-group-id="g1"] > div')?.getAttribute("class")).toContain("-ml-3")
+    expect(container.querySelector('[data-group-id="g1"] > div > button')?.getAttribute("class")).toContain("pl-6")
     expect(container.textContent).toContain("定时任务")
     expect(container.textContent).toContain("s_sched")
     const scheduledIcon = container.querySelector<HTMLImageElement>('[data-session-id="s_sched"] img')
@@ -514,6 +523,9 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     expect(scheduledIcon?.parentElement?.getAttribute("class")).toContain("h-[24px]")
     expect(scheduledIcon?.parentElement?.getAttribute("class")).toContain("w-[24px]")
     expect(scheduledIcon?.parentElement?.getAttribute("class")).toContain("hover:bg-[rgba(0,0,0,0.05)]")
+    expect(scheduledIcon?.parentElement?.getAttribute("class")).toContain("-mr-[24px]")
+    expect(scheduledIcon?.parentElement?.getAttribute("class")).toContain("group-hover:mr-[4px]")
+    expect(scheduledIcon?.parentElement?.getAttribute("class")).toContain("group-focus-within:mr-[4px]")
     expect(container.querySelector('[data-session-id="s1"] img')).toBeNull()
     expect(container.textContent).toContain("s1")
     expect(container.querySelector('[data-session-id="s1"]')?.getAttribute("class")).toContain("bg-[rgba(10,89,247,0.08)]")
@@ -586,15 +598,13 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     memoryButton!.click()
     expect(dialogShows).toHaveLength(1)
 
-    container.querySelector<HTMLButtonElement>('[data-sidebar-project="p1"] [aria-label="在该项目新建会话"]')!.click()
-    expect(navigateCalls.at(-1)).toMatch(/^\/make\?draft=/)
-    expect(touchCalls).toBe(1)
-    expect(conversationIntent.currentConversationIntent("make")).toMatchObject({
-      mode: "new",
-      projectId: "p1",
-      directory: "/tmp/a",
-    })
-    expect(newConversationCalls.at(-1)).toEqual(["make", true])
+    const showsBeforeAddGroup = dialogShows.length
+    const navBeforeAddGroup = navigateCalls.length
+    const touchBeforeAddGroup = touchCalls
+    container.querySelector<HTMLButtonElement>('[data-sidebar-project="p1"] [aria-label="添加分组"]')!.click()
+    expect(dialogShows.length).toBe(showsBeforeAddGroup + 1)
+    expect(navigateCalls.length).toBe(navBeforeAddGroup)
+    expect(touchCalls).toBe(touchBeforeAddGroup)
 
     const groupButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((button) =>
       button.textContent?.includes("Group One"),
@@ -603,6 +613,18 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     await Bun.sleep(0)
     expect(loadGroupCalls).toBeGreaterThanOrEqual(1)
     expect(container.textContent).toContain("gs1")
+    expect(container.querySelector('[data-group-id="g1"] [data-session-id="gs1"]')?.parentElement?.getAttribute("class")).toContain("-ml-3")
+    expect(container.querySelector('[data-group-id="g1"] [data-session-id="gs1"]')?.parentElement?.getAttribute("class")).toContain("pl-7")
+    const groupedSession = container.querySelector<HTMLElement>('[data-group-id="g1"] [data-session-id="gs1"]')
+    expect(groupedSession?.getAttribute("class")).toContain("-ml-7")
+    expect(groupedSession?.getAttribute("class")).toContain("hover:bg-[rgba(0,0,0,0.05)]")
+    expect(groupedSession?.querySelector("button")?.getAttribute("class")).toContain("pl-10")
+    const groupedMoreButton = groupedSession?.querySelector<HTMLButtonElement>('[aria-label="会话操作"]')
+    expect(groupedMoreButton?.getAttribute("class")).toContain("h-[24px]")
+    expect(groupedMoreButton?.getAttribute("class")).toContain("w-[24px]")
+    expect(groupedMoreButton?.getAttribute("class")).toContain("hover:bg-[rgba(0,0,0,0.05)]")
+    expect(groupedMoreButton?.parentElement?.getAttribute("class")).toContain("mr-[8px]")
+    expect(groupedMoreButton?.querySelectorAll("circle")).toHaveLength(3)
     openSessionFullMenu(container, "gs2")
     await Bun.sleep(0)
     const moveGroupSessionUp = menuButtons().find(
@@ -623,7 +645,7 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     container.querySelector<HTMLButtonElement>('[data-sidebar-project="p1"] button')!.click()
     await Bun.sleep(0)
     expect(container.textContent).toContain("gs1")
-    expect(touchCalls).toBe(1)
+    expect(touchCalls).toBe(0)
 
     container.querySelector<HTMLButtonElement>('[data-session-id="s1"] [aria-label="会话操作"]')!.click()
     const moveToGroupTrigger = menuButtons().find((button) =>
@@ -687,15 +709,14 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     })
     expect(pendingGroups.consumePendingGroup("make", "/tmp/a", [{ id: "g1" } as never])).toBe("g1")
     container.querySelector<HTMLButtonElement>('[data-group-id="g1"] [aria-label="分组操作"]')!.click()
-    const moveGroupTrigger = menuButtons().find(
-      (button) => button.textContent?.trim() === "移动到分组",
+    expect(menuButtons().some((button) => button.textContent?.trim() === "移动到分组")).toBe(false)
+    const removeConversationGroup = menuButtons().find(
+      (button) => button.textContent?.trim() === "移除对话分组",
     )
-    moveGroupTrigger!.click()
+    expect(removeConversationGroup).toBeTruthy()
+    removeConversationGroup!.click()
     await Bun.sleep(0)
-    expect(document.body.textContent).toContain("Group Two")
-    expect(document.body.textContent).toContain("项目根级")
-    closeFloatingMenus()
-    await Bun.sleep(0)
+    expect(dissolveCalls[0]).toMatchObject({ projectId: "p1", groupId: "g1", scope: "make" })
     container.querySelector<HTMLButtonElement>('[data-group-id="g1"] [aria-label="分组操作"]')!.click()
     const renameAction = menuButtons().find(
       (button) => button.textContent?.trim() === "重命名",
@@ -711,7 +732,7 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     )
     dissolveAction!.click()
     await Bun.sleep(0)
-    expect(dissolveCalls[0]).toMatchObject({ projectId: "p1", groupId: "g1", scope: "make" })
+    expect(dissolveCalls[1]).toMatchObject({ projectId: "p1", groupId: "g1", scope: "make" })
 
     expect(touchCalls).toBe(1)
     const sessionButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
@@ -735,6 +756,20 @@ test("read-only V2 sidebar expands projects and groups without opening a directo
     await Bun.sleep(0)
     expect(container.querySelector('[data-ungrouped-group]')?.textContent).toContain("未分组")
     expect(container.querySelector('[data-ungrouped-group] [data-session-id="s1"]')).not.toBeNull()
+    expect(container.querySelector('[data-ungrouped-group] [data-icon="ungrouped"]')).toBeNull()
+    expect(container.querySelector('[data-ungrouped-group] > div > button img')).toBeNull()
+    expect(container.querySelector('[data-ungrouped-group] > div > button span')?.getAttribute("style")).toContain("#777777")
+    expect(container.querySelector('[data-ungrouped-group] [aria-label="更多操作"]')).toBeNull()
+    expect(container.querySelector('[data-ungrouped-group] > div')?.getAttribute("class")).not.toContain("hover:bg-")
+    const ungroupedSession = container.querySelector<HTMLElement>('[data-ungrouped-group] [data-session-id="s1"]')
+    expect(ungroupedSession?.getAttribute("class")).toContain("-ml-7")
+    expect(ungroupedSession?.querySelector("button")?.getAttribute("class")).toContain("pl-10")
+    const ungroupedMoreButton = ungroupedSession?.querySelector<HTMLButtonElement>('[aria-label="会话操作"]')
+    expect(ungroupedMoreButton?.getAttribute("class")).toContain("h-[24px]")
+    expect(ungroupedMoreButton?.getAttribute("class")).toContain("w-[24px]")
+    expect(ungroupedMoreButton?.getAttribute("class")).toContain("hover:bg-[rgba(0,0,0,0.05)]")
+    expect(ungroupedMoreButton?.parentElement?.getAttribute("class")).toContain("mr-[8px]")
+    expect(ungroupedMoreButton?.querySelectorAll("circle")).toHaveLength(3)
     setActivityData({
       items: [
         {

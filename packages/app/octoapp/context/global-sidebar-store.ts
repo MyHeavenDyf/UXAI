@@ -465,10 +465,21 @@ export function createGlobalSidebarStore(globalSDK: ReturnType<typeof useGlobalS
       await loadSummary(projectId, scope, true)
     }
 
+    async function ensureSummaryGroupVisible(projectId: string, scope: string, groupId: string) {
+      for (let i = 0; i < 20; i++) {
+        const data = summaries[summaryKey(projectId, scope)]?.data
+        if (!data) return
+        if (data.groups.items.some((group) => group.id === groupId)) return
+        if (!data.groups.nextCursor) return
+        await loadMoreGroups(projectId, scope)
+      }
+    }
+
     async function createGroup(projectId: string, scope: DraftScope, name: string) {
       const result = await client().groups.create({ projectId, scope, name })
       if (!result.data) throw new Error("Sidebar group create response is empty")
       await refreshScope(projectId, scope)
+      await ensureSummaryGroupVisible(projectId, scope, result.data.id)
       return result.data
     }
 
