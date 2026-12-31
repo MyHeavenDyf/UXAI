@@ -1,8 +1,10 @@
 export const baseline = {
   previous: "3d7ea3d90da5fe3187c75064719e58cd5655b4bc",
-  candidate: "61b20108d8b88243758b3400afa06ce791fa85ba",
+  // Product-code commit this harness targets (DSH 0.4.0-rc.2 upgrade). The actual
+  // HEAD of every run is recorded separately and must descend from this commit.
+  candidate: "a9352939cc74061b6e7fea14abbba94c622e0b98",
   platform: "darwin-x64",
-  dsh: "0.3.0-rc.2",
+  dsh: "0.4.0-rc.2",
   node: "24.23.0",
   bun: "1.3.13",
   model: "test-model",

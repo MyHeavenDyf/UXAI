@@ -2,8 +2,10 @@ import { test, expect } from "@playwright/test"
 import { fixture } from "../../../opencode/test/runtime/octo-fixture"
 import { lifecycle, faults, recover, approve, switchProject, teams } from "./recovery"
 import { baseline, verify } from "./baseline"
+import { record } from "./report"
 import { spawn, execFileSync } from "node:child_process"
 import path from "node:path"
+import { existsSync } from "node:fs"
 import { readFile, open, readdir, writeFile } from "node:fs/promises"
 import { createServer } from "node:net"
 import { once } from "node:events"
@@ -90,6 +92,8 @@ test(
       }
       const context = await browser.newContext()
       const worker = index === 0 ? "A" : "B"
+      const startedAt = Date.now()
+      let failure: Error | null = null
       try {
         expect(f.nodeVersion).toBe(baseline.node)
         const serve = () =>
@@ -245,12 +249,44 @@ test(
           ),
         )
         return result
+      } catch (error) {
+        failure = error instanceof Error ? error : new Error(String(error))
+        throw error
       } finally {
-        const stopped = await Promise.allSettled(groups.map(stop))
-        await Promise.all([context.close(), log.close()])
-        for (const result of stopped) if (result.status === "rejected") throw result.reason
-        await Promise.all([backend, frontend].map(checkPort))
-        console.log(worker, "cleaned")
+        try {
+          const stopped = await Promise.allSettled(groups.map(stop))
+          await Promise.all([context.close(), log.close()])
+          for (const result of stopped) if (result.status === "rejected") throw result.reason
+          await Promise.all([backend, frontend].map(checkPort))
+          console.log(worker, "cleaned")
+        } catch (error) {
+          failure = error instanceof Error ? error : new Error(String(error))
+          throw error
+        } finally {
+          const evidence = worker + ".json"
+          if (!existsSync(info.outputPath(evidence)))
+            await writeFile(
+              info.outputPath(evidence),
+              JSON.stringify(
+                { worker, error: failure?.message ?? "scenario returned without evidence", events: f.events },
+                null,
+                2,
+              ),
+            )
+          const executor = process.env.OCTO_EXECUTOR ?? ""
+          await record(info, {
+            executor,
+            worker,
+            status: failure ? "failed" : "passed",
+            reason: failure?.message,
+            startedAt,
+            evidence: executor === "browser:H01" ? [evidence, "negative-controls.json"] : [evidence],
+            head: process.env.OCTO_HEAD ?? "",
+          }).catch((error) => {
+            console.error(worker, "variant record failed", error)
+            if (!failure) throw error
+          })
+        }
       }
     }
     try {

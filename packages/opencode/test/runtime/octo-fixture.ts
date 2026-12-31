@@ -7,7 +7,7 @@ import { once } from "node:events"
 import { randomUUID } from "node:crypto"
 import { execFileSync } from "node:child_process"
 
-export const version = "0.3.0-rc.2"
+export const version = "0.4.0-rc.2"
 
 export async function fixture(recovery?: "fault" | "stream" | "crash" | "approval" | "switch" | "teams") {
   const dsh = path.resolve(
