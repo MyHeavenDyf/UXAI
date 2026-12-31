@@ -24,9 +24,9 @@ export type StudioLayerSeparationExportText = {
   opacity?: number
 }
 
-type LayerPosition = { left: number; top: number }
+type LayerPosition = { left: number; top: number; width?: number; height?: number }
 
-// 导出画布当前的图层分离结果：使用拖动后的位置，并跳过详情里隐藏的图层。
+// 导出画布当前的图层分离结果：使用拖动、缩放后的位置和大小，并跳过详情里隐藏的图层。
 export function resolveStudioLayerSeparationExportModel(input: {
   result: StudioGenerationResult
   sdkUrl?: string
@@ -43,7 +43,13 @@ export function resolveStudioLayerSeparationExportModel(input: {
         ? input.getLayerPosition(layer.zIndex)
         : getStudioLayerPosition(input.result.id, layer.zIndex)
       if (!position) return [layer]
-      return [{ ...layer, left: position.left, top: position.top }]
+      return [{
+        ...layer,
+        left: position.left,
+        top: position.top,
+        width: position.width ?? layer.width,
+        height: position.height ?? layer.height,
+      }]
     }),
   }
 }

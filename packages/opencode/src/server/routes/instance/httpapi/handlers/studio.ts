@@ -67,6 +67,7 @@ import {
   loadStudioThumbnailSource,
   saveStudioMediaThumbnail,
   saveStudioVideoPoster,
+  STUDIO_THUMBNAIL_SOURCE_HEADER,
 } from "@/studio/studio-media-thumbnail"
 
 function recommendationFailure(error: unknown) {
@@ -309,6 +310,7 @@ export const studioHandlers = HttpApiBuilder.group(InstanceHttpApi, "studio", (h
             name: "StudioGenerationError",
             data: {
               message: error instanceof Error ? error.message : String(error),
+              retryable: !isStudioThumbnailTerminalError(error),
             },
           }),
       })
@@ -316,7 +318,7 @@ export const studioHandlers = HttpApiBuilder.group(InstanceHttpApi, "studio", (h
 
     const saveVideoPoster = Effect.fn("StudioHttpApi.saveGenerationVideoPoster")(function* (ctx: {
       params: { generationID: string }
-      payload: { mediaIndex: number; content: string }
+      payload: { mediaIndex: number; content: string; sourceToken?: string }
     }) {
       const instance = yield* InstanceState.context
       return yield* Effect.tryPromise({
@@ -326,12 +328,16 @@ export const studioHandlers = HttpApiBuilder.group(InstanceHttpApi, "studio", (h
               generationID: ctx.params.generationID,
               mediaIndex: ctx.payload.mediaIndex,
               content: ctx.payload.content,
+              sourceToken: ctx.payload.sourceToken,
             }),
           ),
         catch: (error) =>
           new ApiStudioGenerationError({
             name: "StudioGenerationError",
-            data: { message: error instanceof Error ? error.message : String(error) },
+            data: {
+              message: error instanceof Error ? error.message : String(error),
+              retryable: !isStudioThumbnailTerminalError(error),
+            },
           }),
       })
     })
@@ -363,13 +369,14 @@ export const studioHandlers = HttpApiBuilder.group(InstanceHttpApi, "studio", (h
         headers: {
           "Cache-Control": "no-store",
           "X-Content-Type-Options": "nosniff",
+          [STUDIO_THUMBNAIL_SOURCE_HEADER]: source.sourceToken,
         },
       })
     })
 
     const saveThumbnail = Effect.fn("StudioHttpApi.saveGenerationThumbnail")(function* (ctx: {
       params: { generationID: string; mediaIndex: string }
-      payload: { content: string }
+      payload: { content: string; sourceToken?: string }
     }) {
       const instance = yield* InstanceState.context
       return yield* Effect.tryPromise({
@@ -379,6 +386,7 @@ export const studioHandlers = HttpApiBuilder.group(InstanceHttpApi, "studio", (h
               generationID: ctx.params.generationID,
               mediaIndex: Number(ctx.params.mediaIndex),
               content: ctx.payload.content,
+              sourceToken: ctx.payload.sourceToken,
             }),
           ),
         catch: (error) =>
@@ -407,7 +415,10 @@ export const studioHandlers = HttpApiBuilder.group(InstanceHttpApi, "studio", (h
         catch: (error) =>
           new ApiStudioGenerationError({
             name: "StudioGenerationError",
-            data: { message: error instanceof Error ? error.message : String(error) },
+            data: {
+              message: error instanceof Error ? error.message : String(error),
+              retryable: !isStudioThumbnailTerminalError(error),
+            },
           }),
       })
     })

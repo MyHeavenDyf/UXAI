@@ -665,6 +665,7 @@ function mount(
     childSessionIDs?: string[]
     onChildSession?: (sessionID: string) => void
     collapsibleDetails?: boolean
+    collapseSubtaskContent?: boolean
     onOpenResult?: (card: OutputCard) => void
     onFormSubmit?: (text: string) => void
     projectDir?: string
@@ -744,6 +745,7 @@ function mount(
                         get mainSessionID() { return view().mainSessionID },
                         get childSessionIDs() { return view().childSessionIDs },
                         collapsibleDetails: options.collapsibleDetails,
+                        collapseSubtaskContent: options.collapseSubtaskContent,
                         hasQuestionRequest: options.hasQuestionRequest,
                         hasPermissionRequest: options.hasPermissionRequest,
                         blockTime: options.blockTime,
@@ -891,6 +893,55 @@ test("multiple tasks aggregate status and keep result attribution when collapsed
     expect(mounted.container.textContent ?? "").toContain("first-process-command")
     expect(mounted.container.textContent ?? "").toContain("第二个子任务报告")
     expect(mounted.container.querySelectorAll("[data-subtask-label]").length).toBe(0)
+  } finally {
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+// 评审卡片(SPEC-DES-013):深评子任务收起时正文也要收起
+test("collapseSubtaskContent hides the whole subtask body, with or without synced child messages", async () => {
+  const synced = makeData("深评正文")
+  markTaskDone(synced)
+  const unsynced = makeData("")
+  markTaskDone(unsynced)
+  // 重新打开对话时子会话消息不同步,正文取自任务输出,没有过程内容
+  unsynced.message[childSessionID] = []
+  const task = unsynced.part[parentAssistantID][0] as { state: Record<string, unknown> }
+  task.state.output = "<task_result>深评正文</task_result>"
+  for (const data of [synced, unsynced]) {
+    const mounted = mount("", { data, collapseSubtaskContent: true })
+    try {
+      await Bun.sleep(10)
+      const header = mounted.container.querySelector<HTMLButtonElement>("[data-subtask-key] button[aria-expanded]")
+      const body = mounted.container.querySelector<HTMLElement>("[data-subtask-content]")
+      expect(header).not.toBeNull()
+      expect(body!.textContent ?? "").toContain("深评正文")
+      expect(body!.style.display).toBe("none")
+      header!.click()
+      await Bun.sleep(10)
+      expect(body!.style.display).toBe("")
+      header!.click()
+      await Bun.sleep(10)
+      expect(body!.style.display).toBe("none")
+      // 收起只是隐藏,不卸载
+      expect(body!.isConnected).toBe(true)
+    } finally {
+      mounted.observer.disconnect()
+      mounted.dispose()
+      mounted.container.remove()
+    }
+  }
+})
+
+test("subtask body stays visible when collapsed by default", async () => {
+  const data = makeData("子任务正文")
+  markTaskDone(data)
+  const mounted = mount("", { data })
+  try {
+    await Bun.sleep(10)
+    expect(mounted.container.querySelector<HTMLElement>("[data-subtask-content]")!.style.display).toBe("")
   } finally {
     mounted.observer.disconnect()
     mounted.dispose()
@@ -2171,5 +2222,127 @@ test("expanded main details survive an offscreen scroll in the real virtualizer"
     dispose()
     scroll.remove()
     restoreDom()
+  }
+})
+
+
+const ocrReply = [
+  "图片中的文本如下：",
+  "",
+  "```",
+  "生成出错",
+  'Type validation failed: Value: {"text":"[DONE]","error_code":"InferHub.002002010.429"}',
+  "```",
+].join("\n")
+
+function setAssistantText(data: TestData, messageID: string, text: string) {
+  data.part[messageID] = [
+    { id: `prt_text_${messageID}`, messageID, sessionID: parentSessionID, type: "text", text },
+  ]
+}
+
+test("completed reply renders a trailing code block without a final newline", async () => {
+  const data = makeTwoTurnData()
+  setAssistantText(data, latestAssistantID, ocrReply)
+  const mounted = mount("", { data, messageID: latestUserID })
+  try {
+    await Bun.sleep(10)
+    const body = mounted.container.textContent ?? ""
+    expect(body).toContain("图片中的文本如下：")
+    expect(body).toContain("Type validation failed")
+    expect(body).toContain("[DONE]")
+    expect(body).toContain("InferHub.002002010.429")
+    expect(mounted.container.querySelector(".error-card")).toBeNull()
+    expect(mounted.container.querySelector('[role="alert"]')).toBeNull()
+  } finally {
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("historical session keeps a trailing code block without regeneration", async () => {
+  const data = makeTwoTurnData()
+  setAssistantText(data, parentAssistantID, ocrReply)
+  const mounted = mount("", { data, messageID: parentUserID })
+  try {
+    await Bun.sleep(10)
+    const body = mounted.container.textContent ?? ""
+    expect(body).toContain("图片中的文本如下：")
+    expect(body).toContain("Type validation failed")
+    expect(body).toContain("InferHub.002002010.429")
+  } finally {
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("reply copy includes the complete OCR code block", async () => {
+  const data = makeTwoTurnData()
+  setAssistantText(data, latestAssistantID, ocrReply)
+  const mounted = mount("", { data, messageID: latestUserID })
+  const clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard")
+  let copied = ""
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText: async (text: string) => { copied = text } },
+  })
+  try {
+    await Bun.sleep(10)
+    const button = mounted.container.querySelector<HTMLButtonElement>('button[aria-label="复制回复"]')
+    expect(button).not.toBeNull()
+    button!.click()
+    await Bun.sleep(10)
+    expect(copied).toBe(ocrReply)
+  } finally {
+    if (clipboardDescriptor) Object.defineProperty(navigator, "clipboard", clipboardDescriptor)
+    else delete (navigator as unknown as { clipboard?: unknown }).clipboard
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("branched session keeps a trailing code block", async () => {
+  const data = makeTwoTurnData()
+  const branchSessionID = "ses_branch_test"
+  const branchUserID = "msg_branch_user_test"
+  const branchAssistantID = "msg_branch_assistant_test"
+  data.session_status[branchSessionID] = { type: "idle" }
+  data.message[branchSessionID] = [
+    { ...parentUser, id: branchUserID, sessionID: branchSessionID, time: { created: 30 } } as unknown as Message,
+    {
+      ...parentAssistant,
+      id: branchAssistantID,
+      sessionID: branchSessionID,
+      parentID: branchUserID,
+      time: { created: 31, completed: 32 },
+      finish: "stop",
+    } as unknown as Message,
+  ]
+  data.part[branchUserID] = [
+    { id: "prt_branch_user", messageID: branchUserID, sessionID: branchSessionID, type: "text", text: "分支问题" },
+  ]
+  data.part[branchAssistantID] = [
+    { id: "prt_branch_text", messageID: branchAssistantID, sessionID: branchSessionID, type: "text", text: ocrReply },
+  ]
+  const mounted = mount("", { data, messageID: parentUserID })
+  try {
+    mounted.setView({
+      sessionID: branchSessionID,
+      messageID: branchUserID,
+      mainSessionID: branchSessionID,
+      childSessionIDs: [],
+    })
+    await Bun.sleep(10)
+    const body = mounted.container.textContent ?? ""
+    expect(body).toContain("图片中的文本如下：")
+    expect(body).toContain("Type validation failed")
+    expect(body).toContain("InferHub.002002010.429")
+  } finally {
+    mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
   }
 })

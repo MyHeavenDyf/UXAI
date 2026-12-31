@@ -5,7 +5,7 @@ import proto_planner_create from "../agents/proto-planner-create"
 import proto_module_create from "../agents/proto-module-create"
 import proto_intent from "../agents/proto-intent"
 import { mergeModules } from "../agents/merge"
-import { withAgentError, agentThrow } from "../utils/error-msg"
+import { withAgentError, agentThrow, throwIfAborted } from "../utils/error-msg"
 import {
   saveCheckpoint,
   loadCheckpoint,
@@ -25,6 +25,8 @@ export type ProtoCreateJsonInput = {
   rootSession: string
   // 用户输入
   userInput: string
+  // 当前工作流取消令牌
+  signal?: AbortSignal
   // 额外补充信息，透传到工具 ctx.extra 的数据
   extra?: Record<string, unknown>
   // 历史文件保存地址
@@ -35,6 +37,7 @@ export type ProtoCreateJsonInput = {
 
 // 意图确认（返回缺失维度的选项清单，由前端渲染 UI 暂停等待用户）
 export async function create_intent_confirm(inputCtx: ProtoCreateJsonInput) {
+  throwIfAborted(inputCtx.signal)
   // 调 intent_confirm 前先存 checkpoint（只有 userInput，没有 options）
   // 这样即使 agent 报错，checkpoint 已落盘，用户点重试能恢复
   await saveCheckpoint(inputCtx.checkpointDir, inputCtx.rootSession, {
@@ -44,6 +47,7 @@ export async function create_intent_confirm(inputCtx: ProtoCreateJsonInput) {
     rootSessionId: inputCtx.rootSession,
     createdAt: Date.now(),
   })
+  throwIfAborted(inputCtx.signal)
   const result = await withAgentError("proto_intent_confirm", () => proto_intent_confirm(inputCtx))
   // agent 成功后无论是否有匹配结果都落盘 options，这样切换 session 回来时
   // restore 能区分「空匹配」（options 有值，显示卡片）和「agent 报错」（options 缺失，pipeline_error）
@@ -60,6 +64,7 @@ export async function create_intent_confirm(inputCtx: ProtoCreateJsonInput) {
 
 // block 模板匹配：调 proto_pattern_block + 落盘 blockMatches
 export async function create_block_match(inputCtx: ProtoCreateJsonInput): Promise<{ matches: any[]; previewUrls: Map<string, string> }> {
+  throwIfAborted(inputCtx.signal)
   const sid = inputCtx.rootSession
   const pagePattern = (inputCtx.extra?.pagePattern as string) ?? ""
   // 推进 stage 到 block_matching，同时持久化 pagePattern（重试 + 恢复时复用）
@@ -72,6 +77,7 @@ export async function create_block_match(inputCtx: ProtoCreateJsonInput): Promis
       await saveCheckpoint(inputCtx.checkpointDir, sid, ckpt)
     }
   }
+  throwIfAborted(inputCtx.signal)
   const result = await proto_pattern_block(inputCtx)
   // 落盘 blockMatches
   if (inputCtx.checkpointDir) {
@@ -86,6 +92,7 @@ export async function create_block_match(inputCtx: ProtoCreateJsonInput): Promis
 
 // 阶段 2：意图扩展 + 布局规划
 export async function create_planner_json(inputCtx: ProtoCreateJsonInput) {
+  throwIfAborted(inputCtx.signal)
   const sid = inputCtx.rootSession
   let checkpoint: Checkpoint | null = null
   if (inputCtx.checkpointDir) {
@@ -105,6 +112,7 @@ export async function create_planner_json(inputCtx: ProtoCreateJsonInput) {
   if (checkpoint?.intentResult) {
     intentResult = checkpoint.intentResult
   } else {
+    throwIfAborted(inputCtx.signal)
     intentResult = await withAgentError("proto_intent", () => proto_intent(inputCtx))
   }
   if (inputCtx.checkpointDir && checkpoint) {
@@ -119,6 +127,7 @@ export async function create_planner_json(inputCtx: ProtoCreateJsonInput) {
     octoLog("[Pipeline] 跳过 proto_planner_create（已有 checkpoint）")
     planner = checkpoint.planner
   } else {
+    throwIfAborted(inputCtx.signal)
     const pageDescriptionStr = JSON.stringify(intentResult.intent_description)
     planner = await withAgentError("proto_planner_create", () => proto_planner_create({ ...inputCtx, intentDescription: pageDescriptionStr }))
   }
@@ -143,6 +152,7 @@ export async function create_modules_json(
   intent: Record<string, unknown>,
   onFinished: (finalJson: any) => Promise<void>,
 ) {
+  throwIfAborted(inputCtx.signal)
   const sid = inputCtx.rootSession
   const slots = planner.slots as Array<any>
   let moduleCheckpoints: Record<string, ModuleCheckpoint> = {}
@@ -163,9 +173,11 @@ export async function create_modules_json(
     octoLog(`[Pipeline] 需要生成 ${pendingSlots.length}/${slots.length} 个模块`)
   }
 
+  throwIfAborted(inputCtx.signal)
   const results = await Promise.allSettled(
-    pendingSlots.map(slot =>
-      withAgentError("proto_module_create", () =>
+    pendingSlots.map(slot => {
+      throwIfAborted(inputCtx.signal)
+      return withAgentError("proto_module_create", () =>
         proto_module_create({
           ...inputCtx,
           idPrefix: slot.id_prefix,
@@ -176,7 +188,7 @@ export async function create_modules_json(
         }),
         slot.section_id,
       )
-    )
+    })
   )
 
   const failedModules: string[] = []
@@ -209,6 +221,9 @@ export async function create_modules_json(
     await saveCheckpoint(inputCtx.checkpointDir, sid, checkpoint)
   }
 
+  if (inputCtx.signal?.aborted && failedModules.length > 0) {
+    throw new Error("aborted")
+  }
   if (failedModules.length > 0) {
     agentThrow("proto_module_create", failedModules[0], `模块生成失败: ${failedModules.join(", ")}`)
   }

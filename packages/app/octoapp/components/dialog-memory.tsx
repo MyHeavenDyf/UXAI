@@ -41,6 +41,7 @@ import {
   type MemoryType,
 } from "./memory-dialog-store"
 import { MemoryMessageHost, memoryMessage } from "./memory-message"
+import { MemoryGraph } from "./memory-graph"
 
 const DESIGN_AGENTS = new Set(["octo_make", "octo_make_plan", "ict_pattern", "octo_design", "octo_code"])
 // 会话归属模块:与来源对话跳转保持同一判定(design 会话进 /make,其余进 /insight)
@@ -890,6 +891,44 @@ export const DialogMemory: Component = () => {
     onError: (message) => memoryMessage.error(errorMessage(message)),
   })
 
+  // 记忆全景的知识图谱单独拉取全部记忆(表格仍只取当前页);请求按 directory + 序号校验,
+  // 项目切换或旧响应迟到时不得写入当前图谱
+  const [graph, setGraph] = createStore<{
+    directory: string
+    rows: MemoryRow[]
+    loading: boolean
+    loaded: boolean
+    error?: string
+  }>({ directory: "", rows: [], loading: false, loaded: false })
+  let graphSeq = 0
+  const loadGraph = async (silent = false) => {
+    const directory = projectDir()
+    const request = ++graphSeq
+    if (!directory) {
+      setGraph({ directory: "", rows: [], loading: false, loaded: true, error: undefined })
+      return
+    }
+    const keep = silent && graph.directory === directory
+    setGraph({
+      loading: true,
+      error: undefined,
+      ...(keep ? {} : { directory, rows: [], loaded: false }),
+    })
+    try {
+      const rows = memoryRows(
+        unwrapArray(await client(directory).memory.list({ scope: "all" }), t("memory.dialog.loadFailed")),
+      )
+      if (request !== graphSeq) return
+      setGraph({ directory, rows, loading: false, loaded: true, error: undefined })
+    } catch (error) {
+      if (request !== graphSeq) return
+      setGraph({ loading: false, loaded: true, error: errorText(error, t("memory.dialog.loadFailed")) })
+    }
+  }
+  const refreshGraph = () => {
+    if (activeTab() === "overview") void loadGraph(true)
+  }
+
   const isSameRow = (a?: MemoryRow, b?: MemoryRow) => !!a && !!b && a.topic === b.topic && a.scope === b.scope
   const scopeLabel = (scope: MemoryScope) =>
     t(scope === "personal" ? "memory.dialog.scope.personal" : "memory.dialog.scope.project")
@@ -929,6 +968,7 @@ export const DialogMemory: Component = () => {
     if (isSameRow(ui.editor?.row, row)) closeEditor()
     // 删除成功走消息提示(设计稿的 message 组件),不再用 toast
     memoryMessage.success(t("memory.dialog.removed"))
+    refreshGraph()
   }
 
   const submit = async () => {
@@ -956,12 +996,14 @@ export const DialogMemory: Component = () => {
     if (await store.save(editor.form, editor.row)) {
       closeEditor()
       memoryMessage.success(t("memory.dialog.saved"))
+      refreshGraph()
     }
   }
 
   const changeScope = async (row: MemoryRow, scope: MemoryScope) => {
     if (scope !== row.scope && (await store.save({ ...formOf(row), scope }, row))) {
       memoryMessage.success(t("memory.dialog.saved"))
+      refreshGraph()
     }
   }
 
@@ -1015,8 +1057,22 @@ export const DialogMemory: Component = () => {
     if (verified) go(verified)
   }
 
-  // 项目切换:记忆列表重新加载(页位置回到第一页,由 store 按目录切换处理)
-  createEffect(on(projectDir, () => void store.refresh()))
+  // 项目切换:记忆列表重新加载(页位置回到第一页,由 store 按目录切换处理);
+  // 知识图谱先清空上一个项目的数据,若正在看全景则由下方 effect 重新加载
+  createEffect(
+    on(projectDir, () => {
+      graphSeq++
+      setGraph({ directory: "", rows: [], loading: false, loaded: false, error: undefined })
+      void store.refresh()
+    }),
+  )
+  createEffect(
+    on([activeTab, projectDir], ([tab]) => {
+      if (tab === "overview") void loadGraph()
+    }),
+  )
+  // 知识图谱的根节点:当前项目目录名,取不到时回退到通用文案
+  const graphRootLabel = () => getFilename(projectDir()) || t("memory.dialog.graph.root")
 
   // 关联对话候选(缓存与请求凭证由 store 维护,这里只负责触发时机):
   // - 编辑器打开时加载;编辑器保持打开期间切换项目,按新目录重新加载
@@ -1434,13 +1490,30 @@ export const DialogMemory: Component = () => {
             }}
           >
             <Show when={activeTab() === "overview"}>
-              {/* 记忆全景内容 */}
-              <div style={{ "flex-shrink": 0, display: "flex", "flex-direction": "column", gap: "12px" }}>
-                <span style={{ "font-size": "14px", "line-height": "22px", "font-weight": 700, color: text }}>
+              {/* 记忆全景内容:上方为自动记忆开关,下方为记忆知识图谱画布 */}
+              <div
+                style={{
+                  flex: "1",
+                  "min-height": "0",
+                  display: "flex",
+                  "flex-direction": "column",
+                  gap: "12px",
+                }}
+              >
+                <span
+                  style={{
+                    "flex-shrink": 0,
+                    "font-size": "14px",
+                    "line-height": "22px",
+                    "font-weight": 700,
+                    color: text,
+                  }}
+                >
                   {t("memory.dialog.tab.overview")}
                 </span>
                 <div
                   style={{
+                    "flex-shrink": 0,
                     display: "flex",
                     "align-items": "center",
                     "justify-content": "space-between",
@@ -1485,6 +1558,14 @@ export const DialogMemory: Component = () => {
                     />
                   </div>
                 </div>
+                <MemoryGraph
+                  rows={graph.rows}
+                  loading={graph.loading || !graph.loaded}
+                  error={graph.error}
+                  rootLabel={graphRootLabel()}
+                  onOpenMemory={openEdit}
+                  onRetry={() => void loadGraph()}
+                />
               </div>
             </Show>
 

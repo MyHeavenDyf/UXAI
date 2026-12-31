@@ -16,18 +16,20 @@ type ProtoPatternBlockInput = {
   modelKey: any
   rootSession: string
   userInput: string
+  signal?: AbortSignal
   extra?: Record<string, unknown>
   onSessionCreated?: (childSessionID: string) => void
 }
 
 export default async function proto_pattern_block(input: ProtoPatternBlockInput) {
-  const { sdk, sync, modelKey, rootSession, userInput, onSessionCreated } = input
+  const { sdk, sync, modelKey, rootSession, userInput, signal, onSessionCreated } = input
   const theme = (input.extra?.designSystem as string) || "ICT3.1"
   const pagePattern = (input.extra?.pagePattern as string) ?? ""
   const humanMessage = buildHumanMessage(userInput, pagePattern)
   const result = await runChildSession({
     sync,
     modelKey,
+    signal,
     onSessionCreated,
     agent: AGENT_NAME,
     client: sdk.client,

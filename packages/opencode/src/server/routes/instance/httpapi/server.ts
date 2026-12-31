@@ -106,7 +106,7 @@ const cors = (corsOptions?: CorsOptions) =>
       allowedOrigins: (origin) => isAllowedCorsOrigin(origin, corsOptions),
       allowedMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
       allowedHeaders: ["Content-Type", "Authorization", "x-opencode-directory", "x-octo-trace-id", "Accept", "Origin"],
-      exposedHeaders: ["Content-Length", "X-Request-Id"],
+      exposedHeaders: ["Content-Length", "X-Request-Id", "X-Studio-Thumbnail-Source"],
       credentials: true,
       maxAge: 86_400,
     }),

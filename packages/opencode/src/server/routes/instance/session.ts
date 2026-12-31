@@ -1163,6 +1163,15 @@ export const SessionRoutes = lazy(() =>
         configureModelsApiHeaders(headers)
         const sessionID = c.req.valid("param").sessionID
         const body = c.req.valid("json")
+        // 在异步 fork 前先记录取消代次,避免 prompt 尚未启动时取消被漏掉
+        const epoch = await runRequest(
+          "SessionRoutes.prompt_async",
+          c,
+          Effect.gen(function* () {
+            const state = yield* SessionRunState.Service
+            return yield* state.cancellationEpoch(sessionID)
+          }),
+        )
         void runRequest(
           "SessionRoutes.prompt_async",
           c,
@@ -1171,6 +1180,7 @@ export const SessionRoutes = lazy(() =>
             return yield* svc.prompt(
               { ...body, sessionID } as unknown as SessionPrompt.PromptInput,
               taskIdentity(headers),
+              epoch,
             )
           }),
         ).catch((err) => {
@@ -1242,7 +1252,7 @@ export const SessionRoutes = lazy(() =>
             if (!SessionContinue.resumable(messages)) return last
             const prompt = yield* SessionPrompt.Service
             const interaction = headers["x-octo-interaction"] === "manual" ? "manual" : undefined
-            // continue:错误中断时会先注入「分析错误并重做」的合成指令再续跑(prompt.continue)
+            // prompt.continue 在错误中断时按 Agent 注入恢复指令。
             return yield* prompt.continue({ sessionID }, taskIdentity(headers), interaction)
           }),
         )

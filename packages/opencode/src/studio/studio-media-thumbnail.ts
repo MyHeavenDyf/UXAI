@@ -1,5 +1,6 @@
-import { randomUUID } from "node:crypto"
-import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises"
+import { createHash, randomUUID } from "node:crypto"
+import { constants, statSync } from "node:fs"
+import { mkdir, open, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { and, eq, like, or } from "@/storage/db"
 import * as Database from "@/storage/db"
@@ -11,8 +12,9 @@ import { Instance } from "@/project/instance"
 import { Identifier } from "@/id/id"
 import { sniffAttachmentMime } from "@/util/media"
 import { StudioGenerationTable } from "./studio-generation.sql"
+import { StudioHistoryTable } from "./studio-history.sql"
 import { StudioMediaThumbnailTable } from "./studio-media-thumbnail.sql"
-import { markStudioHistoryThumbnailFailed, updateStudioHistoryThumbnail } from "./studio-history-service"
+import { layerSeparationOriginalImage, markStudioHistoryThumbnailFailed, markStudioHistoryThumbnailFailedByGeneration } from "./studio-history-service"
 
 const MAX_IMAGE_BYTES = 50 * 1024 * 1024
 const MAX_THUMBNAIL_BYTES = 10 * 1024 * 1024
@@ -23,12 +25,26 @@ const MAX_REDIRECTS = 5
 // 记为终态失败，避免服务端反复回炉。
 class StudioThumbnailTerminalError extends Error {}
 
+// 取源与保存之间来源图片发生变化（例如图层分离原图被删除/恢复）：本次缩略图已不可用，
+// 但重新取源再生成即可成功，因此保持可重试而不是终态失败。
+class StudioThumbnailSourceChangedError extends Error {}
+
 export function isStudioThumbnailTerminalError(error: unknown) {
   return error instanceof StudioThumbnailTerminalError
 }
 
+export function isStudioThumbnailSourceChangedError(error: unknown) {
+  return error instanceof StudioThumbnailSourceChangedError
+}
+
+export const STUDIO_THUMBNAIL_SOURCE_HEADER = "X-Studio-Thumbnail-Source"
+
 function terminal(message: string) {
   return new StudioThumbnailTerminalError(message)
+}
+
+function sourceChanged() {
+  return new StudioThumbnailSourceChangedError("Studio thumbnail source changed while generating; retry is required.")
 }
 
 function retryableStatus(status: number) {
@@ -86,6 +102,87 @@ function mediaResult(value: unknown): StudioThumbnailResult | undefined {
   return { ...record, images }
 }
 
+// 缩略图的来源图片。图层分离的首图在「我的资产」里显示的是发送前上传的原图，它的缩略图也按原图生成
+// （原图是本机文件，由浏览器生成缩略图时通过来源接口直接读取）；其他媒体仍使用结果图片
+function thumbnailSource(
+  generation: Pick<typeof StudioGenerationTable.$inferSelect, "request" | "result">,
+  mediaIndex: number,
+  media: StudioThumbnailMedia,
+) {
+  if (mediaIndex === 0 && mediaResult(generation.result)?.capability === "image.layer-separation") {
+    const input = generation.request?.input
+    const original = layerSeparationOriginalImage(input)
+    if (original) return original
+    // 相对路径/未知协议的上传引用不是合法来源：不要静默回退到结果图，交给读取逻辑按确定性失败处理
+    const record = input && typeof input === "object" && !Array.isArray(input) ? (input as Record<string, unknown>) : undefined
+    const raw = [Array.isArray(record?.referenceImages) ? record.referenceImages[0] : undefined, record?.sourceImage]
+      .find((item): item is string => typeof item === "string" && Boolean(item) && !item.startsWith("data:"))
+    if (raw && !path.isAbsolute(raw) && !path.win32.isAbsolute(raw) && !/^https?:\/\//i.test(raw)) return raw
+  }
+  return media.remoteUrl ?? media.url
+}
+
+// 本机文件来源（图层分离上传的原图）：只允许读取当前会话 uploads 目录内的真实文件，
+// 相对路径、`..` 与指向目录外的符号链接一律按确定性失败拒绝。大小限制与网络下载相同。
+async function readLocalImageSource(file: string, sessionID: string) {
+  if (!path.isAbsolute(file)) throw terminal("Thumbnail source path is invalid.")
+  const root = await realpath(path.join(Instance.directory, ".octo", sessionID, "uploads")).catch(() => undefined)
+  if (!root) throw terminal("Thumbnail source file was not found.")
+  const resolved = await realpath(file).catch(() => undefined)
+  if (!resolved) throw terminal("Thumbnail source file was not found.")
+  const relative = path.relative(root, resolved)
+  if (!relative || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative))
+    throw terminal("Thumbnail source is outside the session uploads directory.")
+  // realpath 与 open 之间路径可能被替换成指向目录外的符号链接：尽量不跟随最终组件符号链接，
+  // 并在打开后复核路径仍解析到同一文件；实际读取始终走已打开的句柄。
+  const handle = await open(resolved, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)).catch(() => undefined)
+  if (!handle) throw terminal("Thumbnail source file was not found.")
+  try {
+    const latest = await realpath(file).catch(() => undefined)
+    if (latest !== resolved) throw terminal("Thumbnail source file changed while it was being read.")
+    const info = await handle.stat()
+    if (!info.isFile()) throw terminal("Thumbnail source file was not found.")
+    if (info.size === 0 || info.size > MAX_IMAGE_BYTES)
+      throw terminal("Thumbnail source exceeds the maximum download size.")
+    const bytes = await handle.readFile()
+    return { bytes, contentType: sniffAttachmentMime(bytes, "image/png") }
+  } finally {
+    await handle.close().catch(() => undefined)
+  }
+}
+
+// 缩略图来源标识：来源地址 + 本机文件的轻量元数据指纹。取源响应把它返回给浏览器，
+// 保存时带上并在提交前复核，避免来源在取源后、保存前被删除/恢复导致缩略图内容与 source_url 不一致。
+function isLocalThumbnailSource(source: string) {
+  if (source.startsWith("data:")) return false
+  return !/^https?:\/\//i.test(source)
+}
+
+function localThumbnailSignature(file: string) {
+  try {
+    const info = statSync(file)
+    if (!info.isFile()) return "missing"
+    return `${info.size}:${Math.trunc(info.mtimeMs)}:${Math.trunc(info.ctimeMs)}`
+  } catch {
+    return "missing"
+  }
+}
+
+function thumbnailSourceTokenFor(source: string) {
+  const descriptor = isLocalThumbnailSource(source)
+    ? `${source}|${localThumbnailSignature(source)}`
+    : source
+  return createHash("sha256").update(descriptor).digest("hex")
+}
+
+function thumbnailSourceTokenOf(
+  generation: Pick<typeof StudioGenerationTable.$inferSelect, "request" | "result">,
+  mediaIndex: number,
+  media: StudioThumbnailMedia,
+) {
+  return thumbnailSourceTokenFor(thumbnailSource(generation, mediaIndex, media))
+}
+
 function thumbnailPath(record: Pick<StudioMediaThumbnailRecord, "session_id" | "generation_id" | "media_index">) {
   return path.posix.join(".octo", record.session_id, "thumbnails", `${record.generation_id}-${record.media_index}.webp`)
 }
@@ -138,8 +235,17 @@ function syncCompletedMessage(record: StudioMediaThumbnailRecord, result: Studio
   })
 }
 
-function commitMediaThumbnail(record: StudioMediaThumbnailRecord, relativePath: string) {
-  const result = Database.transaction(
+type ThumbnailCommitOutcome =
+  | { status: "updated"; result?: StudioThumbnailResult }
+  | { status: "source_changed" }
+  | { status: "generation_removed" }
+
+function commitMediaThumbnail(
+  record: StudioMediaThumbnailRecord,
+  relativePath: string,
+  expectedToken: string,
+): ThumbnailCommitOutcome {
+  const outcome = Database.transaction(
     (db) => {
       const generation = db
         .select()
@@ -147,22 +253,33 @@ function commitMediaThumbnail(record: StudioMediaThumbnailRecord, relativePath: 
         .where(eq(StudioGenerationTable.id, record.generation_id))
         .get()
       const current = mediaResult(generation?.result)
-      if (!generation || !current || !current.images[record.media_index]) return
-      const next = {
-        ...current,
-        images: current.images.map((item, index) =>
-          index === record.media_index
-            ? { ...item, thumbnailUrl: relativePath, thumbnailStatus: "ready" as const }
-            : item,
-        ),
-      }
+      const media = current?.images[record.media_index]
+      if (!generation || !current || !media) return { status: "generation_removed" as const }
+      const source = thumbnailSource(generation, record.media_index, media)
+      if (thumbnailSourceTokenFor(source) !== expectedToken) return { status: "source_changed" as const }
+      // 图层分离首图的缩略图按上传原图生成，但 generation 结果首图是拆出的底图：
+      // 原图缩略图只回写历史行/缩略图记录，不能写回结果图片（否则结果首图语义被替换）。
+      const usesResultImage = source === (media.remoteUrl ?? media.url)
       const now = Date.now()
-      db.update(StudioGenerationTable)
-        .set({ result: next, time_updated: now })
-        .where(eq(StudioGenerationTable.id, record.generation_id))
-        .run()
+      const next = usesResultImage
+        ? {
+            ...current,
+            images: current.images.map((item, index) =>
+              index === record.media_index
+                ? { ...item, thumbnailUrl: relativePath, thumbnailStatus: "ready" as const }
+                : item,
+            ),
+          }
+        : undefined
+      if (next) {
+        db.update(StudioGenerationTable)
+          .set({ result: next, time_updated: now })
+          .where(eq(StudioGenerationTable.id, record.generation_id))
+          .run()
+      }
       db.update(StudioMediaThumbnailTable)
         .set({
+          source_url: source,
           status: "succeeded",
           thumbnail_path: relativePath,
           error: null,
@@ -177,24 +294,35 @@ function commitMediaThumbnail(record: StudioMediaThumbnailRecord, relativePath: 
           ),
         )
         .run()
-      return next
+      // 与来源校验在同一事务内回写历史行，避免并发修复切换来源后把旧来源缩略图写到新的历史行上
+      db.update(StudioHistoryTable)
+        .set({
+          thumbnail_url: relativePath,
+          thumbnail_status: "ready",
+          time_updated: now,
+        })
+        .where(
+          and(
+            eq(StudioHistoryTable.directory, record.directory),
+            eq(StudioHistoryTable.generation_id, record.generation_id),
+            eq(StudioHistoryTable.media_index, record.media_index),
+          ),
+        )
+        .run()
+      return { status: "updated" as const, result: next }
     },
     { behavior: "immediate" },
   )
-  if (!result) return false
-  syncCompletedMessage(record, result)
-  updateStudioHistoryThumbnail(record.directory, record.generation_id, record.media_index, {
-    thumbnailUrl: relativePath,
-    thumbnailStatus: "ready",
-  })
-  return true
+  if (outcome.status !== "updated") return outcome
+  if (outcome.result) syncCompletedMessage(record, outcome.result)
+  return outcome
 }
 
 function enqueueResult(record: typeof StudioGenerationTable.$inferSelect, result: StudioThumbnailResult) {
   const now = Date.now()
   const jobs = result.images.flatMap((media, mediaIndex) => {
     if (usableLocalThumbnail(media)) return []
-    const source = media.remoteUrl ?? media.url
+    const source = thumbnailSource(record, mediaIndex, media)
     if (!source) return []
     return [
       {
@@ -440,7 +568,7 @@ function thumbnailRecord(input: ReturnType<typeof generationMedia>, mediaIndex: 
     directory: input.generation.directory,
     media_index: mediaIndex,
     kind: isVideo(input.media) ? "video" : "image",
-    source_url: input.media.remoteUrl ?? input.media.url,
+    source_url: thumbnailSource(input.generation, mediaIndex, input.media),
     status: "queued",
     attempts: 0,
     next_retry_at: 0,
@@ -547,9 +675,9 @@ function recordTaskError(generationID: string, mediaIndex: number, error: unknow
       )
       .run(),
   )
-  if (terminalFailure && generation?.directory) {
-    markStudioHistoryThumbnailFailed(generation.directory, resolvedID, mediaIndex)
-  }
+  if (!terminalFailure) return
+  if (generation?.directory) markStudioHistoryThumbnailFailed(generation.directory, resolvedID, mediaIndex)
+  else markStudioHistoryThumbnailFailedByGeneration(resolvedID, mediaIndex)
 }
 
 export async function loadStudioThumbnailSource(input: {
@@ -566,18 +694,35 @@ export async function loadStudioThumbnailSource(input: {
     () => controller.abort(new Error("Thumbnail source download timed out.")),
     DOWNLOAD_TIMEOUT_MS,
   )
-  return downloadImage(found.media.remoteUrl ?? found.media.url, controller.signal)
+  const source = thumbnailSource(found.generation, input.mediaIndex, found.media)
+  const sourceToken = thumbnailSourceTokenFor(source)
+  const read = () =>
+    isLocalThumbnailSource(source)
+      ? readLocalImageSource(source, found.generation.session_id)
+      : downloadImage(source, controller.signal)
+  return read()
     .then((result) => {
+      const latest = generationMedia(input.generationID, input.mediaIndex)
+      if (thumbnailSourceTokenOf(latest.generation, input.mediaIndex, latest.media) !== sourceToken) throw sourceChanged()
       console.info("[studio.thumbnail] image source loaded", {
         generationID: input.generationID,
         mediaIndex: input.mediaIndex,
         bytes: result.bytes.byteLength,
       })
-      return result
+      return { ...result, sourceToken }
     })
     .catch((error) => {
-      recordTaskError(found.generation.id, input.mediaIndex, error)
-      throw error
+      const changed = (() => {
+        try {
+          const latest = generationMedia(input.generationID, input.mediaIndex)
+          return thumbnailSourceTokenOf(latest.generation, input.mediaIndex, latest.media) !== sourceToken
+        } catch {
+          return false
+        }
+      })()
+      const failure = changed ? sourceChanged() : error
+      recordTaskError(found.generation.id, input.mediaIndex, failure)
+      throw failure
     })
     .finally(() => {
       clearTimeout(timeout)
@@ -602,10 +747,39 @@ async function validStoredThumbnail(file: string) {
 }
 
 const thumbnailWrites = new Map<string, Promise<{ thumbnailUrl: string }>>()
+// 同一目标文件的保存/失效必须串行：不同内容/来源的并发写入共用同一个缩略图路径，
+// 交错执行会让旧任务在来源失效后误删或覆盖新任务刚写入的文件
+const thumbnailTargetQueues = new Map<string, Promise<void>>()
 
-export function saveStudioMediaThumbnail(input: { generationID: string; mediaIndex: number; content: string }) {
+function thumbnailTargetKey(directory: string, generationID: string, mediaIndex: number) {
+  return `${directory}:${generationID}:${mediaIndex}`
+}
+
+function serializeThumbnailTarget<T>(key: string, task: () => Promise<T>): Promise<T> {
+  const previous = thumbnailTargetQueues.get(key) ?? Promise.resolve()
+  const result = previous.then(task, task)
+  const tail = result.then(
+    () => undefined,
+    () => undefined,
+  )
+  thumbnailTargetQueues.set(key, tail)
+  void tail.then(() => {
+    if (thumbnailTargetQueues.get(key) === tail) thumbnailTargetQueues.delete(key)
+  })
+  return result
+}
+
+export function saveStudioMediaThumbnail(input: {
+  generationID: string
+  mediaIndex: number
+  content: string
+  sourceToken?: string
+}) {
   const directory = Instance.directory
-  const key = `${directory}:${input.generationID}:${input.mediaIndex}`
+  const resolvedID = generationRecord(input.generationID)?.id ?? input.generationID
+  // 并发去重只合并完全相同的写入（同一来源标识 + 同一内容）；来源或内容不同的保存不能复用彼此结果
+  const contentDigest = createHash("sha256").update(input.content).digest("hex")
+  const key = `${directory}:${resolvedID}:${input.mediaIndex}:${input.sourceToken ?? ""}:${contentDigest}`
   const active = thumbnailWrites.get(key)
   if (active) {
     console.info("[studio.thumbnail] reused active write", {
@@ -620,7 +794,10 @@ export function saveStudioMediaThumbnail(input: { generationID: string; mediaInd
     mediaIndex: input.mediaIndex,
     directory,
   })
-  const task = materializeStudioMediaThumbnail(input)
+  const task = serializeThumbnailTarget(
+    thumbnailTargetKey(directory, resolvedID, input.mediaIndex),
+    () => materializeStudioMediaThumbnail(input),
+  )
     .then((result) => {
       console.info("[studio.thumbnail] thumbnail write succeeded", {
         generationID: input.generationID,
@@ -644,7 +821,16 @@ export function saveStudioMediaThumbnail(input: { generationID: string; mediaInd
   return task
 }
 
-export async function invalidateStudioMediaThumbnail(input: { generationID: string; mediaIndex: number }) {
+export function invalidateStudioMediaThumbnail(input: { generationID: string; mediaIndex: number }) {
+  const directory = Instance.directory
+  const resolvedID = generationRecord(input.generationID)?.id ?? input.generationID
+  return serializeThumbnailTarget(
+    thumbnailTargetKey(directory, resolvedID, input.mediaIndex),
+    () => invalidateStudioMediaThumbnailNow(input),
+  )
+}
+
+async function invalidateStudioMediaThumbnailNow(input: { generationID: string; mediaIndex: number }) {
   const found = generationMedia(input.generationID, input.mediaIndex)
   const record = thumbnailRecord(found, input.mediaIndex)
   await unlink(absoluteThumbnailPath(record)).catch(() => undefined)
@@ -656,20 +842,27 @@ export async function invalidateStudioMediaThumbnail(input: { generationID: stri
         .where(eq(StudioGenerationTable.id, found.generation.id))
         .get()
       const current = mediaResult(generation?.result)
-      if (!generation || !current || !current.images[input.mediaIndex]) return
-      const next = {
-        ...current,
-        images: current.images.map((item, index) =>
-          index === input.mediaIndex
-            ? { ...item, thumbnailUrl: undefined, thumbnailStatus: "pending" as const }
-            : item,
-        ),
-      }
+      const media = current?.images[input.mediaIndex]
+      if (!generation || !current || !media) return
+      const source = thumbnailSource(generation, input.mediaIndex, media)
+      const usesResultImage = source === (media.remoteUrl ?? media.url)
+      const next = usesResultImage
+        ? {
+            ...current,
+            images: current.images.map((item, index) =>
+              index === input.mediaIndex
+                ? { ...item, thumbnailUrl: undefined, thumbnailStatus: "pending" as const }
+                : item,
+            ),
+          }
+        : undefined
       const now = Date.now()
-      db.update(StudioGenerationTable)
-        .set({ result: next, time_updated: now })
-        .where(eq(StudioGenerationTable.id, generation.id))
-        .run()
+      if (next) {
+        db.update(StudioGenerationTable)
+          .set({ result: next, time_updated: now })
+          .where(eq(StudioGenerationTable.id, generation.id))
+          .run()
+      }
       db.update(StudioMediaThumbnailTable)
         .set({
           status: "queued",
@@ -688,38 +881,70 @@ export async function invalidateStudioMediaThumbnail(input: { generationID: stri
           ),
         )
         .run()
-      return next
+      db.update(StudioHistoryTable)
+        .set({ thumbnail_url: null, thumbnail_status: "pending", time_updated: now })
+        .where(
+          and(
+            eq(StudioHistoryTable.directory, found.generation.directory),
+            eq(StudioHistoryTable.generation_id, generation.id),
+            eq(StudioHistoryTable.media_index, input.mediaIndex),
+          ),
+        )
+        .run()
+      return { result: next }
     },
     { behavior: "immediate" },
   )
   if (!result) throw new Error("Studio generation was removed before its thumbnail could be invalidated.")
-  enqueueResult(found.generation, result)
-  syncCompletedMessage(record, result)
+  enqueueResult(found.generation, result.result ?? found.result)
+  if (result.result) syncCompletedMessage(record, result.result)
   return { invalidated: true }
 }
 
-async function materializeStudioMediaThumbnail(input: { generationID: string; mediaIndex: number; content: string }) {
+async function materializeStudioMediaThumbnail(input: {
+  generationID: string
+  mediaIndex: number
+  content: string
+  sourceToken?: string
+}) {
   const found = generationMedia(input.generationID, input.mediaIndex)
   enqueueResult(found.generation, found.result)
+  const source = thumbnailSource(found.generation, input.mediaIndex, found.media)
+  const currentToken = thumbnailSourceTokenFor(source)
+  if (input.sourceToken && input.sourceToken !== currentToken) throw sourceChanged()
+  // 本机文件来源可能在取源后被删除/恢复切换；缺少 sourceToken 时无法确认浏览器内容对应当前来源，
+  // 必须让客户端重新取源拿标识，不能用当前 token 兜底绕过竞态校验。
+  if (!input.sourceToken && isLocalThumbnailSource(source)) throw sourceChanged()
+  const expectedToken = input.sourceToken ?? currentToken
   const record = thumbnailRecord(found, input.mediaIndex)
   const target = absoluteThumbnailPath(record)
   const relativePath = thumbnailPath(record)
-  if (!(await validStoredThumbnail(target))) {
-    if (input.content.length > Math.ceil((MAX_THUMBNAIL_BYTES * 4) / 3) + 8)
-      throw terminal("Studio thumbnail exceeds the maximum size.")
-    const bytes = Buffer.from(input.content, "base64")
-    if (!studioThumbnailWebpAllowed(bytes)) throw terminal("Studio thumbnail is not a valid WebP file.")
-    const temporary = `${target}.${randomUUID()}.tmp`
-    await mkdir(path.dirname(target), { recursive: true })
-    await writeFile(temporary, bytes)
-    if (!(await validStoredThumbnail(temporary))) {
-      await unlink(temporary).catch(() => undefined)
-      throw terminal("Generated Studio thumbnail failed validation.")
-    }
-    await unlink(target).catch(() => undefined)
-    await rename(temporary, target)
+  // 新缩略图可能来自与原文件不同的来源图片（例如图层分离从原图切换为结果图重试）：
+  // 无论目标文件是否仍然有效都必须用本次校验通过的内容覆盖，避免继续展示旧来源的缩略图
+  if (input.content.length > Math.ceil((MAX_THUMBNAIL_BYTES * 4) / 3) + 8)
+    throw terminal("Studio thumbnail exceeds the maximum size.")
+  const bytes = Buffer.from(input.content, "base64")
+  if (!studioThumbnailWebpAllowed(bytes)) throw terminal("Studio thumbnail is not a valid WebP file.")
+  const temporary = `${target}.${randomUUID()}.tmp`
+  await mkdir(path.dirname(target), { recursive: true })
+  await writeFile(temporary, bytes)
+  if (!(await validStoredThumbnail(temporary))) {
+    await unlink(temporary).catch(() => undefined)
+    throw terminal("Generated Studio thumbnail failed validation.")
   }
-  if (!commitMediaThumbnail(record, relativePath)) {
+  const latest = generationMedia(input.generationID, input.mediaIndex)
+  if (thumbnailSourceTokenOf(latest.generation, input.mediaIndex, latest.media) !== expectedToken) {
+    await unlink(temporary).catch(() => undefined)
+    throw sourceChanged()
+  }
+  await unlink(target).catch(() => undefined)
+  await rename(temporary, target)
+  const committed = commitMediaThumbnail(record, relativePath, expectedToken)
+  if (committed.status === "source_changed") {
+    await unlink(target).catch(() => undefined)
+    throw sourceChanged()
+  }
+  if (committed.status === "generation_removed") {
     await unlink(target).catch(() => undefined)
     throw terminal("Studio generation was removed before its thumbnail completed.")
   }

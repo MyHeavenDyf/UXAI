@@ -343,7 +343,6 @@ describe("schedule.worker", () => {
       const taskRuns = runs(info.id)
       expect(taskRuns).toHaveLength(2)
       expect(taskRuns.some((run) => run.status === "skipped")).toBe(true)
-      // The young in-flight run stays untouched: reaping only targets stale rows.
       expect(taskRuns.some((run) => run.status === "running")).toBe(true)
     }),
   )
@@ -403,51 +402,52 @@ describe("schedule.worker", () => {
     }),
   )
 
-  it.instance("reaps running rows past their task's timeout, leaves younger ones alone", () =>
+  it.instance("keeps a run in history past its legacy timeout until the prompt completes", () =>
     Effect.gen(function* () {
       const schedule = yield* Schedule.Service
-      const shortTimeout = yield* schedule.create({
-        prompt: "crashed",
+      const info = yield* schedule.create({
+        prompt: "slow prompt",
         schedule_kind: "daily",
         time: "23:59",
         source: "user",
-        timeout_ms: 1000,
+        timeout_ms: 1,
       })
-      const defaultTimeout = yield* schedule.create({
-        prompt: "slow but alive",
-        schedule_kind: "daily",
-        time: "23:59",
-        source: "user",
+      forceDue(info.id)
+      const observed: string[] = []
+      yield* runTick(schedule, stubProvider, {
+        ...stubPrompts,
+        prompt: (input) =>
+          Effect.gen(function* () {
+            yield* Effect.sleep(30)
+            const history = yield* Schedule.history()
+            observed.push(...history.filter((run) => run.session_id === input.sessionID).map((run) => run.status))
+            return yield* stubPrompts.prompt(input)
+          }),
       })
-      Database.use((db) => {
+      expect(observed).toEqual(["running"])
+      expect((yield* Schedule.history()).map((run) => run.status)).toEqual(["success"])
+    }),
+  )
+
+  it.instance("keeps legacy runs without an owner pid running regardless of age", () =>
+    Effect.gen(function* () {
+      const schedule = yield* Schedule.Service
+      const info = yield* dailyTask(schedule, "legacy run")
+      Database.use((db) =>
         db
           .insert(ScheduleRunTable)
           .values({
             id: ScheduleRunID.ascending(),
-            task_id: shortTimeout.id,
+            task_id: info.id,
             status: "running",
-            started_at: Date.now() - 6 * 60 * 1000,
+            started_at: Date.now() - 24 * 60 * 60 * 1000,
           })
-          .run()
-        // Six minutes old, but the task's timeout is 15 minutes: a live run,
-        // must NOT be reaped.
-        db
-          .insert(ScheduleRunTable)
-          .values({
-            id: ScheduleRunID.ascending(),
-            task_id: defaultTimeout.id,
-            status: "running",
-            started_at: Date.now() - 6 * 60 * 1000,
-          })
-          .run()
-      })
+          .run(),
+      )
 
       const directory = yield* InstanceState.directory
-      yield* reapStale(directory, Date.now())
-
-      expect(runs(shortTimeout.id)[0]?.status).toBe("error")
-      expect(runs(shortTimeout.id)[0]?.error).toBe("run abandoned (owner did not finish)")
-      expect(runs(defaultTimeout.id)[0]?.status).toBe("running")
+      expect(yield* reapStale(directory, Date.now())).toEqual([])
+      expect(runs(info.id)[0]?.status).toBe("running")
     }),
   )
 
@@ -458,7 +458,6 @@ describe("schedule.worker", () => {
       const liveOwner = yield* dailyTask(schedule, "live owner")
       const exited = Bun.spawnSync(["sleep", "0"])
       Database.use((db) => {
-        // owner pid 已死:无需等 timeout+grace,下一个 tick 直接收割。
         db
           .insert(ScheduleRunTable)
           .values({

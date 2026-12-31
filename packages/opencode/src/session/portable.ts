@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url"
 import JSZip from "jszip"
 import { Effect, Option, Schema } from "effect"
 import { Global } from "@opencode-ai/core/global"
-import { sanitizeErrorText } from "@opencode-ai/core/error-business"
+import { extractErrorSignal, sanitizeErrorText } from "@opencode-ai/core/error-business"
 import { InstanceState } from "@/effect/instance-state"
 import { Filesystem } from "@/util/filesystem"
 import { NonNegativeInt } from "@/util/schema"
@@ -239,15 +239,30 @@ function sanitizePortableObject(input: Record<string, unknown>, keys: Set<string
   return next
 }
 
+function safePortableCode(value: unknown) {
+  if (typeof value !== "string") return undefined
+  const code = value.trim()
+  return code.length > 0 && code.length <= 100 && /^[A-Za-z0-9][A-Za-z0-9_.:-]*$/.test(code) ? code : undefined
+}
+
 function sanitizePortableError(input: unknown): unknown {
   const error = asRecord(input)
   if (!error) return input
   const data = asRecord(error.data)
+  const extracted = extractErrorSignal(error)
+  const businessCode = extracted.codes.map(safePortableCode).find(Boolean)
+  const sanitizedData = data ? sanitizePortableObject(data, PORTABLE_ERROR_DATA_KEYS) : undefined
+  if (sanitizedData) {
+    const metadata = asRecord(sanitizedData.metadata)
+    if (businessCode && (!metadata || !metadata.code)) {
+      sanitizedData.metadata = { ...(metadata ?? {}), code: businessCode }
+    }
+  }
   return {
     ...sanitizePortableObject(error, PORTABLE_ERROR_KEYS),
     ...(typeof error.responseBody === "string" ? { responseBody: sanitizeErrorText(error.responseBody) } : {}),
     ...(asRecord(error.metadata) ? { metadata: sanitizePortableMetadata(asRecord(error.metadata)!) } : {}),
-    ...(data ? { data: sanitizePortableObject(data, PORTABLE_ERROR_DATA_KEYS) } : {}),
+    ...(sanitizedData ? { data: sanitizedData } : {}),
   }
 }
 
@@ -256,10 +271,16 @@ function sanitizePortableEntry(entry: SessionEntry): SessionEntry {
     ...entry,
     messages: entry.messages.map((message) => {
       const info = asRecord(message.info)
-      if (!info?.error) return message
       return {
         ...message,
-        info: { ...message.info, error: sanitizePortableError(info.error) } as typeof message.info,
+        info: info?.error
+          ? ({ ...message.info, error: sanitizePortableError(info.error) } as typeof message.info)
+          : message.info,
+        parts: message.parts.map((part) => {
+          const record = asRecord(part)
+          if (!record?.error) return part
+          return { ...part, error: sanitizePortableError(record.error) } as typeof part
+        }),
       }
     }),
   }

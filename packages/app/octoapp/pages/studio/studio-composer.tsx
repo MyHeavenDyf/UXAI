@@ -4,9 +4,7 @@ import { createStudioMentionEditor, readStudioMentionContent } from "./studio-me
 import { studioMentionName } from "@opencode-ai/core/studio-mentions"
 import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, type JSX, type Resource } from "solid-js"
 import IconHost from "@/pages/_shell/icons/IconHost.svg"
-import audioNewPng from "./audio_new.png"
-import questionmarkCirclePng from "./questionmark_circle.png"
-import audioSpeakerPng from "./audio_speaker.png"
+import { StudioVideoAudio } from "./studio-video-audio"
 import { usePlatform } from "@/context/platform"
 import { tracker } from "@/utils/tracker"
 import { DOODLE_EDIT_STYLE_MODEL } from "./studio-doodle-edit-model"
@@ -30,12 +28,6 @@ import { StudioReferenceImages, StudioImageSettingsLabel, StudioLayerSeparationS
 
 const STUDIO_VIDEO_GUIDE_URL = "https://www.volcengine.com/docs/82379/2222480?lang=zh"
 const STUDIO_IMAGE_DRAG_TYPE = "application/x-octo-studio-image"
-const STUDIO_AUDIO_PRESETS = [
-  { tag: "背景音乐", label: "轻快的电子音乐", text: "背景播放轻快的电子音乐" },
-  { tag: "环境音", label: "只有雨声", text: "只有雨声，无背景音乐" },
-  { tag: "旁白", label: "平静男声", text: "用平静的男声中文旁白" },
-  { tag: "音效", label: "ASMR 细节声", text: "清晰的磨砂玻璃刮擦声、绒布揉搓声" },
-]
 export type StudioComposerMenu = "capability" | "style" | "settings" | "material" | "style-template" | null
 export type StudioComposerInputField = "prompt" | "recipeMain" | "recipeExtra"
 export type StudioComposerInputApi = {
@@ -317,74 +309,25 @@ export function StudioComposer(props: {
   let videoInputModeAnchorRef!: HTMLDivElement
   const [atMenuOpen, setAtMenuOpen] = createSignal(false)
   let atAnchorRef!: HTMLDivElement
-  const [audioInfoOpen, setAudioInfoOpen] = createSignal(false)
-  const [audioInfoTick, setAudioInfoTick] = createSignal(0)
-  let audioInfoBtnRef!: HTMLSpanElement
-  let audioInfoHoverTimeout: ReturnType<typeof setTimeout> | undefined
   const videoModeLabel = createMemo(() => STUDIO_VIDEO_MODES.find((item) => item.value === props.videoMode)?.label ?? "全能参考")
   const videoInputModeLabel = createMemo(() => STUDIO_VIDEO_INPUT_MODES.find((item) => item.value === props.videoInputMode)?.label ?? "首尾帧")
-  const toggleVideoGenerateAudio = () => {
-    const next = !props.videoGenerateAudio
-    tracker.interaction({ module: "studio", name: "video-audio-toggle", extend: JSON.stringify({ enabled: next }) })
-    props.onOpenMenu(null)
-    setVideoModeOpen(false)
-    setVideoInputModeOpen(false)
-    setAtMenuOpen(false)
-    props.onVideoGenerateAudio(next)
-    if (next) return
-    setAudioInfoOpen(false)
-  }
-  // 说明气泡：悬停在 ⓘ 图标上显示，移开后收起；从图标移入气泡本体不收起
-  const showAudioInfo = () => {
-    clearTimeout(audioInfoHoverTimeout)
-    audioInfoHoverTimeout = undefined
-    setAudioInfoOpen(true)
-  }
-  const scheduleHideAudioInfo = () => {
-    if (!audioInfoOpen()) return
-    clearTimeout(audioInfoHoverTimeout)
-    audioInfoHoverTimeout = setTimeout(() => setAudioInfoOpen(false), 150)
-  }
-  const closeAudioInfo = () => {
-    clearTimeout(audioInfoHoverTimeout)
-    audioInfoHoverTimeout = undefined
-    setAudioInfoOpen(false)
-  }
-  onCleanup(() => clearTimeout(audioInfoHoverTimeout))
-  const audioInfoStyle = (): JSX.CSSProperties => {
-    audioInfoTick()
-    if (!audioInfoBtnRef) return {}
-    const rect = audioInfoBtnRef.getBoundingClientRect()
-    const bottom = `${window.innerHeight - rect.top + 8}px`
-    if (toolbarOverflow().includes("videoAudio")) {
-      return {
-        position: "fixed",
-        bottom,
-        left: `${Math.max(8, Math.min(rect.left, window.innerWidth - 278))}px`,
-      }
-    }
-    return {
-      position: "fixed",
-      bottom,
-      right: `${Math.max(8, window.innerWidth - rect.right)}px`,
-    }
-  }
-  const audioInfoArrowStyle = (): JSX.CSSProperties => {
-    audioInfoTick()
-    if (!audioInfoBtnRef) return {}
-    const rect = audioInfoBtnRef.getBoundingClientRect()
-    const center = rect.left + rect.width / 2
-    if (toolbarOverflow().includes("videoAudio")) {
-      const left = Math.max(8, Math.min(rect.left, window.innerWidth - 278))
-      return { left: `${Math.max(12, Math.min(center - left - 5, 246))}px` }
-    }
-    return { right: `${Math.max(12, Math.min(window.innerWidth - Math.max(8, window.innerWidth - rect.right) - center - 5, 246))}px` }
-  }
-  const insertAudioPreset = (text: string) => {
-    tracker.interaction({ module: "studio", name: "video-audio-preset-insert" })
-    const current = props.prompt.trim()
-    props.onPrompt(current ? `${current.replace(/[，。,.]$/, "")}，${text}。` : `${text}。`)
-  }
+  const audioToggle = (overflow = false) => (
+    <StudioVideoAudio
+      enabled={props.videoGenerateAudio}
+      showNew={props.videoGenerateAudioNew}
+      disabled={isBusy()}
+      overflow={overflow}
+      prompt={props.prompt}
+      onPrompt={props.onPrompt}
+      onToggle={(enabled) => {
+        props.onOpenMenu(null)
+        setVideoModeOpen(false)
+        setVideoInputModeOpen(false)
+        setAtMenuOpen(false)
+        props.onVideoGenerateAudio(enabled)
+      }}
+    />
+  )
   const moreMenuStyle = (): JSX.CSSProperties => {
     // 窗口尺寸变化时重新计算位置，使菜单跟随更多按钮
     moreMenuTick()
@@ -604,19 +547,6 @@ export function StudioComposer(props: {
     const onResize = () => requestAnimationFrame(() => setMoreMenuTick((v) => v + 1))
     window.addEventListener("resize", onResize)
     onCleanup(() => window.removeEventListener("resize", onResize))
-  })
-
-  // 说明气泡打开时窗口尺寸变化需重新定位
-  createEffect(() => {
-    if (!audioInfoOpen()) return
-    const onResize = () => requestAnimationFrame(() => setAudioInfoTick((v) => v + 1))
-    window.addEventListener("resize", onResize)
-    onCleanup(() => window.removeEventListener("resize", onResize))
-  })
-
-  // 离开视频生成或关闭开关时收起说明气泡
-  createEffect(() => {
-    if (!isVideoGeneration() || !props.videoGenerateAudio) setAudioInfoOpen(false)
   })
 
   // Close more menu when a popup opens from toolbar (not from more menu)
@@ -904,7 +834,7 @@ export function StudioComposer(props: {
   })
 
   function handlePaste(event: ClipboardEvent) {
-    if (isImageGeneration() || isVideoGeneration()) {
+    if (isImageGeneration() || isLayerSeparation() || isVideoGeneration()) {
       const files = Array.from(event.clipboardData?.items ?? [])
         .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
         .map((item) => item.getAsFile())
@@ -994,7 +924,6 @@ export function StudioComposer(props: {
     if (videoModeOpen()) setVideoModeOpen(false)
     if (videoInputModeOpen()) setVideoInputModeOpen(false)
     if (atMenuOpen()) setAtMenuOpen(false)
-    if (audioInfoOpen()) closeAudioInfo()
   }
 
   document.addEventListener("pointerdown", handleDocumentPointerDown)
@@ -1382,35 +1311,7 @@ export function StudioComposer(props: {
               </Show>
               <Show when={!toolbarOverflow().includes("videoAudio")}>
                 <div class="relative studio-composer-toolbar-item studio-composer-audio-cluster" data-toolbar-item="videoAudio">
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={props.videoGenerateAudio ? "true" : "false"}
-                    class="studio-composer-audio-toggle"
-                    classList={{ active: props.videoGenerateAudio }}
-                    disabled={isBusy()}
-                    onClick={toggleVideoGenerateAudio}
-                  >
-                    <span class="studio-composer-audio-label">音频生成</span>
-                    <span class="studio-composer-audio-track"><span class="studio-composer-audio-knob" /></span>
-                    <Show when={props.videoGenerateAudioNew && !props.videoGenerateAudio}>
-                      <img class="studio-composer-audio-badge" src={audioNewPng} alt="NEW" />
-                    </Show>
-                    <Show when={props.videoGenerateAudio}>
-                      <span
-                        ref={(el) => { audioInfoBtnRef = el }}
-                        class="studio-composer-audio-info"
-                        classList={{ active: audioInfoOpen() }}
-                        aria-label="生成音频说明"
-                        title="生成音频说明"
-                        onMouseEnter={showAudioInfo}
-                        onMouseLeave={scheduleHideAudioInfo}
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <img src={questionmarkCirclePng} alt="" width="14" height="14" />
-                      </span>
-                    </Show>
-                  </button>
+                  {audioToggle()}
                 </div>
               </Show>
             </Show>
@@ -1592,36 +1493,7 @@ export function StudioComposer(props: {
                   </Show>
                   <Show when={toolbarOverflow().includes("videoAudio")}>
                     <div class="studio-composer-toolbar-more-audio">
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={props.videoGenerateAudio ? "true" : "false"}
-                        class="studio-composer-audio-toggle"
-                        classList={{ active: props.videoGenerateAudio }}
-                        disabled={isBusy()}
-                        onClick={toggleVideoGenerateAudio}
-                      >
-                        <img src="/studio/IconAudio.svg" alt="" class="studio-composer-toolbar-more-item-icon" />
-                        <span class="studio-composer-audio-label">音频生成</span>
-                        <Show when={props.videoGenerateAudio}>
-                          <span
-                            ref={(el) => { audioInfoBtnRef = el }}
-                            class="studio-composer-audio-info"
-                            classList={{ active: audioInfoOpen() }}
-                            aria-label="生成音频说明"
-                            title="生成音频说明"
-                            onMouseEnter={showAudioInfo}
-                            onMouseLeave={scheduleHideAudioInfo}
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            <img src={questionmarkCirclePng} alt="" width="14" height="14" />
-                          </span>
-                        </Show>
-                        <span class="studio-composer-audio-track"><span class="studio-composer-audio-knob" /></span>
-                        <Show when={props.videoGenerateAudioNew && !props.videoGenerateAudio}>
-                          <img class="studio-composer-audio-badge" src={audioNewPng} alt="NEW" />
-                        </Show>
-                      </button>
+                      {audioToggle(true)}
                     </div>
                   </Show>
                 </Show>
@@ -1632,7 +1504,7 @@ export function StudioComposer(props: {
               <CapabilityMenu
                 value={props.capability}
                 canGenerateVideo={props.canGenerateVideo}
-                showLayerSeparation={isSeedreamModel()}
+                showLayerSeparation={props.entryMode !== "board" && isSeedreamModel()}
                 onSelect={(value) => { tracker.interaction({ module: "studio", name: "capability-select", extend: JSON.stringify({ capability: value }) }); if (workspaceModeForCapability(value)) props.onToolClick?.(); props.onCapability(value); props.onOpenMenu(null) }}
               />
             </div>
@@ -1738,25 +1610,6 @@ export function StudioComposer(props: {
                 modes={STUDIO_VIDEO_INPUT_MODES}
                 onSelect={(value) => { tracker.interaction({ module: "studio", name: "video-input-mode-select", extend: JSON.stringify({ mode: value }) }); props.onVideoInputMode(value); setVideoInputModeOpen(false) }}
               />
-            </div>
-          </Show>
-          <Show when={isVideoGeneration() && props.videoGenerateAudio && audioInfoOpen()}>
-            <div class="studio-composer-audio-popover" role="dialog" aria-label="生成音频说明" style={audioInfoStyle()} onMouseEnter={showAudioInfo} onMouseLeave={scheduleHideAudioInfo}>
-              <div class="studio-composer-audio-popover-arrow" aria-hidden="true" style={audioInfoArrowStyle()} />
-              <div class="studio-composer-audio-hint-row">
-                <img class="studio-composer-audio-popover-icon" src={audioSpeakerPng} alt="" />
-                <span class="studio-composer-audio-popover-text">音频已开启：把想要的声音直接写进描述里，会和画面同步生成</span>
-              </div>
-              <div class="studio-composer-audio-hint-chips">
-                <For each={STUDIO_AUDIO_PRESETS}>
-                  {(preset) => (
-                    <button type="button" class="studio-composer-audio-chip" onClick={() => insertAudioPreset(preset.text)}>
-                      <span class="studio-composer-audio-chip-tag">{preset.tag}</span>
-                      <span>{preset.label}</span>
-                    </button>
-                  )}
-                </For>
-              </div>
             </div>
           </Show>
           <Show when={showMentionEntry() && canInsertMention() && atMenuOpen()}>

@@ -420,6 +420,29 @@
   height: 16px;
 }
 
+/* 图层操作提示：固定在图标上方，文字不换行，不响应鼠标（避免盖住图标后抢走 hover 导致闪烁） */
+.studio-custom-tooltip.studio-layer-action-tooltip {
+  width: max-content;
+  max-width: none;
+  overflow: visible;
+  white-space: nowrap !important;
+  word-break: normal;
+  overflow-wrap: normal;
+  pointer-events: none;
+}
+
+.studio-layer-action-tooltip-arrow {
+  position: absolute;
+  left: 50%;
+  bottom: -3px;
+  width: 8px;
+  height: 8px;
+  background: #161616;
+  border-radius: 1px;
+  transform: translateX(-50%) rotate(45deg);
+  pointer-events: none;
+}
+
 .studio-detail-cover {
   width: 100%;
   height: 73px;

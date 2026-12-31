@@ -433,7 +433,7 @@ function artifactProseText(text: string): string {
   }
   // 降级结果已经结束：消费流式解析器暂存的代码围栏/尾部正文。
   // 只取 text 事件，未闭合 artifact 的 chunk/end 不会进入正文。
-  for (const ev of parser.flush()) {
+  for (const ev of parser.finish()) {
     if (ev.type === "text") prose += ev.delta
   }
   return prose.trim()
@@ -878,6 +878,8 @@ export function InsightTurn(props: {
   embedded?: boolean
   /** 顶层主会话启用「执行详情」折叠；默认 false，保护 critic 卡片等既有调用方。 */
   collapsibleDetails?: boolean
+  /** 子任务卡收起时连同正文一起隐藏；默认只隐藏过程、保留成果。评审卡片用：深评子任务的正文是过程说明，成果在报告里。 */
+  collapseSubtaskContent?: boolean
   /** 父任务卡传入的受控展开值，仅用于 embedded 子轮次。 */
   detailsOpen?: boolean
   /** 轮次内任意执行详情被用户展开时通知父级，供虚拟列表保持该行挂载。 */
@@ -1068,7 +1070,7 @@ export function InsightTurn(props: {
   // session.continue 错误恢复注入的合成轮:分割线文案与自动压缩区分
   const replayTurnLabel = createMemo(() =>
     isContinueRecoveryTurn(partStore?.[props.messageID] ?? [])
-      ? "已从中断处继续，模型将分析错误后重试"
+      ? "已从中断处继续"
       : "上下文已自动压缩，继续生成",
   )
 
@@ -1176,7 +1178,7 @@ export function InsightTurn(props: {
     if (last.finish && last.finish !== "tool-calls" && last.finish !== "unknown") return false
     // 子会话(task 子代理)的失败轮不提供「继续生成」:恢复主体是父会话——失败详情已
     // 透出给父代理(父 busy 期间自行重派),父终态失败后由主会话的「继续生成」入口
-    // 恢复(服务端注入错误分析重派)。在子会话层给按钮,点它会续跑已被父代理放弃的
+    // 恢复(服务端注入续跑指令)。在子会话层给按钮,点它会续跑已被父代理放弃的
     // 孤儿子会话,与父重派双轨竞争。身份判定(而非 active/status)不受状态同步与
     // 跨会话盲区影响,与 canRevert 的主会话限制同款。
     if (props.sessionID !== props.mainSessionID) return false
@@ -1905,8 +1907,15 @@ export function InsightTurn(props: {
     for (const ev of parser.feed(cleaned)) {
       if (ev.type === "text") prose += ev.delta
     }
-    // Intentionally skip flush() — partial <artifact prefixes held in the buffer
-    // should NOT be emitted as visible text (prevents flicker/duplication).
+    // 流式过程中保留尾部缓冲，避免残缺的 <artifact 前缀闪现；消息/会话已结束
+    // 时再显式收紧一次，释放完整的普通 Markdown 代码块或中断后的可见正文。
+    const final =
+      !isLatestTurn() || !props.active || typeof assistantMsgs().at(-1)?.time?.completed === "number"
+    if (final) {
+      for (const ev of parser.finish()) {
+        if (ev.type === "text") prose += ev.delta
+      }
+    }
     prose = prose.trim()
     // ict_pattern agent：标签内容由 scanner 解析，prose 只输出引导提示语；
     // 标签外的额外文字（含弱模型未按格式输出的纯文字）归入 reasoningTexts
@@ -2928,6 +2937,7 @@ export function InsightTurn(props: {
                   }
                   const childActive = () => t().active
                   const hasProcess = () => t().hasProcess
+                  const collapsible = () => hasProcess() || (!!props.collapseSubtaskContent && hasContent())
                   const childHasUnresolvedToolError = () => t().hasToolError
                   return (
                     <div
@@ -2944,13 +2954,13 @@ export function InsightTurn(props: {
                       <button
                         type="button"
                         onClick={() => {
-                          if (hasProcess()) setSubtaskExpandState(key, !expanded())
+                          if (collapsible()) setSubtaskExpandState(key, !expanded())
                         }}
-                        aria-expanded={hasProcess() ? expanded() : undefined}
+                        aria-expanded={collapsible() ? expanded() : undefined}
                         class="w-full px-2.5 py-1.5 flex items-center gap-2 text-xs text-left"
                         style={{ background: "transparent" }}
                       >
-                        <Show when={hasProcess()}>
+                        <Show when={collapsible()}>
                           <svg width="12" height="12" viewBox="0 0 12 12" fill="none"
                             style={{ transform: expanded() ? "rotate(90deg)" : "rotate(0deg)", transition: "transform 0.15s", color: "var(--octo-text-disabled)" }}>
                             <path d="M4 2l4 4-4 4" stroke="currentColor" stroke-width="1.5" fill="none" />
@@ -3012,7 +3022,7 @@ export function InsightTurn(props: {
                         </Show>
                       </button>
                       </Show>
-                      {/* 折叠时保持子轮次挂载；成果始终渲染，只有过程受 expanded 控制 */}
+                      {/* 折叠时保持子轮次挂载；成果始终渲染，只有过程受 expanded 控制(collapseSubtaskContent 时整段隐藏) */}
                       <Show when={showResultLabel()}>
                         <div data-subtask-label class="px-2.5 pt-1 text-[11px]" style={{ color: "var(--octo-text-disabled)" }}>
                           {progressTaskLabel(t().taskDescription)}
@@ -3020,7 +3030,9 @@ export function InsightTurn(props: {
                       </Show>
                       <Show when={hasContent()}>
                         <div
+                          data-subtask-content
                           style={{
+                            display: props.collapseSubtaskContent && !expanded() ? "none" : undefined,
                             "border-top": showHeader() ? "1px solid var(--octo-border-default)" : "none",
                           }}
                         >

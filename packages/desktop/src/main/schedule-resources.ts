@@ -80,7 +80,7 @@ export function shareScheduledDownloads(
 }
 
 // 不同 URI 的同名文件可能同时下载完毕。独占创建，已有文件（包括链接）一律跳过。
-export async function saveSessionResource(dir: string, name: string, buffer: Buffer) {
+export async function saveScheduledResource(dir: string, name: string, buffer: Buffer) {
   const parsed = parse(name)
   for (let index = 1; ; index++) {
     const file = join(dir, index === 1 ? name : `${parsed.name} (${index})${parsed.ext}`)

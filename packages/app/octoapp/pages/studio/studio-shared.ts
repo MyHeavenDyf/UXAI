@@ -88,6 +88,9 @@ export function studioResultCardStatus(input: {
 }
 
 export type StudioPendingResult = StudioGenerationResult & {
+  // 会话列表里这一轮待生成消息的稳定行 id：提交后 id 会从本地 pending 变成服务端 generation id，
+  // 行 id 保持不变可避免结果卡被重新挂载（图层分离预览图重新加载会闪烁）
+  displayTurnID?: string
   mentionImages?: Record<string, string>
   hideUserBubble?: boolean
   displayPrompt?: string

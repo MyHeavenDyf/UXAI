@@ -34,6 +34,7 @@ const { tracker } = await import("@/utils/tracker")
 function setup(model = "seedream-5-lite", template?: Parameters<typeof StudioComposer>[0]["selectedStyleTemplate"]) {
   return createRoot((dispose) => {
     const [state, setState] = createStore({
+      audio: false, prompt: "一只猫",
       enabled: true, capability: "image.generate" as StudioCapability,
       entryMode: "conversation" as "conversation" | "board",
       entries: {} as Record<string, StudioCapability>,
@@ -59,7 +60,7 @@ function setup(model = "seedream-5-lite", template?: Parameters<typeof StudioCom
         return createComponent(StudioComposer, {
           get entryMode() { return state.entryMode },
           selectedStyleTemplate: template,
-          inputApi, prompt: "一只猫", get capability() { return mode.capability() },
+          inputApi, get prompt() { return state.prompt }, get capability() { return mode.capability() },
           get recommendationEnabled() { return mode.active() },
           get styleModel() { return state.model },
           get openMenu() { return state.menu },
@@ -71,17 +72,17 @@ function setup(model = "seedream-5-lite", template?: Parameters<typeof StudioCom
           get customHeight() { return state.customHeight },
           get isCustom() { return state.isCustom },
           get assets() { return state.assets }, videoFrames: {}, videoDuration: "5", videoQualityMode: "480", videoMode: "all-reference", videoInputMode: "first-last-frame",
-          videoGenerateAudio: false,
+          get videoGenerateAudio() { return state.audio },
           status: "idle", busy: false, canSubmit: true, actionsBlocked: false,
           styleTemplateEditorOpen: false, recipeMainPrompt: "", recipeExtraPrompt: "",
-          onPrompt: noop, onCapability: mode.select, onStyleModel: (value) => setState("model", value),
+          onPrompt: (value) => setState("prompt", value), onCapability: mode.select, onStyleModel: (value) => setState("model", value),
           onOpenMenu: (value) => setState("menu", value),
           onAspectRatio: noop, onCount: noop,
           onLayerSeparationResolution: (value) => setState("layerSeparationResolution", value),
           onCustomWidth: (value) => setState("customWidth", value),
           onCustomHeight: (value) => setState("customHeight", value),
           onIsCustom: (value) => setState("isCustom", value),
-           onVideoDuration: noop, onVideoQualityMode: noop, onVideoMode: noop, onVideoInputMode: noop, onVideoGenerateAudio: noop,
+           onVideoDuration: noop, onVideoQualityMode: noop, onVideoMode: noop, onVideoInputMode: noop, onVideoGenerateAudio: (value) => setState("audio", value),
           onStyleTemplateEditorOpen: noop, onStyleTemplateDescription: noop, onRestoreStyleTemplateDescription: noop,
           onRecipeMainPrompt: noop, onRecipeExtraPrompt: noop,
           onSubmit: () => setState("submitted", (value) => value + 1), onKeyDown: noop,
@@ -95,6 +96,24 @@ function setup(model = "seedream-5-lite", template?: Parameters<typeof StudioCom
     return { container, state, setState, mode, inputApi, dispose: () => { unmount(); container.remove(); telemetry.mockRestore(); dispose() } }
   })
 }
+
+test.each(["conversation", "board"] as const)("%s video composer toggles audio and appends preset text", (entryMode) => {
+  const value = setup()
+  try {
+    value.setState("enabled", false)
+    value.setState("entryMode", entryMode)
+    value.mode.select("video.generate")
+    const audio = value.container.querySelector<HTMLButtonElement>(".studio-composer-audio-toggle")!
+    audio.click()
+    expect(value.state.audio).toBe(true)
+    audio.querySelector(".studio-composer-audio-info")!.dispatchEvent(new MouseEvent("mouseenter"))
+    value.container.querySelector<HTMLButtonElement>(".studio-composer-audio-chip")!.click()
+    expect(value.state.prompt).toBe("一只猫，背景播放轻快的电子音乐。")
+    audio.click()
+    expect(value.state.audio).toBe(false)
+    expect(value.container.querySelector(".studio-composer-audio-popover")).toBeNull()
+  } finally { value.dispose() }
+})
 
 test("canvas home exposes the shared dictation button in image and video modes", () => {
   const value = setup()
@@ -164,7 +183,7 @@ test("the capability menu lists layer separation above upscale with its configur
   }
 })
 
-test("the capability menu only shows layer separation when a Seedream model is selected", () => {
+test("the capability menu only shows layer separation in conversation with a Seedream model", () => {
   const value = setup("seedream-5-lite")
   try {
     value.setState("menu", "capability")
@@ -173,6 +192,9 @@ test("the capability menu only shows layer separation when a Seedream model is s
     expect(Array.from(value.container.querySelectorAll(".studio-capability-label")).map((node) => node.textContent)).not.toContain("图层分离")
     value.setState("model", "seedream-5-pro")
     expect(Array.from(value.container.querySelectorAll(".studio-capability-label")).map((node) => node.textContent)).toContain("图层分离")
+    value.setState("entryMode", "board")
+    expect(value.container.querySelector(".studio-capability-option")).not.toBeNull()
+    expect(value.container.textContent).not.toContain("图层分离")
   } finally {
     value.dispose()
   }

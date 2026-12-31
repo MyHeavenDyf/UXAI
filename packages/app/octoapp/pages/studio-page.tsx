@@ -14,7 +14,16 @@ import { StudioBoardRecent } from "./studio/board/studio-board-recent"
 import { StudioBoardGallery } from "./studio/board/studio-board-gallery"
 import { StudioSessionGallery } from "./studio/studio-session-gallery"
 import { StudioCollection } from "./studio/studio-assets"
-import { studioCollection, studioCollectionReturn, studioCollectionURL, studioNewBoard, startStudioBoard } from "./studio/studio-navigation"
+import {
+  exitStudioBoard,
+  rememberStudioHome,
+  studioCollection,
+  studioCollectionReturn,
+  studioCollectionURL,
+  studioHomeTab,
+  studioNewBoard,
+  startStudioBoard,
+} from "./studio/studio-navigation"
 import "./studio/studio-assets.css"
 import { tracker } from "@/utils/tracker"
 import { createSkillUsageTracker } from "@/utils/skill-usage-tracker"
@@ -84,6 +93,7 @@ import {
   buildStudioTurns,
   closestStudioAspectRatio,
   parseToolMedia,
+  studioPendingTurnDisplayID,
   type StudioTurnData,
 } from "./studio/turns"
 import { StudioSidebar } from "./studio/sidebar"
@@ -599,8 +609,18 @@ function StudioPageContent() {
   const [showStudioCanvas, setShowStudioCanvas] = createSignal(true)
   const [showStudioDetails, setShowStudioDetails] = createSignal(false)
   const [canvasView, setCanvasView] = createSignal<StudioCanvasView>("file-manager")
-  const [boardEntry, setBoardEntry] = createStore({ tab: "conversation" as "conversation" | "board", open: false, editorID: 1,
-    initialCard: undefined as BoardCard | undefined })
+  const homeDirectory = () => decode64(params.dir) || projectDir()
+  const homeTab = () => params.id ? "conversation" : studioHomeTab(homeDirectory(), location.search)
+  const [boardEntry, setBoardEntry] = createStore({
+    tab: homeTab(),
+    open: false,
+    editorID: 1,
+    initialCard: undefined as BoardCard | undefined,
+  })
+  function selectHomeTab(tab: "conversation" | "board") {
+    setBoardEntry("tab", tab)
+    rememberStudioHome(homeDirectory(), tab, layout.lastSessionPerTab.setStudio)
+  }
   let pendingBoardSessionID: string | undefined
   const boardSessionIDs = new Set<string>()
   const boardDeletionListeners = new Set<(session: Session) => void>()
@@ -629,7 +649,7 @@ function StudioPageContent() {
           return
         }
         setBoardEntry({
-          tab: studioNewBoard(location.search) && !params.id ? "board" : "conversation",
+          tab: homeTab(),
           open: studioNewBoard(location.search) && !params.id,
           initialCard: undefined,
         })
@@ -1449,7 +1469,12 @@ function StudioPageContent() {
           ...pendingEditorEntries().filter((turn) => !persisted.has(turn.editorEntryID!)),
         ]
           .sort((left, right) => left.createdAt - right.createdAt)
-          .map((turn, index, all) => ({ ...turn, isLatest: index === all.length - 1 }))
+          .map((turn, index, all) => {
+            const next = { ...turn, isLatest: index === all.length - 1 }
+            if (!pending) return next
+            const id = studioPendingTurnDisplayID(next, pending)
+            return id === next.id ? next : { ...next, id }
+          })
       }
       if (!pending) return mergeEditorEntries(next)
       const pendingUserText = pending.displayPrompt || pending.prompt
@@ -2695,6 +2720,15 @@ function StudioPageContent() {
     }
   }
 
+  function layerSeparationAssetError(asset: Pick<StudioAsset, "mime" | "dataUrl" | "width" | "height">) {
+    const options = { layerSeparation: true }
+    return studioImageExtensionError(mimeFromDataUrl(asset.dataUrl), options)
+      ?? studioImageDataSizeError(dataUrlByteSize(asset.dataUrl), options)
+      ?? (asset.width != null && asset.height != null
+        ? studioImageDimensionError(asset.width, asset.height, options)
+        : undefined)
+  }
+
   function imageUrlFilename(url: string): string | undefined {
     if (url.startsWith("data:")) return
     try {
@@ -2877,19 +2911,20 @@ function StudioPageContent() {
       return
     }
     const isJimeng = imageTool() === "jimeng"
-    const extensionError = studioImageExtensionError(asset.mime, { jimeng: isJimeng })
+    const checkOptions = { jimeng: isJimeng, layerSeparation: capability() === "image.layer-separation" }
+    const extensionError = studioImageExtensionError(asset.mime, checkOptions)
     if (extensionError) {
       showFloatingNotice("info", extensionError)
       return
     }
-    const sizeError = studioImageDataSizeError(dataUrlByteSize(asset.dataUrl), { jimeng: isJimeng })
+    const sizeError = studioImageDataSizeError(dataUrlByteSize(asset.dataUrl), checkOptions)
     if (sizeError) {
       showFloatingNotice("info", sizeError)
       return
     }
     const dimensions = await readStudioAssetDimensions(asset)
     if (!canRestore()) return
-    const dimensionError = studioImageDimensionError(dimensions.width, dimensions.height)
+    const dimensionError = studioImageDimensionError(dimensions.width, dimensions.height, checkOptions)
     if (dimensionError) {
       showFloatingNotice("info", dimensionError)
       return
@@ -2965,8 +3000,8 @@ function StudioPageContent() {
       showFloatingNotice("info", `上传失败：最多上传 ${limit} 张参考图。`)
       return
     }
-    const jimeng = { jimeng: imageTool() === "jimeng" }
-    const fileError = imageFiles.map((file) => studioImageFileError(file, jimeng)).find(Boolean)
+    const checkOptions = { jimeng: imageTool() === "jimeng", layerSeparation: capability() === "image.layer-separation" }
+    const fileError = imageFiles.map((file) => studioImageFileError(file, checkOptions)).find(Boolean)
     if (fileError) {
       showFloatingNotice("info", fileError)
       return
@@ -2975,7 +3010,7 @@ function StudioPageContent() {
     Promise.all(imageFiles.map((file) => readStudioAsset(file).then((asset) => readStudioAssetDimensions(asset).then((dimensions) => ({ asset, dimensions })))))
       .then((items) => {
         if (!canRestore()) return
-        const dimensionError = items.map((item) => studioImageDimensionError(item.dimensions.width, item.dimensions.height)).find(Boolean)
+        const dimensionError = items.map((item) => studioImageDimensionError(item.dimensions.width, item.dimensions.height, checkOptions)).find(Boolean)
         if (dimensionError) {
           showFloatingNotice("info", dimensionError)
           return
@@ -3231,7 +3266,14 @@ function StudioPageContent() {
       }
       if (value !== "video.generate") clearVideoFrames()
       if (value === "image.layer-separation") {
-        setAssets((items) => items.slice(0, 1))
+        const kept = assets().slice(0, 1)
+        const error = kept.map((item) => layerSeparationAssetError(item)).find(Boolean)
+        if (kept.length && error) {
+          setAssets([])
+          showFloatingNotice("info", error)
+        } else {
+          setAssets(kept)
+        }
         setPrompt("")
         // 切换到图层分离时清空自定义尺寸，避免带入其它模式
         setIsCustomStore(false)
@@ -4620,6 +4662,7 @@ function StudioPageContent() {
         sourceImage: current?.id === generation.id ? current.sourceImage : undefined,
         inputImages: current?.id === generation.id ? current.inputImages : undefined,
         mentionImages: current?.id === generation.id ? current.mentionImages : undefined,
+        displayTurnID: current?.id === generation.id ? current.displayTurnID : undefined,
         // Preserve custom size fields from current state — API response may not include them
         ...(current?.isCustom ? { isCustom: current.isCustom } : {}),
         ...(current?.width ? { width: current.width } : {}),
@@ -4650,6 +4693,7 @@ function StudioPageContent() {
       sourceImage: existing?.id === generation.id ? existing.sourceImage : undefined,
       inputImages: existing?.id === generation.id ? existing.inputImages : undefined,
       mentionImages: existing?.id === generation.id ? existing.mentionImages : undefined,
+      displayTurnID: existing?.id === generation.id ? existing.displayTurnID : undefined,
       ...(existing?.isCustom ? { isCustom: existing.isCustom } : {}),
       ...(existing?.width ? { width: existing.width } : {}),
       ...(existing?.height ? { height: existing.height } : {}),
@@ -4914,8 +4958,10 @@ function StudioPageContent() {
     setStudioWorkspaceOverlayOpen(false)
     if (!overrides?.useRestoredInputs && !fileManagerDetailView()) setSelectedResultId(undefined)
     if (fileManagerDetailView()) setFileManagerGenPending(true)
+    const pendingID = `studio_pending_${Date.now()}`
     setPendingResult({
-      id: `studio_pending_${Date.now()}`,
+      id: pendingID,
+      displayTurnID: pendingID,
       status: "creating",
       capability: nextCapability,
       prompt: overrides?.effectivePrompt ?? overrides?.refinedPrompt ?? text,
@@ -4982,15 +5028,11 @@ function StudioPageContent() {
         extra: generationExtra,
       })
       if (currentToken !== generationToken) return
+      // 只更新持久化后的 sourceImage，inputImages 保留提交时的内存地址：
+      // 生成中预览直接展示 inputImages，换成文件地址会让图片重新加载而闪烁
       setPendingResult((item) => item ? {
         ...item,
         sourceImage: persistedMedia.sourceImage ?? item.sourceImage,
-        inputImages: buildStudioInputImages({
-          capability: nextCapability,
-          referenceImages: persistedMedia.referenceImages,
-          sourceImage: persistedMedia.sourceImage,
-          extra: persistedMedia.extra,
-        }),
       } : item)
       const generation = await createStudioGeneration({
         sessionID,
@@ -5029,6 +5071,7 @@ function StudioPageContent() {
         inputImages: current?.inputImages ?? pendingInputImages,
         mentionImages: current?.mentionImages ?? mentionImages,
         hideUserBubble: current?.hideUserBubble,
+        displayTurnID: current?.displayTurnID,
         // Preserve custom size fields from current state — API response may not include them
         ...(current?.isCustom ? { isCustom: current.isCustom } : {}),
         ...(current?.width ? { width: current.width } : {}),
@@ -5212,6 +5255,7 @@ function StudioPageContent() {
                 sourceImage: current?.sourceImage,
                 inputImages: current?.inputImages,
                 mentionImages: current?.mentionImages,
+                displayTurnID: current?.displayTurnID,
                 // Preserve custom size fields from current state — API response may not include them
                 ...(current?.isCustom ? { isCustom: current.isCustom } : {}),
                 ...(current?.width ? { width: current.width } : {}),
@@ -5330,6 +5374,11 @@ function StudioPageContent() {
         return
       }
       const image = assets()[0]!
+      const imageError = layerSeparationAssetError(image)
+      if (imageError) {
+        showFloatingNotice("info", imageError)
+        return
+      }
       // 发送图层分离时保持图层分离模式，不切换到图片生成
       setCapability(studioCapabilityAfterSend("image.layer-separation"))
       void runGeneration({
@@ -5459,8 +5508,9 @@ function StudioPageContent() {
           src,
           left: position.left,
           top: position.top,
-          width: layer.width,
-          height: layer.height,
+          // 在图层编辑里缩放过的图层按缩放后的大小放进涂鸦编辑
+          width: position.width ?? layer.width,
+          height: position.height ?? layer.height,
           ...(layer.name ? { name: layer.name } : {}),
         }
       }),
@@ -5723,6 +5773,13 @@ function StudioPageContent() {
       Boolean(workspaceModeForCapability(capability()))
   })
 
+  // 切换能力可能需要等待任务结束，画布首页先隐藏对话中保留的图层分离模式。
+  const needsBoardFallback = () => boardEntry.tab === "board" && capability() === "image.layer-separation"
+  createEffect(() => {
+    if (!needsBoardFallback() || boardEntry.open || historyOpen() || hasStudioConversation() || recommendationMode.taskBlocked()) return
+    untrack(() => applyStudioCapability("image.generate"))
+  })
+
   const [hintVisible, setHintVisible] = createSignal(false)
 
   createEffect(() => {
@@ -5745,8 +5802,11 @@ function StudioPageContent() {
       ([id, hinted]) => {
         if (id || hinted === null) return
         resetStudioConversationState()
-        if (new URLSearchParams(location.search).get("entry") === "board")
-          setBoardEntry({ tab: "board", open: studioNewBoard(location.search) })
+        if (studioNewBoard(location.search)) {
+          setBoardEntry({ tab: "board", open: true })
+          return
+        }
+        if (!historyOpen()) selectHomeTab(homeTab())
       },
     ),
   )
@@ -5889,13 +5949,13 @@ function StudioPageContent() {
                 if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return
                 event.preventDefault()
                 const tab = event.key === "Home" ? "conversation" : event.key === "End" ? "board" : boardEntry.tab === "conversation" ? "board" : "conversation"
-                setBoardEntry("tab", tab)
+                selectHomeTab(tab)
                 event.currentTarget.querySelector<HTMLButtonElement>(`[aria-selected="true"]`)?.focus()
               }}>
-                <button type="button" id="studio-conversation-tab" role="tab" aria-selected={boardEntry.tab === "conversation"} aria-controls="studio-conversation-entry" tabIndex={boardEntry.tab === "conversation" ? 0 : -1} onClick={() => setBoardEntry("tab", "conversation")}>
+                <button type="button" id="studio-conversation-tab" role="tab" aria-selected={boardEntry.tab === "conversation"} aria-controls="studio-conversation-entry" tabIndex={boardEntry.tab === "conversation" ? 0 : -1} onClick={() => selectHomeTab("conversation")}>
                   <span class="studio-entry-tab-icon studio-entry-tab-conversation" aria-hidden="true" />对话
                 </button>
-                <button type="button" id="studio-board-tab" role="tab" aria-selected={boardEntry.tab === "board"} aria-controls="studio-board-entry" tabIndex={boardEntry.tab === "board" ? 0 : -1} onClick={() => setBoardEntry("tab", "board")}>
+                <button type="button" id="studio-board-tab" role="tab" aria-selected={boardEntry.tab === "board"} aria-controls="studio-board-entry" tabIndex={boardEntry.tab === "board" ? 0 : -1} onClick={() => selectHomeTab("board")}>
                   <span class="studio-entry-tab-icon studio-entry-tab-canvas" aria-hidden="true" />画布
                 </button>
               </div>
@@ -5904,7 +5964,7 @@ function StudioPageContent() {
                 <StudioComposer
                   entryMode={boardEntry.tab}
                   prompt={prompt()}
-                  capability={capability()}
+                  capability={needsBoardFallback() ? "image.generate" : capability()}
                   canGenerateVideo={canGenerateVideo()}
                   canUseSeedream={canUseSeedream()}
                   canCreateStyleTemplate={canCreateStyleTemplate()}
@@ -5935,7 +5995,7 @@ function StudioPageContent() {
                   onRecoverRecommendation={recoverRecommendation}
                   actionsBlocked={recommendationMode.taskBlocked()}
                   openMenu={openMenu()}
-                  canSubmit={canSubmit() && (boardEntry.tab !== "board" || !!prompt().trim())}
+                  canSubmit={!needsBoardFallback() && canSubmit() && (boardEntry.tab !== "board" || !!prompt().trim())}
                   selectedStyleTemplate={boardEntry.tab === "board" ? undefined : selectedStyleTemplate()}
                   styleTemplateEditorOpen={styleTemplateEditorOpen()}
                   styleTemplateDescription={styleTemplateDescriptionDraft()}
@@ -6746,6 +6806,10 @@ function StudioPageContent() {
             }
           >
             <StudioBoard
+              audioBadge={{
+                get show() { return !videoAudioSettingStore.seen },
+                dismiss: () => setVideoAudioSettingStore("seen", true),
+              }}
               onListStyleTemplates={listStudioStyleTemplates}
               styleTemplateListRevision={styleTemplateListRevision()}
               directory={projectDir()}
@@ -6788,15 +6852,17 @@ function StudioPageContent() {
               onRetryPermission={retryPermission}
               onBusy={(id, busy) => setStudioSessionGenerating(id, busy, "board")}
               onExit={() => {
-                clearPendingGroup("studio")
                 const fromAssets = boardFromAssets()
+                const target = exitStudioBoard({
+                  base: `/${routeSlug()}/studio`,
+                  directory: homeDirectory(),
+                  search: location.search,
+                  sessionID: params.id,
+                  setStudio: layout.lastSessionPerTab.setStudio,
+                })
                 setBoardEntry({ tab: "board", open: false, initialCard: undefined })
-                if (fromAssets) {
-                  if (collection()) return
-                  navigate(studioCollectionReturn(`/${routeSlug()}/studio`, location.search))
-                  return
-                }
-                if (params.id || studioNewBoard(location.search)) navigate(`/${routeSlug()}/studio?hint=${Date.now()}&entry=board`)
+                if (target) navigate(target)
+                if (fromAssets) return
                 requestAnimationFrame(() => studioPageRef.querySelector<HTMLButtonElement>("#studio-board-tab")?.focus())
               }}
             />

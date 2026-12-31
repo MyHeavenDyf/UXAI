@@ -217,6 +217,23 @@ const TITLE_TIMEOUT_MS = Number.isFinite(Number(process.env.OPENCODE_TITLE_TIMEO
 // 消息。仍失败则按现状终态,交给手动「继续生成」/父代理重派兜底。
 const AUTO_CONTINUE_MAX_ATTEMPTS = 2
 
+function recoveryNotice(failure: NonNullable<MessageV2.Assistant["error"]>) {
+  if (failure.name === "StreamIncompleteError") return "上一轮响应流在收到结束标记前中断。"
+  if (failure.name === "LocalInterruptionError") return "上一轮生成在本地中断。"
+  if (failure.name === "MessageAbortedError") return "上一轮生成已停止。"
+  // 只使用结构化证据。SDK 包装的重置写入 causeCode，直接抛出的重置写入 code。
+  const metadata = failure.name === "APIError" ? failure.data.metadata : undefined
+  if (metadata?.failureCategory === "timeout") return "上一轮请求超时。"
+  if (metadata?.failureCategory === "empty_response") return "上一轮请求收到空响应。"
+  if (
+    metadata?.failureCategory === "connection_reset" ||
+    (metadata?.failureCategory === undefined &&
+      (metadata?.causeCode === "ECONNRESET" || metadata?.code === "ECONNRESET"))
+  )
+    return "上一轮生成时流式连接被重置。"
+  return "上一轮生成中断，具体原因未确认。"
+}
+
 function isOrphanedInterruptedTool(part: MessageV2.ToolPart) {
   // cleanup() marks abandoned tool_use blocks this way after retries/aborts.
   // They are not pending work and must not trigger an assistant-prefill request.
@@ -225,13 +242,18 @@ function isOrphanedInterruptedTool(part: MessageV2.ToolPart) {
 
 export interface Interface {
   readonly cancel: (sessionID: SessionID, expectedGeneration?: string) => Effect.Effect<boolean>
-  readonly prompt: (input: PromptInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts>
+  readonly prompt: (
+    input: PromptInput,
+    identity?: SessionRunState.TaskIdentity,
+    cancellationEpoch?: number,
+  ) => Effect.Effect<MessageV2.WithParts>
   readonly loop: (
     input: LoopInput,
     identity?: SessionRunState.TaskIdentity,
     interaction?: "manual",
     recoveryEligible?: boolean,
     recoveryPropagate?: boolean,
+    cancellationEpoch?: number,
   ) => Effect.Effect<MessageV2.WithParts>
   /** 「继续生成」:错误中断后续跑前注入错误分析与重做指令的合成 user 消息(见实现注释)。 */
   readonly continue: (
@@ -300,7 +322,7 @@ export const layer = Layer.effect(
       return {
         cancel: (sessionID: SessionID) => cancel(sessionID).pipe(Effect.asVoid),
         resolvePromptParts: (template: string) => resolvePromptParts(template),
-        prompt: (input: PromptInput) => prompt(input, undefined, design),
+        prompt: (input: PromptInput) => prompt(input, undefined, undefined, design),
         autoCandidates: (sessionID: SessionID) => sessionAutoCandidates(sessionID),
       } satisfies TaskPromptOps
     })
@@ -2219,7 +2241,10 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       return { ...input.model, candidates: candidates === undefined ? undefined : [...candidates] }
     })
 
-    const createUserMessage = Effect.fn("SessionPrompt.createUserMessage")(function* (input: PromptInput) {
+    const createUserMessage = Effect.fn("SessionPrompt.createUserMessage")(function* (
+      input: PromptInput,
+      isCancelled?: () => Effect.Effect<boolean>,
+    ) {
       const agentName = input.agent || (yield* agents.defaultAgent())
       const ag = yield* agents.get(agentName)
       if (!ag) {
@@ -2243,11 +2268,6 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             : "candidates" in model && model.candidates !== undefined
               ? model.candidates
               : undefined
-      // 服务端落盘"最近使用模型"(best-effort,见 RecentModel.track 注释):
-      // 让 provider.defaultModel() 的 recent 兜底在桌面/Web 环境有真实信号,
-      // 定时任务的「默认模型」据此解析为用户实际在用的模型。provideService
-      // 复用层内已 yield 的 fsys 实例,不往 prompt 的 Effect 需求里加服务
-      yield* RecentModel.track(model).pipe(Effect.provideService(AppFileSystem.Service, fsys))
       const same = ag.model && model.providerID === ag.model.providerID && model.modelID === ag.model.modelID
       const full =
         !input.variant && ag.variant && same
@@ -2273,6 +2293,14 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         format: input.format,
       }
 
+      // 已取消的旧请求不得继续写入消息或触发插件,避免覆盖/污染下一轮任务
+      if (isCancelled && (yield* isCancelled())) return { info, parts: [] as MessageV2.Part[] }
+
+      // 服务端落盘"最近使用模型"(best-effort,见 RecentModel.track 注释):
+      // 让 provider.defaultModel() 的 recent 兜底在桌面/Web 环境有真实信号,
+      // 定时任务的「默认模型」据此解析为用户实际在用的模型。provideService
+      // 复用层内已 yield 的 fsys 实例,不往 prompt 的 Effect 需求里加服务
+      yield* RecentModel.track(model).pipe(Effect.provideService(AppFileSystem.Service, fsys))
       const current = Database.use((db) =>
         db
           .select({ agent: SessionTable.agent, model: SessionTable.model })
@@ -2611,6 +2639,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         Effect.map((x) => x.flat().map(assign)),
       )
 
+      if (isCancelled && (yield* isCancelled())) return { info, parts }
+
       yield* plugin.trigger(
         "chat.message",
         {
@@ -2646,6 +2676,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           part,
         })
       })
+
+      if (isCancelled && (yield* isCancelled())) return { info, parts }
 
       yield* sessions.updateMessage(info)
       for (const part of parts) yield* sessions.updatePart(part)
@@ -2738,19 +2770,25 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       return { info, parts }
     }, Effect.scoped)
 
-    const prompt: (input: PromptInput, identity?: SessionRunState.TaskIdentity, design?: DesignContext) => Effect.Effect<MessageV2.WithParts> = Effect.fn("SessionPrompt.prompt")(
-      function* (input: PromptInput, identity?: SessionRunState.TaskIdentity, design: DesignContext | undefined = OctoDesignImport.designScope(input.parts)) {
+    const prompt: (input: PromptInput, identity?: SessionRunState.TaskIdentity, cancellationEpoch?: number, design?: DesignContext) => Effect.Effect<MessageV2.WithParts> = Effect.fn("SessionPrompt.prompt")(
+      function* (input: PromptInput, identity?: SessionRunState.TaskIdentity, cancellationEpoch?: number, design: DesignContext | undefined = OctoDesignImport.designScope(input.parts)) {
+        const epoch = cancellationEpoch ?? (yield* state.cancellationEpoch(input.sessionID))
+        const isCancelled = () =>
+          Effect.map(state.cancellationEpoch(input.sessionID), (current) => current !== epoch)
         const interaction = readManualInteraction(input.extra)
         const recoveryEligible = readRecoveryEligibility(input.extra)
         const extra = stripManualInteraction(input.extra)
-        if (extra && Object.keys(extra).length > 0) sessionExtras.set(input.sessionID, extra)
         const session = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
-        yield* revert.cleanup(session)
-        const message = yield* createUserMessage(input)
+        if (!(yield* isCancelled())) {
+          yield* revert.cleanup(session)
+        }
+        const message = yield* createUserMessage(input, isCancelled)
+        if (yield* isCancelled()) return message
         yield* Effect.sync(() => ArtifactStore.begin({
           messageID: message.info.id, sessionID: input.sessionID, directory: session.directory, extra,
         })).pipe(Effect.catchDefect(() => Effect.logWarning("[octo:artifact] turn registration failed")))
         yield* sessions.touch(input.sessionID)
+        if (yield* isCancelled()) return message
 
         // SPEC-INS-029:前端注入式技能激活的事件上报。insight 的 @技能走 synthetic 注入 SKILL.md
         // (SPEC-INS-023 §2.2 的 3b),不调 skill 工具也不走 session.command,服务端因此看不到"技能被激活"
@@ -2767,6 +2805,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         for (const skillName of activated) {
           yield* bus.publish(SkillUsed, { skillName }).pipe(Effect.catchDefect(() => Effect.void))
         }
+        if (yield* isCancelled()) return message
 
         const permissions: Permission.Ruleset = []
         for (const [t, enabled] of Object.entries(input.tools ?? {})) {
@@ -2776,7 +2815,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           session.permission = permissions
           yield* sessions.setPermission({ sessionID: session.id, permission: permissions })
         }
+        if (yield* isCancelled()) return message
 
+        if (extra && Object.keys(extra).length > 0) sessionExtras.set(input.sessionID, extra)
         const recoveryPropagate =
           message.info.role === "user" &&
           recoveryPropagationAllowed({
@@ -2798,7 +2839,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           }
           if (transfer || preview) designTurns.set(message.info.id, { preview, transfer })
         }
-        const run = loop({ sessionID: input.sessionID }, identity, interaction, recoveryEligible, recoveryPropagate)
+        const run = loop({ sessionID: input.sessionID }, identity, interaction, recoveryEligible, recoveryPropagate, epoch)
         const turn = designTurns.get(message.info.id)
         if (!turn) return yield* run
         return yield* run.pipe(Effect.ensuring(Effect.sync(() => {
@@ -2816,12 +2857,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       throw new Error("Impossible")
     })
 
-    // 错误轮续跑前的恢复注入:携带错误原文与「从中断处继续、不沿用残缺参数」指令
-    // 的 synthetic user 消息(metadata.continue_recovery 供前端隐藏气泡;RECOVERY_ROOT
-    // 标记恢复链根,与 PR #1363 的 continueSession 注入格式保持一致,前端
-    // visible-message 对两种注入统一处理)。手动「继续生成」(continueSession)与
-    // 流断开的自动断点重连(runLoop)共用同一注入。返回 false 表示没有可挂靠的
-    // user 消息,未注入。
+    // 手动继续与自动断点重连共用恢复消息，保留隐藏标记与原始用户轮次的关联。
     const injectContinueRecovery = Effect.fn("SessionPrompt.injectContinueRecovery")(function* (
       sessionID: SessionID,
       failure: NonNullable<MessageV2.Assistant["error"]>,
@@ -2829,6 +2865,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       const messages = yield* sessions.messages({ sessionID })
       const lastUser = messages.findLast((message) => message.info.role === "user")
       if (lastUser?.info.role !== "user") return false
+      const direct = lastUser.info.agent === "octo_make" || lastUser.info.agent === "octo_insight"
       const rootUserMessageID = MessageV2.recoveryRootUserMessageID({
         sessionID,
         userMessageID: lastUser.info.id,
@@ -2851,13 +2888,21 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           [MessageV2.RECOVERY_ROOT_USER_MESSAGE_ID]: rootUserMessageID,
         },
         synthetic: true,
-        text: [
-          "上一轮生成因以下错误中断：",
-          errorMessage(failure),
-          "",
-          "请先简要分析该错误的原因，结合上下文中已保留的部分产出与已完成的工具调用，从中断处继续完成原任务。",
-          "重新调用工具或派发子代理时，必须给出完整且结构正确的参数；中断前的残缺调用参数不可参考，不要沿用其形状。",
-        ].join("\n"),
+        text: direct
+          ? [
+              recoveryNotice(failure),
+              "请从中断处直接继续完成用户的原始任务，无需分析或复述中断原因。",
+              "保留已有产出和已确认的工具结果，只完成剩余工作。不要仅凭中断记录判断工具执行失败或参数有误。",
+              "重新调用工具或派发子代理时，根据原任务和当前状态生成完整、有效的参数。",
+              "如果上一步可能已修改文件或执行命令，先检查实际结果。无法确认时，不要重复执行可能产生副作用的操作。",
+            ].join("\n")
+          : [
+              "上一轮生成因以下错误中断：",
+              errorMessage(failure),
+              "",
+              "请先简要分析该错误的原因，结合上下文中已保留的部分产出与已完成的工具调用，从中断处继续完成原任务。",
+              "重新调用工具或派发子代理时，必须给出完整且结构正确的参数；中断前的残缺调用参数不可参考，不要沿用其形状。",
+            ].join("\n"),
         time: { start: Date.now(), end: Date.now() },
       } satisfies MessageV2.TextPart)
       return true
@@ -3464,6 +3509,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       interaction?: "manual",
       recoveryEligible?: boolean,
       recoveryPropagate?: boolean,
+      cancellationEpoch?: number,
     ) => Effect.Effect<MessageV2.WithParts> =
       Effect.fn("SessionPrompt.loop")(function* (
         input: LoopInput,
@@ -3471,12 +3517,15 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         interaction?: "manual",
         recoveryEligible?: boolean,
         recoveryPropagate?: boolean,
+        cancellationEpoch?: number,
       ) {
+        const epoch = cancellationEpoch ?? (yield* state.cancellationEpoch(input.sessionID))
         return yield* state.ensureRunning(
           input.sessionID,
           lastAssistant(input.sessionID),
           runLoop(input.sessionID, interaction, recoveryEligible, recoveryPropagate),
           identity,
+          epoch,
         )
       })
 
@@ -3485,15 +3534,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       identity?: SessionRunState.TaskIdentity,
       interaction?: "manual",
     ) {
-      // 「继续生成」(session.continue 路由):错误中断后的续跑不能只回放残缺历史——
-      // 失败原因只写在 assistant.info.error 里,模型在下一次请求中看不到;且中断前
-      // 参数残缺的工具调用会以 {} 占位形状回放(见 message-v2.toModelMessages),模型
-      // 容易模仿坏形状(内网事故:继续生成后子代理调用参数错误)。这里在续跑前注入
-      // 一条 synthetic user 提示,镜像自动压缩续跑的消息形态(compaction.ts 的
-      // compaction_continue),携带错误摘要与「分析错误、重新执行、不要沿用残缺参数」
-      // 的指令;metadata.continue_recovery 供前端隐藏用户气泡(make 页 visible-message)。
-      // 无 error 的续跑(如未完成的 tool-calls 轮)保持原语义,直接 loop。
-      // 注入体与 runLoop 的自动断点重连共用 injectContinueRecovery。
+      const epoch = yield* state.cancellationEpoch(input.sessionID)
+      // 历史回放会过滤输入阶段的中断占位，且不包含 assistant.info.error。
+      // 仅在最后一条 assistant 有错误时补充恢复指令。
       const messages = yield* sessions.messages({ sessionID: input.sessionID })
       const last = messages.at(-1)
       const error = last?.info.role === "assistant" ? last.info.error : undefined
@@ -3506,7 +3549,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           interaction,
           model: lastUser.info.model,
         })
-      return yield* loop({ sessionID: input.sessionID }, identity, interaction, false, recoveryPropagate)
+      return yield* loop({ sessionID: input.sessionID }, identity, interaction, false, recoveryPropagate, epoch)
     })
 
     const shell: (input: ShellInput, identity?: SessionRunState.TaskIdentity) => Effect.Effect<MessageV2.WithParts> =
@@ -3527,7 +3570,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
     const compactCommand = Effect.fn("SessionPrompt.compactCommand")(function* (
       input: CommandInput,
       identity?: SessionRunState.TaskIdentity,
+      epoch?: number,
     ) {
+      const cancellationEpoch = epoch ?? (yield* state.cancellationEpoch(input.sessionID))
       const session = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
       yield* revert.cleanup(session)
       const msgs = yield* sessions.messages({ sessionID: input.sessionID })
@@ -3567,7 +3612,14 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           auto: false,
           message: displayText,
         })
-        return yield* loop({ sessionID: input.sessionID }, identity)
+        return yield* loop(
+          { sessionID: input.sessionID },
+          identity,
+          undefined,
+          undefined,
+          undefined,
+          cancellationEpoch,
+        )
       }).pipe(
         // 保险丝:create/loop 启动失败(runner 尚未接管生命周期)时回收 busy。走
         // state.settle 原子判定而非无条件置 idle:调用方与 Runner 任务生命周期不
@@ -3582,9 +3634,10 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       input: CommandInput,
       identity?: SessionRunState.TaskIdentity,
     ) {
+      const epoch = yield* state.cancellationEpoch(input.sessionID)
       yield* elog.info("command", { sessionID: input.sessionID, command: input.command, agent: input.agent })
       if (input.command === "compact" || input.command === "summarize") {
-        return yield* compactCommand(input, identity)
+        return yield* compactCommand(input, identity, epoch)
       }
       const cmd = yield* commands.get(input.command)
       if (!cmd) {
@@ -3749,6 +3802,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           extra: cmd.source === "skill" ? { skills: [input.command] } : undefined,
         },
         identity,
+        epoch,
         OctoDesignImport.designScope(input.parts, input.arguments),
       )
       yield* bus.publish(Command.Event.Executed, {

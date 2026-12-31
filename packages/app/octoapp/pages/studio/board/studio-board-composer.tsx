@@ -36,10 +36,12 @@ import { styleModelLabel } from "../data"
 import { StudioReferenceImages, StudioImageSettingsLabel, StudioMentionMenu } from "../studio-composer-parts"
 import { getDefaultDimensions, STUDIO_VIDEO_INPUT_MODES } from "../studio-shared"
 import { StudioBoardPrompt, type BoardPromptApi } from "./studio-board-prompt"
+import { StudioVideoAudio } from "../studio-video-audio"
 import { showFloatingNotice } from "@/components/floating-notice"
 
 export function StudioBoardComposer(props: {
   card: BoardCard
+  audioBadge?: { show: boolean; dismiss: () => void }
   onListStyleTemplates?: (input: StudioStyleTemplateListInput) => Promise<StudioStyleTemplateListResult>
   styleTemplateListRevision?: number
   onSelectStyleTemplate?: (template: StudioStyleTemplateListItem) => void
@@ -347,6 +349,22 @@ export function StudioBoardComposer(props: {
               />
             </IconTool>
           </div>
+          <Show when={props.card.kind === "video"}>
+            <div class="studio-composer-audio-cluster">
+              <StudioVideoAudio
+                enabled={props.card.draft.settings.generateAudio ?? false}
+                showNew={props.audioBadge?.show}
+                disabled={props.blocked || !!props.hidden || voice.recording()}
+                prompt={props.card.draft.prompt}
+                onPrompt={props.onPrompt}
+                onToggle={(enabled) => {
+                  props.onMenuTab("")
+                  props.onSetting("generateAudio", enabled)
+                  props.audioBadge?.dismiss()
+                }}
+              />
+            </div>
+          </Show>
           <Show when={props.card.kind === "image" && supportsStyleTemplate(props.card.draft.settings.styleModel)}>
             <div
               ref={(el) => {

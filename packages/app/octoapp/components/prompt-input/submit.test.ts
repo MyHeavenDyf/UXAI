@@ -24,6 +24,10 @@ const sentShell: string[] = []
 const syncedDirectories: string[] = []
 const sentCommands: Array<Record<string, any>> = []
 const sentPrompts: Array<Record<string, any>> = []
+const abortedSessionIDs: string[] = []
+const storeSetCalls: unknown[][] = []
+const toastCalls: unknown[] = []
+let abortResult: () => Promise<unknown> = async () => ({ data: true })
 
 let params: { id?: string } = {}
 let selected = "/repo/worktree-a"
@@ -66,7 +70,10 @@ const clientFor = (directory: string) => {
         sentCommands.push(input)
         return { data: undefined }
       },
-      abort: async () => ({ data: undefined }),
+      abort: async (input: { sessionID: string }) => {
+        abortedSessionIDs.push(input.sessionID)
+        return abortResult()
+      },
     },
     worktree: {
       create: async () => ({ data: { directory: `${directory}/new` } }),
@@ -90,7 +97,10 @@ beforeAll(async () => {
   }))
 
   mock.module("@opencode-ai/ui/toast", () => ({
-    showToast: () => 0,
+    showToast: (value: unknown) => {
+      toastCalls.push(value)
+      return 0
+    },
   }))
 
   mock.module("@opencode-ai/core/util/encode", () => ({
@@ -165,7 +175,7 @@ beforeAll(async () => {
 
   mock.module("@/context/sync", () => ({
     useSync: () => ({
-      data: { command: commandList },
+      data: { command: commandList, message: {} },
       session: {
         optimistic: {
           add: (value: {
@@ -189,12 +199,16 @@ beforeAll(async () => {
 
   mock.module("@/context/global-sync", () => ({
     useGlobalSync: () => ({
+      todo: {
+        set: () => undefined,
+      },
       child: (directory: string) => {
         syncedDirectories.push(directory)
         storedSessions[directory] ??= []
         return [
           { session: storedSessions[directory] },
           (...args: unknown[]) => {
+            storeSetCalls.push(args)
             if (args[0] !== "session") return
             const next = args[1]
             if (typeof next === "function") {
@@ -240,6 +254,10 @@ beforeEach(() => {
   syncedDirectories.length = 0
   sentCommands.length = 0
   sentPrompts.length = 0
+  abortedSessionIDs.length = 0
+  storeSetCalls.length = 0
+  toastCalls.length = 0
+  abortResult = async () => ({ data: true })
   selected = "/repo/worktree-a"
   variant = undefined
   modelSelection = { providerID: "provider", modelID: "model" }
@@ -576,5 +594,63 @@ describe("prompt submit Auto command candidates", () => {
         },
       },
     })
+  })
+})
+
+describe("prompt submit abort", () => {
+  const makeSubmit = () =>
+    createPromptSubmit({
+      info: () => ({ id: "session-1" }),
+      imageAttachments: () => [],
+      commentCount: () => 0,
+      autoAccept: () => false,
+      mode: () => "normal",
+      working: () => true,
+      editor: () => undefined,
+      queueScroll: () => undefined,
+      promptLength: (value) => value.reduce((sum, part) => sum + ("content" in part ? part.content.length : 0), 0),
+      addToHistory: () => undefined,
+      resetHistoryNavigation: () => undefined,
+      setMode: () => undefined,
+      setPopover: () => undefined,
+      onSubmit: () => undefined,
+    })
+
+  beforeEach(() => {
+    params = { id: "session-1" }
+  })
+
+  test("does not mark the session idle when abort fails", async () => {
+    abortResult = async () => ({ data: false })
+
+    await makeSubmit().abort()
+
+    expect(abortedSessionIDs).toEqual(["session-1"])
+    expect(storeSetCalls.some((args) => args[0] === "session_status")).toBe(false)
+    expect(toastCalls).toHaveLength(1)
+  })
+
+  test("marks the session idle only after abort is confirmed", async () => {
+    await makeSubmit().abort()
+
+    expect(storeSetCalls).toContainEqual(["session_status", "session-1", { type: "idle" }])
+    expect(toastCalls).toHaveLength(0)
+  })
+
+  test("reuses the in-flight abort request for repeated clicks", async () => {
+    let release: (value: unknown) => void = () => {}
+    const gate = new Promise((resolve) => {
+      release = resolve
+    })
+    abortResult = () => gate.then(() => ({ data: true }))
+    const submit = makeSubmit()
+
+    const first = submit.abort()
+    const second = submit.abort()
+
+    expect(abortedSessionIDs).toEqual(["session-1"])
+    release(undefined)
+    await Promise.all([first, second])
+    expect(abortedSessionIDs).toEqual(["session-1"])
   })
 })

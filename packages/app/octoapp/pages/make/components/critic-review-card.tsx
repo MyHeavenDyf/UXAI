@@ -146,6 +146,7 @@ export function CriticReviewCard(props: {
               active={props.state.kind === "running"}
               mainSessionID={props.mainSessionID}
               hideUserBubble={true}
+              collapseSubtaskContent={true}
               onAbort={props.onStop}
               onOpenResult={props.onOpenResult}
               onOpenLocalFile={props.onOpenLocalFile}

@@ -20,6 +20,8 @@ type ProtoModuleCreateInput = {
   userInput: string
   // 透传到工具 ctx.extra 的数据
   extra?: Record<string, unknown>
+  // 当前工作流取消令牌
+  signal?: AbortSignal
   // 用户输入
   idPrefix: string
   // 本模块对应意图模块
@@ -45,6 +47,7 @@ export default async function proto_module_create(input: ProtoModuleCreateInput)
     elementId,
     layoutPlanner,
     intentDescription,
+    signal,
     onSessionCreated
   } = input
 
@@ -83,6 +86,7 @@ export default async function proto_module_create(input: ProtoModuleCreateInput)
     modelKey,
     prompt: humanMessage,
     sync,
+    signal,
     onSessionCreated,
     extra: input.extra,
     schema: MODULE_CREATE_FORMAT.schema,

@@ -25,12 +25,14 @@ type ProtoIntentInput = {
   pageDescription?: string
   // 额外补充信息，透传到工具 ctx.extra 的数据
   extra?: Record<string, unknown>
+  // 当前工作流取消令牌
+  signal?: AbortSignal
   // 子 session 创建回调
   onSessionCreated?: (childSessionID: string) => void
 }
 
 export default async function proto_intent(input: ProtoIntentInput) {
-  const { sdk, sync, modelKey, rootSession, userInput, auditFeedback, intentAuditPass, pageDescription, onSessionCreated } = input
+  const { sdk, sync, modelKey, rootSession, userInput, auditFeedback, intentAuditPass, pageDescription, signal, onSessionCreated } = input
   const patterns = input.extra?.patterns as any[] | undefined
   const humanMessage = buildHumanMessage(userInput, auditFeedback, intentAuditPass, pageDescription, patterns)
   octoLog("----- 意图扩展Agent开始执行 ----- ");
@@ -39,6 +41,7 @@ export default async function proto_intent(input: ProtoIntentInput) {
   const intentResult = await runChildSession({
     sync,
     modelKey,
+    signal,
     onSessionCreated,
     agent: AGENT_NAME,
     client: sdk.client,

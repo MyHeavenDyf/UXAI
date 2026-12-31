@@ -112,6 +112,7 @@ function groupHarness(
         activeID: () => state.activeID,
         selectedGroupID: () => state.selectedGroup,
         onSelectGroup: (id) => setState("selectedGroup", id),
+        onNewInGroup: (mode, id) => calls.push(`new:${mode}:${id}`),
         onDropGroup: (id) => {
           calls.push(`drop-session:${id}`)
         },
@@ -150,13 +151,11 @@ function groupHarness(
     await confirm()
   }
   const menu = async (name: string, action: string) => {
-    container
-      .querySelector<HTMLButtonElement>(`[aria-label="${name}更多选项"]`)!
-      .dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }))
+    container.querySelector<HTMLButtonElement>(`[aria-label="${name}更多选项"]`)!.click()
     await Bun.sleep(0)
     Array.from(document.querySelectorAll<HTMLElement>('.studio-sidebar-group-menu [data-slot="dropdown-menu-item"]'))
       .find((item) => item.textContent?.includes(action))!
-      .dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0, pointerType: "mouse" }))
+      .click()
     await Bun.sleep(30)
   }
   return {
@@ -280,6 +279,77 @@ test("Studio group headers drag before or after the target header, reject cross-
     expect(page.calls).toContain("drop-session:group-1")
     rect.mockRestore()
   } finally {
+    page.dispose()
+  }
+})
+
+test.each(["对话", "画布"] as const)("right-click opens the %s group actions without toggling the group", async (label) => {
+  const page = groupHarness()
+  try {
+    await page.create(label, "设计")
+    const toggle = page.container.querySelector<HTMLElement>('[aria-label="设计分组"]')!
+    toggle.click()
+    expect(toggle.getAttribute("aria-expanded")).toBe("false")
+    const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 80, clientY: 90 })
+    toggle.querySelector("span")!.dispatchEvent(event)
+    await Bun.sleep(0)
+    expect(event.defaultPrevented).toBe(true)
+    expect(toggle.getAttribute("aria-expanded")).toBe("false")
+    expect(toggle.getAttribute("aria-pressed")).toBe("false")
+    const trigger = page.container.querySelector('[aria-label="设计更多选项"]')!
+    expect(trigger.getAttribute("aria-expanded")).toBe("true")
+    const items = Array.from(
+      document.querySelectorAll<HTMLElement>('.studio-sidebar-group-menu [data-slot="dropdown-menu-item"]'),
+    )
+    expect(items.map((item) => item.textContent?.trim())).toEqual([`新建${label}`, "重命名", `移除${label}分组`])
+    items[0]!.click()
+    await Bun.sleep(30)
+    expect(page.calls).toContain(`new:${label === "画布" ? "board" : "conversation"}:group-0`)
+    expect(trigger.getAttribute("aria-expanded")).toBe("false")
+    toggle.click()
+    expect(toggle.getAttribute("aria-expanded")).toBe("true")
+  } finally {
+    page.dispose()
+  }
+})
+
+test("Studio group menus follow the pointer across panes and keep actions on the last target", async () => {
+  const page = groupHarness()
+  const hit = Object.getOwnPropertyDescriptor(document, "elementsFromPoint")
+  try {
+    await page.create("对话", "讨论")
+    await page.create("画布", "绘制")
+    const more = page.container.querySelector<HTMLButtonElement>('[aria-label="讨论更多选项"]')!
+    more.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 130, clientY: 75 }))
+    await Bun.sleep(0)
+    const menu = () => document.querySelector<HTMLElement>(".studio-sidebar-group-menu")!
+    expect(menu().style.left).toBe("130px")
+    expect(menu().style.top).toBe("75px")
+    const heading = page.container.querySelector('[aria-label="绘制分组"]')!.closest(".studio-sidebar-group-heading")!
+    Object.defineProperty(document, "elementsFromPoint", { configurable: true, value: () => [heading] })
+    menu().parentElement!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 92, clientY: 190 }))
+    await Bun.sleep(0)
+    expect(document.querySelectorAll(".studio-sidebar-group-menu")).toHaveLength(1)
+    expect(menu().style.left).toBe("92px")
+    expect(menu().style.top).toBe("190px")
+    expect(menu().textContent).toContain("新建画布")
+    expect(more.getAttribute("aria-expanded")).toBe("false")
+    menu().querySelector("button")!.click()
+    expect(page.calls.at(-1)).toBe("new:board:group-1")
+    more.click()
+    await Bun.sleep(0)
+    menu().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+    expect(document.querySelectorAll(".studio-sidebar-group-menu")).toHaveLength(0)
+    expect(document.activeElement === more).toBe(true)
+    more.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: window.innerWidth, clientY: window.innerHeight }))
+    await Bun.sleep(0)
+    expect(parseFloat(menu().style.left) + menu().offsetWidth).toBeLessThanOrEqual(window.innerWidth - 24)
+    expect(parseFloat(menu().style.top) + menu().offsetHeight).toBeLessThanOrEqual(window.innerHeight - 24)
+    menu().parentElement!.click()
+    expect(more.getAttribute("aria-expanded")).toBe("false")
+  } finally {
+    if (hit) Object.defineProperty(document, "elementsFromPoint", hit)
+    if (!hit) Reflect.deleteProperty(document, "elementsFromPoint")
     page.dispose()
   }
 })

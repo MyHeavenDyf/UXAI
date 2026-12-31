@@ -484,7 +484,9 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       const request = yield* HttpServerRequest.HttpServerRequest
       configureModelsApiHeaders(request.headers)
       const identity = taskIdentity(request.headers)
-      yield* promptSvc.prompt({ ...ctx.payload, sessionID: ctx.params.sessionID }, identity).pipe(
+      // 在 fork 之前记录取消代次:prompt 尚未执行时用户点停止,也不能让旧请求在取消后继续启动
+      const epoch = yield* runState.cancellationEpoch(ctx.params.sessionID)
+      yield* promptSvc.prompt({ ...ctx.payload, sessionID: ctx.params.sessionID }, identity, epoch).pipe(
         Effect.catchCause((cause) =>
           Effect.gen(function* () {
             yield* Effect.logError("prompt_async failed", { sessionID: ctx.params.sessionID, cause })
@@ -511,7 +513,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       if (!last) return yield* Effect.fail(new HttpApiError.BadRequest({}))
       if (!SessionContinue.resumable(messages)) return last
       const interaction = request.headers["x-octo-interaction"] === "manual" ? "manual" : undefined
-      // continue:错误中断时会先注入「分析错误并重做」的合成指令再续跑(prompt.continue)
+      // prompt.continue 在错误中断时按 Agent 注入恢复指令。
       return yield* promptSvc.continue({ sessionID: ctx.params.sessionID }, taskIdentity(request.headers), interaction)
     })
 

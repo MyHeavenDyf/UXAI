@@ -555,7 +555,7 @@ const AUTH_KEY_PATTERN =
 const AUTH_FAILED_PATTERN =
   /authentication failed|auth(?:entication)?[_\s-]?fail(?:ed|ure)?|invalid credentials?|认证失败|凭据.*(?:失效|无效|过期)|(?:token|session)\s+(?:has\s+)?expired|expired\s+(?:token|session)|(?:token|令牌|会话)[^，。；;]{0,12}(?:过期|失效|无效)/i
 const LOGIN_PATTERN =
-  /octo[\s_-]*agent[\s\S]{0,32}(?:登录|login|身份认证|authentication)[\s\S]{0,24}(?:失效|过期|无效|失败|expired|required|failed)|(?:登录|login|身份认证|authentication)[\s\S]{0,24}(?:失效|过期|无效|失败|expired|failed)[\s\S]{0,32}octo[\s_-]*agent|(?:请)?重新登录[\s\S]{0,16}octo[\s_-]*agent|octo[\s_-]*agent[\s\S]{0,16}(?:请)?重新登录/i
+  /octo[\s_-]*agent[\s_-]*(?:的)?(?:登录|login|身份认证|authentication|会话|session)[\s_:-]{0,8}(?:已)?(?:失效|过期|无效|失败|expired|required|failed)|(?:登录|login|身份认证|authentication|会话|session)[\s_:-]{0,8}(?:已)?(?:失效|过期|无效|失败|expired|failed)[^。.;\n]{0,8}octo[\s_-]*agent|(?:请)?重新登录[\s_:-]{0,8}octo[\s_-]*agent|octo[\s_-]*agent[\s_:-]{0,8}(?:请)?重新登录/i
 const DAILY_PATTERN = /今日.*(?:次数|调用|额度|上限|限制)|超出每日|每日.*(?:上限|限制|次数|额度)|每天.*(?:上限|限制|次数)|daily[\s\S]{0,24}?limit|per day/i
 const MONTHLY_PATTERN = /每月.*(?:上限|限制|次数|额度)|月度.*(?:上限|限制)|monthly[\s\S]{0,24}?limit/i
 const HOURLY_PATTERN = /每小时.*(?:上限|限制|次数|额度)|小时.*(?:上限|限制)|hourly[\s\S]{0,24}?limit/i
@@ -590,13 +590,11 @@ const TEXT_PATTERNS: [BusinessReason, RegExp][] = [
   ["content", CONTENT_PATTERN],
   ["auth_key", AUTH_KEY_PATTERN],
   ["auth_login", LOGIN_PATTERN],
-  ["auth_failed", AUTH_FAILED_PATTERN],
   ["account_frozen", FROZEN_PATTERN],
   ["model_retired", RETIRED_PATTERN],
   ["model_maintenance", MAINTENANCE_PATTERN],
   ["model_unavailable", MODEL_UNAVAILABLE_PATTERN],
   ["permission", PERMISSION_PATTERN],
-  ["access_denied", ACCESS_DENIED_PATTERN],
   ["monthly_limit", MONTHLY_PATTERN],
   ["daily_limit", DAILY_PATTERN],
   ["hourly_limit", HOURLY_PATTERN],
@@ -606,6 +604,10 @@ const TEXT_PATTERNS: [BusinessReason, RegExp][] = [
   ["busy", BUSY_PATTERN],
   ["rate_limit", RATE_PATTERN],
   ["invalid_request", INVALID_PATTERN],
+  // Generic auth/access wording is evaluated last so a concrete model,
+  // quota or maintenance reason in the same message wins.
+  ["auth_failed", AUTH_FAILED_PATTERN],
+  ["access_denied", ACCESS_DENIED_PATTERN],
 ]
 
 function reasonFromTexts(texts: string[]): { reason: BusinessReason; text: string } | undefined {

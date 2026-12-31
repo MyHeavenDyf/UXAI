@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import type { Message, Part } from "@opencode-ai/sdk/v2/client"
 import { getDefaultDimensions, getModelResolutionKey, isStudioGenerationStatusRegression, studioGenerationTitle, studioResultCardStatus, isPromptExpansionGeneration, studioRegenerationExtra } from "./studio-shared"
-import { buildStudioConversationContext, buildStudioTurns, parseToolMedia, parseToolImages, parseToolVideos } from "./turns"
+import { buildStudioConversationContext, buildStudioTurns, parseToolMedia, parseToolImages, parseToolVideos, studioPendingTurnDisplayID } from "./turns"
 import type { StudioGenerationResult } from "./types"
 
 test("keeps imported local originals in legacy image and video outputs", () => {
@@ -1520,4 +1520,22 @@ test.each(["creating", "running", "failed", "succeeded"] as const)("fallback ret
   const persisted = buildStudioTurns({ messages: [], parts: {}, fallback: { ...pendingResult(status), request } })
   expect(persisted[0].mentionImages).toEqual(request.input.extra.mentionImages)
   expect(buildStudioTurns({ messages: [], parts: {}, fallback: pendingResult(status) })[0].mentionImages).toBeUndefined()
+})
+
+describe("studioPendingTurnDisplayID", () => {
+  test("keeps the pending row id stable when the local pending id becomes a generation id", () => {
+    const displayTurnID = "studio_pending_1"
+    const before = { id: "studio_pending_1", displayTurnID }
+    const after = { id: "studio_gen_1", displayTurnID }
+    expect(studioPendingTurnDisplayID({ id: "studio_pending_1" }, before)).toBe(displayTurnID)
+    expect(studioPendingTurnDisplayID({ id: "studio_studio_gen_1" }, after)).toBe(displayTurnID)
+    expect(studioPendingTurnDisplayID({ id: "studio_msg_user", result: { ...pendingResult(), id: "studio_gen_1" } as StudioGenerationResult }, after)).toBe(displayTurnID)
+  })
+
+  test("leaves historical turns and pending rows without a display id unchanged", () => {
+    const pending = { id: "studio_gen_1", displayTurnID: "studio_pending_1" }
+    expect(studioPendingTurnDisplayID({ id: "studio_msg_old" }, pending)).toBe("studio_msg_old")
+    expect(studioPendingTurnDisplayID({ id: "studio_msg_user", result: { ...pendingResult(), id: "studio_gen_old" } as StudioGenerationResult }, pending)).toBe("studio_msg_user")
+    expect(studioPendingTurnDisplayID({ id: "studio_studio_gen_2" }, { id: "studio_gen_2" })).toBe("studio_studio_gen_2")
+  })
 })
