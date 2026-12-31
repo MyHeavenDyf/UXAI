@@ -160,7 +160,7 @@ export const H18_WINDOWS = { A: "running", B: "before-ack" } as const
  * Executors implemented in this round. Every other planned item keeps its trigger, expectation
  * and gap, but has no executor: it is reported as not run with a reason, never as passed.
  */
-const IMPLEMENTED_THIS_ROUND = new Set(["T0", "M3", "F41", "F01", "F03", "F04", "F05", "F12", "F13", "F16"])
+const IMPLEMENTED_THIS_ROUND = new Set(["T0", "M3", "F41", "F01", "F02", "F03", "F04", "F05", "F06", "F08", "F12", "F13", "F16"])
 for (const item of catalog) {
   if (IMPLEMENTED_THIS_ROUND.has(item.id)) continue
   const productGap = item.gap && !/^真实模型路径|^随真实模型|^本轮未实现/.test(item.gap)

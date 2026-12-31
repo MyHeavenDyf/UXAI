@@ -9,7 +9,7 @@ import path from "node:path"
 import { runId } from "./business-fixture"
 import { fileFacts } from "./datasets"
 import type { Harness } from "./business"
-import { decide, sendPrompt, settleApp, snapshot } from "./packaged"
+import { decide, newSessionFromSidebar, openSessionFromSidebar, sendPrompt, settleApp, snapshot } from "./packaged"
 import { five, type Outcome } from "./report"
 import {
   checkControlReachability,
@@ -456,7 +456,153 @@ async function f16(h: Harness): Promise<Outcome[]> {
   return [await verdict(h, "two-success-one-fail", findings, count === 2 && expected.length === 3 && expected.filter((item) => item.status === "error").length === 1)]
 }
 
-const CASES: Record<string, (h: Harness) => Promise<Outcome[]>> = { F01: f01, F03: f03, F04: f04, F05: f05, F12: f12, F13: f13, F16: f16 }
+async function f02(h: Harness): Promise<Outcome[]> {
+  const id = runId("F02A")
+  h.f.script("F02A", { steps: [{ text: "F02 认证模式答复" }] })
+  await h.start()
+  await h.onboard()
+  await settleApp(h.client!)
+  const out: Outcome[] = []
+  out.push(
+    await attempt(h, "auth-mode-as-configured", async () => {
+      await sendPrompt(h.client!, `请只回复一句确认。运行编号 ${id}`)
+      const done = await turn(h, "allow", "F02 认证模式答复")
+      await h.shot("auth-mode")
+      const loginVisible = await h.page.locator(".login-dialog").isVisible().catch(() => false)
+      const answered = done.frame.nodes.some((node) => node.kind === "assistant" && node.final)
+      const findings = [...checkFrames(h.frames)]
+      if (loginVisible) findings.push(fail("F02", "本构建未启用登录门禁，却出现登录弹窗", done.frame.at))
+      if (!answered) findings.push(fail("U01", "未登录发送后没有答复", done.frame.at))
+      h.evidence.f02 = { loginDialog: loginVisible, avatarLoginRequired: await h.page.locator(".avatar-component[data-login-required]").count() }
+      return { findings, functional: !loginVisible && answered }
+    }),
+  )
+  out.push(
+    await attempt(h, "draft-preserved", async () => {
+      const session = h.sessionId()
+      const before = (await userTexts(h)).length
+      const draft = `草稿内容 ${id}`
+      const input = h.page.locator('.ProseMirror[contenteditable="true"]:visible').first()
+      await input.fill(draft)
+      // Leave for a new chat, then come back to the original session through the sidebar.
+      await newSessionFromSidebar(h.client!)
+      await h.page.waitForTimeout(800)
+      await openSessionFromSidebar(h.client!, session)
+      await h.page.waitForTimeout(800)
+      const text = (await input.innerText()).trim()
+      const after = (await userTexts(h)).length
+      const back = await h.capture()
+      await h.shot("draft")
+      const findings = [...checkFrames(h.frames)]
+      if (!text.includes(draft)) findings.push(fail("F02", "返回原会话后草稿没有保留", back.at))
+      if (after !== before) findings.push(fail("U01", "草稿被重复发送", back.at))
+      return { findings, functional: text.includes(draft) && after === before }
+    }),
+  )
+  await h.close()
+  return out
+}
+
+async function f06(h: Harness): Promise<Outcome[]> {
+  const f = h.f
+  const a = runId("F06A")
+  const b = runId("F06B")
+  const gate = Promise.withResolvers<void>()
+  f.script("F06A", { steps: [{ text: `A-PREFIX-${a} A-DONE-${a}`, chunks: 2, chunkDelayMs: 300, holdAfter: 1, gate: () => gate.promise }] })
+  f.script("F06B", { steps: [{ text: `B-ANSWER-${b}` }] })
+  await h.start()
+  await h.onboard()
+  await settleApp(h.client!)
+  await sendPrompt(h.client!, `请生成一段较长的回答。运行编号 ${a}`)
+  await expect(h.page.getByText(`A-PREFIX-${a}`, { exact: false }).first()).toBeVisible({ timeout: 60000 })
+  await h.capture()
+  await h.shot("a-streaming")
+  await h.switchProject(f.d1.b)
+  const switched = await h.capture()
+  await sendPrompt(h.client!, `请回复一句确认。运行编号 ${b}`)
+  const inB = await turn(h, "allow", `B-ANSWER-${b}`)
+  await h.shot("b-answered")
+  const visible = (frame: Frame) => frame.nodes.filter((node) => node.visible && node.main).map((node) => node.text).join("\n")
+  const textB = visible(inB.frame)
+  const findings = [...checkFrames(h.frames), ...checkProjectIsolation(h.frames.filter((frame) => frame.at >= switched.at), { from: switched.at, foreignMarkers: ["ALPHA-71"] })]
+  if (textB.includes(`A-PREFIX-${a}`) || textB.includes(`A-DONE-${a}`)) findings.push(fail("U07", "B 项目页面出现 A 的流式内容", inB.frame.at))
+  if (!textB.includes(`B-ANSWER-${b}`)) findings.push(fail("F06", "B 项目没有自己的答复", inB.frame.at))
+  await h.switchProject(f.d1.a)
+  await h.capture()
+  gate.resolve()
+  let completed = true
+  await h.finishTurn("allow", { text: `A-DONE-${a}`, timeout: 120000 }).catch(() => (completed = false))
+  const doneA = await h.capture()
+  await h.shot("a-completed")
+  const textA = visible(doneA)
+  const prefixCount = textA.split(`A-PREFIX-${a}`).length - 1
+  const doneCount = textA.split(`A-DONE-${a}`).length - 1
+  const turnsA = f.events.filter((event) => event.tag === "F06A").length
+  if (!completed || prefixCount !== 1 || doneCount !== 1) findings.push(fail("U01", `A 的回答前缀 ${prefixCount} 次、结尾 ${doneCount} 次，应各 1 次`, doneA.at))
+  if (textA.includes(`B-ANSWER-${b}`)) findings.push(fail("U07", "A 项目页面出现 B 的答复", doneA.at))
+  if (turnsA !== 1) findings.push(fail("F06", `A 的模型轮次 ${turnsA} 次，应为 1 次`, doneA.at))
+  await h.close()
+  return [await verdict(h, "switch-while-streaming", findings, completed && prefixCount === 1 && doneCount === 1 && turnsA === 1 && textB.includes(`B-ANSWER-${b}`) && !textB.includes(`A-PREFIX-${a}`))]
+}
+
+async function f08(h: Harness): Promise<Outcome[]> {
+  const id = runId("F08A")
+  h.f.script("F08A", { steps: [{ text: "F08 切换前答复" }] })
+  await h.start()
+  await h.onboard()
+  await settleApp(h.client!)
+  await sendPrompt(h.client!, `请只回复一句确认。运行编号 ${id}`)
+  await turn(h, "allow", "F08 切换前答复")
+  const before = (await userTexts(h)).length
+  const turnsBefore = h.f.events.filter((event) => event.tag === "F08A").length
+  const tab = (name: string) => h.page.locator('button.titlebar-tab-btn[role="tab"]').filter({ hasText: name }).first()
+  const answered = (frame: Frame) => frame.nodes.some((node) => node.kind === "assistant" && node.final && node.text.includes("F08 切换前答复"))
+  const out: Outcome[] = []
+  out.push(
+    await attempt(h, "design-insight", async () => {
+      await tab("Insight").click({ timeout: 15000 })
+      await expect.poll(() => h.page.url().includes("/insight"), { timeout: 20000 }).toBe(true)
+      await h.page.waitForTimeout(1500)
+      const inInsight = await h.capture()
+      await h.shot("insight")
+      const model = await h.page.locator('[data-action="prompt-model"]:visible').first().innerText().catch(() => "")
+      await tab("Design").click({ timeout: 15000 })
+      await expect.poll(() => h.page.url().includes("/make/"), { timeout: 20000 }).toBe(true)
+      await h.page.waitForTimeout(1000)
+      const back = await h.capture()
+      await h.shot("back-to-design")
+      const after = (await userTexts(h)).length
+      const turns = h.f.events.filter((event) => event.tag === "F08A").length
+      const findings = [...checkFrames(h.frames)]
+      if (after !== before || turns !== turnsBefore) findings.push(fail("F08", `切换后消息 ${after} 条、模型轮次 ${turns} 次，应保持 ${before} 条、${turnsBefore} 次`, back.at))
+      if (!answered(back)) findings.push(fail("F08", "返回 Design 后原答复不可见", back.at))
+      h.evidence.f08 = { insightUrl: inInsight.url, insightModel: model }
+      return { findings, functional: after === before && turns === turnsBefore && answered(back) }
+    }),
+  )
+  out.push(
+    await attempt(h, "studio", async () => {
+      await tab("Studio").click({ timeout: 15000 })
+      await h.page.waitForTimeout(2500)
+      const inStudio = await h.capture()
+      await h.shot("studio")
+      const studioUrl = h.page.url()
+      await tab("Design").click({ timeout: 15000 })
+      await expect.poll(() => h.page.url().includes("/make/"), { timeout: 20000 }).toBe(true)
+      await h.page.waitForTimeout(1000)
+      const back = await h.capture()
+      const after = (await userTexts(h)).length
+      const findings = [...checkFrames(h.frames)]
+      if (!studioUrl.includes("/studio")) findings.push(fail("F08", "Studio 入口没有打开 Studio 页面", inStudio.at))
+      if (after !== before || !answered(back)) findings.push(fail("F08", "从 Studio 返回后任务或答复丢失", back.at))
+      return { findings, functional: studioUrl.includes("/studio") && after === before && answered(back) }
+    }),
+  )
+  await h.close()
+  return out
+}
+
+const CASES: Record<string, (h: Harness) => Promise<Outcome[]>> = { F01: f01, F02: f02, F03: f03, F04: f04, F05: f05, F06: f06, F08: f08, F12: f12, F13: f13, F16: f16 }
 
 export async function runG1(h: Harness) {
   const caseId = process.env.OCTO_BUSINESS_CASE ?? ""

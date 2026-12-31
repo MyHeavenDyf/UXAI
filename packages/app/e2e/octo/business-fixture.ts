@@ -35,7 +35,7 @@ export type Fault =
 
 export type Step =
   | { call: ToolCall | ToolCall[]; gate?: () => Promise<void> }
-  | { text: string; chunks?: number; chunkDelayMs?: number; gate?: () => Promise<void> }
+  | { text: string; chunks?: number; chunkDelayMs?: number; gate?: () => Promise<void>; holdAfter?: number }
   | { fault: Fault; text?: string; gate?: () => Promise<void> }
 
 export type Script = {
@@ -237,15 +237,18 @@ export async function businessFixture(input: {
       send({}, "tool_calls")
       return res.end("data: [DONE]\n\n")
     }
-    await step.gate?.()
+    // A step with holdAfter streams first and waits at its hold point; any other gate waits up front.
+    if (!("holdAfter" in step) || step.holdAfter === undefined) await step.gate?.()
     const text = ("text" in step ? step.text : undefined) ?? ""
     const chunkCount = "chunks" in step ? step.chunks : undefined
     const chunkDelayMs = "chunkDelayMs" in step ? step.chunkDelayMs : undefined
     record("text", text.slice(0, 200))
     res.writeHead(200, { "content-type": "text/event-stream" })
     const parts = chunkCount ? (text.match(new RegExp(`.{1,${Math.ceil(text.length / chunkCount)}}`, "gs")) ?? [text]) : [text]
-    for (const part of parts) {
-      send({ role: "assistant", content: part }, null)
+    for (let index = 0; index < parts.length; index++) {
+      // holdAfter pauses the stream after that many chunks until the driver releases the gate.
+      if ("holdAfter" in step && step.holdAfter !== undefined && index === step.holdAfter) await step.gate?.()
+      send({ role: "assistant", content: parts[index] }, null)
       if (chunkDelayMs) await new Promise((resolve) => setTimeout(resolve, chunkDelayMs))
     }
     send({}, "stop")
