@@ -3,6 +3,7 @@ import {
   STUDIO_LAYER_SEPARATION_MAX_PIXELS,
   STUDIO_LAYER_SEPARATION_MAX_SIZE,
   STUDIO_LAYER_SEPARATION_MIN_PIXELS,
+  studioImageAcceptAttribute,
   studioImageDataSizeError,
   studioImageDimensionError,
   studioImageExtensionError,
@@ -18,6 +19,12 @@ describe("studio layer separation upload validation", () => {
     expect(studioImageFileError(new File([new Uint8Array(1)], "a.webp"), options)).toBe("上传失败：仅支持 .png、.jpg、.jpeg 格式文件。")
     expect(studioImageFileError(new File([new Uint8Array(1)], "a.jpg"), options)).toBeUndefined()
     expect(studioImageExtensionError("image/webp")).toBeUndefined()
+  })
+
+  test("builds the file picker accept list from the active upload rules", () => {
+    expect(studioImageAcceptAttribute({ layerSeparation: true })).toBe(".png,.jpg,.jpeg")
+    expect(studioImageAcceptAttribute({ jimeng: true })).toBe(".png,.jpg,.jpeg")
+    expect(studioImageAcceptAttribute()).toBe(".png,.jpg,.jpeg,.webp")
   })
 
   test("allows up to 30MB while other modes keep their limits", () => {

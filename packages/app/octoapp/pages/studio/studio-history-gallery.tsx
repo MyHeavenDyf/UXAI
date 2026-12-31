@@ -94,12 +94,13 @@ function HistoryPreviewImage(props: {
         alt=""
         onClick={props.onClick}
         onError={() => {
-          props.onError?.()
+          // 原图失败时先尝试缩略图回退（缩略图通常仍是原图）；只有两者都失败才通知调用方回退到其它展示
           const fallback = props.fallbackSrc
           if (fallback && src() !== fallback) {
             setSrc(fallback)
             return
           }
+          props.onError?.()
           setFailed(true)
         }}
       />
@@ -210,19 +211,14 @@ export function StudioHistoryGallery(props: {
   const [selectedItems, setSelectedItems] = createStore<Record<string, boolean>>({})
   const [detailItem, setDetailItem] = createSignal<HistoryMedia | undefined>()
   const [detailResult, setDetailResult] = createSignal<(StudioGenerationResult & { sessionID: string }) | undefined>()
-  // 图层分离详情展示的是上传原图时，原图文件可能在打开期间失效：加载失败后回退到结果图/图层合成
-  const [detailOriginalFailed, setDetailOriginalFailed] = createSignal(false)
-  // 详情大图、全屏和详情下载使用图层合成图的条件：图层分离成功、拆出了图层，并且这条记录展示的就是
-  // 生成结果里的图片。记录展示的是发送前上传的原图时（原图可用），大图、全屏和下载都直接用原图，
-  // 不再合成图层；调整图层仍然通过详情面板里的「编辑图层」进入。原图加载失败时回退到结果图合成展示。
+  // 详情大图、全屏和详情下载在图层分离成功且拆出了图层时统一使用图层合成图，
+  // 与 session 会话预览区保持一致；宫格缩略图仍按历史行的上传原图展示。
   const detailLayerSeparation = createMemo(() => {
     const item = detailItem()
     const result = detailResult()
     if (!item || !result || item.kind === "video" || item.mediaIndex !== 0) return undefined
     if (result.capability !== "image.layer-separation" || result.status !== "succeeded") return undefined
     if ((result.layers?.length ?? 0) === 0) return undefined
-    const base = result.images?.[0]
-    if (base && item.url !== (base.remoteUrl ?? base.url) && !detailOriginalFailed()) return undefined
     return result
   })
   const [showDetailPanel, setShowDetailPanel] = createSignal(true)
@@ -239,7 +235,6 @@ export function StudioHistoryGallery(props: {
 
   createEffect(on(detailItem, (item) => {
     const seq = ++detailSeq
-    setDetailOriginalFailed(false)
     setDetailResult(undefined)
     if (!item) return
     const client = props.globalSDK.createClient({ directory: props.directory })
@@ -948,7 +943,7 @@ export function StudioHistoryGallery(props: {
                       fallback={
                         <Show
                           when={isVideoMedia(image())}
-                          fallback={<HistoryPreviewImage src={mediaUrl(item())} fallbackSrc={previewFallback(item())} onError={() => { if (detailItem()?.id === item().id) setDetailOriginalFailed(true) }} class={`studio-canvas-image ${getImageOrientation(image())}`} onClick={() => { tracker.interaction({ module: "studio", name: "history-fullscreen-open" }); setFullscreenItem(item()) }} />}
+                          fallback={<HistoryPreviewImage src={mediaUrl(item())} fallbackSrc={previewFallback(item())} class={`studio-canvas-image ${getImageOrientation(image())}`} onClick={() => { tracker.interaction({ module: "studio", name: "history-fullscreen-open" }); setFullscreenItem(item()) }} />}
                         >
                           <StudioVideoPlayer src={mediaUrl(item())} poster={previewFallback(item())} mount={props.fullscreenMount ?? (() => document.body)} />
                         </Show>
@@ -1085,7 +1080,7 @@ export function StudioHistoryGallery(props: {
               </button>
               <Show
                 when={detailLayerSeparation() && detailItem()?.id === item().id ? detailResult() : undefined}
-                fallback={<HistoryPreviewImage src={mediaUrl(item())} fallbackSrc={previewFallback(item())} class="studio-fullscreen-image" onError={() => { if (detailItem()?.id === item().id) setDetailOriginalFailed(true) }} />}
+                fallback={<HistoryPreviewImage src={mediaUrl(item())} fallbackSrc={previewFallback(item())} class="studio-fullscreen-image" />}
               >
                 {(result) => (
                   <div class="studio-fullscreen-layer-separation">

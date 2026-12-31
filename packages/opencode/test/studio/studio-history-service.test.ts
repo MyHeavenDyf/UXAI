@@ -187,9 +187,21 @@ describe("Studio history service", () => {
         request: { input: { capability: "image.layer-separation" } },
         result: { capability: "image.layer-separation" },
       })
+      // 图层分离只返回图层（没有结果图片）：仍用上传原图物化历史，详情合成图层展示
+      const layersOnlyOriginal = writeUpload(directory, sessionID, "reference-layers-only.png")
+      insertGeneration({
+        id: "gen-layers-only",
+        createdAt: 3_500,
+        images: [],
+        request: { input: { capability: "image.layer-separation", referenceImages: [layersOnlyOriginal] } },
+        result: {
+          capability: "image.layer-separation",
+          layers: [{ zIndex: 1, image: "https://example.com/layers-only-1.png" }],
+        },
+      })
       insertGeneration({ id: "gen-edit", createdAt: 4_000 })
 
-      for (const id of ["gen-layers", "gen-layers-missing", "gen-layers-fallback", "gen-edit"]) {
+      for (const id of ["gen-layers", "gen-layers-missing", "gen-layers-fallback", "gen-layers-only", "gen-edit"]) {
         expect(materializeStudioGeneration(directory, id)).toBe(1)
       }
 
@@ -209,6 +221,11 @@ describe("Studio history service", () => {
       expect(items.find((item) => item.id === "gen-layers-fallback-0")).toMatchObject({
         url: "https://example.com/layers-fallback-base.png",
         thumbnailStatus: "pending",
+      })
+      expect(items.find((item) => item.id === "gen-layers-only-0")).toMatchObject({
+        url: layersOnlyOriginal,
+        thumbnailStatus: "pending",
+        capability: "image.layer-separation",
       })
       expect(items.find((item) => item.id === "gen-edit-0")).toMatchObject({
         url: "https://example.com/gen-edit.png",

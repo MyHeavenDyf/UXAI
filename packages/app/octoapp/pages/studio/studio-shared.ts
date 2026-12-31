@@ -17,6 +17,15 @@ export function isEditorGenerationCapability(capability: StudioCapability) {
   )
 }
 
+// 图层分离的成功结果可能只有拆分图层（images 为空），同样算有可展示产物。
+export function hasStudioGenerationOutput(
+  result: Pick<StudioGenerationResult, "capability" | "images" | "layers"> | undefined,
+) {
+  if (!result) return false
+  if (result.images.length > 0) return true
+  return result.capability === "image.layer-separation" && (result.layers?.length ?? 0) > 0
+}
+
 export const SKIP_PART_TYPES = new Set(["patch", "step-start", "step-finish"])
 export const SUPPORTED_STUDIO_CAPABILITIES = new Set<StudioCapability>([
   "image.generate",

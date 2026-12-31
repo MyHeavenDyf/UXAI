@@ -951,7 +951,7 @@ export function StudioResultCanvas(props: {
   )
 }
 
-export function StudioWorkspaceUpload(props: { onUpload: (files: File[]) => void }): JSX.Element {
+export function StudioWorkspaceUpload(props: { onUpload: (files: File[]) => void; accept?: string }): JSX.Element {
   let inputRef!: HTMLInputElement
 
   return (
@@ -979,7 +979,7 @@ export function StudioWorkspaceUpload(props: { onUpload: (files: File[]) => void
       <input
         ref={inputRef!}
         type="file"
-        accept=".png,.jpg,.jpeg,.webp"
+        accept={props.accept ?? ".png,.jpg,.jpeg,.webp"}
         class="hidden"
         onChange={(event) => {
           if (event.currentTarget.files?.length) props.onUpload(Array.from(event.currentTarget.files))

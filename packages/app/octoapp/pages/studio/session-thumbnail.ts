@@ -2,7 +2,7 @@ import type { Message, Part, Session, OpencodeClient } from "@opencode-ai/sdk/v2
 import { batch, createSignal, onCleanup } from "solid-js"
 import { createStore, produce } from "solid-js/store"
 import { persisted, Persist } from "@/utils/persist"
-import { parseToolAttachments, parseToolImages, parseToolMedia, parseToolVideos } from "./turns"
+import { extractToolLayerSeparationOriginal, parseToolAttachments, parseToolImages, parseToolMedia, parseToolVideos } from "./turns"
 import type { BoardThumbnail } from "@opencode-ai/core/studio-board-thumbnail"
 import {
   isStudioThumbnailUrl,
@@ -42,6 +42,8 @@ export function extractStudioThumbnailMedia(
   part: Extract<Part, { type: "tool" }>,
 ): { url: string; kind: "image" | "video" } | undefined {
   if (part.state.status !== "completed") return
+  const layerSeparationOriginal = extractToolLayerSeparationOriginal(part)
+  if (layerSeparationOriginal) return { url: layerSeparationOriginal, kind: "image" }
   const media = parseToolMedia(part.state.output)
   const selected = media.find((item) => item.kind !== "video") ?? media[0]
   if (selected) {

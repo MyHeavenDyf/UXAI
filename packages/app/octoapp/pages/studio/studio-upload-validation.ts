@@ -48,6 +48,10 @@ export function studioImageCheckLimits(options: StudioImageFileCheckOptions = {}
   }
 }
 
+export function studioImageAcceptAttribute(options: StudioImageFileCheckOptions = {}) {
+  return studioImageCheckLimits(options).allowed.map((ext) => `.${ext}`).join(",")
+}
+
 export function studioImageFileError(file: File, options: StudioImageFileCheckOptions = {}) {
   const limits = studioImageCheckLimits(options)
   const ext = file.name.split(".").pop()?.toLowerCase()

@@ -92,6 +92,8 @@ import {
   buildStudioInputImages,
   buildStudioTurns,
   closestStudioAspectRatio,
+  extractToolLayerSeparationOriginal,
+  layerSeparationOriginalImage,
   parseToolMedia,
   studioPendingTurnDisplayID,
   type StudioTurnData,
@@ -159,6 +161,7 @@ import {
   STUDIO_GENERATION_REBOOT_TIMEOUT_MS,
   STUDIO_GENERATION_REFRESH_TIMEOUT_MS,
   STUDIO_GENERATION_STATUS_INTERVAL_MS,
+  hasStudioGenerationOutput,
   prepareStudioMediaDownload,
   stringValue,
   studioGenerationTitle,
@@ -184,7 +187,7 @@ import { promptMetadata, recommendationActivity, recommendationMessagesCurrent }
 import { createRecommendationSettings, type RecommendationImageSettings } from "./studio/studio-recommendation-settings"
 import { createRecommendationMode, createRecommendationSwitch, rememberStudioCapability, resetStudioConversationCapability, studioCapabilityAfterSend, studioCapabilityKey } from "./studio/studio-recommendation-mode"
 import { createStudioDraftCapture, restoreStudioDraft } from "./studio/studio-draft-restore"
-import { studioImageDataSizeError, studioImageExtensionError, studioImageFileError, studioImageDimensionError } from "./studio/studio-upload-validation"
+import { studioImageAcceptAttribute, studioImageCheckLimits, studioImageDataSizeError, studioImageExtensionError, studioImageFileError, studioImageDimensionError } from "./studio/studio-upload-validation"
 import { createPromptRecommendation } from "./studio/studio-prompt-recommendation"
 import { createExpansionReview, generateExpansion, type ExpansionReviews } from "./studio/studio-prompt-expansion-review"
 import { createStudioSessionData, isStudioSnapshotCancelled } from "./studio/studio-session-data"
@@ -997,10 +1000,8 @@ function StudioPageContent() {
     const result = pendingResult()
     if (!result || result.status !== "succeeded") return
     const sid = result.sessionID ?? params.id
-    const images = result.images
-    if (sid && images && images.length > 0) {
-      setSessionThumbnail(sid, images, result.createdAt)
-    }
+    if (!sid || !hasStudioGenerationOutput(result)) return
+    setResultSessionThumbnail(sid, result, result.inputImages?.[0]?.url)
   })
   // Global listener: update thumbnails when any session's generation completes,
   // regardless of which session is active. This covers the case where the user
@@ -1019,6 +1020,11 @@ function StudioPageContent() {
       return
     }
     const generationAt = state.time.start
+    const layerSeparationOriginal = extractToolLayerSeparationOriginal(part)
+    if (layerSeparationOriginal) {
+      studioThumbnails.setThumbnail(sessionID, layerSeparationOriginal, "image", generationAt)
+      return
+    }
     const media = parseToolMedia(state.output)
     if (media.length > 0) {
       setSessionThumbnail(sessionID, media, generationAt)
@@ -1126,6 +1132,36 @@ function StudioPageContent() {
       ? media.thumbnailUrl
       : originalMediaSrc(media)
     studioThumbnails.setThumbnail(sessionID, value, isVideoMedia(media) ? "video" : "image", generationAt)
+  }
+
+  // 图层分离会话的缩略图使用上传的原图（与「我的资产」口径一致），没有原图时回退到结果图片。
+  function setResultSessionThumbnail(
+    sessionID: string,
+    result: Pick<StudioGenerationResult, "capability" | "request" | "images" | "createdAt" | "referenceImageUrls">,
+    fallbackOriginal?: string,
+  ) {
+    if (result.capability === "image.layer-separation") {
+      const reference = result.referenceImageUrls?.[0]
+      const candidates = [
+        layerSeparationOriginalImage(recordValue(result.request, "input")),
+        reference && !/^(data|blob):/i.test(reference.trim()) ? reference : undefined,
+        fallbackOriginal && !/^(data|blob):/i.test(fallbackOriginal.trim()) ? fallbackOriginal : undefined,
+      ]
+      const original = candidates.find((item): item is string => Boolean(item))
+      if (original) {
+        studioThumbnails.setThumbnail(sessionID, original, "image", result.createdAt)
+        return
+      }
+    }
+    setSessionThumbnail(sessionID, result.images, result.createdAt)
+  }
+
+  // 只有当前 pending 与返回的 generation 是同一任务时，才用它提交时的内存输入图兜底，
+  // 避免刷新/轮询到另一条记录时把旧任务的输入图当成缩略图。
+  function pendingInputOriginal(result: Pick<StudioGenerationResult, "id">) {
+    const pending = pendingResult()
+    if (pending?.id !== result.id) return undefined
+    return pending.inputImages?.[0]?.url
   }
 
   function normalizeImage(image: StudioImage): StudioImage {
@@ -1571,7 +1607,7 @@ function StudioPageContent() {
     setPendingEditorEntries((entries) => entries.filter((entry) => !persisted.has(entry.editorEntryID!)))
   })
   const studioTurn = createMemo(() => turns().at(-1))
-  const latestCompletedTurn = createMemo(() => [...turns()].reverse().find((turn) => (turn.result?.images.length ?? 0) > 0))
+  const latestCompletedTurn = createMemo(() => [...turns()].reverse().find((turn) => hasStudioGenerationOutput(turn.result)))
   const defaultResult = createMemo(() => {
     const pending = pendingResult()
     if (
@@ -1581,8 +1617,8 @@ function StudioPageContent() {
     ) return pending
 
     const turn = studioTurn()
-    // 跳过无图片的失败结果（包括用户取消生成），canvas 不应显示红色报错
-    if (turn?.result && turn.result.images.length === 0 &&
+    // 跳过无产物的失败结果（包括用户取消生成），canvas 不应显示红色报错
+    if (turn?.result && !hasStudioGenerationOutput(turn.result) &&
         (turn.result.status === "failed" || turn.result.status === "create_failed" || turn.result.status === "abnormal")) {
       return latestCompletedTurn()?.result ?? pending
     }
@@ -1642,7 +1678,7 @@ function StudioPageContent() {
     if (!r || deleted.size === 0) return r
     const filtered = r.images.filter((img) => !deleted.has(img.id))
     const r2 = filtered.length === r.images.length ? r : { ...r, images: filtered }
-    return r2.images.length > 0 ? r2 : undefined
+    return hasStudioGenerationOutput(r2) ? r2 : undefined
   })
   // Keep showFileManager in sync with the persisted preference.
   // When the current session has no data, hide canvas/file-manager and show StudioIntro.
@@ -1659,7 +1695,7 @@ function StudioPageContent() {
       lastStudioSessionId = params.id
       setStudioViewPref("mode", "canvas")
     }
-    const hasImages = displayTurns().some((t) => (t.result?.images.length ?? 0) > 0)
+    const hasImages = displayTurns().some((t) => hasStudioGenerationOutput(t.result))
     const hasData = displayTurns().length > 0 || pendingResult() || sending()
     if (!hasData || !hasImages) {
       // 无数据或无图片 → 显示 StudioIntro，隐藏 canvas 和文件管理
@@ -1675,8 +1711,8 @@ function StudioPageContent() {
   const effectiveStatus = createMemo<StudioGenerationStatus>(() => {
     // isBusy 最优先，确保正在生成时显示 loading，而非被旧 result 的缓存图片掩盖
     // 但用户手动点击缩略图打开 canvas 时，显示已选图片而非 loading
-    if (isBusy() && !(showStudioCanvas() && canvasResult()?.images.length)) return "running"
-    if (canvasResult()?.images.length) return "succeeded"
+    if (isBusy() && !(showStudioCanvas() && hasStudioGenerationOutput(canvasResult()))) return "running"
+    if (hasStudioGenerationOutput(canvasResult())) return "succeeded"
     if (status() === "create_failed" || result()?.status === "create_failed") return "create_failed"
     if (status() === "failed" || result()?.status === "failed") return "failed"
     if (status() === "abnormal" || result()?.status === "abnormal") return "abnormal"
@@ -1909,10 +1945,7 @@ function StudioPageContent() {
   }
 
   function canShowStudioDetails() {
-    const current = canvasResult()
-    if (!current) return false
-    if (current.images.length > 0) return true
-    return current.capability === "image.layer-separation" && (current.layers?.length ?? 0) > 0
+    return hasStudioGenerationOutput(canvasResult())
   }
 
   function selectFileManagerMedia(input: { resultID: string; imageID: string }) {
@@ -1991,7 +2024,7 @@ function StudioPageContent() {
     const turn = studioTurn()
     if (!matchesPendingTurn(turn, pending)) return
     if (isStudioGenerationFailure(pending.status) && turn?.toolRunning) return
-    if (pending.status === "succeeded" && pending.images.length > 0 && turn?.toolRunning) return
+    if (pending.status === "succeeded" && hasStudioGenerationOutput(pending) && turn?.toolRunning) return
     if (turn?.result?.status === "creating" || turn?.result?.status === "queued" || turn?.result?.status === "running") {
       const next = turn.result
       if (isStudioGenerationStatusRegression(pending.status, next.status)) return
@@ -2003,14 +2036,12 @@ function StudioPageContent() {
       return
     }
     if (!turn?.result && !turn?.toolError) return
-    // Save thumbnail before clearing pendingResult — check both pending and turn for images
-    const images = (pending.images?.length ? pending.images : turn?.result?.images) ?? []
-    if (images.length > 0) {
-      const sid = pending.sessionID ?? params.id
-      if (sid) {
-        octoLog("[Thumbnail] Sync-effect setThumbnail for session", sid, "images:", images.length)
-        setSessionThumbnail(sid, images, pending.createdAt)
-      }
+    // Save thumbnail before clearing pendingResult — 图层分离使用上传原图，其余使用结果图片
+    const source = hasStudioGenerationOutput(pending) ? pending : turn?.result ?? pending
+    const sid = pending.sessionID ?? params.id
+    if (sid && hasStudioGenerationOutput(source)) {
+      octoLog("[Thumbnail] Sync-effect setThumbnail for session", sid)
+      setResultSessionThumbnail(sid, source, pending.inputImages?.[0]?.url ?? turn?.inputImages?.[0]?.url)
     }
     setPendingResult(undefined)
     setStatus(turn.result?.status ?? (turn.toolError ? "failed" : "succeeded"))
@@ -2022,11 +2053,12 @@ function StudioPageContent() {
     if (sessionStatus().type !== "idle") return
     const turn = studioTurn()
     if (!matchesPendingTurn(turn, pending)) return
-    if (turn?.result?.images.length) {
+    const result = turn?.result
+    if (result && hasStudioGenerationOutput(result)) {
       const sid = pending.sessionID ?? params.id
       if (sid) {
         octoLog("[Thumbnail] Sync-effect-2 setThumbnail for session", sid)
-        setSessionThumbnail(sid, turn!.result!.images, turn!.result!.createdAt)
+        setResultSessionThumbnail(sid, result, pending.inputImages?.[0]?.url ?? turn?.inputImages?.[0]?.url)
       }
       setPendingResult(undefined)
       setStatus("succeeded")
@@ -2042,7 +2074,7 @@ function StudioPageContent() {
       setStatus(next.status)
       return
     }
-    if (pending.status === "succeeded" && pending.images.length > 0 && turn?.toolRunning) {
+    if (pending.status === "succeeded" && hasStudioGenerationOutput(pending) && turn?.toolRunning) {
       setStatus("succeeded")
       return
     }
@@ -2126,10 +2158,7 @@ function StudioPageContent() {
           parts: dataStore.part,
           currentSessionID: id,
         }) : []
-        const hasImages = (() => {
-          const latest = [...sessionTurns].reverse().find((t) => (t.result?.images.length ?? 0) > 0)
-          return (latest?.result?.images.length ?? 0) > 0
-        })()
+        const hasImages = sessionTurns.some((t) => hasStudioGenerationOutput(t.result))
         const hasData = sessionTurns.length > 0 || pendingResult() || sending()
         if (!hasData || !hasImages) {
           // 无数据或无图片 → 显示 StudioIntro
@@ -2178,6 +2207,12 @@ function StudioPageContent() {
   }
   const hasVideoFrames = createMemo(() => hasVideoFrameAssets(videoFrames))
   const hasInvalidVideoFrames = createMemo(() => Boolean(videoFrames.last && !videoFrames.first))
+  const referenceImageCheckOptions = () => ({
+    jimeng: imageTool() === "jimeng",
+    layerSeparation: capability() === "image.layer-separation",
+  })
+  // 文件选择器的 accept 只跟随当前模式允许的格式，避免图层分离/即梦时仍默认列出 webp
+  const referenceImageAccept = createMemo(() => studioImageAcceptAttribute(referenceImageCheckOptions()))
   const effectiveMaxReferenceImages = createMemo(() => {
     if (recommendationActive()) return 3
     if (isVideoMultiReferenceInput()) return 4
@@ -2993,14 +3028,18 @@ function StudioPageContent() {
       showUnsupportedTemplateReferenceNotice()
       return
     }
+    const checkOptions = { jimeng: imageTool() === "jimeng", layerSeparation: capability() === "image.layer-separation" }
     const imageFiles = files.filter((item) => item.type.startsWith("image/"))
-    if (!imageFiles.length) return
+    if (!imageFiles.length) {
+      const fileError = files.map((file) => studioImageFileError(file, checkOptions)).find(Boolean)
+      if (fileError) showFloatingNotice("info", fileError)
+      return
+    }
     const limit = effectiveMaxReferenceImages()
     if (imageFiles.length + assets().length > limit) {
       showFloatingNotice("info", `上传失败：最多上传 ${limit} 张参考图。`)
       return
     }
-    const checkOptions = { jimeng: imageTool() === "jimeng", layerSeparation: capability() === "image.layer-separation" }
     const fileError = imageFiles.map((file) => studioImageFileError(file, checkOptions)).find(Boolean)
     if (fileError) {
       showFloatingNotice("info", fileError)
@@ -3076,21 +3115,27 @@ function StudioPageContent() {
   }
 
   function uploadWorkspaceImage(files: File[]) {
-    const file = files.find((item) => item.type.startsWith("image/"))
+    const isLayerSeparation = capability() === "image.layer-separation"
+    // 图层分离需要校验所选文件的格式，不能只从已通过 MIME 过滤的图片里挑第一个
+    const file = isLayerSeparation ? files[0] : files.find((item) => item.type.startsWith("image/"))
     if (!file) return
     tracker.interaction({ module: "studio", name: "workspace-upload", extend: JSON.stringify({ capability: capability() }) })
     const isJimeng = imageTool() === "jimeng"
     const isGenerate = capability() === "image.generate"
-    const allowedExts = isJimeng ? ["png", "jpg", "jpeg"] : (ALLOWED_IMAGE_EXTENSIONS as readonly string[])
+    const limits = isLayerSeparation ? studioImageCheckLimits({ jimeng: isJimeng, layerSeparation: true }) : undefined
+    const allowedExts = limits?.allowed ?? (isJimeng ? ["png", "jpg", "jpeg"] : (ALLOWED_IMAGE_EXTENSIONS as readonly string[]))
     const ext = file.name.split(".").pop()?.toLowerCase()
     if (!ext || !allowedExts.includes(ext)) {
-      showFloatingNotice("info", `上传失败：${isJimeng ? "仅支持 .png、.jpg、.jpeg 格式文件。" : "仅支持 .png、.jpg、.jpeg、.webp 格式文件。"}`)
+      showFloatingNotice("info", limits?.formatError ?? `上传失败：${isJimeng ? "仅支持 .png、.jpg、.jpeg 格式文件。" : "仅支持 .png、.jpg、.jpeg、.webp 格式文件。"}`)
       return
     }
     const isStrictEdit = capability() === "image.outpaint" || capability() === "image.inpaint" || capability() === "image.cutout"
     let maxSize: number
     let maxSizeLabel: string
-    if (isStrictEdit) {
+    if (limits) {
+      maxSize = limits.maxSize
+      maxSizeLabel = limits.maxSizeLabel
+    } else if (isStrictEdit) {
       maxSize = 8 * 1024 * 1024
       maxSizeLabel = "8MB"
     } else if (isGenerate) {
@@ -3106,7 +3151,17 @@ function StudioPageContent() {
     }
     readWorkspaceImage(file)
       .then((image) => {
-        if (image.width != null && image.height != null) {
+        if (isLayerSeparation) {
+          if (image.width == null || image.height == null) {
+            showFloatingNotice("info", "上传失败：无法读取图片尺寸。")
+            return
+          }
+          const dimensionError = studioImageDimensionError(image.width, image.height, { layerSeparation: true })
+          if (dimensionError) {
+            showFloatingNotice("info", dimensionError)
+            return
+          }
+        } else if (image.width != null && image.height != null) {
           if (image.width > 7500 || image.height > 7500) {
             showFloatingNotice("info", "上传失败：图片最大尺寸不能超过 7500px。")
             return
@@ -4705,8 +4760,11 @@ function StudioPageContent() {
       if (isStudioSnapshotCancelled(error)) return
       console.error("[StudioPage] refreshed session load failed", error)
     })
-    if (generation.status === "succeeded" && generation.images.length > 0) {
-      setSessionThumbnail(sessionID, generation.images, generation.createdAt)
+    if (
+      generation.status === "succeeded" &&
+      (hasStudioGenerationOutput(generation) || generation.capability === "image.layer-separation")
+    ) {
+      setResultSessionThumbnail(sessionID, generation, pendingInputOriginal(generation))
     }
   }
 
@@ -5085,10 +5143,9 @@ function StudioPageContent() {
           if (isStudioSnapshotCancelled(error)) return
           console.error("[StudioPage] generated session load failed", error)
         })
-        const images = generation.images
-        if (images && images.length > 0) {
-          octoLog("[Thumbnail] Fast-path setThumbnail for session", sessionID, "images:", images.length)
-          setSessionThumbnail(sessionID, images, generation.createdAt)
+        if (hasStudioGenerationOutput(generation) || generation.capability === "image.layer-separation") {
+          octoLog("[Thumbnail] Fast-path setThumbnail for session", sessionID)
+          setResultSessionThumbnail(sessionID, generation, pendingInputOriginal(generation))
         }
       }
     } catch (error) {
@@ -5182,15 +5239,23 @@ function StudioPageContent() {
       const pending = pendingResult()
       const latestTurn = displayTurns().at(-1)
       const successResult =
-        (pending?.status === "succeeded" && pending.images.length > 0) ? pending
-        : (latestTurn?.result?.status === "succeeded" && latestTurn.result.images.length > 0) ? latestTurn.result
+        (pending?.status === "succeeded" && hasStudioGenerationOutput(pending)) ? pending
+        : (latestTurn?.result?.status === "succeeded" && hasStudioGenerationOutput(latestTurn.result)) ? latestTurn.result
         : null
 
       if (successResult) {
-        batch(() => {
-          setFileManagerDetailView(false)
-          selectStudioImage({ resultID: successResult.id, imageID: successResult.images[0].id })
-        })
+        const firstImage = successResult.images[0]
+        if (firstImage) {
+          batch(() => {
+            setFileManagerDetailView(false)
+            selectStudioImage({ resultID: successResult.id, imageID: firstImage.id })
+          })
+        } else {
+          batch(() => {
+            setFileManagerDetailView(false)
+            openLayerSeparationDetails(successResult)
+          })
+        }
       } else {
         // 失败或取消：回到文件管理网格
         backFromFileManagerDetail()
@@ -5277,10 +5342,9 @@ function StudioPageContent() {
                   console.error("[StudioPage] generated session load failed", error)
                 })
                 // Update session thumbnail when generation succeeds
-                const images = generation.images
-                if (images && images.length > 0) {
-                  octoLog("[Thumbnail] Polling setThumbnail for session", sessionID, "images:", images.length)
-                  setSessionThumbnail(sessionID, images, generation.createdAt)
+                if (hasStudioGenerationOutput(generation) || generation.capability === "image.layer-separation") {
+                  octoLog("[Thumbnail] Polling setThumbnail for session", sessionID)
+                  setResultSessionThumbnail(sessionID, generation, pendingInputOriginal(generation))
                 } else {
                   octoLog("[Thumbnail] Polling succeeded but no images for session", sessionID, "generation.images:", generation.images)
                 }
@@ -6596,7 +6660,7 @@ function StudioPageContent() {
             </Show>
           }>
             <Show when={!workspaceEditImage()}>
-              <StudioWorkspaceUpload onUpload={uploadWorkspaceImage} />
+              <StudioWorkspaceUpload onUpload={uploadWorkspaceImage} accept={referenceImageAccept()} />
             </Show>
             <Show when={mode() === "hd" && workspaceEditImage()}>
               {(image) => (
@@ -6655,7 +6719,7 @@ function StudioPageContent() {
         </main>
         </Show>
       </Show>
-      <input ref={fileInputRef!} type="file" accept=".png,.jpg,.jpeg,.webp" multiple class="hidden" onChange={handleFileChange} />
+      <input ref={fileInputRef!} type="file" accept={referenceImageAccept()} multiple={effectiveMaxReferenceImages() !== 1} class="hidden" onChange={handleFileChange} />
       <input ref={videoFrameInputRef!} type="file" accept=".png,.jpg,.jpeg" class="hidden" onChange={handleVideoFrameFileChange} />
       <Show when={videoRiskDialogOpen()}>
         <StudioVideoRiskDialog onCancel={cancelVideoRiskDialog} onConfirm={confirmVideoRiskDialog} />

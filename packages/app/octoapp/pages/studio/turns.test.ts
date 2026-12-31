@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import type { Message, Part } from "@opencode-ai/sdk/v2/client"
 import { getDefaultDimensions, getModelResolutionKey, isStudioGenerationStatusRegression, studioGenerationTitle, studioResultCardStatus, isPromptExpansionGeneration, studioRegenerationExtra } from "./studio-shared"
-import { buildStudioConversationContext, buildStudioTurns, parseToolMedia, parseToolImages, parseToolVideos, studioPendingTurnDisplayID } from "./turns"
+import { buildStudioConversationContext, buildStudioTurns, layerSeparationOriginalImage, parseToolMedia, parseToolImages, parseToolVideos, studioPendingTurnDisplayID } from "./turns"
 import type { StudioGenerationResult } from "./types"
 
 test("keeps imported local originals in legacy image and video outputs", () => {
@@ -10,6 +10,17 @@ test("keeps imported local originals in legacy image and video outputs", () => {
   expect(parseToolImages(JSON.stringify({ images: [image] }))).toEqual([image])
   expect(parseToolVideos(JSON.stringify({ videos: [video] }))).toEqual([video])
   expect(parseToolMedia(JSON.stringify({ media: [{ id: "image", kind: "image", url: image }] }))[0].url).toBe(image)
+})
+
+test("ignores inline data and blob urls when resolving the layer separation original", () => {
+  expect(layerSeparationOriginalImage({
+    referenceImages: ["data:image/png;base64,AAAA"],
+    sourceImage: "blob:http://localhost/1",
+  })).toBeUndefined()
+  expect(layerSeparationOriginalImage({
+    referenceImages: ["data:image/png;base64,AAAA"],
+    sourceImage: "https://example.com/original.png",
+  })).toBe("https://example.com/original.png")
 })
 
 describe("Studio generation status merging", () => {
@@ -448,6 +459,61 @@ describe("buildStudioTurns", () => {
       [1, "https://example.com/layer-1.png"],
       [2, "https://example.com/layer-2.png"],
     ])
+  })
+
+  test("restores layer separation turns that only contain layers without result images", () => {
+    const user = userMessage("msg_layer_only_user")
+    const assistant = assistantMessage("msg_layer_only_assistant", 2, user.id)
+    const turns = buildStudioTurns({
+      messages: [user, assistant],
+      parts: {
+        [user.id]: [textPart("p_layer_only_user", user.id, "分层")],
+        [assistant.id]: [
+          completedGenerationToolPart(
+            "prt_layer_only_tool",
+            assistant.id,
+            {
+              capability: "image.layer-separation",
+              referenceImages: [".octo/ses_1/uploads/reference-1.png"],
+            },
+            {
+              capability: "image.layer-separation",
+              images: [],
+              media: [],
+              layers: [{ image: "layer-1.png", zIndex: 1, name: "素材 1" }],
+            },
+            "internel_image_generate",
+            { generationID: "studio_gen_layer_only", status: "succeeded", progress: 100 },
+          ),
+        ],
+      },
+    })
+
+    expect(turns[0].result?.capability).toBe("image.layer-separation")
+    expect(turns[0].toolTitle).toBe("图层分离完成")
+    expect(turns[0].result?.images).toEqual([])
+    expect(turns[0].result?.layers?.map((layer) => [layer.zIndex, layer.image])).toEqual([
+      [1, "layer-1.png"],
+    ])
+    expect(buildStudioConversationContext({
+      messages: [user, assistant],
+      parts: {
+        [user.id]: [textPart("p_layer_only_user", user.id, "分层")],
+        [assistant.id]: [completedGenerationToolPart(
+          "prt_layer_only_tool",
+          assistant.id,
+          { capability: "image.layer-separation", prompt: "把主体和背景分层" },
+          {
+            capability: "image.layer-separation",
+            images: [],
+            media: [],
+            layers: [{ image: "layer-1.png", zIndex: 1, name: "素材 1" }],
+          },
+          "internel_image_generate",
+          { generationID: "studio_gen_layer_only", status: "succeeded", progress: 100 },
+        )],
+      },
+    })).toBe("把主体和背景分层")
   })
 
   test("restores persisted editor entry turns", () => {
