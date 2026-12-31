@@ -234,3 +234,13 @@ R7 结果:PASS 2(列表/历史/刷新——双 surface+事件驱动刷新+审计
 - D-3(UX):滞留 toast 数分钟,z 序盖住模态按钮吞真实鼠标点击(elementFromPoint 实证)。
 - D-4(执行事故,已恢复披露):R7 子代理因行匹配自动化+D-3 叠加误删两个既有任务(行业资讯周报-重命名测试、repro-from-design-测试),已按原字段 API 重建;不可复原差异仅任务 ID 与创建时间戳。
 - 方案 V1.1 §1.7 四用例回写:1⚠(D-1)+ 2✅ + 1✅。
+
+### 第二十批(R8 §2 会话操作:5 PASS + 2 FAIL(P1×3)+ 1 环境阻塞)
+
+R8 结果:PASS 5(fork 本体 1s 完整复制+标题继承;附件 pill→模型 read 答对;文件面板树/筛选/预览;终端 pty 200 canvas 正确;todo dock ×4 事件+渲染;长会话 7 消息 6 turns 0 error 0 泄漏)/ FAIL 2(分组/回退)/ PARTIAL 1(分享——dev 环境缺分享服务配置,导出 ZIP 与复制 Markdown 单项过)。
+
+- **D-6(P1,未修):分组外键断链**——POST /session-group/mapping 稳定 500(SQLite FOREIGN KEY constraint failed),DSH runtime 会话不落产品库 session 表(表内最后一条 12-29,之后全会话缺失)→ 分组对 DSH 会话全废。修复方向:入组时落影子 session 行或去外键。
+- **D-7(P1,未修):回退入口不渲染**——会话内连续对话后「回滚文件与消息」入口 115s+ 不出现,离开再回立即出现(SSE 增量 vs 挂载 fetch 两种 store 状态差异,疑 lastMainMessageID 条件失效)。
+- **D-8(P1,未修):回退后 UI 不刷新**——服务端正确(tombstone 落库/投影裁剪/journal 不动=设计内)但 UI 不移除已回退消息、revert dock 永不渲染(runtime session info 不含 revert.messageID 指针,前端依赖该指针)。
+- 环境阻塞:分享链接 500(缺 OCTO_SHARE_API_URL,dev 未配分享服务);fork prompt 500(R1 P1 已知,复现一次);文件面板 diff toggle 带 hidden class 不可达(P2);fork runtime events 404 伴生(P3)。
+- 方案 V1.1 §2 回写:✅5/⚠2/◐1+已有 4 项。
