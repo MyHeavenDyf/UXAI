@@ -171,10 +171,11 @@ export function designTurnRedactor(userText: string, parts: readonly unknown[]) 
   const inputs = parts.map(designInputFromPart).filter((input) => input !== undefined)
   if (!inputs.length && !hasPendingDesign(parts)) return
   const wrapped = Array.from(userText.matchAll(/##([\w-]{8})##/g), (m) => m[1])
+  const labeled = Array.from(userText.matchAll(labeledCode), (m) => m[2])
   // 后端可能补齐工具参数。仅在已确认来源、且参数中没有口令时从本轮用户文本取候选值。
   const bare = inputs.some((input) => input.input) || wrapped.length ? [] :
     userText.split(/[^\w-]+/).filter((word) => designCode.test(word) && /[a-z]/i.test(word) && /\d/.test(word))
-  const sources = [...inputs, ...[...wrapped, ...bare].map((input) => ({ input }))]
+  const sources = [...inputs, ...[...wrapped, ...labeled, ...bare].map((input) => ({ input }))]
   return (text: string) => sources.length
     ? sources.reduce((value, input) => redactDesignText(value, input), text)
     : redactDesignText(text)

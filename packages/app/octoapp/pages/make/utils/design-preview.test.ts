@@ -65,6 +65,8 @@ test("本轮确认设计来源后才隐藏消息、子任务与文件路径，�
     const redact = designTurnRedactor(text, source)!
     expect(redact(text)).toBe("*** 示例")
     expect(redact(path)).toBe("设计文件 index.html")
+    const labeled = designTurnRedactor("分享口令 AbCdEfGh", source)!
+    expect(labeled("读取 abcdefgh.zip")).toBe("读取 ***.zip")
   }
   expect(designTurnRedactor("保留模板 ##SECTION1##", [])).toBeUndefined()
   for (const redact of [designTurnRedactor("##a2x-3Y_4##", [pending]), designTurnRedactor("说明", [wrapped])]) {

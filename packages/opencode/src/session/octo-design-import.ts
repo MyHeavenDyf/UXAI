@@ -456,29 +456,45 @@ async function copyPage(page: string, files: string[], stage: string) {
     const url = value.split(/[?#]/, 1)[0]
     if (/%2f|%5c/i.test(url) || !shared.has(decodeURIComponent(url).split("/").join(path.sep))) throw invalid()
   }
+  const cssReferences = /\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\burl\(\s*(["']?)([^"')]+?)\1\s*\)|@import\s*(["'])([^"']+)\3/gi
   let html: string | Buffer = bytes
   if (bytes.includes("../assets/")) {
     const { Parser } = await import("htmlparser2")
     const source = new TextDecoder("utf-8", { fatal: true }).decode(bytes)
     const chunks: string[] = []
     let offset = 0
+    let style = false
+    function rewrite(url: string) {
+      if (!url.startsWith("../assets/")) return
+      requireShared(url)
+      const start = source.indexOf("../assets/", Math.max(offset, parser.startIndex))
+      if (start < 0 || start > parser.endIndex) throw invalid()
+      chunks.push(source.slice(offset, start), "shared")
+      offset = start + 2
+    }
+    function inline(css: string) {
+      for (const match of css.matchAll(cssReferences)) {
+        const url = match[2] ?? match[4]
+        if (url) rewrite(url)
+      }
+    }
     const parser = new Parser({
       onopentagname(name) {
         if (name === "base") throw invalid()
+        style = name === "style"
+      },
+      onclosetag(name) {
+        if (name === "style") style = false
+      },
+      ontext(value) {
+        if (style && value.includes("../assets/")) inline(value)
       },
       onattribute(name, value) {
         if (!value.includes("../assets/")) return
-        const urls = name === "srcset" || name === "imagesrcset"
-          ? value.split(",").map((candidate) => candidate.trim().split(/\s+/, 1)[0])
-          : ["src", "href", "poster"].includes(name) ? [value.trim()] : []
-        for (const url of urls) {
-          if (!url.startsWith("../assets/")) continue
-          requireShared(url)
-          const start = source.indexOf("../assets/", Math.max(offset, parser.startIndex))
-          if (start < 0 || start > parser.endIndex) throw invalid()
-          chunks.push(source.slice(offset, start), "shared")
-          offset = start + 2
-        }
+        if (name === "style") return inline(value)
+        if (name === "srcset" || name === "imagesrcset") {
+          for (const candidate of value.split(",")) rewrite(candidate.trim().split(/\s+/, 1)[0])
+        } else if (["src", "href", "poster"].includes(name)) rewrite(value.trim())
       },
     })
     parser.end(source)
@@ -496,7 +512,7 @@ async function copyPage(page: string, files: string[], stage: string) {
     if (!bytes.includes(prefix)) return fs.writeFile(target, bytes, { flag: "wx" })
     const css = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes)
     const result = css.replace(
-      /\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\burl\(\s*(["']?)([^"')]+?)\1\s*\)|@import\s*(["'])([^"']+)\3/gi,
+      cssReferences,
       (match, _, url: string, _quote, imported: string) => {
         const value = url ?? imported
         if (!value?.startsWith(prefix)) return match

@@ -507,7 +507,8 @@ test("copies only listed shared assets without overwriting page-local names or c
   await using tmp = await tmpdir()
   const source = path.join(tmp.path, ".octo", code)
   const html = '<link href="../assets/css/a%20b.css"><img src="../assets/图.svg?size=2#icon"><img src="assets/图.svg">' +
-    '<source srcset="assets/图.svg 1x, ../assets/图.svg?size=2 2x, ../assets/图.svg#large 3x">'
+    '<source srcset="assets/图.svg 1x, ../assets/图.svg?size=2 2x, ../assets/图.svg#large 3x">' +
+    '<style>body{background:url(../assets/图.svg)}</style><div style="background-image:url(&quot;../assets/图.svg#icon&quot;)"></div>'
   await Bun.write(path.join(source, "登录/index.html"), html)
   await Bun.write(path.join(source, "登录/assets/图.svg"), "local")
   await Bun.write(path.join(source, "assets/css/a b.css"), "body{}")
@@ -590,7 +591,9 @@ test("rejects missing, unlisted, unsupported and linked shared assets before pub
   await Bun.write(path.join(source, "assets/a.svg"), "shared")
   await rejects(importOctoDesign(request(tmp.path, ["登录/index.html"])), { code: "copy_failed" })
   for (const html of [
-    '<style>body { background:url(../assets/a.svg) }</style>',
+    '<style>body { background:url(../assets/missing.svg) }</style>',
+    '<div style="background:url(../assets/%2e%2e/a.svg)"></div>',
+    '<script>fetch("../assets/a.svg")</script>',
     '<base href="other/"><img src="../assets/a.svg">',
     '<img src="../assets/%2e%2e/a.svg">',
     '<source srcset="../assets/a.svg 1x, ../assets/unknown.svg 2x">',
