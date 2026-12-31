@@ -162,3 +162,12 @@
 **验证**:0.4 上边界四件套+M16 冻结/board 守卫 20 pass、M16 集成(计划审批/团队事件)4 pass、能力面两用例转绿、市场 2 pass、workflow 组按设计 skip;opencode/app/desktop 三包 typecheck exit 0;**桌面端实机切 0.4 冒烟**(dev 指向 0.4 安装):DSH 进程、发送→模型回复全通、零 pageerror。
 
 **第十三批补遗(存量 home 原位升级缺口,已修)**:自审发现 merge 语义只增改键、从不删除存量键——≤0.3 时代生成的 profile 里 `compactionRetries: 1` 会在升级后残留,0.4 的严格 schema 照样打死压缩纤维(新装 home 无恙、**存量 home 静默降级**;此前实机冒烟只测了发送链路,未测能力探针,属覆盖缺口)。修复:`mergeProfilePatch` 新增 `obsoleteConfigKeys` 定向剥离参数(仅按行+键名精确删,不做通用键清扫,用户/DSH 对无关键的编辑不动),`ensureProfile` 在 0.4+ 时传 `{compaction-basic: [compactionRetries]}`。验证:单元测试模拟 0.3 老 home 升 0.4(键被剥离、策略其余键保留)11 pass;**实机复制当前 dev 应用的存量 home 原位升级**:脏键 1→0、`compaction: true`、压缩全家挂载。
+
+### 第十三批补遗二(CI 首跑:0.4 升级验证闭环,两处 CI 基础设施修复)
+
+Blacksmith runner 池不可用(昨日 PR#1379 的 run 17h+ 仍 queued),按用户裁决走"runner 可变量覆盖"方案解锁,连带修复两处 CI 基础设施问题:
+
+- **runner 覆盖**(`da5d6e145`):test.yml 的 e2e/unit/dsh-runtime matrix host 改为 `vars.CI_LINUX_RUNNER`/`vars.CI_WINDOWS_RUNNER` 可覆盖,缺省仍 Blacksmith(团队默认零变化)。设 `ubuntu-24.04` 派发(`ubuntu-latest` 会解析到 26.04,Playwright 1.59 不支持)。
+- **Node 解析**(`da284aab3`):`bunx --bun` 下裸 `node` 命中 runner 默认 Node 22.23.5(DSH 要 ≥24.22.3),首轮 244 个失败全因此;加解析步把 `command -v node` 绝对路径写入 GITHUB_ENV(仓库变量 OCTO_DSH_NODE_BIN 仍可覆盖),移除 job 级裸 'node' 缺省。
+- **CI 结果(run 52888656338)**:dsh runtime **798 pass/85 fail/6 skip**——85 失败与本机基线同构(M10-C-4 桩簇+M11-B-3 时序类,0.3/0.4 两版同败的环境类);**第十三批定位的 0.4 专属项在 CI 全部 PASS**(manifest 守卫=哈希可复现性台账遗留项正式闭环、market、mounts、capability、profile×2、workflow 按设计 skip);e2e (linux) PASS;unit (linux) 28 失败为 app DOM 测试基线类(不涉 runtime)。红叉定性:pr-standards/pr-management startup_failure 与 windows checkout symlink 为 Blacksmith 镜像专属配置的存量差异;ledger four-way 为台账索引存量欠账(12 个 fix 提交未入索引,11 个先于本分支)。
+- 验证后已删除 CI_LINUX_RUNNER/CI_WINDOWS_RUNNER 变量,恢复团队 Blacksmith 默认。
