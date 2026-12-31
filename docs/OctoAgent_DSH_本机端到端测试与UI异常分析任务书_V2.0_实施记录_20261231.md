@@ -9,6 +9,7 @@
 |---|---|---|---|---|---|
 | 第一轮 | `fcd13e7c1` | octo-desktop-mac-x64-fcd13e7c1.dmg（472,988,565 字节） | `710dfdcecaaba0d0b7935902689d3f0b81eafcf48898e4d6267579e28eafeb1c` | G1-A、G2-B | `octo-e059ab29-cd4c-41ae-8885-1c677d1c7363`、`octo-a2727b72-fb2e-4cf6-8c30-57e8acb6aaef`、`octo-merged-20261231` |
 | 第二轮 | `ab87fb760` | octo-desktop-mac-x64-ab87fb760.dmg（472,987,310 字节） | `f1872b3ccd9864b372aa3e5b447c84df1176cc56bf9b4f389c7cc69d7776ed03` | G1-B2 | `octo-48ea3224-27ee-45ea-aa24-09def1552c59` |
+| 第五轮 | `98f6a404b` | octo-desktop-mac-x64-98f6a404b.dmg（472,984,295 字节） | `17a1dfa29527e2d28fa2e52e4042474d9e533705a64cfe6492a43f2d917ef1d3` | G1-B5 | `octo-9f8a3ea9-a260-40ac-bbfa-120dd85a9e37` |
 | 第四轮 | `509ac2d5b` | octo-desktop-mac-x64-509ac2d5b.dmg（472,984,489 字节） | `748b4941436c7d21f734217f3c8fc617c0054d286b02c9f4d90c5d9bc1174014` | G1-B4 | `octo-c275f51d-d6f6-4d1b-b173-bea77dc3798e` |
 | 第三轮 | `d85dd17b4` | octo-desktop-mac-x64-d85dd17b4.dmg（472,984,567 字节） | `4f4c9c39ca93999c2dd1e59c742a1036443f887b3929d1b2364609ebc95837c2` | G1-B3 | `octo-54a8e869-0bd4-4d07-91ae-5423725a4890` |
 
@@ -18,14 +19,14 @@
 
 **G1 未通过，G2 未通过。本机不具备试用放行条件。**
 
-| 指标 | 第四轮（G1-B4） | 第三轮（G1-B3） | 第二轮（G1-B2） | 第一轮合并（G1-A + G2-B） |
+| 指标 | 第五轮（G1-B5） | 第四轮（G1-B4） | 第三轮（G1-B3） | 第一轮合并（G1-A + G2-B） |
 |---|---|---|---|---|
 | 唯一计划项 | 80；有结论 14（覆盖率 17.5%）；通过率 64.3% | 80；有结论 12（覆盖率 15%）；通过率 75% | 80；有结论 9（覆盖率 11.25%）；通过率 66.7% | 80；有结论 3（覆盖率 3.75%）；通过率 33.3% |
-| 计划项状态 | 通过 9（M3、F01、F02、F03、F04、F06、F08、F12、F13）；失败 4（F05、F09、F10、F16）；待复核 1（T0） | 通过 9；失败 2（F05、F16）；待复核 1（T0） | 通过 6；失败 2（F05、F16）；待复核 1（T0） | 通过 1（M3）；失败 2（T0、F41） |
-| 变体计数 | passed 19 · failed 6 · pending_review 1 · not_run 210 | passed 17 · failed 2 · pending_review 1 · not_run 216 | passed 12 · failed 2 · pending_review 1 · not_run 221 | passed 16 · failed 6 · pending_review 1 · not_run 213 |
+| 计划项状态 | 通过 9（M3、F01、F02、F03、F04、F06、F08、F12、F13）；失败 3（F05、F09、F16）；待复核 2（T0、F10） | 通过 9；失败 2（F05、F16）；待复核 1（T0） | 通过 6；失败 2（F05、F16）；待复核 1（T0） | 通过 1（M3）；失败 2（T0、F41） |
+| 变体计数 | passed 19 · failed 5 · pending_review 2 · not_run 210 | passed 17 · failed 2 · pending_review 1 · not_run 216 | passed 12 · failed 2 · pending_review 1 · not_run 221 | passed 16 · failed 6 · pending_review 1 · not_run 213 |
 | 完整性 | 通过 | 通过 | 通过 | 1 项违规（T0 真实模型第 3 轮证据缺失） |
 
-G1 未通过的直接原因：F05、F09、F10、F16 失败；真实模型 T0/T1/T2/T4 成功 0/3；P0 UI 规则 U04 失败。
+G1 未通过的直接原因：F05、F09、F16 失败；F10、T0 待复核；真实模型 T0/T1/T2/T4 成功 0/3；P0 UI 规则 U04 失败。
 
 ## 2. 本轮实施内容
 
@@ -90,8 +91,8 @@ G1 未通过的直接原因：F05、F09、F10、F16 失败；真实模型 T0/T1/
 | F05 重复发送意图 | enter-then-click | 失败：回车发送后相邻点击命中停止按钮，本轮在模型请求前被中止 |
 | F06 流式中切换项目 | switch-while-streaming | 通过：A 流式到一半切到 B 并发送，B 页面没有 A 的前缀；返回 A 后前缀与结尾各出现一次，两个项目各一轮模型请求 |
 | F08 Design / Insight / Studio 切换 | design-insight / studio | 2/2 通过：切换后消息数与模型轮次不变，返回 Design 后原答复可见 |
-| F09 计划修改、拒绝与重新确认 | revise / deny-once / reconfirm | 3 个变体均失败：预演中计划审阅面板始终不出现（宿主有 1 个待答复问题，界面只有只读历史卡片）；正式运行首轮出现并完成“修改意见 → 修订稿 → 批准 → 写入”，第二轮不再出现 |
-| F10 预览、修改与离线打开 | preview / modify-refresh / open-in-folder | 预览与修改后刷新通过（预览指向交付件、刷新后标题更新）；“在文件夹中打开”未定位到行菜单，记为自动化限制 |
+| F09 计划修改、拒绝与重新确认 | revise / deny-once / reconfirm | 3 个变体均失败：宿主有 1 个待答复问题，界面只显示只读历史卡片。上一轮首轮曾出现审阅面板并走完“修改意见 → 修订稿 → 批准 → 写入”，说明面板出现不稳定 |
+| F10 预览、修改与离线打开 | preview / modify-refresh / open-in-folder | 预览与修改后刷新通过（预览指向交付件、刷新后标题更新）；“在文件夹中打开”未定位到行菜单，记为待复核 |
 | F12 允许一次后再申请 | allow-then-ask-again | 通过：两次写入各弹窗一次，各写一行 |
 | F13 拒绝、停止与过期弹窗 | deny-then-stop / stop-while-waiting / stale-dialog | 3/3 通过：文件未创建，停止后待确认权限为 0，过期授权返回 404 |
 | F16 多工具部分失败 | two-success-one-fail | 失败：界面显示第三个工具为错误，事件账本为 completed |
