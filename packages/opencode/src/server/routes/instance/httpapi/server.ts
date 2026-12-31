@@ -155,7 +155,9 @@ const instanceApiRoutes = HttpApiBuilder.layer(InstanceHttpApi).pipe(
 
 const preview = HttpRouter.use((router) =>
   router.add("GET", DesignPreview.route, (request) =>
-    Effect.promise(() => DesignPreview.serve(request.url)).pipe(Effect.map(HttpServerResponse.fromWeb)),
+    Effect.promise(() => DesignPreview.serve(request.url, request.headers.range, request.headers.authorization)).pipe(
+      Effect.map(HttpServerResponse.fromWeb),
+    ),
   ),
 )
 const rawInstanceRoutes = Layer.mergeAll(ptyConnectRoute, preview).pipe(Layer.provide(instanceRouterLayer))

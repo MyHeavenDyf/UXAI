@@ -6,6 +6,7 @@ import { EffectBridge } from "@/effect/bridge"
 import { Session } from "@/session/session"
 import { HttpApiProxy } from "./proxy"
 import * as Fence from "@/server/shared/fence"
+import { maskPreviewTicket } from "@/server/shared/design-preview-ticket"
 import { getWorkspaceRouteSessionID, isLocalWorkspaceRoute, workspaceProxyURL } from "@/server/shared/workspace-routing"
 import { NotFoundError } from "@/storage/storage"
 import { Flag } from "@opencode-ai/core/flag/flag"
@@ -159,7 +160,7 @@ function planRequest(
 
     log.debug("planRequest:start", {
       method: request.method,
-      pathname: url.pathname,
+      pathname: maskPreviewTicket(url.pathname),
       search: url.search,
       directoryParam: url.searchParams.get("directory"),
       workspaceID,

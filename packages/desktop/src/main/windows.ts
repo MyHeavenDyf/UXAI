@@ -456,7 +456,7 @@ export function registerLocalProtocol(sidecar: () => PreviewSidecar | null) {
     const mimeType = mimeTypes[ext || ""] || "application/octet-stream"
 
     try {
-      const design = await localDesignPreview(absolutePath, url.searchParams.get("check") === "1", sidecar())
+      const design = await localDesignPreview(absolutePath, url.searchParams.get("check") === "1", sidecar(), request)
       if (design && (!design.ok || !design.headers.get("Content-Type")?.startsWith("text/html"))) return design
 
       // HTML 需读内容做 bridge 注入;其余文件走 net.fetch 流式(pathToFileURL → ReadableStream body),

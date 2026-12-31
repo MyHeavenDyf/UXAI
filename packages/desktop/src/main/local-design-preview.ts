@@ -5,7 +5,7 @@ export type PreviewSidecar = { port: number; password: string }
 
 // Only an absent marker can use the ordinary local:// handler. The sidecar verifies
 // workspace ownership and reads the actual bytes, including relative resources.
-export async function localDesignPreview(file: string, check: boolean, sidecar: PreviewSidecar | null) {
+export async function localDesignPreview(file: string, check: boolean, sidecar: PreviewSidecar | null, request?: Request) {
   const match = /^(.*)\/(output|\.octo\/(ses_[\w-]+)\/outputs)\/(D2C_[^/]+)\/(.+)$/i.exec(resolve(file).split(sep).join("/"))
   if (!match) return
   const [, prefix, scope, session, folder, name] = match
@@ -24,14 +24,17 @@ export async function localDesignPreview(file: string, check: boolean, sidecar: 
   const url = new URL(`http://127.0.0.1:${sidecar.port}/artifact/d2c/${key}/${path}`)
   url.searchParams.set("desktop", workspace)
   if (probe) url.searchParams.set("check", "1")
+  const range = request?.headers.get("Range")
   const response = await fetch(url, {
     headers: {
       Authorization: `Basic ${Buffer.from("opencode:" + sidecar.password).toString("base64")}`,
       "Accept-Encoding": "identity",
+      ...(range && { Range: range }),
     },
     redirect: "error",
-    signal: AbortSignal.timeout(15000),
+    signal: request?.signal ?? AbortSignal.timeout(15000),
   }).catch(() => undefined)
+  if (response?.status === 416) return response
   if (!response?.ok) return new Response(null, { status: response?.status ?? 503 })
   if (probe && (await response.json())?.kind === "design") return Response.json({ kind: "design" }, { headers })
   if (probe || !response.headers.get("Content-Security-Policy")?.includes("sandbox")) return new Response(null, { status: 404 })

@@ -1,16 +1,18 @@
 import { NodeHttpServer, NodeServices } from "@effect/platform-node"
 import { expect } from "bun:test"
-import { Config, Effect, Layer } from "effect"
+import { Config, ConfigProvider, Effect, Layer } from "effect"
 import { HttpClient, HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
 import * as Socket from "effect/unstable/socket/Socket"
 import { link, symlink } from "node:fs/promises"
 import path from "node:path"
 import { base64Encode } from "@opencode-ai/core/util/encode"
+import { Flag } from "@opencode-ai/core/flag/flag"
 import { Project } from "@/project/project"
 import { DesignPreview } from "@/server/routes/instance/design-preview"
 import { ExperimentalHttpApiServer } from "@/server/routes/instance/httpapi/server"
 import { Server } from "@/server/server"
-import { importOctoDesign } from "@/session/octo-design-import"
+import { maskPreviewTicket, previewTicketPath } from "@/server/shared/design-preview-ticket"
+import { importOctoDesign, workspaceKey } from "@/session/octo-design-import"
 import { Session } from "@/session/session"
 import { resetDatabase } from "../fixture/db"
 import { provideInstance, tmpdirScoped } from "../fixture/fixture"
@@ -42,6 +44,50 @@ function routes(backend: "Hono" | "Effect") {
 const write = (file: string, content: string) => Effect.promise(() => Bun.write(file, content))
 
 for (const backend of ["Hono", "Effect"] as const) {
+  it.live(`${backend} authenticates a sandboxed iframe and its assets with a scoped preview ticket`, () =>
+    Effect.gen(function* () {
+      const password = "preview-test"
+      if (backend === "Hono") {
+        const original = Flag.OPENCODE_SERVER_PASSWORD
+        yield* Effect.addFinalizer(() => Effect.sync(() => { Flag.OPENCODE_SERVER_PASSWORD = original }))
+        Flag.OPENCODE_SERVER_PASSWORD = password
+      }
+      const config = ConfigProvider.layer(ConfigProvider.fromUnknown({ OPENCODE_SERVER_PASSWORD: password }))
+      const server: Layer.Layer<never, Config.ConfigError, HttpServer.HttpServer> = HttpRouter.serve(routes(backend), {
+        disableListenLog: true,
+        disableLogger: true,
+      })
+      yield* Layer.build(server.pipe(Layer.provide(config)))
+      const dir = yield* tmpdirScoped({ git: true })
+      yield* Project.use.fromDirectory(dir)
+      const sessions = yield* Session.Service
+      const { id: sessionID } = yield* sessions.create().pipe(provideInstance(dir))
+      const root = path.join(dir, ".octo", sessionID, "outputs", "D2C_page")
+      yield* write(path.join(root, ".octo-d2c.json"), JSON.stringify({ sessionID, kind: "html", id: "abcdef012345" }))
+      yield* write(path.join(root, "index.html"), "<html>page</html>")
+      yield* write(path.join(root, "js/main.mjs"), "export default 1")
+      const route = `/artifact/d2c/session/${sessionID}/D2C_page/index.html?check=1`
+      expect((yield* HttpClient.get(route)).status).toBe(401)
+      const headers = { Authorization: "Basic " + btoa("opencode:" + password) }
+      const result = yield* HttpClient.get(route, { headers })
+      expect(result.status).toBe(200)
+      const { ticket } = (yield* result.json) as { ticket: string }
+      expect(ticket).toMatch(/^[a-f0-9-]{36}$/)
+      const entry = "/artifact/d2c/t/" + ticket + "/"
+      expect((yield* HttpClient.get(entry + "index.html?v=1")).status).toBe(200)
+      expect(yield* (yield* HttpClient.get(entry + "js/main.mjs")).text).toBe("export default 1")
+      expect((yield* HttpClient.get(entry + "index.html?check=1")).status).toBe(401)
+      expect((yield* HttpClient.get(entry + "index.html?directory=other")).status).toBe(401)
+      expect((yield* HttpClient.get(entry.replace(ticket, crypto.randomUUID()) + "index.html")).status).toBe(401)
+      expect((yield* HttpClient.get(entry + "../D2C_elsewhere/index.html")).status).toBe(401)
+      expect((yield* HttpClient.get(entry + ".octo-d2c.json")).status).toBe(404)
+      const page = new URL(entry + "index.html", "http://localhost")
+      expect(maskPreviewTicket(page.pathname)).toBe("/artifact/d2c/t/***/index.html")
+      expect(previewTicketPath(page, { password: "rotated" })).toBeUndefined()
+      expect(previewTicketPath(page, { password }, Date.now() + 3_600_000)).toBeUndefined()
+    }),
+  )
+
   it.live(`${backend} serves only marked imports and keeps project copies after deleting the source session`, () =>
     Effect.gen(function* () {
       const server: Layer.Layer<never, Config.ConfigError, HttpServer.HttpServer> = HttpRouter.serve(routes(backend), {
@@ -49,7 +95,8 @@ for (const backend of ["Hono", "Effect"] as const) {
         disableLogger: true,
       })
       yield* Layer.build(server)
-      const dir = yield* tmpdirScoped({ git: true })
+      // Non-Git workspaces share the global project and lose their last directory row on session deletion.
+      const dir = yield* tmpdirScoped({ git: false })
       yield* Project.use.fromDirectory(dir)
       const sessions = yield* Session.Service
       const { id: sessionID } = yield* sessions.create().pipe(provideInstance(dir))
@@ -60,6 +107,7 @@ for (const backend of ["Hono", "Effect"] as const) {
         "js/main.MJS": "export default 1",
         "assets/图.png": "png",
         "assets/font.woff2": "woff2",
+        "assets/clip.mp4": "0123456789",
         "assets/metadata.json": "{}",
       }
       for (const [name, content] of Object.entries(files)) yield* write(path.join(source, name), content)
@@ -120,6 +168,13 @@ for (const backend of ["Hono", "Effect"] as const) {
           expect((yield* request(sessionEntry)).status).toBe(404)
           yield* sessions.remove(peer.id).pipe(provideInstance(dir))
           expect((yield* request("index.html")).status).toBe(200)
+          expect((yield* request("index.html?desktop=" + base64Encode(dir))).status).toBe(200)
+          // A self-declared workspace hash alone does not register an arbitrary directory.
+          const unknown = yield* tmpdirScoped({ git: false })
+          const fake = path.join(unknown, "output", folder)
+          yield* write(path.join(fake, "index.html"), "unknown")
+          yield* write(path.join(fake, ".octo-d2c.json"), JSON.stringify({ ...JSON.parse(tag), workspace: workspaceKey(unknown) }))
+          expect((yield* request(`/artifact/d2c/output/${base64Encode(unknown)}/${folder}/index.html`)).status).toBe(404)
           // A valid marker copied from another workspace cannot grant access here.
           const other = yield* tmpdirScoped({ git: true })
           yield* Project.use.fromDirectory(other)
@@ -151,6 +206,20 @@ for (const backend of ["Hono", "Effect"] as const) {
         expect((yield* request("assets/..%2F..%2Fsecret.png")).status).toBe(404)
         yield* Effect.promise(() => symlink(dir, path.join(root, "outside"), "junction"))
         const desktop = "?desktop=" + base64Encode(path.join(root, "outside"))
+        const clip = new URL("assets/clip.mp4", entry).pathname
+        const seek = (range: string) => HttpClient.get(clip + desktop, { headers: { range } })
+        const media = yield* seek("bytes=2-4")
+        expect(media.status).toBe(206)
+        expect(media.headers["content-range"]).toBe("bytes 2-4/10")
+        expect(media.headers["content-length"]).toBe("3")
+        expect(media.headers["content-type"]).toBe("video/mp4")
+        expect(yield* media.text).toBe("234")
+        expect(yield* (yield* seek("bytes=8-")).text).toBe("89")
+        expect(yield* (yield* seek("bytes=-3")).text).toBe("789")
+        expect((yield* seek("bytes=10-")).status).toBe(416)
+        const full = yield* HttpClient.get(clip)
+        expect(full.headers["accept-ranges"]).toBe("bytes")
+        expect(yield* full.text).toBe("0123456789")
         const local = yield* request("index.html" + desktop)
         expect(local.headers["content-security-policy"]).toContain("sandbox allow-scripts;")
         expect(yield* local.text).toBe(files["index.html"])
@@ -165,6 +234,7 @@ for (const backend of ["Hono", "Effect"] as const) {
         yield* Effect.promise(() => link(path.join(dir, "secret.png"), path.join(root, "private.png")))
         expect((yield* request("private.png")).status).toBe(404)
         yield* write(marker, JSON.stringify({ sessionID: "ses_other", id, kind: "html" }))
+        expect((yield* seek("bytes=0-1")).status).toBe(404)
         expect((yield* request("assets/图.png")).status).toBe(404)
         expect((yield* request("index.html?check=1")).status).toBe(404)
         yield* write(marker, JSON.stringify({ sessionID, id, kind: "image" }))

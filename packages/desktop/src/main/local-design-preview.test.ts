@@ -21,6 +21,8 @@ test("local D2C requests use the verified workspace, sidecar MIME and sandbox wi
       }
       if (path === `/artifact/d2c/session/ses_one/${folder}/js/main.mjs`)
         return new Response("module", { headers: { "Content-Type": "application/javascript", "Content-Security-Policy": csp } })
+      if (path.endsWith("/clip.mp4") && request.headers.get("Range") === "bytes=2-4")
+        return new Response("234", { status: 206, headers: { "Content-Range": "bytes 2-4/10", "Content-Security-Policy": csp } })
       if (path.endsWith("/redirect.js")) return Response.redirect(new URL("main.mjs" + url.search, url))
       return new Response(null, { status: 404 })
     },
@@ -43,6 +45,11 @@ test("local D2C requests use the verified workspace, sidecar MIME and sandbox wi
     expect(page?.headers.get("Content-Security-Policy")).toBe(csp)
     const script = await localDesignPreview(join(session, "js", "main.mjs"), false, cfg)
     expect(script?.headers.get("Content-Type")).toBe("application/javascript")
+    const request = new Request("local:///clip.mp4", { headers: { Range: "bytes=2-4" } })
+    const media = await localDesignPreview(join(session, "clip.mp4"), false, cfg, request)
+    expect(media?.status).toBe(206)
+    expect(media?.headers.get("Content-Range")).toBe("bytes 2-4/10")
+    expect(await media?.text()).toBe("234")
     expect((await localDesignPreview(join(session, "js", "redirect.js"), false, cfg))?.ok).toBe(false)
     expect((await localDesignPreview(join(session, "index.html"), false, cfg))?.status).toBe(404)
     expect((await localDesignPreview(html, false, null))?.ok).toBe(false)
