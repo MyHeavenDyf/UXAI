@@ -1163,6 +1163,15 @@ export const SessionRoutes = lazy(() =>
         configureModelsApiHeaders(headers)
         const sessionID = c.req.valid("param").sessionID
         const body = c.req.valid("json")
+        // 在异步 fork 前先记录取消代次,避免 prompt 尚未启动时取消被漏掉
+        const epoch = await runRequest(
+          "SessionRoutes.prompt_async",
+          c,
+          Effect.gen(function* () {
+            const state = yield* SessionRunState.Service
+            return yield* state.cancellationEpoch(sessionID)
+          }),
+        )
         void runRequest(
           "SessionRoutes.prompt_async",
           c,
@@ -1171,6 +1180,7 @@ export const SessionRoutes = lazy(() =>
             return yield* svc.prompt(
               { ...body, sessionID } as unknown as SessionPrompt.PromptInput,
               taskIdentity(headers),
+              epoch,
             )
           }),
         ).catch((err) => {

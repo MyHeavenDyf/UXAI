@@ -3,7 +3,7 @@ import proto_modify from "../agents/proto-modify/index"
 import { mergeModules } from "../agents/merge"
 import { saveDebugSnapshot } from "../utils/debug-log"
 import { loadCurrentPatternState } from "../utils/version-history"
-import { withAgentError } from "../utils/error-msg"
+import { withAgentError, throwIfAborted } from "../utils/error-msg"
 
 type ProtoModifyJsonInput = {
   sdk: any
@@ -11,6 +11,7 @@ type ProtoModifyJsonInput = {
   modelKey: any
   rootSession: string
   userInput: string
+  signal?: AbortSignal
   extra?: Record<string, unknown>
   onSessionCreated?: (childSessionID: string) => void
   refreshPreview?: () => void
@@ -32,8 +33,10 @@ export default async function modify_json_ai(
   const lastModules = lastData.lastModules
   const historyDir = `${inputCtx.sdk.directory}/.octo/design/history`
 
+  throwIfAborted(inputCtx.signal)
   const triage = await withAgentError("proto_triage", () => proto_triage({ ...inputCtx, ...lastData }))
   void saveDebugSnapshot(historyDir, inputCtx.rootSession, "modify_triage")
+  throwIfAborted(inputCtx.signal)
 
   if (triage.routing === "chat") return { routing: "chat" as const, reply: triage.reply }
   if (triage.routing !== "modify") return {}
@@ -43,6 +46,7 @@ export default async function modify_json_ai(
     : inputCtx.userInput
 
   const state = await loadCurrentPatternState(historyDir, inputCtx.rootSession)
+  throwIfAborted(inputCtx.signal)
   const currentPage: Record<string, unknown> = (state?.mergedA2UI as Record<string, unknown> | undefined)
     ?? (lastModules.length === 1
       ? lastModules[0] as Record<string, unknown>
@@ -64,6 +68,7 @@ export default async function modify_json_ai(
     modelKey: inputCtx.modelKey,
     rootSession: inputCtx.rootSession,
     userInput: inputCtx.userInput,
+    signal: inputCtx.signal,
     extra: inputCtx.extra,
     onSessionCreated: inputCtx.onSessionCreated,
     input: {

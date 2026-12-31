@@ -113,6 +113,7 @@ import { loadSkillsFromPanel } from "@/utils/skill-config"
 import { lookupDisplayName, type SkillConfig } from "../make/components/skill-config-types"
 import { isContextEstimateForMessage, isContextEstimateForModel, resolveContextEstimateModel, getSessionContextMetrics } from "@/components/session/session-context-metrics"
 import { showOctoToast } from "../make/components/octo-toast"
+import { abortSessionRequest } from "@/context/global-sync/abort-active-sessions"
 import { createVoiceInput, VoiceInputButton, VoiceWave } from "../make/components/voice-input"
 import { sessionErrorMessage } from "@/utils/session-delete"
 import {
@@ -2211,9 +2212,10 @@ function InsightContent() {
     if (queue().length) clearQueue()
     setAbortPending(true)
     try {
-      await sdk.client.session.abort({ sessionID: sid })
-    } catch {
-      // session_status 事件自动同步状态，忽略网络错误
+      const ok = await abortSessionRequest(sdk.client, sid)
+      if (!ok) {
+        showOctoToast({ title: "停止失败", description: "取消失败，请重试", variant: "error" })
+      }
     } finally {
       setAbortPending(false)
     }

@@ -46,6 +46,8 @@ type ModuleModifyContext = {
   extra?: Record<string, unknown>
   // 修改输入
   input: ModuleModifyInput
+  // 当前工作流取消令牌
+  signal?: AbortSignal
   // 子 session 创建回调
   onSessionCreated?: (childSessionID: string) => void
 }
@@ -57,6 +59,7 @@ export default async function proto_modify(ctx: ModuleModifyContext): Promise<Mo
     modelKey,
     rootSession,
     userInput,
+    signal,
     onSessionCreated,
   } = ctx
   // 组装输入提示词
@@ -66,6 +69,7 @@ export default async function proto_modify(ctx: ModuleModifyContext): Promise<Mo
   const modifyRes = await runChildSession({
     sync,
     modelKey,
+    signal,
     onSessionCreated,
     agent: AGENT_NAME,
     client: sdk.client,

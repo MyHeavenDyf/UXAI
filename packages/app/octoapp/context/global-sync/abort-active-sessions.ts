@@ -56,6 +56,19 @@ function abortOutcome(result: unknown): "succeeded" | "skipped" | "failed" | "un
   return "unknown"
 }
 
+/**
+ * 单会话取消请求:只有服务端明确返回成功(true)才算取消完成。
+ * 网络异常、错误响应、false 与缺失响应一律返回 false,由调用方保留原状态并提示重试。
+ */
+export async function abortSessionRequest(sdk: AbortSdk, sessionID: string): Promise<boolean> {
+  try {
+    const result = await sdk.session.abort({ sessionID })
+    return abortOutcome(result) === "succeeded"
+  } catch {
+    return false
+  }
+}
+
 async function runPool<T>(items: readonly T[], concurrency: number, worker: (item: T) => Promise<void>) {
   let index = 0
   const runners = Array.from({ length: Math.min(Math.max(1, concurrency), items.length) }, async () => {

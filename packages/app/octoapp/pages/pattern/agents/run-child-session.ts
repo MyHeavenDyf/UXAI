@@ -5,7 +5,8 @@ import { showToast } from "@opencode-ai/ui/toast"
 import { getResultFromMessages, extractJson } from '../utils/json-parser'
 import { logAgentCall } from "../utils/debug-log"
 import { validateSchema } from "../utils/schema-validator"
-import { type AgentError } from "../utils/error-msg"
+import { type AgentError, throwIfAborted } from "../utils/error-msg"
+import { abortSessionRequest } from "@/context/global-sync/abort-active-sessions"
 
 export type RunChildSessionInput = {
   sync?: any
@@ -14,6 +15,7 @@ export type RunChildSessionInput = {
   prompt: string
   isRoot?: boolean
   aborted?: boolean
+  signal?: AbortSignal
   directory: string
   parentSessionID: string
   extra?: Record<string, unknown>
@@ -36,6 +38,7 @@ export async function runChildSession(input: RunChildSessionInput): Promise<{ te
     prompt: promptText, // 用户输入提示词
     onSessionCreated, // 创建该 Session 时的回调
     aborted, // 是否需要立即停止，暂未用，全部停止另外写了一个方法
+    signal, // 当前工作流的取消令牌
     schema, // JSON Schema 校验模型输出
     fileParts, // 文件附件
   } = input
@@ -49,6 +52,7 @@ export async function runChildSession(input: RunChildSessionInput): Promise<{ te
   }
 
   try {
+    throwIfAborted(signal)
     let childSession: Session | undefined
     if (isRoot) {
       // root session 已经在外面创建好了，直接获取
@@ -63,6 +67,7 @@ export async function runChildSession(input: RunChildSessionInput): Promise<{ te
       })
       childSession = childResult.data as Session | undefined
     }
+    throwIfAborted(signal)
     if (!childSession) throw new Error(`Failed to ${isRoot ? "get" : "create"} session for ${agent}`)
 
     return await processAgentResult({
@@ -74,6 +79,7 @@ export async function runChildSession(input: RunChildSessionInput): Promise<{ te
       modelKey,
       fileParts,
       onSessionCreated,
+      signal,
       childSessionID: childSession.id,
       parentSessionID,
       promptText,
@@ -99,20 +105,24 @@ async function processAgentResult(params: {
   modelKey: { providerID: string; modelID: string; variant?: string; candidates?: string[]; autoCandidates?: string[] } | undefined
   fileParts?: { type: "file"; mime: string; filename: string; url: string }[]
   onSessionCreated?: (childSessionID: string) => void
+  signal?: AbortSignal
   promptText: string
   childSessionID: string
   parentSessionID: string
   schema?: Record<string, unknown>
   tagError: (err: unknown, sessionId: string) => void
 }): Promise<{ text: string; childSessionId: string; error?: string }> {
-  const { sync, client, agent, isRoot, extra, modelKey, fileParts, onSessionCreated, promptText, childSessionID, parentSessionID, schema, tagError } = params
+  const { sync, client, agent, isRoot, extra, modelKey, fileParts, onSessionCreated, signal, promptText, childSessionID, parentSessionID, schema, tagError } = params
 
+  throwIfAborted(signal)
   if (sync?.session?.sync) await sync.session.sync(childSessionID)
+  throwIfAborted(signal)
   if (onSessionCreated && !isRoot) onSessionCreated(childSessionID)
 
   const existingMessages = ((sync?.data?.message?.[childSessionID] ?? []) as Array<Record<string, unknown>>)
   const knownIds = new Set(existingMessages.map((m) => m.id as string))
 
+  throwIfAborted(signal)
   await client.session.promptAsync({
     extra,
     agent,
@@ -120,10 +130,16 @@ async function processAgentResult(params: {
     sessionID: childSessionID,
     parts: [{ type: "text", text: promptText }, ...(fileParts ?? [])],
   })
+  // promptAsync 已发出但返回前用户停止: 之前的 abort 可能先于 prompt 被服务端处理,
+  // prompt 返回后再按本次会话补偿取消一次,避免旧任务在取消之后启动。
+  if (signal?.aborted) {
+    await abortSessionRequest(client, childSessionID)
+    throw new Error("aborted")
+  }
 
   const stopWatch = watchRetryStatus(sync, childSessionID)
   try {
-    const result = await getResultFromMessages(sync, childSessionID, knownIds)
+    const result = await getResultFromMessages(sync, childSessionID, knownIds, signal)
     if (!result) throw new Error(`[${agent}] 模型未返回有效内容`)
     const sessionId = isRoot ? parentSessionID : childSessionID
     const cleaned = extractJson(result)

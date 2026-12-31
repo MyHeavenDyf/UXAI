@@ -21,6 +21,7 @@ import { buildRequestParts } from "./build-request-parts"
 import { setCursorPosition } from "./editor-dom"
 import { tracker } from "@/utils/tracker"
 import { formatServerError } from "@/utils/server-errors"
+import { abortSessionRequest } from "@/context/global-sync/abort-active-sessions"
 
 type PendingPrompt = {
   abort: AbortController
@@ -28,6 +29,8 @@ type PendingPrompt = {
 }
 
 const pending = new Map<string, PendingPrompt>()
+/** 同一会话的停止请求去重:重复点击复用进行中的请求,不并发发送多次 abort */
+const aborting = new Map<string, Promise<void>>()
 
 export type FollowupDraft = {
   sessionID: string
@@ -238,6 +241,9 @@ export function createPromptSubmit(input: PromptSubmitInput) {
     const sessionID = params.id
     if (!sessionID) return Promise.resolve()
 
+    const inFlight = aborting.get(sessionID)
+    if (inFlight) return inFlight
+
     tracker.interaction({ module: "chat", name: "abort-session" })
 
     globalSync.todo.set(sessionID, [])
@@ -274,9 +280,22 @@ export function createPromptSubmit(input: PromptSubmitInput) {
       optimisticIdle()
       return Promise.resolve()
     }
-    return sdk.client.session
-      .abort({ sessionID })
-      .then(optimisticIdle, optimisticIdle)
+
+    let task: Promise<void>
+    task = abortSessionRequest(sdk.client, sessionID)
+      .then((ok) => {
+        if (ok) {
+          optimisticIdle()
+          return
+        }
+        // 取消失败(网络异常/接口 false/未确认)不得伪造已停止状态,保留原状态提示重试
+        showToast({ title: language.t("common.requestFailed") })
+      })
+      .finally(() => {
+        if (aborting.get(sessionID) === task) aborting.delete(sessionID)
+      })
+    aborting.set(sessionID, task)
+    return task
   }
 
   const restoreCommentItems = (items: CommentItem[]) => {

@@ -484,7 +484,9 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       const request = yield* HttpServerRequest.HttpServerRequest
       configureModelsApiHeaders(request.headers)
       const identity = taskIdentity(request.headers)
-      yield* promptSvc.prompt({ ...ctx.payload, sessionID: ctx.params.sessionID }, identity).pipe(
+      // 在 fork 之前记录取消代次:prompt 尚未执行时用户点停止,也不能让旧请求在取消后继续启动
+      const epoch = yield* runState.cancellationEpoch(ctx.params.sessionID)
+      yield* promptSvc.prompt({ ...ctx.payload, sessionID: ctx.params.sessionID }, identity, epoch).pipe(
         Effect.catchCause((cause) =>
           Effect.gen(function* () {
             yield* Effect.logError("prompt_async failed", { sessionID: ctx.params.sessionID, cause })

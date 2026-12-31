@@ -22,6 +22,8 @@ type ProtoPlannerCreateInput = {
   intentDescription: string
   // 额外补充信息
   extra?: Record<string, unknown>
+  // 当前工作流取消令牌
+  signal?: AbortSignal
   // 子 session 创建回调
   onSessionCreated?: (childSessionID: string) => void
 }
@@ -34,6 +36,7 @@ export default async function proto_planner_create(input: ProtoPlannerCreateInpu
     userInput,
     rootSession,
     intentDescription,
+    signal,
     onSessionCreated
   } = input
   const patterns = input.extra?.patterns as any[] | undefined
@@ -49,6 +52,7 @@ export default async function proto_planner_create(input: ProtoPlannerCreateInpu
     modelKey,
     prompt: humanMessage,
     sync,
+    signal,
     onSessionCreated,
     schema: PLANNER_CREATE_FORMAT.schema,
   })

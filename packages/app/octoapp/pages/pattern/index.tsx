@@ -1,4 +1,12 @@
 import { octoLog } from "@/utils/octo-log"
+import { abortSessionRequest } from "@/context/global-sync/abort-active-sessions"
+import {
+  claimStopSessions,
+  isActiveSessionStatus,
+  isPatternSessionBusy,
+  isSessionStopping,
+  releaseStopSessions,
+} from "@/utils/session-abort"
 import "./assets/style/pattern-tokens.css"
 import type { Message, Session, SessionStatus, UserMessage, FilePartInput } from "@opencode-ai/sdk/v2/client"
 import { DataProvider } from "@opencode-ai/ui/context/data"
@@ -129,6 +137,13 @@ function PatternContent() {
   }
 
   const [childSessionIDs, setChildSessionIDs] = createSignal<string[]>([])
+  const abortingSessions = new Set<string>()
+  // Set 本身非响应式,用版本号驱动 isBusy/输入禁用等依赖重新计算
+  const [abortingRevision, setAbortingRevision] = createSignal(0)
+  const isStopping = (sid?: string | null) => {
+    abortingRevision()
+    return isSessionStopping(abortingSessions, sid)
+  }
   const [sessionSynced, setSessionSynced] = createSignal(false)
   let discoverVersion = 0
 
@@ -338,26 +353,6 @@ function PatternContent() {
     return sync.data.session_status[id] ?? { type: "idle" }
   })
 
-  const isBusy = createMemo(() => {
-    if (sessionStatus().type !== "idle") return true
-    const id = params.id
-    if (!id) return false
-    // check root session
-    const rootMsgs = (sync.data.message[id] ?? []) as Message[]
-    const lastRootAssistant = rootMsgs.findLast((m) => m.role === "assistant")
-    if (!!lastRootAssistant && typeof lastRootAssistant.time.completed !== "number") return true
-    // check child sessions
-    for (const childID of childSessionIDs()) {
-      const childMsgs = (sync.data.message[childID] ?? []) as Message[]
-      const lastChildAssistant = childMsgs.findLast((m) => m.role === "assistant")
-      if (!!lastChildAssistant && typeof lastChildAssistant.time.completed !== "number") return true
-      // 有 user 消息但还没有 assistant 消息 → agent 刚启动，还在生成
-      const hasUser = childMsgs.some((m) => m.role === "user")
-      if (hasUser && !lastChildAssistant) return true
-    }
-    return false
-  })
-
   const [prompt, setPrompt] = createSignal("")
   const [sendingSids, setSendingSids] = createSignal<Set<string>>(new Set())
   const sending = () => !!params.id && sendingSids().has(params.id)
@@ -400,6 +395,38 @@ function PatternContent() {
   const [cachedPagePattern, setCachedPagePattern] = sessionMap.createSessionMap<string>()
   // 卡片初始步骤（恢复 block_matching 时直接跳到 blocks）
   const [cardInitialStep, setCardInitialStep] = createSignal<"patterns" | "blocks" | undefined>()
+  // 当前工作流的取消令牌：停止时 abort 本轮,新一轮会创建新的 controller,互不影响
+  const [workflowAbort, setWorkflowAbort] = sessionMap.createSessionMap<AbortController | null>()
+  const currentWorkflow = (sid: string) => workflowAbort()[sid] ?? null
+  const beginWorkflow = (sid: string) => {
+    const previous = currentWorkflow(sid)
+    const controller = new AbortController()
+    sessionMap.set(setWorkflowAbort, sid, controller)
+    previous?.abort()
+    return controller
+  }
+  const endWorkflow = (sid: string, controller: AbortController) => {
+    if (currentWorkflow(sid) === controller) sessionMap.clear(setWorkflowAbort, sid)
+  }
+  const ownsWorkflow = (sid: string, controller: AbortController) => currentWorkflow(sid) === controller
+  const isWorkflowActive = (sid: string) => {
+    const controller = currentWorkflow(sid)
+    return !!controller && !controller.signal.aborted
+  }
+  const cancelWorkflow = (sid: string) => currentWorkflow(sid)?.abort()
+
+  const isBusy = createMemo(() => {
+    const id = params.id
+    if (!id) return false
+    return isPatternSessionBusy({
+      stopping: isStopping(id),
+      sending: sending(),
+      workflowActive: isWorkflowActive(id),
+      sessionIDs: [id, ...childSessionIDs()],
+      statusOf: (sessionID) => sync.data.session_status[sessionID],
+      messagesOf: (sessionID) => (sync.data.message[sessionID] ?? []) as Message[],
+    })
+  })
 
   const needsConfirm = createMemo(() => {
     const id = params.id
@@ -546,18 +573,29 @@ function PatternContent() {
   async function handleRetry() {
     const sid = params.id
     if (!sid) return
+    if (isStopping(sid)) return
     const mk = activeModelKey()
     if (!mk) return
     const dir = patternHistoryDir()
     if (!dir) return
+    const workflow = beginWorkflow(sid)
 
     const ckpt = await loadCheckpoint(dir, sid)
+    if (workflow.signal.aborted) {
+      endWorkflow(sid, workflow)
+      return
+    }
     if (!ckpt) {
+      endWorkflow(sid, workflow)
       showToast({ title: "无断点记录", description: "未找到可恢复的进度，请重新生成" })
       return
     }
     setSessionErrors(prev => { const n = { ...prev }; delete n[sid]; return n })
     await clearProtoError(dir, sid)
+    if (workflow.signal.aborted) {
+      endWorkflow(sid, workflow)
+      return
+    }
     setSendingSids(prev => new Set(prev).add(sid))
 
     const ds = ckpt.designSystem || "ICT3.1"
@@ -570,6 +608,7 @@ function PatternContent() {
       modelKey: mk,
       rootSession: sid,
       userInput: text,
+      signal: workflow.signal,
       extra,
       checkpointDir: dir,
       onSessionCreated: (childID: string) => {
@@ -601,6 +640,7 @@ function PatternContent() {
         if (ckpt.stage === "intent_confirm") {
           // intent_confirm 报错，先重跑意图确认
           const confirmResult = await create_intent_confirm(intentCtx)
+          if (workflow.signal.aborted) return
           setCardInitialStep(undefined)
           // 无论是否匹配到 Pattern，都弹卡片暂停；空结果时卡片显示「未匹配到」+ 跳过
           sessionMap.set(setUserInput, sid, text)
@@ -627,6 +667,7 @@ function PatternContent() {
         sessionMap.set(setLastPlanner, sid, new_planner.planner.layout_planner)
         sessionMap.set(setLastIntent, sid, new_planner.intent.intent_description)
         sessionMap.set(setUserInput, sid, text)
+        if (workflow.signal.aborted) return
 
         // 直接进入 modules_create
         sessionMap.set(setIsGeneratingReview, sid, true)
@@ -644,12 +685,15 @@ function PatternContent() {
         await create_modules_json(intentCtx, new_planner.planner.layout_planner, new_planner.intent.intent_description, retryOnFinished)
       }
     } catch (err: unknown) {
-      if (err instanceof Error && err.message === "aborted") return
+      if (workflow.signal.aborted || (err instanceof Error && err.message === "aborted")) return
       await handleWorkflowError(err, sid, "handleRetry")
     } finally {
-      setSendingSids(prev => { const n = new Set(prev); n.delete(sid); return n })
-      sessionMap.set(setIsGenerating, sid, false)
-      sessionMap.set(setIsGeneratingReview, sid, false)
+      if (ownsWorkflow(sid, workflow)) {
+        setSendingSids(prev => { const n = new Set(prev); n.delete(sid); return n })
+        sessionMap.set(setIsGenerating, sid, false)
+        sessionMap.set(setIsGeneratingReview, sid, false)
+      }
+      endWorkflow(sid, workflow)
     }
   }
 
@@ -674,13 +718,14 @@ function PatternContent() {
   // 用户提交输入
   async function handleSubmit() {
     const text = prompt().trim()
-    if (!text || sending() || !activeModelKey()) return
+    if (!text || sending() || isStopping(params.id) || !activeModelKey()) return
     const genStartTime = performance.now()
     octoLog("[Pattern] 开始生成页面:", text)
     const submitSessionId = params.id
     setPrompt("")
     const mk = activeModelKey()!
     let sid = submitSessionId
+    let workflow: AbortController | undefined
     try {
       if (!sid) {
         const dir = sdk.directory
@@ -693,6 +738,7 @@ function PatternContent() {
         navigate(`/pattern/${session.id}`)
         sid = session.id
       }
+      workflow = beginWorkflow(sid!)
       setSendingSids((prev) => new Set(prev).add(sid!))
       // 清理该 session 的持久化错误
       setSessionErrors((prev) => {
@@ -716,6 +762,7 @@ function PatternContent() {
         modelKey: mk,
         rootSession: sid,
         userInput: text,
+        signal: workflow.signal,
         extra: { designSystem: ds },
         checkpointDir: patternHistoryDir() ?? undefined,
         onSessionCreated: (childID: string) => {
@@ -765,7 +812,7 @@ function PatternContent() {
       }
 
       if((sid ? lastModules()[sid] ?? [] : []).length > 0){
-        if (!sendingSids().has(sid!)) return
+        if (workflow.signal.aborted || !sendingSids().has(sid!)) return
         let lastData = {
           lastIntent: sid ? lastIntent()[sid] ?? null : null,
           lastPlanner: sid ? lastPlanner()[sid] ?? null : null,
@@ -775,17 +822,19 @@ function PatternContent() {
         if (sid) sessionMap.set(setIsModifying, sid!, true)
         tracker.interaction({ module: "prototype", name: "modify-page" })
         const modifyResult = await modify_json_ai(intentCtx, lastData, onFinshed);
+        if (workflow.signal.aborted) return
         if (params.id !== sid) return
         if (sid) sessionMap.set(setIsModifying, sid!, false)
       }else{
         // 新会话先做分诊，判断是否为闲聊
-        if (!sendingSids().has(sid!)) return
+        if (workflow.signal.aborted || !sendingSids().has(sid!)) return
         const triageCtx = {
           sdk: intentCtx.sdk,
           sync: intentCtx.sync,
           modelKey: intentCtx.modelKey,
           rootSession: intentCtx.rootSession,
           userInput: intentCtx.userInput,
+          signal: workflow.signal,
           lastIntent: null,
           lastPlanner: null,
           lastModules: [],
@@ -793,6 +842,7 @@ function PatternContent() {
           onSessionCreated: intentCtx.onSessionCreated,
         }
         const triage = await proto_triage(triageCtx as any)
+        if (workflow.signal.aborted) return
         if (triage.routing === "chat") {
           return
         }
@@ -801,6 +851,7 @@ function PatternContent() {
         }
 
         // 首次创建页面：异步获取标题（不阻塞 pipeline）
+        if (workflow.signal.aborted) return
         void autoRenameSession({
           sync: sync,
           client: sdk.client,
@@ -808,6 +859,7 @@ function PatternContent() {
           targetSessionID: sid!,
           userText: text,
           modelKey: mk,
+          signal: workflow.signal,
         }).then((title) => {
           if (title) mutateSession(prev => prev ? { ...prev, title } : prev)
         }).catch(() => {})
@@ -815,8 +867,9 @@ function PatternContent() {
         // 无需确认，直接进入阶段 1：意图扩展 + 布局规划
         tracker.interaction({ module: "prototype", name: "create-page" })
         // 首次创建页面 — 阶段 0：意图确认（暂停等用户选择）
-        if (!sendingSids().has(sid!)) return
+        if (workflow.signal.aborted || !sendingSids().has(sid!)) return
         const confirmResult = await create_intent_confirm(intentCtx)
+        if (workflow.signal.aborted) return
         void saveDebugSnapshot(patternHistoryDir(), sid!, "intent_confirm")
         setCardInitialStep(undefined)
         // 无论是否匹配到 Pattern，都弹卡片暂停；空结果时卡片显示「未匹配到」+ 跳过
@@ -826,16 +879,19 @@ function PatternContent() {
         return
       }
     } catch (err: unknown) {
-      if (err instanceof Error && err.message === "aborted") return
+      if (workflow?.signal.aborted || (err instanceof Error && err.message === "aborted")) return
       await handleWorkflowError(err, sid!, "handleSubmit")
       if (sid) sessionMap.set(setIsModifying, sid!, false)
     } finally {
-      setSendingSids((prev) => {
-        if (!prev.has(sid!)) return prev
-        const next = new Set(prev)
-        next.delete(sid!)
-        return next
-      })
+      if (sid && workflow && ownsWorkflow(sid, workflow)) {
+        setSendingSids((prev) => {
+          if (!prev.has(sid!)) return prev
+          const next = new Set(prev)
+          next.delete(sid!)
+          return next
+        })
+      }
+      if (sid && workflow) endWorkflow(sid, workflow)
     }
   }
 
@@ -843,8 +899,10 @@ function PatternContent() {
   async function handleMatchPatternInCard(selectedItem: IntentConfirmDimension | null) {
     const sid = params.id
     if (!sid) return
+    if (isStopping(sid)) return
     const mk = activeModelKey()
     if (!mk) return
+    const workflow = beginWorkflow(sid)
     const text = userInput()[sid] ?? ""
     const enrichedText = text
     const ds = selectedDesignSystem()
@@ -861,6 +919,7 @@ function PatternContent() {
         modelKey: mk,
         rootSession: sid,
         userInput: enrichedText,
+        signal: workflow.signal,
         extra: {
           ...(ds ? { designSystem: ds } : {}),
           pagePattern,
@@ -871,12 +930,17 @@ function PatternContent() {
           setChildSessionIDs((prev) => [...prev, childID])
         },
       })
+      if (workflow.signal.aborted) return
       sessionMap.set(setBlockMatches, sid, result.matches)
     } catch (err) {
+      if (workflow.signal.aborted || (err instanceof Error && err.message === "aborted")) return
       console.error("[Pattern Block] 匹配失败:", err)
       sessionMap.set(setBlockMatchError, sid, true)
     } finally {
-      sessionMap.set(setBlockMatching, sid, false)
+      if (ownsWorkflow(sid, workflow)) {
+        sessionMap.set(setBlockMatching, sid, false)
+      }
+      endWorkflow(sid, workflow)
     }
   }
 
@@ -885,8 +949,10 @@ function PatternContent() {
     debugger
     const sid = params.id
     if (!sid) return
+    if (isStopping(sid)) return
     const mk = activeModelKey()
     if (!mk) return
+    const workflow = beginWorkflow(sid)
     const text = userInput()[sid] ?? ""
     const enrichedText = text + enrichedInput
     sessionMap.set(setIntentConfirm, sid, null)
@@ -932,13 +998,14 @@ function PatternContent() {
         modelKey: mk,
         rootSession: sid,
         userInput: enrichedText,
+        signal: workflow.signal,
         extra: { designSystem: ds, patterns } as Record<string, unknown>,
         checkpointDir: patternHistoryDir() ?? undefined,
         onSessionCreated: (childID: string) => {
           setChildSessionIDs((prev) => [...prev, childID])
         },
       }
-      if (!sendingSids().has(sid)) return
+      if (workflow.signal.aborted || !sendingSids().has(sid)) return
 
       // proto_intent → planner_create（去掉 pattern_page 和线框审查）
       const new_planner = await create_planner_json(intentCtx)
@@ -957,6 +1024,8 @@ function PatternContent() {
       sessionMap.set(setLastPlanner, sid!, new_planner.planner.layout_planner)
       sessionMap.set(setLastIntent, sid!, new_planner.intent.intent_description)
       sessionMap.set(setUserInput, sid!, enrichedText)
+      // 阶段切换前确认未被用户停止,避免继续派发模块生成的子任务
+      if (workflow.signal.aborted) return
 
       // 直接进入 modules_create，不暂停审查
       sessionMap.set(setIsGeneratingReview, sid, true)
@@ -975,52 +1044,80 @@ function PatternContent() {
       }
       await create_modules_json(intentCtx, new_planner.planner.layout_planner, new_planner.intent.intent_description, onFinshed)
     } catch (err: unknown) {
-      if (err instanceof Error && err.message === "aborted") return
+      if (workflow.signal.aborted || (err instanceof Error && err.message === "aborted")) return
       await handleWorkflowError(err, sid!, "handleConfirmIntent")
     } finally {
-      sessionMap.set(setIsGenerating, sid, false)
-      sessionMap.set(setIsGeneratingReview, sid, false)
-      setSendingSids((prev) => {
-        if (!prev.has(sid)) return prev
-        const next = new Set(prev)
-        next.delete(sid)
-        return next
-      })
+      if (ownsWorkflow(sid, workflow)) {
+        sessionMap.set(setIsGenerating, sid, false)
+        sessionMap.set(setIsGeneratingReview, sid, false)
+        setSendingSids((prev) => {
+          if (!prev.has(sid)) return prev
+          const next = new Set(prev)
+          next.delete(sid)
+          return next
+        })
+      }
+      endWorkflow(sid, workflow)
     }
   }
 
   async function halt() {
     const sid = params.id
     if (!sid) return
-    tracker.interaction({ module: "prototype", name: "stop-generation" })
-    // abort 根 session
-    await sdk.client.session.abort({ sessionID: sid }).catch(() => { })
-    // abort 所有正在运行的子 session
-    for (const childID of childSessionIDs()) {
+    const workflowAtStop = currentWorkflow(sid)
+    const workflowRunning = isWorkflowActive(sid)
+    const childIDs = childSessionIDs().filter((childID) => {
+      if (workflowRunning) return true
+      if (isActiveSessionStatus(sync.data.session_status[childID])) return true
+      // 兼容状态事件尚未到达:子会话存在未完成的 assistant 消息也视为仍在运行
       const msgs = (sync.data.message[childID] ?? []) as Message[]
-      const pending = msgs.findLast((m) => m.role === "assistant" && typeof m.time.completed !== "number")
-      if (pending) {
-        await sdk.client.session.abort({ sessionID: childID }).catch(() => { })
-      }
-    }
-    setSendingSids((prev) => {
-      if (!prev.has(sid)) return prev
-      const next = new Set(prev)
-      next.delete(sid)
-      return next
+      return !!msgs.findLast((m) => m.role === "assistant" && typeof m.time.completed !== "number")
     })
-    // 清理该 session 的 workflow 状态
-    sessionMap.set(setIsGenerating, sid, false)
-    sessionMap.set(setIsGeneratingReview, sid, false)
-    sessionMap.set(setIsModifying, sid, false)
-    sessionMap.set(setIntentConfirm, sid, null)
-    // 取消时保留已累计的 pauseMs（扣除暂停时间），只停止实时暂停
-    endPause(sid)
-    setSessionErrors((prev) => { const next = { ...prev }; delete next[sid]; return next })
-    const haltDir = patternHistoryDir()
-    if (haltDir) {
-      void clearProtoError(haltDir, sid)
-      void clearCheckpoint(haltDir, sid)
+    const targets = claimStopSessions(abortingSessions, [sid, ...childIDs])
+    if (targets.length === 0) return
+    // 先使当前工作流失效,阻止仍在等待的阶段继续派发后续子任务
+    cancelWorkflow(sid)
+    setAbortingRevision((value) => value + 1)
+    tracker.interaction({ module: "prototype", name: "stop-generation" })
+    try {
+      let failed = false
+      await Promise.all(
+        targets.map(async (id) => {
+          const ok = await abortSessionRequest(sdk.client, id)
+          if (!ok) failed = true
+        }),
+      )
+      if (failed) {
+        // 取消失败时保留当前 workflow/checkpoint 状态,避免界面假停止
+        showToast({ title: "停止失败", description: "取消失败，请重试" })
+        return
+      }
+      // 停止期间如果用户已经发起新一轮工作流,不要清理新任务的本地状态
+      const activeAfter = currentWorkflow(sid)
+      if (!!activeAfter && activeAfter !== workflowAtStop) return
+      setSendingSids((prev) => {
+        if (!prev.has(sid)) return prev
+        const next = new Set(prev)
+        next.delete(sid)
+        return next
+      })
+      // 清理该 session 的 workflow 状态
+      sessionMap.set(setBlockMatching, sid, false)
+      sessionMap.set(setIsGenerating, sid, false)
+      sessionMap.set(setIsGeneratingReview, sid, false)
+      sessionMap.set(setIsModifying, sid, false)
+      sessionMap.set(setIntentConfirm, sid, null)
+      // 取消时保留已累计的 pauseMs（扣除暂停时间），只停止实时暂停
+      endPause(sid)
+      setSessionErrors((prev) => { const next = { ...prev }; delete next[sid]; return next })
+      const haltDir = patternHistoryDir()
+      if (haltDir) {
+        void clearProtoError(haltDir, sid)
+        void clearCheckpoint(haltDir, sid)
+      }
+    } finally {
+      releaseStopSessions(abortingSessions, targets)
+      setAbortingRevision((value) => value + 1)
     }
   }
 
@@ -1120,6 +1217,7 @@ function PatternContent() {
   async function handleDownload() {
     const sid = params.id
     if (!sid) return
+    if (isStopping(sid)) return
     tracker.interaction({ module: "prototype", name: "download-result" })
     const mk = activeModelKey()
     if (!mk) {

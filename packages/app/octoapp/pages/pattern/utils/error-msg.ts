@@ -33,6 +33,14 @@ export type ProtoError = { title: string; agentLabel?: string; agentCallId?: str
 export type AgentError = Error & { agentName?: string; agentCallId?: string; agentContext?: string }
 
 /**
+ * 工作流取消检查:用户主动停止后抛出统一的中止错误,
+ * 上层 catch 已按 message === "aborted" 静默退出。
+ */
+export function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new Error("aborted")
+}
+
+/**
  * 创建并抛出一个带 agent 标识的错误。
  * 在各 agent 的 JSON 解析失败、手动报错等场景调用，
  * 确保抛出的 Error 携带 agentName + agentCallId 供上层定位。
