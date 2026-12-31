@@ -29,6 +29,7 @@ import { CHANNEL } from "./constants"
 import { dockIcons } from "./dock-icons"
 import { insightDebugLog } from "./logging"
 import { rendererMediaResponse } from "./renderer-media"
+import { localDesignPreview, type PreviewSidecar } from "./local-design-preview"
 
 const root = dirname(fileURLToPath(import.meta.url))
 const rendererRoot = join(root, "../renderer")
@@ -396,7 +397,7 @@ async function readFileWithRetry(path: string, attempts = 3, baseDelayMs = 150):
   throw lastErr
 }
 
-export function registerLocalProtocol() {
+export function registerLocalProtocol(sidecar: () => PreviewSidecar | null) {
   if (protocol.isProtocolHandled("local")) return
 
   protocol.handle("local", async (request) => {
@@ -455,12 +456,14 @@ export function registerLocalProtocol() {
     const mimeType = mimeTypes[ext || ""] || "application/octet-stream"
 
     try {
+      const design = await localDesignPreview(absolutePath, url.searchParams.get("check") === "1", sidecar())
+      if (design && (!design.ok || !design.headers.get("Content-Type")?.startsWith("text/html"))) return design
+
       // HTML 需读内容做 bridge 注入;其余文件走 net.fetch 流式(pathToFileURL → ReadableStream body),
       // 避免 readFile 整份读 2.5GB OOM 主进程。渲染端 fetch('local://...').blob() 拿真字节 Blob,
       // postMessage 结构化克隆只传 blob 引用不拷字节,iframe 拿到 size=2.5GB 的真 File。
-      if (mimeType === "text/html" || mimeType === "text/htm") {
-        const content = await readFileWithRetry(absolutePath)
-        let htmlStr = decodeHtmlBytes(content)
+      if (design || mimeType === "text/html" || mimeType === "text/htm") {
+        let htmlStr = design ? await design.text() : decodeHtmlBytes(await readFileWithRetry(absolutePath))
 
         const filename = absolutePath.split(/[/\\]/).pop() || ''
         const subtype = extractSubtypeFromFilename(filename)
@@ -518,19 +521,13 @@ export function registerLocalProtocol() {
           }
         }
 
-        // Downloaded pages open automatically. Keep their scripts isolated from local:// file reads.
-        const importedDesign = filename === "index.html" && existsSync(join(dirname(absolutePath), ".octo-d2c.json"))
-        return new Response(new TextEncoder().encode(htmlStr), {
-          headers: {
-            "Content-Type": "text/html; charset=utf-8",
-            "Access-Control-Allow-Origin": "*",
-            "Cache-Control": "no-store",
-            ...(importedDesign ? {
-              "Content-Security-Policy": "sandbox allow-scripts; base-uri 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'",
-              "Referrer-Policy": "no-referrer",
-            } : {}),
-          },
-        })
+        const headers = new Headers(design?.headers)
+        headers.delete("Content-Length")
+        headers.delete("Content-Encoding")
+        headers.set("Content-Type", "text/html; charset=utf-8")
+        headers.set("Access-Control-Allow-Origin", "*")
+        headers.set("Cache-Control", "no-store")
+        return new Response(new TextEncoder().encode(htmlStr), { headers })
       }
 
       // 媒体(<video>/<audio>)播放需要 Range 支持:Chromium 媒体管道会发

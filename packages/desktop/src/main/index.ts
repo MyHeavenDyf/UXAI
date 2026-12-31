@@ -283,7 +283,7 @@ function setupApp() {
       app.setAsDefaultProtocolClient(shareScheme)
     }
     registerRendererProtocol()
-    registerLocalProtocol()
+    registerLocalProtocol(() => sidecarSpawnConfig)
     setDockIcon()
     nativeTheme.on("updated", () => setDockIcon())
     if (process.platform === "darwin") {

@@ -1,0 +1,59 @@
+import { expect, test } from "bun:test"
+import { mkdtemp, rm, symlink } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { localDesignPreview } from "./local-design-preview"
+
+test("local D2C requests use the verified workspace, sidecar MIME and sandbox without changing ordinary HTML", async () => {
+  const folder = "D2C_首页 (2)"
+  const csp = "sandbox allow-scripts"
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const url = new URL(request.url)
+      if (request.headers.get("Authorization") !== "Basic " + btoa("opencode:test") || url.searchParams.get("desktop") !== key)
+        return new Response(null, { status: 403 })
+      const path = decodeURIComponent(url.pathname)
+      if (path === `/artifact/d2c/output/${key}/${folder}/index.html`) {
+        if (url.searchParams.get("check") === "1") return Response.json({ kind: "design" })
+        return new Response("verified", { headers: { "Content-Type": "text/html", "Content-Security-Policy": csp } })
+      }
+      if (path === `/artifact/d2c/session/ses_one/${folder}/js/main.mjs`)
+        return new Response("module", { headers: { "Content-Type": "application/javascript", "Content-Security-Policy": csp } })
+      if (path.endsWith("/redirect.js")) return Response.redirect(new URL("main.mjs" + url.search, url))
+      return new Response(null, { status: 404 })
+    },
+  })
+  const cfg = { port: server.port, password: "test" }
+  const root = await mkdtemp(join(tmpdir(), "octo-preview-"))
+  const key = Buffer.from(root).toString("base64url")
+  const project = join(root, "output", folder)
+  const session = join(root, ".octo", "ses_one", "outputs", folder)
+  const html = join(project, "index.html")
+  try {
+    await Bun.write(html, "ordinary")
+    expect(await localDesignPreview(html, false, cfg)).toBeUndefined()
+    expect(await (await localDesignPreview(html, true, cfg))?.json()).toEqual({ kind: "plain" })
+    await Bun.write(join(project, ".octo-d2c.json"), "{}")
+    await Bun.write(join(session, ".octo-d2c.json"), "{}")
+    expect(await (await localDesignPreview(html, true, cfg))?.json()).toEqual({ kind: "design" })
+    const page = await localDesignPreview(html, false, cfg)
+    expect(await page?.text()).toBe("verified")
+    expect(page?.headers.get("Content-Security-Policy")).toBe(csp)
+    const script = await localDesignPreview(join(session, "js", "main.mjs"), false, cfg)
+    expect(script?.headers.get("Content-Type")).toBe("application/javascript")
+    expect((await localDesignPreview(join(session, "js", "redirect.js"), false, cfg))?.ok).toBe(false)
+    expect((await localDesignPreview(join(session, "index.html"), false, cfg))?.status).toBe(404)
+    expect((await localDesignPreview(html, false, null))?.ok).toBe(false)
+    if (process.platform !== "win32") {
+      const broken = join(root, "output", "D2C_broken")
+      await Bun.write(join(broken, "index.html"), "untrusted")
+      await symlink("missing", join(broken, ".octo-d2c.json"))
+      expect((await localDesignPreview(join(broken, "index.html"), true, cfg))?.status).toBe(404)
+    }
+  } finally {
+    server.stop(true)
+    await rm(root, { recursive: true, force: true })
+  }
+})
