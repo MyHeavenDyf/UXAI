@@ -51,6 +51,17 @@ function optionalModels() {
 
 const DELIVERABLE_ZIP_MAX_BYTES = 256 * 1024 * 1024
 
+/**
+ * P0-5: the titlebar entry used to poll `agentInstances` every 2s for as long
+ * as it was mounted. One read costs the server a full `listAllSessions()`
+ * projection snapshot plus a control-plane round trip per live family member,
+ * so an unconditional 2s tick paid that price ~30 times a minute even while
+ * nothing was running. Refreshes are now event/state driven (family busy edge,
+ * tab becoming visible again) and this slow fallback only exists so a state
+ * change that no signal covers is still picked up.
+ */
+const INSTANCES_FALLBACK_POLL_MS = 15_000
+
 const traceSessionID = (instance: RuntimeAgentInstance) =>
   instance.productSessionID ?? (instance.id.startsWith("dsh:") ? instance.id.slice("dsh:".length) : instance.id)
 
@@ -1195,6 +1206,8 @@ export function AgentInstancesEntry(
     onOpenSession?: (sessionID: string) => void
     /** Render the workbench inline instead of as a titlebar popover. */
     embedded?: boolean
+    /** Override the slow fallback poll of the live instance read (tests). */
+    instancesPollMs?: number
   } = {},
 ) {
   const params = props.sessionID === undefined ? useParams() : undefined
@@ -1215,8 +1228,19 @@ export function AgentInstancesEntry(
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return
       if (sessionID() === undefined) return
       setTick((value) => value + 1)
-    }, 2000)
-    onCleanup(() => clearInterval(timer))
+    }, props.instancesPollMs ?? INSTANCES_FALLBACK_POLL_MS)
+    // A hidden tab skipped the poll above, so refresh once when it comes back
+    // instead of showing a tree that is up to one interval stale.
+    const refreshWhenVisible = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return
+      if (sessionID() === undefined) return
+      setTick((value) => value + 1)
+    }
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", refreshWhenVisible)
+    onCleanup(() => {
+      clearInterval(timer)
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", refreshWhenVisible)
+    })
   }
   const [instances] = createResource(
     () => {
@@ -1236,10 +1260,10 @@ export function AgentInstancesEntry(
       }
     },
   )
-  // The titlebar entry polls every 2s. Reading a resource accessor directly in
-  // JSX re-suspends the app-wide <Suspense> boundary on every refetch, which
-  // flashes the whole window. Mirror the value into a plain signal and read
-  // that in render instead.
+  // The entry refetches on a busy edge / fallback tick. Reading a resource
+  // accessor directly in JSX re-suspends the app-wide <Suspense> boundary on
+  // every refetch, which flashes the whole window. Mirror the value into a
+  // plain signal and read that in render instead.
   const [instancesMirror, setInstancesMirror] = createSignal<RuntimeAgentInstances>()
   createEffect(() => {
     instances.state
@@ -1247,6 +1271,38 @@ export function AgentInstancesEntry(
   })
   const runtime = () => props.instances ?? instancesMirror()
   const count = createMemo(() => runtime()?.instances.length ?? 0)
+  /**
+   * Whether anything in the family may be doing work. The global
+   * `session_status` map is kept current by the app-wide event stream, so an
+   * idle↔busy edge of the session or of any known family member is the signal
+   * that the instance tree may have changed. `undefined` means the titlebar is
+   * mounted without a SyncProvider and only the fallback poll applies.
+   */
+  const familyBusy = createMemo(() => {
+    const statuses = sync?.data.session_status
+    if (statuses === undefined) return undefined
+    const ids = new Set<string>()
+    const current = sessionID()
+    if (current !== undefined) ids.add(current)
+    for (const instance of instancesMirror()?.instances ?? []) {
+      if (instance.productSessionID !== undefined) ids.add(instance.productSessionID)
+    }
+    for (const id of ids) {
+      const type = statuses[id]?.type
+      if (type !== undefined && type !== "idle") return true
+    }
+    return false
+  })
+  // Edge-triggered refresh: a transition (not the first read) is when the
+  // instance tree can have changed, so one immediate read replaces the ticks
+  // the old 2s timer used to spend on idle sessions.
+  createEffect(
+    on(familyBusy, (busy, previous) => {
+      if (props.instances !== undefined || composition === undefined) return
+      if (previous === undefined || busy === previous) return
+      setTick((value) => value + 1)
+    }),
+  )
   const sessionTitle = (id: string) => {
     const info = sync?.session.get(id)
     return info ? (info.title ?? id) : undefined

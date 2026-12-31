@@ -401,13 +401,45 @@ function findApiModel(api: Record<string, unknown>, providerID: string, modelID:
   return Object.values(provider.models).find((model) => isRecord(model) && model.id === apiID)
 }
 
-export function modelRequestBody(body: unknown, isExternal?: boolean) {
-  if (!isRecord(body)) return body
+function modelRequestBodyFields(isExternal?: boolean) {
   return {
-    ...body,
     isExternal: isExternal ?? false,
     ...(modelsApi?.account ? { w3Account: modelsApi.account } : {}),
   }
+}
+
+export function modelRequestBody(body: unknown, isExternal?: boolean) {
+  if (!isRecord(body)) return body
+  return { ...body, ...modelRequestBodyFields(isExternal) }
+}
+
+/** Fields injected into the model request body; cheap enough to log without parsing the body. */
+export function modelRequestBodyMetadata(isExternal?: boolean) {
+  return modelRequestBodyFields(isExternal)
+}
+
+/**
+ * Injects the same top-level fields as `modelRequestBody` into an already serialized JSON
+ * request body without a full `JSON.parse` + `JSON.stringify` round trip: long sessions send
+ * multi-MB bodies and the round trip runs on the main thread for every fetch.
+ *
+ * Trade-off: the fast path is a string splice, so it only applies to a plain JSON object that
+ * does not already mention the injected keys. Anything else (non-object body, body that already
+ * carries `isExternal` / `w3Account`) falls back to the parse round trip so the "injected fields
+ * override existing ones" semantics stay identical. A non-string body is returned untouched and
+ * an unparsable body never throws out of here — callers keep their try/catch tolerance.
+ */
+export function modelRequestBodyString(body: string, isExternal?: boolean) {
+  if (typeof body !== "string") return body
+  const start = body.search(/\S/)
+  const close = body.lastIndexOf("}")
+  if (start === -1 || body[start] !== "{" || close <= start) return body
+  if (body.includes('"isExternal"') || body.includes('"w3Account"')) {
+    return JSON.stringify(modelRequestBody(JSON.parse(body), isExternal))
+  }
+  const head = body.slice(0, close)
+  const fields = JSON.stringify(modelRequestBodyFields(isExternal)).slice(1, -1)
+  return head + (head.trimEnd().endsWith("{") ? "" : ",") + fields + body.slice(close)
 }
 
 export async function ModelHeadersPlugin(_input: PluginInput): Promise<Hooks> {

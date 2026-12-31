@@ -231,7 +231,7 @@ import { autoSaveArtifact, inferArtifactFilePath, sanitizeFilename, extractFileC
 import { parseAllArtifactsFromText, dedupeArtifactCards } from "./utils/artifact-cards"
 import { getFileIcon as getFileKindIcon } from "./icons/file-type-icons"
 import { persistTabChanges, tabToOutputCard } from "./utils/tab-persistence"
-import { saveSessionTabs, loadSessionTabs } from "./utils/tab-state-store"
+import { saveSessionTabs, loadSessionTabs, flushPendingTabWrites } from "./utils/tab-state-store"
 import { keepMountedRowIndices } from "./utils/keep-mounted-rows"
 import { createExpandedTurnRows } from "./utils/expanded-turn-rows"
 import { modelBlockSeconds, modelBlockTimerActive } from "./utils/model-block-timer"
@@ -4674,7 +4674,12 @@ const sessionMessagesLoaded = createMemo(() => {
 
   // 卸载兜底(Make→Insight/Pattern 等跨页面导航时 MakeContent 会被卸载):
   // onCleanup 不保证在浏览器刷新时执行,刷新场景由每次 mutation 即存覆盖。
-  onCleanup(() => persistTabsFor(params.id, true))
+  // 大存档在 tab-state-store 里是「同步元数据 + 空闲帧补写完整内容」,卸载路径必须
+  // 同步 flush,否则补写永远不会发生(组件已卸载,空闲回调仍会跑但会与本次兜底竞争)。
+  onCleanup(() => {
+    persistTabsFor(params.id, true)
+    flushPendingTabWrites()
+  })
   onCleanup(() => {
     for (const reconciler of activeReceiptReconcilers) reconciler.cancel()
     activeReceiptReconcilers.clear()

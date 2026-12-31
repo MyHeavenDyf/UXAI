@@ -8,7 +8,7 @@
  */
 import { beforeEach, describe, expect, test } from "bun:test"
 import type { ResultTab } from "../components/result-viewer/tab-store"
-import { clearSessionTabs, loadSessionTabs, saveSessionTabs } from "./tab-state-store"
+import { clearSessionTabs, flushPendingTabWrites, loadSessionTabs, saveSessionTabs } from "./tab-state-store"
 
 function makeTab(overrides: Partial<ResultTab> & { id: string }): ResultTab {
   return {
@@ -112,7 +112,7 @@ describe("tab-state-store", () => {
     expect(loaded.tabs.map((t) => t.id)).toEqual(["a", "b"])
   })
 
-  test("配额不足:首次写失败 → 降级去内容重试成功", () => {
+  test("配额不足:只告警跳过本次,不再整份去内容重序列化重试", () => {
     let call = 0
     withLocalStorageStub(
       (store, k, v) => {
@@ -122,8 +122,9 @@ describe("tab-state-store", () => {
       },
       () => {
         saveSessionTabs("s1", [makeTab({ id: "d1", type: "diagram", content: "mermaid" })], "d1")
-        const loaded = loadSessionTabs("s1")!
-        expect(loaded.tabs[0].content).toBe("")
+        // 失败路径不再重试(重试要在失败后再付一次全量 stringify),本次存档直接放弃。
+        expect(call).toBe(1)
+        expect(loadSessionTabs("s1")).toBeNull()
       },
     )
   })
@@ -138,6 +139,20 @@ describe("tab-state-store", () => {
         expect(loadSessionTabs("s1")).toBeNull()
       },
     )
+  })
+
+  test("大存档:同步只写元数据保底,flush 后补写完整内容", () => {
+    const big = "x".repeat(64 * 1024 + 1)
+    saveSessionTabs("s2", [makeTab({ id: "d1", type: "diagram", content: big })], "d1")
+    // 关键帧上只同步落地不含 content 的元数据(tab 列表 / activeId 不丢)
+    const floor = JSON.parse(localStorage.getItem("octo:make:tabs:s2") as string)
+    expect(floor.tabs[0].content).toBe("")
+    // 同进程内读回拿到挂起的完整存档(最新真相)
+    expect(loadSessionTabs("s2")!.tabs[0].content).toHaveLength(big.length)
+    // 卸载 / 刷新路径同步 flush,完整内容落盘
+    flushPendingTabWrites()
+    const flushed = JSON.parse(localStorage.getItem("octo:make:tabs:s2") as string)
+    expect(flushed.tabs[0].content).toHaveLength(big.length)
   })
 
   test("脏数据防御:非法 JSON / 版本不匹配 / 缺 id / 非法日期", () => {

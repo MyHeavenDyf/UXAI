@@ -105,6 +105,22 @@ export class AgentRuntime {
   private readonly receipts = createSubmitCache<SubmitReceipt>({ ttlMs: 10 * 60_000 })
   /** Sessions this runtime touched; dispose only cancels their approvals (P1-03). */
   private readonly sessions = new Set<string>()
+  /**
+   * Sessions this runtime is known to own a live Agent for.
+   *
+   * `ensureLive` used to answer "does this session have a live Agent?" with
+   * `control.listAllSessions()` on **every** prompt and query — DSH's list has no
+   * pagination and computes a projection snapshot per session, so one boolean
+   * cost O(all sessions) on the hot path of every message.
+   *
+   * A positive answer is stable for the lifetime of this runtime (an Agent only
+   * goes away when the process does, or when another process releases it), so it
+   * is cached here: the first prompt of a session still asks the control plane,
+   * later ones skip it. Staleness is covered by the existing fallbacks — a prompt
+   * that answers `already exists` still resumes and retries, and any other
+   * failure drops the entry so the next attempt re-checks.
+   */
+  private readonly liveSessions = new Set<string>()
   private streamAbort: AbortController | undefined
   private streamTask: Promise<void> | undefined
 
@@ -118,6 +134,8 @@ export class AgentRuntime {
     // call (ninth review P1-01).
     process.transport.on("exit", (detail: { code: number | null; signal: NodeJS.Signals | null }) => {
       this.exited = true
+      // The Agents died with the child; a later prompt must re-ask the control plane.
+      this.liveSessions.clear()
       for (const handler of this.exitHandlers) {
         try {
           handler(detail)
@@ -238,6 +256,8 @@ export class AgentRuntime {
   }
 
   private async ensureLive(sessionId: string) {
+    // Known-live sessions skip the control-plane list entirely (see `liveSessions`).
+    if (this.liveSessions.has(sessionId)) return
     const items = await this.control.listAllSessions()
     const item = (
       items as Array<{ sessionId?: string; agentAvailable?: boolean; blank?: boolean }>
@@ -403,15 +423,24 @@ export class AgentRuntime {
     return this.withSessionLock(sessionId, async () => {
       try {
         await this.ensureLive(sessionId)
-        return await this.process.transport.request<SubmitReceipt>("session/prompt", { sessionId, contentBlocks }, RPC_TIMEOUT_MS)
+        const receipt = await this.process.transport.request<SubmitReceipt>("session/prompt", { sessionId, contentBlocks }, RPC_TIMEOUT_MS)
+        // A prompt that went through proves the session owns a live Agent.
+        this.liveSessions.add(sessionId)
+        return receipt
       } catch (error) {
+        // Any failure drops the cached liveness, so the next attempt asks the
+        // control plane again instead of trusting a stale positive.
+        this.liveSessions.delete(sessionId)
         // Fallback for a race between the availability check and the prompt
         // (another process may have released the agent in between).
         if (!(error instanceof Error) || !error.message.includes("already exists")) throw classify(error)
         await this.resume(sessionId)
         try {
-          return await this.process.transport.request<SubmitReceipt>("session/prompt", { sessionId, contentBlocks }, RPC_TIMEOUT_MS)
+          const receipt = await this.process.transport.request<SubmitReceipt>("session/prompt", { sessionId, contentBlocks }, RPC_TIMEOUT_MS)
+          this.liveSessions.add(sessionId)
+          return receipt
         } catch (retryError) {
+          this.liveSessions.delete(sessionId)
           throw classify(retryError)
         }
       }
@@ -433,11 +462,14 @@ export class AgentRuntime {
     return this.withSessionLock(sessionId, async () => {
       try {
         await this.ensureLive(sessionId)
-        return await this.process.transport.request<{ kind: string } & Record<string, unknown>>("session/query", {
+        const result = await this.process.transport.request<{ kind: string } & Record<string, unknown>>("session/query", {
           sessionId,
           contentBlocks,
         })
+        this.liveSessions.add(sessionId)
+        return result
       } catch (error) {
+        this.liveSessions.delete(sessionId)
         throw classify(error)
       }
     })
@@ -456,7 +488,10 @@ export class AgentRuntime {
     this.sessions.add(sessionId)
     try {
       await this.process.transport.request("session/resume", { sessionId }, RPC_TIMEOUT_MS)
+      // A resumed session owns a live Agent from here on.
+      this.liveSessions.add(sessionId)
     } catch (error) {
+      this.liveSessions.delete(sessionId)
       throw classify(error)
     }
   }
@@ -665,6 +700,8 @@ export class AgentRuntime {
     }
     this.streamAbort?.abort()
     await this.streamTask?.catch(() => {})
+    // Every Agent of this process goes away with it, so no cached liveness survives.
+    this.liveSessions.clear()
     await this.process.dispose()
   }
 }

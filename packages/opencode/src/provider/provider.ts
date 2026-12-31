@@ -34,6 +34,8 @@ import { ModelID, ProviderID } from "./schema"
 import { AuthError } from "@/session/message"
 import {
   modelRequestBody,
+  modelRequestBodyMetadata,
+  modelRequestBodyString,
   modelsApiCatalog,
   modelsApiCatalogCached,
   modelsApiGeneration,
@@ -58,7 +60,13 @@ function shouldUseCopilotResponsesApi(modelID: string): boolean {
 
 // 临时调试：捕获 LLM fetch 全生命周期，定位 AbortError / UND_ERR_ABORTED 真凶
 // 移除方法：删除本块（fetch-debug logger + helpers），并把下方 options["fetch"] 包装器改回原样
-const fetchDebug = Log.create({ service: "fetch-debug" })
+//
+// 默认关闭：这套诊断在每次 LLM fetch 的热路径上捕获调用栈、解析整个请求体并把请求全文落盘
+// （单行日志可达 MB 级）。排查 AbortError / UND_ERR_ABORTED 时用 OPENCODE_FETCH_DEBUG=1 打开。
+const FETCH_DEBUG_ENABLED = process.env.OPENCODE_FETCH_DEBUG === "1"
+const fetchDebug: Pick<Log.Logger, "debug" | "info" | "warn" | "error"> = FETCH_DEBUG_ENABLED
+  ? Log.create({ service: "fetch-debug" })
+  : { debug() {}, info() {}, warn() {}, error() {} }
 let fetchDebugSeq = 0
 
 function describeAbortReason(sig: any): string {
@@ -171,19 +179,13 @@ function describeInit(init: any): Record<string, any> {
         try {
           const parsed = JSON.parse(v)
           if (parsed && typeof parsed === "object") {
-            const safe: Record<string, any> = {}
-            for (const [bk, bv] of Object.entries(parsed)) {
-              if (/key|token|secret|password|auth/i.test(bk)) {
-                safe[bk] = "<redacted>"
-              } else {
-                safe[bk] = bv
-              }
-            }
+            // 只记顶层 key 列表：把整个 body（messages / tools / tool results）落盘会产生 MB 级日志行，
+            // 也让每次 fetch 都在主线程上多一次全量 JSON.parse。value 一律不输出，无需脱敏分支。
             out.body_keys = Object.keys(parsed)
-            out.body_preview = safe
           }
         } catch {
-          out.body_preview = v.slice(0, 200)
+          // 非 JSON body：只记长度，不落盘内容。
+          out.body_summary = { kind: "string", length: v.length, json: false }
         }
       } else if (v == null) {
         out.body_summary = { kind: "null" }
@@ -518,7 +520,7 @@ export function wrapSSE(
                 if (timer === id) timer = undefined
                 timedOut = true
                 const err = new Error("SSE read timed out")
-                if (seq !== undefined) {
+                if (FETCH_DEBUG_ENABLED && seq !== undefined) {
                   fetchDebug.error(`fetch #${seq} SSE chunk timeout fired`, {
                     ...summary("timeout", { message: err.message }),
                   })
@@ -549,7 +551,7 @@ export function wrapSSE(
         clearTimer()
         if (finished || cancelled) return
         finished = true
-        if (seq !== undefined && !timedOut) {
+        if (FETCH_DEBUG_ENABLED && seq !== undefined && !timedOut) {
           fetchDebug.error(`fetch #${seq} SSE body read failed`, {
             ...summary("error", { body_error: describeError(error) }),
           })
@@ -572,7 +574,7 @@ export function wrapSSE(
       if (part.done) {
         finished = true
         clearTimer()
-        if (seq !== undefined) {
+        if (FETCH_DEBUG_ENABLED && seq !== undefined) {
           fetchDebug.info(`fetch #${seq} SSE stream ended`, summary("ended"))
         }
         releaseReader()
@@ -587,7 +589,7 @@ export function wrapSSE(
       } catch (error) {
         finished = true
         clearTimer()
-        if (seq !== undefined) {
+        if (FETCH_DEBUG_ENABLED && seq !== undefined) {
           fetchDebug.error(`fetch #${seq} SSE enqueue failed`, {
             ...summary("error", { body_error: describeError(error) }),
           })
@@ -604,7 +606,7 @@ export function wrapSSE(
       if (cancelled) return
       cancelled = true
       clearTimer()
-      if (seq !== undefined) {
+      if (FETCH_DEBUG_ENABLED && seq !== undefined) {
         fetchDebug.warn(`fetch #${seq} SSE consumer cancelled`, {
           ...summary("cancelled", { abort_reason: describeAbortReason({ reason } as any) }),
         })
@@ -2459,7 +2461,8 @@ const layer: Layer.Layer<
             }
           }
           try {
-            callerStack = (new Error().stack ?? "").slice(0, 2000)
+            // 调用栈只在诊断打开时捕获：new Error().stack 在每次 fetch 的热路径上都不便宜。
+            if (FETCH_DEBUG_ENABLED) callerStack = (new Error().stack ?? "").slice(0, 2000)
             method = opts.method ?? (typeof input === "object" && input?.method) ?? "GET"
 
             userSignal = (opts.signal as AbortSignal | undefined) ?? null
@@ -2481,33 +2484,42 @@ const layer: Layer.Layer<
           if (combined) opts.signal = combined
 
           // Strip openai itemId metadata following what codex does
+          // 先扫描再决定是否重新序列化：没有需要删除的 id 时保持 opts.body 原样，
+          // 避免为「什么都没改」付一次全量 JSON.stringify（长会话 body 可达数 MB）。
+          let metadataInjected = false
           if (
             (model.api.npm === "@ai-sdk/openai" || model.api.npm === "@ai-sdk/azure") &&
-            opts.body &&
+            typeof opts.body === "string" &&
             opts.method === "POST"
           ) {
-            const body = JSON.parse(opts.body as string)
-            const keepIds = body.store === true
-            if (!keepIds && Array.isArray(body.input)) {
-              for (const item of body.input) {
-                if ("id" in item) {
-                  delete item.id
-                }
-              }
-              opts.body = JSON.stringify(body)
+            const body = JSON.parse(opts.body)
+            const stripped =
+              body.store === true || !Array.isArray(body.input)
+                ? []
+                : body.input.filter((item: any) => item && typeof item === "object" && "id" in item)
+            if (stripped.length > 0) {
+              for (const item of stripped) delete item.id
+              // 这里已经付了一次 parse + stringify，顺带把网关元数据字段一起注入，
+              // 省掉下面第二次全量往返（key 顺序与 modelRequestBody 的展开语义一致）。
+              opts.body = JSON.stringify(modelRequestBody(body, model.isExternal))
+              metadataInjected = true
             }
           }
 
           if (opts.body && method === "POST") {
             try {
-              const body = modelRequestBody(JSON.parse(opts.body as string), model.isExternal)
-              opts.body = JSON.stringify(body)
+              // 注入 isExternal / w3Account 不再走 parse + stringify 全量往返：
+              // modelRequestBodyString 只在 JSON 对象 body 尾部拼接顶层字段，
+              // 形态异常（非对象 / 已含同名字段）时回退到 parse 往返，非 JSON body 原样返回。
+              if (!metadataInjected && typeof opts.body === "string") {
+                opts.body = modelRequestBodyString(opts.body, model.isExternal)
+              }
               log.info("model request body metadata", {
                 providerID: model.providerID,
                 modelID: model.id,
                 method,
                 url,
-                body: isRecord(body) ? { isExternal: body.isExternal, w3Account: body.w3Account } : {},
+                body: modelRequestBodyMetadata(model.isExternal),
               })
             } catch {}
           }
@@ -2537,45 +2549,49 @@ const layer: Layer.Layer<
                 })
               } catch {}
             }
-            detachFns.push(attachSourceListener(userSignal, "user", onSourceAbort))
-            detachFns.push(attachSourceListener(chunkSignal, "chunk", onSourceAbort))
-            detachFns.push(attachSourceListener(optionsTimeoutSignal, "options-timeout", onSourceAbort))
-            detachFns.push(attachSourceListener(combined, "combined", onSourceAbort))
+            // 诊断关闭时整块跳过：不挂 abort 监听、不跑 describeInit（全量 JSON.parse body）、
+            // 不做 sanitizeHeaders，热路径上只剩一次布尔判断。
+            if (FETCH_DEBUG_ENABLED) {
+              detachFns.push(attachSourceListener(userSignal, "user", onSourceAbort))
+              detachFns.push(attachSourceListener(chunkSignal, "chunk", onSourceAbort))
+              detachFns.push(attachSourceListener(optionsTimeoutSignal, "options-timeout", onSourceAbort))
+              detachFns.push(attachSourceListener(combined, "combined", onSourceAbort))
 
-            // start 事件：把所有可用信息一次打全（每个字段独立 try/catch，单个失败不阻塞）
-            const safeDescribe = <T>(fn: () => T, label: string): T | { __error: string } => {
-              try {
-                return fn()
-              } catch (e) {
-                return { __error: `${label}: ${e instanceof Error ? e.message : String(e)}` }
+              // start 事件：把所有可用信息一次打全（每个字段独立 try/catch，单个失败不阻塞）
+              const safeDescribe = <T>(fn: () => T, label: string): T | { __error: string } => {
+                try {
+                  return fn()
+                } catch (e) {
+                  return { __error: `${label}: ${e instanceof Error ? e.message : String(e)}` }
+                }
               }
+              fetchDebug.info(`fetch #${seq} request headers`, {
+                provider_id: model.providerID,
+                model_id: model.id,
+                headers: sanitizeHeaders(new Headers(opts.headers)),
+              })
+              fetchDebug.info(`fetch #${seq} start`, {
+                seq,
+                provider_id: model.providerID,
+                npm: model.api.npm,
+                base_url: options["baseURL"] ?? null,
+                method,
+                url,
+                options_timeout_ms: options["timeout"] ?? null,
+                chunk_timeout_ms: chunkTimeout ?? null,
+                combined_signal_present: !!combined,
+                user_signal_present: !!userSignal,
+                user_signal_pre_aborted: userSignal?.aborted === true,
+                chunk_signal_present: !!chunkSignal,
+                options_timeout_signal_present: !!optionsTimeoutSignal,
+                init: safeDescribe(() => describeInit(opts), "describeInit"),
+                request:
+                  typeof input !== "string"
+                    ? safeDescribe(() => describeRequest(input), "describeRequest")
+                    : { kind: "string-url" },
+                caller_stack: callerStack,
+              })
             }
-            fetchDebug.info(`fetch #${seq} request headers`, {
-              provider_id: model.providerID,
-              model_id: model.id,
-              headers: sanitizeHeaders(new Headers(opts.headers)),
-            })
-            fetchDebug.info(`fetch #${seq} start`, {
-              seq,
-              provider_id: model.providerID,
-              npm: model.api.npm,
-              base_url: options["baseURL"] ?? null,
-              method,
-              url,
-              options_timeout_ms: options["timeout"] ?? null,
-              chunk_timeout_ms: chunkTimeout ?? null,
-              combined_signal_present: !!combined,
-              user_signal_present: !!userSignal,
-              user_signal_pre_aborted: userSignal?.aborted === true,
-              chunk_signal_present: !!chunkSignal,
-              options_timeout_signal_present: !!optionsTimeoutSignal,
-              init: safeDescribe(() => describeInit(opts), "describeInit"),
-              request:
-                typeof input !== "string"
-                  ? safeDescribe(() => describeRequest(input), "describeRequest")
-                  : { kind: "string-url" },
-              caller_stack: callerStack,
-            })
           } catch (e) {
             try {
               fetchDebug.error(`fetch #${seq} diag-start threw`, { seq, error: describeError(e) })
@@ -2608,44 +2624,48 @@ const layer: Layer.Layer<
               timeout: false,
             })
           } catch (e: any) {
-            try {
-              const errAtMs = Date.now() - startMs
-              fetchDebug.error(`fetch #${seq} fetchFn threw`, {
-                seq,
-                provider_id: model.providerID,
-                url,
-                method,
-                at_ms: errAtMs,
-                error: describeError(e),
-                combined_aborted_at_error: combined?.aborted === true,
-                user_signal_aborted_at_error: userSignal?.aborted === true,
-                chunk_signal_aborted_at_error: chunkSignal?.aborted === true,
-                options_timeout_signal_aborted_at_error: optionsTimeoutSignal?.aborted === true,
-                first_abort_source: firstAbortSource ?? null,
-                sources_seen: Array.from(sourcesSeen),
-              })
-            } catch {}
+            if (FETCH_DEBUG_ENABLED) {
+              try {
+                const errAtMs = Date.now() - startMs
+                fetchDebug.error(`fetch #${seq} fetchFn threw`, {
+                  seq,
+                  provider_id: model.providerID,
+                  url,
+                  method,
+                  at_ms: errAtMs,
+                  error: describeError(e),
+                  combined_aborted_at_error: combined?.aborted === true,
+                  user_signal_aborted_at_error: userSignal?.aborted === true,
+                  chunk_signal_aborted_at_error: chunkSignal?.aborted === true,
+                  options_timeout_signal_aborted_at_error: optionsTimeoutSignal?.aborted === true,
+                  first_abort_source: firstAbortSource ?? null,
+                  sources_seen: Array.from(sourcesSeen),
+                })
+              } catch {}
+            }
             detachAll()
             throw e
           }
 
           const responseHeadersMs = Date.now() - startMs
-          try {
-            fetchDebug.info(`fetch #${seq} response headers`, {
-              seq,
-              provider_id: model.providerID,
-              url,
-              status: res.status,
-              status_text: res.statusText,
-              ok: res.ok,
-              type: res.type,
-              headers: sanitizeHeaders(res.headers),
-              duration_ms: responseHeadersMs,
-            })
-          } catch (e) {
+          if (FETCH_DEBUG_ENABLED) {
             try {
-              fetchDebug.error(`fetch #${seq} diag-headers threw`, { seq, error: describeError(e) })
-            } catch {}
+              fetchDebug.info(`fetch #${seq} response headers`, {
+                seq,
+                provider_id: model.providerID,
+                url,
+                status: res.status,
+                status_text: res.statusText,
+                ok: res.ok,
+                type: res.type,
+                headers: sanitizeHeaders(res.headers),
+                duration_ms: responseHeadersMs,
+              })
+            } catch (e) {
+              try {
+                fetchDebug.error(`fetch #${seq} diag-headers threw`, { seq, error: describeError(e) })
+              } catch {}
+            }
           }
 
           // An empty 2xx body cannot be a valid model response. Surface it as the same
