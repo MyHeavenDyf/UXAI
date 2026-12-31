@@ -16,7 +16,7 @@
 | 已知环境限制(不测) | Studio 图像生成(dev 渠道指向 `localhost:3000` 本地 mock 未运行)、语音输入(无麦克风)、真实账号登录登出、打包版更新流 |
 | 0.4 专属注意 | workflow 家族已被 0.4 移除(§1.6);压缩策略走新语义(`headroomTokens`/`quoteRatio`,存量迁移已验);团队模式启用改 profile 级(README),团队用例需确认开关行为 |
 
-状态标记:✅ = 通过;⚠ = 已测未过(缺陷入台账);◐ = 部分覆盖/阻塞;⬜ = 待测。R1 见第十四批。
+状态标记:✅ = 通过;⚠ = 已测未过(缺陷入台账);◐ = 部分覆盖/阻塞;⬜ = 待测。R1/R2 见第十四批(R2 的 goal 面板冻结根因——httpapi SSE 实时投递——已修,commit 985d76086)。
 
 ## 1. Agent 七能力域(对齐能力分界表)
 
@@ -35,9 +35,9 @@
 
 ### 1.2 Goal 目标
 
-- ⬜ `/goal` 设定目标→goal 面板渲染(轮次/进度)
-- ⬜ goal 驱动多轮执行直至完成/终止(goal-round-driver)
-- ⬜ 控制面 `/experimental/runtime/session/{id}/goal` 读桥
+- ✅ /goal 设定目标(R2:命令面创建→goal/change 事件链→面板渲染→三轮驱动→文件落盘)
+- ✅ goal 驱动多轮(R2:3 轮 goal-round 注入循环,零人工,update_goal complete 收束)
+- ✅ 控制面 goal 读桥(R2:200 且与 journal 逐字段一致;附 goals 集合端点)
 
 ### 1.3 Plan Mode 计划模式(M16 已建)
 
