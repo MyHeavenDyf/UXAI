@@ -89,7 +89,7 @@ test("detectDesignInput recognizes pure preview requests and preserves key forma
     ["请预览设计稿 AbCd1234", "AbCd1234"],
     ["传送口令 AbCd1234 仅需预览", "AbCd1234"],
   ]) {
-    expect(detectDesignInput(text)).toEqual({ input, pure: true, direct: true })
+    expect(detectDesignInput(text)).toEqual({ input, pure: true })
   }
 })
 
@@ -101,7 +101,7 @@ test("detectDesignInput separates compound edits from pure previews and ignores 
     "AbCd1234 获取设计稿并预览，把标题改成 Hello World！",
     "AbCd1234 获取设计稿，转换为 Vue",
   ]) {
-    expect(detectDesignInput(text)).toEqual({ input: "AbCd1234", pure: false, direct: true })
+    expect(detectDesignInput(text)).toEqual({ input: "AbCd1234", pure: false })
   }
   for (const text of [
     "AbCd1234",
@@ -118,16 +118,35 @@ test("detectDesignInput separates compound edits from pure previews and ignores 
     "获取设计数据 AbCd1234.zip",
     "```\n传送口令 AbCd1234\n```",
   ]) {
-    expect(detectDesignInput(text)?.direct).not.toBe(true)
+    expect(detectDesignInput(text)?.pure).not.toBe(true)
   }
+})
+
+test("only standalone previews may supply an omitted design key", () => {
+  const part = { type: "text", text: `##${code}## 下载设计稿` }
+  for (const transfer of [
+    detectTransfer([{ ...part, text: part.text + "，有权限才执行" }], []),
+    detectTransfer([part, { type: "file" }], []),
+    detectTransfer([part], ["review"]),
+    detectTransfer([{ ...part, metadata: { designSystem: "custom" } }], []),
+    detectTransfer([part], [], "json_schema"),
+  ]) {
+    expect(transfer?.direct).not.toBe(true)
+    expect(prepareToolArgs(transfer, {}, "/workspace")).toEqual({})
+  }
+  const transfer = detectTransfer([part], [])
+  expect(transfer?.direct).toBe(true)
+  expect(prepareToolArgs(transfer, { input: "Other123" }, "/workspace")).toEqual({ input: "Other123" })
 })
 
 test("binding a design key preserves the MCP download mode even when the request mentions HTML", () => {
   const input = `##${code}##`
   for (const args of [{ downloadOnly: true }, { downloadOnly: false }, {}]) {
-    const transfer = detectTransfer([{ type: "text", text: `${input} 下载设计稿，不生成 HTML` }], [])
+    const transfer = detectTransfer([{ type: "text", text: `${input} 预览 HTML` }], [])
     expect(prepareToolArgs(transfer, args, "/workspace")).toEqual({ ...args, input, projectRoot: "/workspace" })
   }
+  const only = detectTransfer([{ type: "text", text: `${input} 下载设计稿，不生成 HTML` }], [])
+  expect(prepareToolArgs(only, { input, downloadOnly: true }, "/workspace").downloadOnly).toBe(true)
 })
 
 test("fileKey conversion imports only the emitted page and excludes the key, SDK files and stale siblings", async () => {

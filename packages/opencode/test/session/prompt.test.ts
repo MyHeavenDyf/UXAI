@@ -3505,6 +3505,35 @@ const designTools = Effect.fnUntraced(function* (sessionID: SessionID) {
 })
 
 itDesign.live(
+  "Octo first message keeps the design code out of the session title and title model",
+  () => provideTmpdirServer(
+    Effect.fnUntraced(function* ({ dir, llm }) {
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const chat = yield* sessions.create({ permission: [{ permission: "*", pattern: "*", action: "allow" }] })
+      yield* Effect.promise(() => Bun.write(path.join(dir, ".octo", "AbCd1234", "index.html"), "page"))
+      yield* llm.pushMatch((hit) => JSON.stringify(hit.body).includes("生成一个中文标题"), reply().text(" "))
+      yield* llm.tool(designTool, { projectRoot: dir, input: "##AbCd1234##" })
+      yield* prompt.prompt({
+        sessionID: chat.id, agent: "octo_design", model: ref,
+        parts: [{ type: "text", text: "下载设计稿 ##AbCd1234##", metadata: { octoDesignScope: "project" } }],
+      })
+      const info = yield* sessions.get(chat.id).pipe(
+        Effect.delay("10 millis"), Effect.repeat({ until: (s) => !Session.isDefaultTitle(s.title), times: 100 }),
+      )
+      expect(info.title).toContain("设计稿")
+      expect(info.title).not.toContain("AbCd1234")
+      for (const hit of yield* llm.hits) {
+        const body = JSON.stringify(hit.body)
+        if (body.includes("生成一个中文标题")) expect(body).not.toContain("AbCd1234")
+      }
+    }),
+    { git: true, config: providerCfg },
+  ),
+  30_000,
+)
+
+itDesign.live(
   "Octo bare input survives delegation and both agents stop at the persisted HTML preview",
   () =>
     provideTmpdirServer(
@@ -3740,13 +3769,15 @@ itDesign.live(
         yield* llm.push(httpError(500, "summary unavailable"))
         const reply = yield* prompt.prompt({
           ...request,
-          parts: [{ type: "text", text: "先写 notes.txt，再获取设计数据 d4Sc9e87，把导航改成深色", metadata }],
+          parts: [{ type: "text", text: `先写 notes.txt，再获取设计数据 d4Sc9e87，把导航改成深色，参照 .octo/${chat.id}/uploads/旧版对照.md 和 .octo/${chat.id}/uploads/规则.yaml`, metadata }],
         })
         expect(reply.info).toMatchObject({ role: "assistant", finish: "stop" })
         if (reply.info.role === "assistant") expect(reply.info.error).toBeUndefined()
         expect(yield* Effect.promise(() => Bun.file(path.join(dir, "notes.txt")).text())).toBe("private note body")
         for (const text of [JSON.stringify((yield* llm.inputs).at(-1)?.messages), JSON.stringify(reply.parts)]) {
           expect(text).toContain("write notes.txt")
+          expect(text).toContain("旧版对照.md")
+          expect(text).toContain("规则.yaml")
           expect(text).not.toMatch(/d4Sc9e87|private note body|\.octo\//)
         }
         expect(reply.parts).toContainEqual(
@@ -3929,6 +3960,11 @@ itDesign.live(
               ],
             })
             expect(reply.parts).toContainEqual(expect.objectContaining({ type: "text", text: expect.stringContaining("尚未处理附件中的需求") }))
+            const inputs = yield* llm.inputs
+            expect(inputs[0].tool_choice).not.toBe("required")
+            expect(inputs[2].tool_choice).not.toBe("required")
+            expect(JSON.stringify(inputs[2].tools)).toContain('"name":"read"')
+            expect(JSON.stringify(inputs[3].messages)).toContain("需求.txt")
             const done = yield* designTools(chat.id)
             const downloads = done.filter((part) => part.tool === designTool)
             expect(downloads).toHaveLength(2)

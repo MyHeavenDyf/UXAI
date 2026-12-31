@@ -20,10 +20,9 @@ const download = /^(?:获取|下载|拉取|导入)(?:一下|下)?(?:这个|这�
 const convert = /^(?:并且|并|然后|再)?(?:直接)?(?:按(?:照)?(?:原稿|设计稿|原图))?(?:原样)?(?:生成|转为|转成|转换为|转换成|还原为|还原成)(?:一个|一份)?html5?(?:页面|文件)?/i
 const preview = /^(?:并且|并|然后|再|和)?(?:直接|仅需|只要)?(?:在?右侧)?(?:打开)?预览(?:一下)?(?:设计稿|原稿|页面|html5?(?:页面|文件)?)?(?:即可)?/i
 const separators = /[\s，,。！!：:、;；]/g
-const uncertain = /[?？]|什么|为何|怎么|如何|能否|可否|是否|不要|别|只要|仅需|无需|[吗呢][。！!]*$|\[附件\]/
 
-export type DesignRequest = { input: string; pure: boolean; direct: boolean }
-export type DesignTransfer = DesignRequest & { standalone: boolean; bound: boolean }
+export type DesignRequest = { input: string; pure: boolean }
+export type DesignTransfer = { input: string; direct: boolean; bound: boolean }
 
 export type OctoDesignPreview = {
   id: string
@@ -66,6 +65,7 @@ export type Request = Context & {
 type PromptPartLike = {
   type: string
   text?: string
+  filename?: string
   synthetic?: boolean
   ignored?: boolean
   metadata?: Record<string, unknown>
@@ -111,18 +111,13 @@ export function detectDesignInput(text: string): DesignRequest | undefined {
   const input = keys[0]
   const explicit = message !== text || input.startsWith("##")
   if (!explicit && !/设计|原稿/.test(message)) return
-  const raw = message.replaceAll(input, "").trim().replace(/\.$/, "")
-  const request = raw
+  const request = message.replaceAll(input, "").trim().replace(/\.$/, "")
     .replace(separators, "")
     .replace(/^(?:请|麻烦)?(?:帮我|帮忙|给我)?(?:先)?(?:通过|使用|根据|用)?(?:这个|这份)?/, "")
   const action = request.replace(download, "").replace(/^(?:下载|获取)(?=$|并|然后|再)/, "")
   const tail = action.replace(convert, "").replace(preview, "")
   const known = explicit || download.test(request) || /^预览(?:一下)?设计稿$/.test(request)
-  if (known && !tail) return { input, pure: true, direct: true }
-  if (!known || tail === request || uncertain.test(raw)) return { input, pure: false, direct: false }
-  const start = Array.from(raw.matchAll(/[^\s，,。！!：:、;；]/g)).at(-tail.length)?.index
-  const boundary = /[，,。！!、;；\n]\s*$/.test(raw.slice(0, start)) || /^(?:并|然后|再)/.test(tail)
-  return { input, pure: false, direct: boundary }
+  return { input, pure: known && !tail }
 }
 
 export function isResourceLibrary(value: unknown) {
@@ -159,41 +154,57 @@ export function detectTransfer(
   if (typeof visible === "string" && visible.trim() && clean(visible) !== text) return undefined
   const detected = detectDesignInput(text)
   if (!detected) return undefined
-  const standalone =
+  const direct =
+    detected.pure &&
+    parts.length === 1 &&
     !skills.length &&
     formatType !== "json_schema" &&
-    !parts.some(
-      (item) =>
-        item.type !== "text" ||
-        item.metadata?.command ||
-        item.metadata?.designSystem ||
-        (item.synthetic && typeof item.text === "string" && item.text.trim()) ||
-        (typeof item.text === "string" && /^\[Resource Library\]\s*$/m.test(item.text)),
-    )
-  return { ...detected, standalone, bound: false }
+    !part.metadata?.command &&
+    !part.metadata?.designSystem
+  return { input: detected.input, direct, bound: false }
 }
 
 // 仅当明确为纯下载/原样预览且无附加指令/技能/附件时跳过总结直停；其余情况走一次无工具总结。
 export function canStopDirectly(turn: DesignTurn | undefined) {
-  return !!turn?.transfer?.pure && turn.transfer.standalone && turn.transfer.bound
+  return !!turn?.transfer?.direct && turn.transfer.bound
 }
 
 // Keep the actual MCP source in memory only. Commands and delegated downloads may have no detected transfer.
 function redact(turn: DesignTurn, text: string) {
   const masked = text.replace(/##[\w-]{8}##/g, "设计稿")
-    .replace(/(?:[^\s，。；、"'`]*[/\\])?\.octo\b(?:[/\\][^\s，。；、"'`]*)?/gi, "设计稿")
+    .replace(/(?:[^\s，。；、"'`]*[/\\])?\.octo\b(?:[/\\][^\s，。；、"'`]*)?/gi, (file) =>
+      /\.octo[/\\][\w-]+[/\\](?:uploads|outputs)[/\\]/i.test(file) ? path.win32.basename(file) : "设计稿")
   return turn.sourceCode ? masked.replace(new RegExp(turn.sourceCode, "gi"), "设计稿") : masked
 }
 
-export function summaryRequest(turn: DesignTurn, parts: readonly PromptPartLike[]) {
-  const text = turn.preview?.commandText ?? parts
+function requestText(turn: DesignTurn | undefined, parts: readonly PromptPartLike[]) {
+  return turn?.preview?.commandText ?? parts
     .filter((p) => p.type === "text" && !p.synthetic && !p.ignored)
     .map((p) => typeof p.metadata?.displayText === "string" && p.metadata.displayText.trim()
       ? p.metadata.displayText : p.text?.replace(folderPrefix, ""))
     .join("\n")
+}
+
+// A title can be generated before the MCP has finished. Never give a title model the transfer code.
+export function localTitle(turn: DesignTurn | undefined, parts: readonly PromptPartLike[]) {
+  const text = requestText(turn, parts)
+  const input = turn?.transfer?.input ?? detectDesignInput(text)?.input
+  if (!input && !/##[\w-]{8}##/.test(text)) return
+  const title = redact({ sourceCode: inputCode(input ?? "") }, input ? text.replaceAll(input, "") : text)
+  return title.replace(/\s+/g, " ").trim() || "设计稿预览"
+}
+
+export function summaryRequest(turn: DesignTurn, parts: readonly PromptPartLike[]) {
+  const text = requestText(turn, parts)
+  const files = parts.flatMap((part) => {
+    if (part.type === "file" && part.filename) return [path.win32.basename(part.filename)]
+    if (!part.synthetic || !part.text || !/^\[(附件|引用文件)\]/.test(part.text)) return []
+    return Array.from(part.text.matchAll(/^- (.+?): /gm), (m) => path.win32.basename(m[1]))
+  })
+  const attachments = files.length ? "\n附件：" + [...new Set(files)].join("、") : ""
   const completed = turn.preview?.completed
   const facts = completed?.size ? "\n\n本轮已执行的工具操作\n- " + [...completed].join("\n- ") : ""
-  return redact(turn, text.trim() + facts)
+  return redact(turn, text.trim() + attachments + facts)
 }
 
 export function deliveryText(turn: DesignTurn, request: string, summary: string | undefined, child: boolean) {
@@ -212,18 +223,11 @@ export function prepareToolArgs(
   requestedArgs: unknown,
   directory: string,
 ): Record<string, unknown> {
-  const input = record(requestedArgs)
-  const initial =
-    transfer &&
-    !transfer.bound &&
-    !input.file &&
-    !input.task &&
-    (transfer.direct || input.input === transfer.input)
-      ? transfer
-      : undefined
-  if (!initial) return structuredClone(input)
-  initial.bound = true
-  return { ...structuredClone(input), input: initial.input, projectRoot: directory }
+  const args = structuredClone(record(requestedArgs))
+  if (!transfer?.direct || transfer.bound || args.file || args.task) return args
+  if (args.input !== undefined && args.input !== transfer.input) return args
+  transfer.bound = true
+  return { ...args, input: transfer.input, projectRoot: directory }
 }
 
 export function replyText(content: ReadonlyArray<{ type: string; text?: string }>) {

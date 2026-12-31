@@ -319,7 +319,7 @@ export const layer = Layer.effect(
       const current = yield* sessions.get(sessionID).pipe(Effect.option)
       if (Option.isSome(current) && !current.value.parentID && Session.isDefaultTitle(current.value.title)) {
         const firstUser = (yield* sessions.messages({ sessionID })).find(isRealTitleMessage)
-        if (firstUser) yield* applyTitle(sessionID, fallbackTitle(firstUser))
+        if (firstUser) yield* applyTitle(sessionID, designTitle(firstUser) ?? fallbackTitle(firstUser))
       }
       return true
     })
@@ -561,6 +561,12 @@ export const layer = Layer.effect(
       )
     }
 
+    function designTitle(message: MessageV2.WithParts) {
+      const turn = designTurns.get(message.info.id)
+      if (!turn?.preview && !OctoDesignImport.isDesignAgent(message.info.agent)) return
+      return OctoDesignImport.localTitle(turn, message.parts)?.slice(0, TITLE_MAX)
+    }
+
     function fallbackTitle(message: MessageV2.WithParts) {
       const parts = message.parts.filter((part) => !("synthetic" in part && part.synthetic))
       const text =
@@ -597,6 +603,11 @@ export const layer = Layer.effect(
       const idx = input.history.findIndex(isRealTitleMessage)
       const firstUser = input.history[idx]
       if (!firstUser || firstUser.info.role !== "user") return
+      const local = designTitle(firstUser)
+      if (local) {
+        yield* applyTitle(input.session.id, local)
+        return
+      }
 
       const startedAt = Date.now()
       const generated =
@@ -971,7 +982,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             // Keep the tracked request snapshot separate from mutable execution arguments.
             const args = artifactTracking ? structuredClone(requestedArgs) : requestedArgs
             if (turn?.delivered) return Promise.resolve(skipped)
-            if (transfer?.pure && transfer.standalone && item.id === "skill" && OctoDesignImport.isResourceLibrary(record(args).name)) {
+            if (transfer?.direct && item.id === "skill" && OctoDesignImport.isResourceLibrary(record(args).name)) {
               return Promise.resolve({
                 title: "未加载设计资源库",
                 metadata: {},
@@ -1342,7 +1353,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           Effect.gen(function* () {
             if (fetchDesign) return
             const agent = input.agent
-            if (!transfer?.pure || !transfer.standalone) return yield* sys.skills(agent)
+            if (!transfer?.direct) return yield* sys.skills(agent)
             if (Permission.disabled(["skill"], agent.permission).has("skill")) return
             // Restrict only this prompt. Resolve aliases from the cached skill inventory.
             const deny = (yield* skill.all()).filter((s) => OctoDesignImport.isResourceLibrary(s.name))
