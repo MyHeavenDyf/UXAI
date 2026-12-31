@@ -11,6 +11,7 @@ import {
   hasDeliveredPreview,
   importOctoDesign,
   prepareToolArgs,
+  previewResult,
   replyText,
 } from "@/session/octo-design-import"
 import { tmpdir } from "../fixture/fixture"
@@ -502,6 +503,61 @@ test("copies only listed shared assets without overwriting page-local names or c
   expect(await Bun.file(path.join(dir, "shared/assets/css/a b.css")).text()).toBe("body{}")
   expect(await Bun.file(path.join(dir, "shared/assets/other.png")).exists()).toBe(false)
   expect(await Bun.file(path.join(dir, "shared/assets/图.svg")).text()).toBe("shared")
+})
+
+test("keeps a stylesheet's shared image under the preview ticket even when the manifest lists it first", async () => {
+  await using tmp = await tmpdir()
+  const source = path.join(tmp.path, ".octo", code)
+  const css = "body{background:url('../../assets/hero.svg?size=2#icon')}"
+  await Bun.write(path.join(source, "landing/index.html"), '<link rel="stylesheet" href="./styles/site.css">')
+  await Bun.write(path.join(source, "landing/styles/site.css"), css)
+  await Bun.write(path.join(source, "assets/hero.svg"), "hero")
+  const result = await previewResult(request(tmp.path, ["assets/hero.svg", "landing/index.html", "landing/styles/site.css"]))
+  expect(result?.preview.path).toBe("D2C_landing/index.html")
+  const dir = path.join(tmp.path, ".octo", sessionID, "outputs", "D2C_landing")
+  const copy = await Bun.file(path.join(dir, "styles/site.css")).text()
+  expect(copy).toBe("body{background:url('../shared/assets/hero.svg?size=2#icon')}")
+  const ticket = "http://localhost/artifact/d2c/t/ticket/"
+  expect(new URL(copy.split("'")[1], ticket + "styles/site.css").href).toBe(ticket + "shared/assets/hero.svg?size=2#icon")
+  expect(await Bun.file(path.join(dir, "shared/assets/hero.svg")).text()).toBe("hero")
+  expect(await Bun.file(path.join(source, "landing/styles/site.css")).text()).toBe(css)
+})
+
+test("rebases shared imports and URLs in nested page assets without changing page-local references", async () => {
+  await using tmp = await tmpdir()
+  const source = path.join(tmp.path, ".octo", code)
+  const css = '@import "../../../assets/a%20b.css"; .a{background:url( ../../../assets/a.svg ),url(../a.svg)}'
+  await Bun.write(path.join(source, "landing/index.html"), '<link rel="stylesheet" href="assets/themes/dark.css">')
+  await Bun.write(path.join(source, "landing/assets/themes/dark.css"), css)
+  await Bun.write(path.join(source, "landing/assets/a.svg"), "local")
+  await Bun.write(path.join(source, "assets/a.svg"), "shared")
+  await Bun.write(path.join(source, "assets/a b.css"), ".b{background:url(a.svg)}")
+  const result = await importOctoDesign(request(tmp.path, ["landing/index.html", "assets/a.svg", "assets/a b.css"]))
+  const dir = path.dirname(path.join(tmp.path, ".octo", sessionID, "outputs", result!.path))
+  expect(await Bun.file(path.join(dir, "assets/themes/dark.css")).text()).toBe(css.replaceAll("../../../", "../../shared/"))
+  expect(await Bun.file(path.join(dir, "shared/assets/a b.css")).text()).toBe(".b{background:url(a.svg)}")
+  expect(await Bun.file(path.join(dir, "assets/a.svg")).text()).toBe("local")
+  expect(await Bun.file(path.join(dir, "shared/assets/a.svg")).text()).toBe("shared")
+})
+
+test("falls back to the MCP result for unsafe, unlisted or conflicting stylesheet resources", async () => {
+  await using tmp = await tmpdir()
+  const source = path.join(tmp.path, ".octo", code)
+  const files = ["landing/index.html", "landing/site.css"]
+  const req = request(tmp.path, [...files, "assets/a.svg"])
+  await Bun.write(path.join(source, "landing/index.html"), '<link rel="stylesheet" href="site.css">')
+  await Bun.write(path.join(source, "assets/a.svg"), "shared")
+  for (const url of ["../../assets/a.svg", "../assets/%2e%2e/a.svg", "../assets/sub%2fa.svg", "../assets/b.svg"]) {
+    await Bun.write(path.join(source, "landing/site.css"), `body{background:url(${url})}`)
+    expect(await previewResult(req)).toBeUndefined()
+  }
+  await Bun.write(path.join(source, "landing/site.css"), "body{background:url(../assets/a.svg)}")
+  expect(await previewResult(request(tmp.path, files))).toBeUndefined()
+  await Bun.write(path.join(source, "landing/shared/assets/a.svg"), "local")
+  expect(await previewResult(request(tmp.path, [...files, "assets/a.svg", "landing/shared/assets/a.svg"]))).toBeUndefined()
+  await fs.link(path.join(source, "assets/a.svg"), path.join(tmp.path, "outside.svg"))
+  expect(await previewResult(req)).toBeUndefined()
+  expect(await fs.readdir(path.join(tmp.path, ".octo", sessionID, "outputs"))).toEqual([])
 })
 
 test("rejects missing, unlisted, unsupported and linked shared assets before publishing", async () => {

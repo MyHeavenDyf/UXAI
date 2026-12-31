@@ -370,7 +370,7 @@ async function directory(root: string, segments: string[], create = false) {
   return dir
 }
 
-async function copyAssets(src: string, dest: string) {
+async function copyAssets(src: string, dest: string, copy: (file: string, target: string) => Promise<void>) {
   await fs.mkdir(dest)
   for (const entry of await fs.readdir(src)) {
     if (entry.startsWith(".")) continue
@@ -380,10 +380,10 @@ async function copyAssets(src: string, dest: string) {
     const info = await stat(file)
     if (!info) throw invalid()
     if (info.isDirectory()) {
-      await copyAssets(file, target)
+      await copyAssets(file, target, copy)
       continue
     }
-    await fs.copyFile(file, target, constants.COPYFILE_EXCL)
+    await copy(file, target)
   }
 }
 
@@ -436,13 +436,19 @@ function resultFiles(req: Request, code: string) {
 async function copyPage(page: string, files: string[], stage: string) {
   const bytes = await fs.readFile(path.join(page, htmlEntry))
   const shared = new Set<string>()
+  function requireShared(value: string) {
+    // 只复制下载清单内同级 assets 中的资源，单独存放以免覆盖页面自己的 assets。
+    if (!shared.size) {
+      for (const file of files) {
+        const [parent, folder, ...parts] = file.split(path.sep)
+        if (parent === ".." && folder === "assets" && !parts.some(excluded) && isResource(file)) shared.add(file)
+      }
+    }
+    const url = value.split(/[?#]/, 1)[0]
+    if (/%2f|%5c/i.test(url) || !shared.has(decodeURIComponent(url).split("/").join(path.sep))) throw invalid()
+  }
   let html: string | Buffer = bytes
   if (bytes.includes("../assets/")) {
-    // 只复制下载清单内同级 assets 中的资源，单独存放以免覆盖页面自己的 assets。
-    for (const file of files) {
-      const [parent, folder, ...parts] = file.split(path.sep)
-      if (parent === ".." && folder === "assets" && !parts.some(excluded) && isResource(file)) shared.add(file)
-    }
     const { Parser } = await import("htmlparser2")
     const source = new TextDecoder("utf-8", { fatal: true }).decode(bytes)
     const chunks: string[] = []
@@ -453,10 +459,7 @@ async function copyPage(page: string, files: string[], stage: string) {
       },
       onattribute(name, value) {
         if (!["src", "href", "poster"].includes(name) || !value.startsWith("../assets/")) return
-        const url = value.split(/[?#]/, 1)[0]
-        if (/%2f|%5c/i.test(url)) throw invalid()
-        const file = decodeURIComponent(url).split("/").join(path.sep)
-        if (!shared.has(file)) throw invalid()
+        requireShared(value)
         const start = source.indexOf("../assets/", parser.startIndex)
         if (start < 0 || start > parser.endIndex) throw invalid()
         chunks.push(source.slice(offset, start), "shared")
@@ -469,22 +472,46 @@ async function copyPage(page: string, files: string[], stage: string) {
     if (html.includes("../assets/")) throw invalid()
   }
   await fs.writeFile(path.join(stage, htmlEntry), html, { flag: "wx" })
+  async function copy(file: string, target: string) {
+    if (!/\.css$/i.test(file)) return fs.copyFile(file, target, constants.COPYFILE_EXCL)
+    const bytes = await fs.readFile(file)
+    // 相对于样式表回到页面根目录，再多退一级才是共享资源。页面自己的 ../assets/ 不变。
+    const up = "../".repeat(path.relative(page, file).split(path.sep).length - 1)
+    const prefix = up + "../assets/"
+    if (!bytes.includes(prefix)) return fs.writeFile(target, bytes, { flag: "wx" })
+    const css = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes)
+    const result = css.replace(
+      /\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\burl\(\s*(["']?)([^"')]+?)\1\s*\)|@import\s*(["'])([^"']+)\3/gi,
+      (match, _, url: string, _quote, imported: string) => {
+        const value = url ?? imported
+        if (!value?.startsWith(prefix)) return match
+        requireShared(value.slice(up.length))
+        return match.replace(prefix, up + "shared/assets/")
+      },
+    )
+    if (result.includes(prefix)) throw invalid()
+    await fs.writeFile(target, result, { flag: "wx" })
+  }
   const assets = path.join(page, "assets")
-  if ((await stat(assets))?.isDirectory()) await copyAssets(assets, path.join(stage, "assets"))
-  for (const file of files) {
-    const common = shared.has(file)
-    const parts = file.split(path.sep).slice(common ? 1 : 0)
-    if (parts.some(excluded)) continue
-    if (!common && parts[0] === "assets") {
-      if (!(await stat(path.join(stage, file)))) throw invalid()
-      continue
+  if ((await stat(assets))?.isDirectory()) await copyAssets(assets, path.join(stage, "assets"), copy)
+  // 先处理页面内的所有样式表，再复制它们和 HTML 需要的共享资源，避免依赖清单顺序。
+  for (const common of [false, true]) {
+    for (const file of common ? shared : files) {
+      const parts = file.split(path.sep).slice(common ? 1 : 0)
+      if (parts.some(excluded)) continue
+      if (!common && parts[0] === "assets") {
+        if (!(await stat(path.join(stage, file)))) throw invalid()
+        continue
+      }
+      if (!isResource(file)) continue
+      const dirs = parts.slice(0, -1)
+      await directory(common ? path.dirname(page) : page, dirs)
+      if (!(await stat(path.join(page, file)))?.isFile()) throw invalid()
+      const target = await directory(stage, common ? ["shared", ...dirs] : dirs, true)
+      const dest = path.join(target, path.basename(file))
+      if (common) await fs.copyFile(path.join(page, file), dest, constants.COPYFILE_EXCL)
+      else await copy(path.join(page, file), dest)
     }
-    if (!isResource(file)) continue
-    const dirs = parts.slice(0, -1)
-    await directory(common ? path.dirname(page) : page, dirs)
-    if (!(await stat(path.join(page, file)))?.isFile()) throw invalid()
-    const target = await directory(stage, common ? ["shared", ...dirs] : dirs, true)
-    await fs.copyFile(path.join(page, file), path.join(target, path.basename(file)), constants.COPYFILE_EXCL)
   }
 }
 
