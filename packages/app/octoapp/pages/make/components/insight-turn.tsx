@@ -17,7 +17,6 @@ import { createArtifactParser, isTruncatedHtml, repairTruncatedHtml } from "../u
 import { splitOnQuestionForms, type FormSegment, type QuestionForm } from "../utils/question-form"
 import { collectRevertedFiles, buildRevertDraft, revertSkillsFromConfig, revertDocToClipboard, writeRichClipboard, type RevertDraftPart } from "../utils/restore-draft"
 import { dedupeArtifactCards, matchStreamingArtifacts, parseAllArtifactsFromText, scanArtifactHeaders } from "../utils/artifact-cards"
-import { redactDesignPaths } from "../utils/design-preview"
 import {
   collectAssistantTurnSegments,
   collectRecoveryReplyText,
@@ -3093,11 +3092,7 @@ export function InsightTurn(props: {
       {/* 文件操作摘要（生成完成后） */}
       <Show when={processOpen() && !showGenerating() && otherToolCalls().length > 0}>
         <div>
-          <FileOpsSummary
-            calls={otherToolCalls().map((call) =>
-              call.filePath ? { ...call, filePath: redactDesignPaths(call.filePath) } : call,
-            )}
-          />
+          <FileOpsSummary calls={otherToolCalls()} />
         </div>
       </Show>
 

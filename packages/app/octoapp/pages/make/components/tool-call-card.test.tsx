@@ -20,6 +20,7 @@ plugin({
 })
 
 const { ToolCallGroupCard, toolGroupStatus } = await import("./tool-call-card")
+const { FileOpsSummary, deriveFileOps } = await import("./file-ops-summary")
 
 function call(id: string, status: ToolCallStatus = "done", name = "bash"): ToolCallInfo {
   return { id, name, status, input: { command: `cmd-${id}` } }
@@ -53,6 +54,27 @@ test("工具摘要和悬浮提示隐藏设计路径，保留真实参数和普�
     expect(rows[4].title).toBe("src/output/index.html")
     expect(rows[5].textContent).toContain("未找到设计文件或目录")
     expect(tools).toEqual(original)
+  } finally {
+    dispose()
+  }
+})
+
+test("文件摘要按原路径分组，同名设计文件独立计数且标签和悬浮提示隐藏路径", () => {
+  const first = "/work/.octo/ABC123xy/index.html"
+  const tools: ToolCallInfo[] = [
+    { ...call("a", "done", "read"), filePath: first },
+    { ...call("b", "error", "read"), filePath: "/work/.octo/ZYX456ab/index.html" },
+    { ...call("c", "done", "edit"), filePath: first },
+    { ...call("d", "done", "read"), filePath: "src/index.html" },
+  ]
+  expect(deriveFileOps(tools).map((entry) => entry.status)).toEqual(["done", "error", "done"])
+  const container = document.createElement("div")
+  const dispose = render(() => createComponent(FileOpsSummary, { calls: tools }), container)
+  try {
+    expect(container.textContent).toContain("编辑 1 · 读取 3")
+    const rows = [...container.querySelectorAll<HTMLElement>("[title]")]
+    expect(rows.map((row) => row.title)).toEqual(["设计文件 index.html", "设计文件 index.html", "src/index.html"])
+    expect(rows.map((row) => row.querySelector("span")?.textContent)).toEqual(["设计文件 index.html", "设计文件 index.html", "index.html"])
   } finally {
     dispose()
   }

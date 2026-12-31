@@ -1,4 +1,5 @@
 import { createMemo, createSignal, Show, For, type JSX } from "solid-js"
+import { redactDesignPaths } from "../utils/design-preview"
 import type { ToolCallInfo } from "./tool-call-card"
 
 type FileOpKind = "read" | "write" | "edit"
@@ -28,9 +29,10 @@ export function deriveFileOps(calls: ToolCallInfo[]): FileOpEntry[] {
       if (call.status === "error" || call.status === "cancelled" || call.status === "interrupted" || call.status === "unknown") existing.status = "error"
       else if (call.status === "running" && existing.status !== "error") existing.status = "running"
     } else {
+      const path = redactDesignPaths(call.filePath)
       map.set(call.filePath, {
-        path: call.filePath,
-        name: call.filePath.split(/[/\\]/).pop() ?? call.filePath,
+        path,
+        name: path.split(/[/\\]/).pop() ?? path,
         ops: [op],
         status: call.status === "running" ? "running" : call.status === "done" ? "done" : "error",
       })
