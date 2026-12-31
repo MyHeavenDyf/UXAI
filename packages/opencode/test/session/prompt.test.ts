@@ -3638,8 +3638,22 @@ itDesign.live(
   30_000,
 )
 
-itDesign.live(
-  "Octo delivery withdraws a concurrent edit approval but keeps the next ordinary edit usable",
+const probeStarted = defer<void>()
+const probeFinish = defer<void>()
+const concurrentDesign = testEffect(makeHttp(mcpStub(() => ({
+  [designTool]: fixtureDesignTool(),
+  testfixture_probe: {
+    ...fixtureMcpTool(),
+    execute: async () => {
+      probeStarted.resolve()
+      await probeFinish.promise
+      return { content: [{ type: "text" as const, text: "already running finished" }] }
+    },
+  },
+}))))
+
+concurrentDesign.live(
+  "Octo delivery withdraws pending approval, lets running tools finish and keeps the next edit usable",
   () =>
     provideTmpdirServer(
       ({ dir, llm }) => Effect.gen(function* () {
@@ -3648,7 +3662,10 @@ itDesign.live(
         const permission = yield* Permission.Service
         const chat = yield* sessions.create({
           title: "Concurrent design and edit",
-          permission: [designTool, "edit"].map((permission) => ({ permission, pattern: "*", action: "ask" as const })),
+          permission: [
+            ...[designTool, "edit"].map((permission) => ({ permission, pattern: "*", action: "ask" as const })),
+            { permission: "testfixture_probe", pattern: "*", action: "allow" },
+          ],
         })
         const filePath = path.join(dir, "nav.html")
         yield* Effect.promise(() => Bun.write(filePath, "original"))
@@ -3665,6 +3682,7 @@ itDesign.live(
         const tool_calls = [
           { name: designTool, arguments: JSON.stringify({ input: "d4Sc9e87", projectRoot: dir }) },
           { name: "edit", arguments: JSON.stringify(edit) },
+          { name: "testfixture_probe", arguments: JSON.stringify({ mode: "slow" }) },
         ].map((call, index) => ({ index, type: "function", id: "call_" + index, function: call }))
         yield* llm.push(raw({ chunks: [{ choices: [{ delta: { role: "assistant", tool_calls }, finish_reason: "tool_calls" }] }] }))
         yield* llm.text("预览就绪，导航待修改")
@@ -3672,8 +3690,10 @@ itDesign.live(
         const asks = yield* pending(2)
         expect(asks.map((ask) => ask.permission).sort()).toEqual(["edit", designTool])
         const approve = (name: string) => permission.reply({ requestID: asks.find((ask) => ask.permission === name)!.id, reply: "once" })
+        yield* Effect.promise(() => probeStarted.promise).pipe(Effect.timeout("5 seconds"))
         expect(yield* approve(designTool)).toBe(true)
         const waiting = yield* pending(0)
+        probeFinish.resolve()
         const late = yield* approve("edit")
         yield* Fiber.join(first)
         expect(yield* Effect.promise(() => Bun.file(filePath).text())).toBe("original")
@@ -3682,6 +3702,7 @@ itDesign.live(
         const done = yield* designTools(chat.id)
         expect(done.find((p) => p.tool === designTool)?.state.metadata.octoDesignPreview).toBeDefined()
         expect(done.find((p) => p.tool === "edit")?.state.output).toContain("未执行后续操作")
+        expect(done.find((p) => p.tool === "testfixture_probe")?.state.output).toContain("already running finished")
         expect((yield* llm.inputs)[1].tools).toBeUndefined()
 
         yield* llm.tool("edit", edit)
@@ -3730,6 +3751,56 @@ itDesign.live(
         expect(yield* llm.calls).toBe(2)
       }),
       { git: true, config: providerCfg },
+    ),
+  30_000,
+)
+
+itDesign.live(
+  "Octo subtask Skill stops the parent, discards partial summary, lists skipped Skills and reuses the same code",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ dir, llm }) {
+        const { prompt, chat, request } = yield* designSession("Skill import")
+        const metadata = { octoDesignScope: "project" }
+        yield* Effect.promise(() => Bun.write(path.join(dir, ".octo", "AbCd1234", "index.html"), "page"))
+        yield* llm.tool(designTool, { input: "##AbCd1234##", projectRoot: dir })
+        yield* llm.push(reply().text("failed fragment").streamError("connection reset").item())
+        const result = yield* prompt.command({
+          sessionID: chat.id,
+          agent: "octo_make",
+          command: "designimport",
+          model: "test/test-model",
+          arguments: "##AbCd1234## 还原页面并调整导航",
+          parts: [{
+            type: "text", text: "[Artifact Folder] output", synthetic: true,
+            metadata: { ...metadata, octoRemainingSkills: ["B", "C"] },
+          }],
+        })
+        expect(yield* llm.calls).toBe(2)
+        const summary = (yield* llm.inputs)[1]
+        expect(summary.tools).toBeUndefined()
+        expect(JSON.stringify(summary.messages)).toContain("还原页面并调整导航")
+        expect(result.parts).toMatchObject([{
+          type: "text",
+          text: "设计稿已导入，HTML 预览已就绪。\n\n尚未执行的 Skill：/B、/C",
+          metadata: { octo: { designPending: { preview: { path: "output/D2C_设计预览/index.html" } } } },
+        }])
+        yield* llm.text("收到")
+        yield* prompt.prompt({
+          ...request,
+          parts: [{ type: "text", text: "继续修改 ##AbCd1234## 的设计稿，把导航改深色", metadata }],
+        })
+        const followUp = JSON.stringify((yield* llm.inputs).at(-1)?.messages)
+        expect(followUp).toContain(path.join(dir, "output", "D2C_设计预览", "index.html"))
+        expect(followUp).toContain("上一轮已通过 octo-mcp 导入")
+      }),
+      {
+        git: true,
+        config: (url) => ({
+          ...providerCfg(url),
+          command: { designimport: { template: "$ARGUMENTS", agent: "octo_design", subtask: true } },
+        }),
+      },
     ),
   30_000,
 )

@@ -3,7 +3,6 @@ import { rejects } from "node:assert/strict"
 import * as fs from "node:fs/promises"
 import path from "node:path"
 import {
-  DESIGN_TOOL,
   designPendingMetadata,
   detectDesignInput,
   extractDesignPending,
@@ -448,26 +447,54 @@ test("extractDesignPending reads only the immediately preceding turn and hasDeli
     { info: { id: "u3", role: "user" }, parts: [{ type: "text", text: "下一个问题" }] },
   ]
   expect(extractDesignPending(afterNormal, "u3", sessionID, "/repo")).toBeNull()
-  expect(
-    hasDeliveredPreview(
-      { delivered: preview },
-      [
-        { type: "tool", tool: DESIGN_TOOL, state: { status: "completed", metadata: { octoDesignPreview: preview } } },
-        { type: "tool", tool: "read", state: { status: "error", metadata: {} } },
-      ],
-      sessionID,
-      (tool) => tool,
-    ),
-  ).toBe(true)
-  expect(
-    hasDeliveredPreview(
-      { delivered: preview },
-      [
-        { type: "tool", tool: DESIGN_TOOL, state: { status: "completed", metadata: { octoDesignPreview: preview } } },
-        { type: "tool", tool: "read", state: { status: "running", metadata: {} } },
-      ],
-      sessionID,
-      (tool) => tool,
-    ),
-  ).toBe(false)
+  const completed = { type: "tool", state: { status: "completed", metadata: { octoDesignPreview: preview } } }
+  expect(hasDeliveredPreview({}, [completed])).toBe(false)
+  const sibling = (status: string) => ({ type: "tool", state: { status } })
+  expect(hasDeliveredPreview({ delivered: preview }, [completed, sibling("error")])).toBe(true)
+  expect(hasDeliveredPreview({ delivered: preview }, [completed, sibling("running")])).toBe(false)
+  expect(hasDeliveredPreview({ delivered: preview }, [completed, sibling("pending")])).toBe(false)
+})
+
+test("copies only listed shared assets without overwriting page-local names or changing the download", async () => {
+  await using tmp = await tmpdir()
+  const source = path.join(tmp.path, ".octo", code)
+  const html = '<link href="../assets/css/a%20b.css"><img src="../assets/图.svg?size=2#icon"><img src="assets/图.svg">'
+  await Bun.write(path.join(source, "登录/index.html"), html)
+  await Bun.write(path.join(source, "登录/assets/图.svg"), "local")
+  await Bun.write(path.join(source, "assets/css/a b.css"), "body{}")
+  await Bun.write(path.join(source, "assets/图.svg"), "shared")
+  await Bun.write(path.join(source, "assets/other.png"), "other")
+  const result = await importOctoDesign(request(tmp.path, ["登录/index.html", "assets/图.svg", "assets/css/a b.css"]))
+  const copy = path.join(tmp.path, ".octo", sessionID, "outputs", result!.path)
+  const dir = path.dirname(copy)
+  expect(await Bun.file(copy).text()).toBe(html.replaceAll("../assets/", "shared/assets/"))
+  expect(await Bun.file(path.join(source, "登录/index.html")).text()).toBe(html)
+  expect(await Bun.file(path.join(dir, "assets/图.svg")).text()).toBe("local")
+  expect(await Bun.file(path.join(dir, "shared/assets/css/a b.css")).text()).toBe("body{}")
+  expect(await Bun.file(path.join(dir, "shared/assets/other.png")).exists()).toBe(false)
+  expect(await Bun.file(path.join(dir, "shared/assets/图.svg")).text()).toBe("shared")
+})
+
+test("rejects missing, unlisted, unsupported and linked shared assets before publishing", async () => {
+  await using tmp = await tmpdir()
+  const source = path.join(tmp.path, ".octo", code)
+  const entry = path.join(source, "登录/index.html")
+  const req = request(tmp.path, ["登录/index.html", "assets/a.svg"])
+  await Bun.write(entry, '<img src="../assets/a.svg">')
+  await fs.mkdir(path.join(source, "assets"))
+  await rejects(importOctoDesign(req), { code: "copy_failed" })
+  await Bun.write(path.join(source, "assets/a.svg"), "shared")
+  await rejects(importOctoDesign(request(tmp.path, ["登录/index.html"])), { code: "copy_failed" })
+  for (const html of [
+    '<style>body { background:url(../assets/a.svg) }</style>',
+    '<base href="other/"><img src="../assets/a.svg">',
+    '<img src="../assets/%2e%2e/a.svg">',
+  ]) {
+    await Bun.write(entry, html)
+    await rejects(importOctoDesign(req), { code: "copy_failed" })
+  }
+  await Bun.write(entry, '<img src="../assets/a.svg">')
+  await fs.link(path.join(source, "assets/a.svg"), path.join(tmp.path, "outside.svg"))
+  await rejects(importOctoDesign(req), { code: "copy_failed" })
+  expect(await fs.readdir(path.join(tmp.path, ".octo", sessionID, "outputs"))).toEqual([])
 })

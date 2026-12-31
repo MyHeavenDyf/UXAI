@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 import { constants } from "node:fs"
 import * as fs from "node:fs/promises"
 import path from "node:path"
+import { Global } from "@opencode-ai/core/global"
 
 export const DESIGN_TOOL = "octo-d2c_get_design_data"
 export const isDesignAgent = (name: string) => name === "octo_make" || name === "octo_design"
@@ -43,6 +44,8 @@ export type Context = {
   sessionID: string
   messageID: string
   scope: OctoDesignPreview["scope"]
+  remainingSkills?: string[]
+  commandText?: string
   pending: Map<string, string>
 }
 
@@ -51,7 +54,6 @@ export type DesignTurn = {
   transfer?: DesignTransfer
   delivered?: OctoDesignPreview
   completedChildSessionID?: string
-  summarizing?: boolean
   handoff?: DesignHandoff | null
 }
 
@@ -68,19 +70,10 @@ type PromptPartLike = {
   metadata?: Record<string, unknown>
 }
 
-type ToolPartLike = {
-  type: string
-  tool?: string
-  state?: {
-    status?: string
-    input?: Record<string, unknown>
-    metadata?: Record<string, unknown>
-  }
-}
-
 type MessageLike = {
   info: {
     id: string
+    parentID?: string
     role: string
   }
   parts: readonly PromptPartLike[]
@@ -137,11 +130,13 @@ export function isResourceLibrary(value: unknown) {
   return name === "octoagentdesignresourcelibrary" || name === "resourcelibrary"
 }
 
-export function designScope(parts: readonly PromptPartLike[] = []): OctoDesignPreview["scope"] | undefined {
+export function designScope(parts: readonly PromptPartLike[] = [], commandText?: string) {
   for (const part of parts) {
     if (part.type !== "text") continue
     const scope = part.metadata?.octoDesignScope
-    if (scope === "session" || scope === "project") return scope
+    if (scope !== "session" && scope !== "project") continue
+    const skills = part.metadata?.octoRemainingSkills
+    return { scope, commandText, remainingSkills: Array.isArray(skills) ? skills.filter((s) => typeof s === "string") : undefined } as const
   }
   return undefined
 }
@@ -214,27 +209,14 @@ export function replyText(content: ReadonlyArray<{ type: string; text?: string }
     .join("\n\n")
 }
 
-export function previewFilePath(preview: OctoDesignPreview, directory: string) {
+export function previewFilePath(preview: Pick<OctoDesignPreview, "scope" | "path" | "sessionID">, directory: string) {
   return preview.scope === "project"
     ? path.join(directory, preview.path)
     : path.join(directory, ".octo", preview.sessionID, "outputs", preview.path)
 }
 
-export function designPendingMetadata(
-  preview: OctoDesignPreview,
-  childSessionID?: string,
-  existing?: Record<string, unknown>,
-) {
-  return {
-    ...existing,
-    octo: {
-      ...record(existing?.octo),
-      designPending: {
-        preview,
-        ...(childSessionID ? { childSessionID } : {}),
-      },
-    },
-  }
+export function designPendingMetadata(preview: OctoDesignPreview, childSessionID?: string) {
+  return { octo: { designPending: { preview, childSessionID } } }
 }
 
 // 从紧邻上一轮的主会话助手消息中读取未完待续的设计稿副本上下文，供用户回复「继续」时定位副本。
@@ -243,6 +225,7 @@ export function extractDesignPending(
   currentUserID: string,
   sessionID: string,
   directory: string,
+  input?: string,
 ): DesignHandoff | null {
   const currentIndex = messages.findLastIndex((msg) => msg.info.id === currentUserID)
   if (currentIndex <= 0) return null
@@ -252,6 +235,8 @@ export function extractDesignPending(
     if (part.type !== "text") continue
     const pending = record(record(part.metadata?.octo).designPending)
     const item = record(pending.preview)
+    // 相同口令可指回上次交付的副本，无需再存一份口令。不同来源不能串用。
+    if (input && (!previous.info.parentID || item.id !== digest([sessionID, previous.info.parentID, inputCode(input) ?? ""]).slice(0, 12))) continue
     const scope = item.scope
     const rel = item.path
     if (
@@ -268,20 +253,7 @@ export function extractDesignPending(
     const childSessionID = typeof pending.childSessionID === "string" && /^ses_[\w-]+$/.test(pending.childSessionID)
       ? pending.childSessionID
       : undefined
-    return {
-      file: previewFilePath(
-        {
-          id: typeof item.id === "string" ? item.id : "",
-          sessionID,
-          name: typeof item.name === "string" ? item.name : "",
-          path: rel,
-          scope,
-          kind: "html",
-        },
-        directory,
-      ),
-      childSessionID,
-    }
+    return { file: previewFilePath({ sessionID, path: rel, scope }, directory), childSessionID }
   }
   return null
 }
@@ -291,43 +263,11 @@ export function handoffSystemPrompt(handoff: DesignHandoff) {
   return `上一轮已通过 octo-mcp 导入设计稿 HTML 预览副本：${handoff.file}${taskHint}。仅当用户本轮要求继续处理上一轮未完成的设计稿需求或修改该页面时，请直接读取并基于该副本使用 edit 完成修改并保留相对资源路径，不要重新调用 octo-d2c_get_design_data 重新下载；派发子代理时请原样传递该副本路径。若用户本轮提出与该设计稿无关的其他需求，请忽略此副本正常处理。`
 }
 
-// 仅把本轮落盘成功的 HTML 工具结果视作完成凭证；同批其它工具若报错不阻断早停，仅等待进行中的工具收尾。
-export function hasDeliveredPreview(
-  turn: DesignTurn,
-  parts: readonly ToolPartLike[],
-  sessionID: string,
-  unwrapTool: (tool: string, input: unknown) => string,
-) {
-  const expected = turn.delivered
-  if (!expected) return false
-  let delivered = false
-  for (const part of parts) {
-    if (part.type !== "tool") continue
-    const status = part.state?.status
-    if (status === "pending" || status === "running") return false
-    if (status !== "completed") continue
-    const metadata = record(part.state?.metadata)
-    const tool = typeof part.tool === "string" ? unwrapTool(part.tool, part.state?.input) : ""
-    if (
-      tool === "task" &&
-      turn.completedChildSessionID &&
-      sessionID === expected.sessionID &&
-      metadata.sessionId === turn.completedChildSessionID
-    ) {
-      delivered = true
-    }
-    if (tool !== DESIGN_TOOL || metadata.mcpIsError) continue
-    const item = record(metadata.octoDesignPreview)
-    if (
-      item.kind === "html" &&
-      item.sessionID === expected.sessionID &&
-      item.scope === expected.scope &&
-      item.id === expected.id
-    ) {
-      delivered = true
-    }
-  }
-  return delivered
+// delivered 只由本轮真实导入成功写入，不能从模型返回的工具名、元数据或历史消息推断。
+export function hasDeliveredPreview(turn: DesignTurn, parts: readonly { type: string; state?: { status: string } }[]) {
+  return !!turn.delivered && !parts.some(
+    (part) => part.type === "tool" && (part.state?.status === "running" || part.state?.status === "pending"),
+  )
 }
 
 // MCP 会复用 taskId。移交记录随发起本轮的上下文释放，保留原始口令格式供完成时核对。
@@ -461,26 +401,62 @@ function resultFiles(req: Request, code: string) {
 }
 
 async function copyPage(page: string, files: string[], stage: string) {
-  await fs.copyFile(path.join(page, htmlEntry), path.join(stage, htmlEntry), constants.COPYFILE_EXCL)
+  const bytes = await fs.readFile(path.join(page, htmlEntry))
+  const shared = new Set<string>()
+  let html: string | Buffer = bytes
+  if (bytes.includes("../assets/")) {
+    // 只复制下载清单内同级 assets 中的资源，单独存放以免覆盖页面自己的 assets。
+    for (const file of files) {
+      const [parent, folder, ...parts] = file.split(path.sep)
+      if (parent === ".." && folder === "assets" && !parts.some(excluded) && isResource(file)) shared.add(file)
+    }
+    const { Parser } = await import("htmlparser2")
+    const source = new TextDecoder("utf-8", { fatal: true }).decode(bytes)
+    const chunks: string[] = []
+    let offset = 0
+    const parser = new Parser({
+      onopentagname(name) {
+        if (name === "base") throw invalid()
+      },
+      onattribute(name, value) {
+        if (!["src", "href", "poster"].includes(name) || !value.startsWith("../assets/")) return
+        const url = value.split(/[?#]/, 1)[0]
+        if (/%2f|%5c/i.test(url)) throw invalid()
+        const file = decodeURIComponent(url).split("/").join(path.sep)
+        if (!shared.has(file)) throw invalid()
+        const start = source.indexOf("../assets/", parser.startIndex)
+        if (start < 0 || start > parser.endIndex) throw invalid()
+        chunks.push(source.slice(offset, start), "shared")
+        offset = start + 2
+      },
+    })
+    parser.end(source)
+    html = chunks.join("") + source.slice(offset)
+    // 脚本、复杂样式等上下文无法安全迁移时，保留 MCP 原结果。
+    if (html.includes("../assets/")) throw invalid()
+  }
+  await fs.writeFile(path.join(stage, htmlEntry), html, { flag: "wx" })
   const assets = path.join(page, "assets")
   if ((await stat(assets))?.isDirectory()) await copyAssets(assets, path.join(stage, "assets"))
   for (const file of files) {
-    const parts = file.split(path.sep)
+    const common = shared.has(file)
+    const parts = file.split(path.sep).slice(common ? 1 : 0)
     if (parts.some(excluded)) continue
-    if (parts[0] === "assets") {
+    if (!common && parts[0] === "assets") {
       if (!(await stat(path.join(stage, file)))) throw invalid()
       continue
     }
     if (!isResource(file)) continue
     const dirs = parts.slice(0, -1)
-    await directory(page, dirs)
+    await directory(common ? path.dirname(page) : page, dirs)
     if (!(await stat(path.join(page, file)))?.isFile()) throw invalid()
-    await directory(stage, dirs, true)
-    await fs.copyFile(path.join(page, file), path.join(stage, file), constants.COPYFILE_EXCL)
+    const target = await directory(stage, common ? ["shared", ...dirs] : dirs, true)
+    await fs.copyFile(path.join(page, file), path.join(target, path.basename(file)), constants.COPYFILE_EXCL)
   }
 }
 
 export const workspaceKey = (root: string) => createHash("sha256").update(root).digest("hex")
+export const workspaceRegistration = (root: string) => path.join(Global.Path.data, "d2c-workspaces", workspaceKey(root))
 
 async function publishPreview(req: Request, code: string) {
   const files = resultFiles(req, code)
@@ -503,14 +479,14 @@ async function publishPreview(req: Request, code: string) {
   const sid = req.sessionID
   const project = req.scope === "project"
   const output = await directory(root, project ? ["output"] : [".octo", sid, "outputs"], true)
-  const result = (folder: string): OctoDesignPreview => ({
-    id,
-    name,
-    sessionID: sid,
-    scope: req.scope,
-    path: project ? `output/${folder}/${htmlEntry}` : `${folder}/${htmlEntry}`,
-    kind: "html",
-  })
+  const result = async (folder: string): Promise<OctoDesignPreview> => {
+    // Register only a published project, without storing an absolute path or user input.
+    if (project) await fs.mkdir(workspaceRegistration(root), { recursive: true, mode: 0o700 })
+    return {
+      id, name, sessionID: sid, scope: req.scope, kind: "html",
+      path: project ? `output/${folder}/${htmlEntry}` : `${folder}/${htmlEntry}`,
+    }
+  }
   const tag = JSON.stringify({ sessionID: sid, id, kind: "html", workspace: project ? workspaceKey(root) : undefined })
   const matches = async (folder: string) => {
     const target = path.join(output, folder)
