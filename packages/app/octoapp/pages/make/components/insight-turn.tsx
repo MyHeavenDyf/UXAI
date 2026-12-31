@@ -952,8 +952,8 @@ export function InsightTurn(props: {
     ),
   )
 
-  const userText = createMemo(() => {
-    const parts = partStore?.[props.messageID] ?? []
+  function messageText(id: string) {
+    const parts = partStore?.[id] ?? []
 
     // 自动压缩续跑注入(overflow 回放 / "Continue..." 提示):非用户输入,不渲染气泡
     if (isHiddenCompactionTurn(parts)) return ""
@@ -975,7 +975,8 @@ export function InsightTurn(props: {
     const sepIdx = raw.lastIndexOf("\n---\n")
     if (sepIdx !== -1) return raw.slice(sepIdx + 5).trim()
     return raw.trim()
-  })
+  }
+  const userText = createMemo(() => messageText(props.messageID))
 
   // FilePart entries (images with S3 URL)
   const userFileParts = createMemo(() => {
@@ -1719,13 +1720,20 @@ export function InsightTurn(props: {
     const messages = msgStore?.[props.sessionID] ?? []
     const current = Binary.search(messages, props.messageID, (message) => message.id)
     const previous = current.found && messages[current.index - 1]
-    if (previous && previous.role === "assistant") return designCopyRedactor(partStore[previous.id], props.sessionID, data.directory)
+    if (previous && previous.role === "assistant") {
+      return designCopyRedactor(partStore[previous.id], props.sessionID, data.directory, messageText(previous.parentID))
+    }
   })
   // 只看本轮已切分的子任务，复用子会话时不继承历史设计稿。仅处理显示副本。
-  const redact = createMemo(() => props.redactText ?? designTurnRedactor(userText(), [
-    ...assistantParts(),
-    ...subtasks().flatMap((task) => task.childMessages.flatMap((message) => partStore[message.id] ?? [])),
-  ]) ?? previousCopy())
+  const redact = createMemo(() => {
+    if (props.redactText) return props.redactText
+    const current = designTurnRedactor(userText(), [
+      ...assistantParts(),
+      ...subtasks().flatMap((task) => task.childMessages.flatMap((message) => partStore[message.id] ?? [])),
+    ])
+    const previous = previousCopy()
+    return current && previous ? (text: string) => current(previous(text)) : current ?? previous
+  })
   function display(text: string) {
     return redact()?.(text) ?? text
   }

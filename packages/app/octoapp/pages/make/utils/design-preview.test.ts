@@ -69,6 +69,9 @@ test("本轮确认设计来源后才隐藏消息、子任务与文件路径，�
     expect(labeled("读取 abcdefgh.zip")).toBe("读取 ***.zip")
   }
   expect(designTurnRedactor("保留模板 ##SECTION1##", [])).toBeUndefined()
+  expect(designTurnRedactor("对照设计稿读取 report12.md", [])).toBeUndefined()
+  expect(designTurnRedactor("分享口令 AbCdEfGh", [])!("分享口令 AbCdEfGh")).toBe("分享口令 ***")
+  expect(designTurnRedactor("下载 ##AbCd1234## 的设计稿", [])!("AbCd1234")).toBe("***")
   for (const redact of [designTurnRedactor("##a2x-3Y_4##", [pending]), designTurnRedactor("说明", [wrapped])]) {
     expect(redact!("子任务 a2x-3Y_4")).toBe("子任务 ***")
   }
@@ -77,6 +80,9 @@ test("本轮确认设计来源后才隐藏消息、子任务与文件路径，�
 test("后续编辑仅隐藏当前工作区和会话内已确认副本的目录，不改普通模板、同名文件或其他副本", () => {
   const pending = { type: "text", metadata: { octo: { designPending: { preview } } } }
   const redact = designCopyRedactor([pending], preview.sessionID, "/project")!
+  const continuation = designCopyRedactor([pending], preview.sessionID, "/project", "##AbCd1234##")!
+  expect(continuation("继续修改 ##AbCd1234##")).toBe("继续修改 ***")
+  expect(continuation("AbCd1234 ##SECTION1##")).toBe("*** ##SECTION1##")
   expect(redact(sessionFile)).toBe(preview.path)
   expect(redact(sessionFile.replace("index.html", "assets/icon.svg"))).toBe("D2C_首页 PC/assets/icon.svg")
   expect(redact(sessionFile.slice("/project/".length))).toBe(preview.path)

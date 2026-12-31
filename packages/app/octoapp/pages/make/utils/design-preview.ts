@@ -167,22 +167,34 @@ export function redactDesignText(text: string, input?: Record<string, unknown>) 
   return code ? masked.replace(new RegExp(code, "gi"), "***") : masked
 }
 
-export function designTurnRedactor(userText: string, parts: readonly unknown[]) {
-  const inputs = parts.map(designInputFromPart).filter((input) => input !== undefined)
-  if (!inputs.length && !hasPendingDesign(parts)) return
+function messageCodes(userText: string, includeBare: boolean) {
   const wrapped = Array.from(userText.matchAll(/##([\w-]{8})##/g), (m) => m[1])
   const labeled = Array.from(userText.matchAll(labeledCode), (m) => m[2])
-  // 后端可能补齐工具参数。仅在已确认来源、且参数中没有口令时从本轮用户文本取候选值。
-  const bare = inputs.some((input) => input.input) || wrapped.length ? [] :
-    userText.split(/[^\w-]+/).filter((word) => designCode.test(word) && /[a-z]/i.test(word) && /\d/.test(word))
-  const sources = [...inputs, ...[...wrapped, ...labeled, ...bare].map((input) => ({ input }))]
+  if (wrapped.length || labeled.length || !includeBare) return [...wrapped, ...labeled]
+  return userText.split(/[^\w-]+/).filter((word) => designCode.test(word) && /[a-z]/i.test(word) && /\d/.test(word))
+}
+
+function hideCodes(codes: string[], text: string) {
+  return codes.reduce((value, code) => value.replace(new RegExp("##" + code + "##|" + code, "gi"), "***"), text)
+}
+
+export function designTurnRedactor(userText: string, parts: readonly unknown[]) {
+  const inputs = parts.map(designInputFromPart).filter((input) => input !== undefined)
+  // 工具返回前只遮盖有明确设计来源的口令，不处理其他路径或普通模板。
+  if (!inputs.length && !hasPendingDesign(parts)) {
+    if (!/(?:传送口令|分享口令|设计稿|设计数据)/.test(userText)) return
+    const codes = messageCodes(userText, false)
+    return codes.length ? (text: string) => hideCodes(codes, text) : undefined
+  }
+  const codes = messageCodes(userText, !inputs.some((input) => input.input))
+  const sources = [...inputs, ...codes.map((input) => ({ input }))]
   return (text: string) => sources.length
     ? sources.reduce((value, input) => redactDesignText(value, input), text)
     : redactDesignText(text)
 }
 
-// 继续编辑时只隐藏已交付副本的内部前缀，不把本轮普通文本视为口令。
-export function designCopyRedactor(parts: readonly unknown[] | undefined, sessionID: string, directory: string) {
+// 续编只沿用已交付副本及其来源，不从新消息猜测口令。
+export function designCopyRedactor(parts: readonly unknown[] | undefined, sessionID: string, directory: string, source = "") {
   const preview = pendingPreview(parts)
   if (!preview || preview.sessionID !== sessionID || !directory) return
   const folder = preview.path.slice(0, preview.path.lastIndexOf("/"))
@@ -190,7 +202,8 @@ export function designCopyRedactor(parts: readonly unknown[] | undefined, sessio
   const pattern = (path: string) => path.split(/[/\\]/).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(String.raw`[/\\]+`)
   const root = pattern(directory.replace(/[/\\]+$/, ""))
   const prefix = new RegExp(String.raw`(?<![\w./\\-])(?:(?:${root}|\.)[/\\]+)?${pattern(relative)}(?=[/\\]|$)`, "g")
-  return (text: string) => text.replace(prefix, () => folder)
+  const codes = messageCodes(source, true)
+  return (text: string) => hideCodes(codes, text.replace(prefix, () => folder))
 }
 
 export function designToolRedactor(calls: readonly { name: string; input?: Record<string, unknown> }[]) {
