@@ -459,6 +459,75 @@ describeM13("M13 native collaboration panel", () => {
     }
   })
 
+  test("C10 edits content and dependencies with the row's revision", async () => {
+    taskWriteCalls.length = 0
+    const { root, dispose } = mountPanel()
+    try {
+      await openPanel(root)
+      expect(await openTaskMenu(root)).toBe(true)
+      const edit = root.querySelector("[data-native-team-task-edit]") as HTMLButtonElement
+      edit.click()
+      expect(await waitFor(() => root.querySelector("[data-native-team-task-edit-form]") !== null)).toBe(true)
+      const subject = root.querySelector("[data-native-team-task-edit-subject]") as HTMLInputElement
+      subject.value = "renamed task"
+      subject.dispatchEvent(new Event("input", { bubbles: true }))
+      const save = root.querySelector("[data-native-team-task-edit-save]") as HTMLButtonElement
+      save.click()
+      expect(await waitFor(() => taskWriteCalls.length > 0)).toBe(true)
+      expect(taskWriteCalls[0]?.input).toEqual({
+        taskId: "task-1",
+        expectedRevision: 1,
+        action: "edit",
+        subject: "renamed task",
+        description: "shared task",
+      })
+
+      expect(await openTaskMenu(root)).toBe(true)
+      const dependencies = root.querySelector("[data-native-team-task-dependencies]") as HTMLButtonElement
+      dependencies.click()
+      expect(await waitFor(() => root.querySelector("[data-native-team-task-dependencies-form]") !== null)).toBe(true)
+      const input = root.querySelector("[data-native-team-task-dependencies-input]") as HTMLInputElement
+      input.value = "task-2"
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+      const saveDependencies = root.querySelector("[data-native-team-task-dependencies-save]") as HTMLButtonElement
+      saveDependencies.click()
+      expect(await waitFor(() => taskWriteCalls.length > 1)).toBe(true)
+      expect(taskWriteCalls[1]?.input).toEqual({
+        taskId: "task-1",
+        expectedRevision: 1,
+        action: "set_dependencies",
+        blockedBy: ["task-2"],
+      })
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("C10 refuses a dependency set that would close a cycle", async () => {
+    taskWriteCalls.length = 0
+    const { root, dispose } = mountPanel()
+    try {
+      await openPanel(root)
+      expect(await openTaskMenu(root)).toBe(true)
+      const dependencies = root.querySelector("[data-native-team-task-dependencies]") as HTMLButtonElement
+      dependencies.click()
+      expect(await waitFor(() => root.querySelector("[data-native-team-task-dependencies-form]") !== null)).toBe(true)
+      const input = root.querySelector("[data-native-team-task-dependencies-input]") as HTMLInputElement
+      // The task would depend on itself.
+      input.value = "task-1"
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+      const save = root.querySelector("[data-native-team-task-dependencies-save]") as HTMLButtonElement
+      save.click()
+      expect(await waitFor(() => root.querySelector("[data-native-team-task-dependencies-error]") !== null)).toBe(true)
+      // Nothing reached the board.
+      expect(taskWriteCalls).toHaveLength(0)
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
   test("C11 a failed member states the impact and offers re-dispatch", async () => {
     childStatus = "failed"
     const redelivered: Array<{ sessionID: string; name: string; path: string }> = []

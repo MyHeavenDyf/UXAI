@@ -747,12 +747,20 @@ export function NativeCollabPanel(props: {
     (error as { status?: number; code?: string } | undefined)?.status === 409 ||
     (error as { code?: string } | undefined)?.code === "team-task/stale-revision"
 
-  const mutateTask = async (task: RuntimeTeamTask, action: TaskWriteAction) => {
+  const writeTask = async (
+    task: RuntimeTeamTask,
+    input: {
+      action: TaskWriteAction | "edit" | "set_dependencies"
+      subject?: string
+      description?: string
+      blockedBy?: string[]
+    },
+  ) => {
     const sessionID = props.sessionID
     if (!sessionID || busyTaskId() !== undefined) return
     setBusyTaskId(task.id)
     try {
-      await composition.teamTaskUpdate(sessionID, { taskId: task.id, expectedRevision: task.revision, action })
+      await composition.teamTaskUpdate(sessionID, { taskId: task.id, expectedRevision: task.revision, ...input })
       await refresh({ team: true, members: true, jobs: false, files: false })
     } catch (error) {
       if (staleConflict(error)) {
@@ -765,6 +773,8 @@ export function NativeCollabPanel(props: {
       setBusyTaskId(undefined)
     }
   }
+
+  const mutateTask = (task: RuntimeTeamTask, action: TaskWriteAction) => void writeTask(task, { action })
 
   const createTask = async (input: { subject: string; description: string }) => {
     const sessionID = props.sessionID
@@ -1156,8 +1166,10 @@ export function NativeCollabPanel(props: {
                 onOpenOwner={(instance) => props.onOpenSession?.(instance.productSessionID!, "child")}
                 writable={boardWritable()}
                 busyTaskId={busyTaskId()}
-                onAction={(task, action) => void mutateTask(task, action)}
+                onAction={(task, action) => mutateTask(task, action)}
                 onCreate={(input) => void createTask(input)}
+                onEdit={(task, input) => void writeTask(task, { action: "edit", ...input })}
+                onDependencies={(task, blockedBy) => void writeTask(task, { action: "set_dependencies", blockedBy })}
                 creating={creatingTask()}
                 t={t}
               />
