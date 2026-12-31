@@ -1,19 +1,20 @@
-# OctoAgent 桌面端 Agent 功能全量 E2E 测试方案 V1.0
+# OctoAgent 桌面端 Agent 功能全量 E2E 测试方案 V1.1
 
-- 日期:2026-12-30
-- 分支:`exp/m16-boundary-plan`(DSH 基底线,commit a95404930 起)
-- 基线:DSH `@deepseek-ai/dsh@0.3.0-rc.2`(纯净安装,manifest 哈希 `72572de5b2dd…`),glm-5.3 真模型
-- 关联:验收记录第十一/十二批已完成部分见 `OctoAgent_M16_能力分界契约与Plan原语验收记录_V1.md`;能力分界表(七能力域)见 M16 任务书
-- 约束:零 DSH 改动(隔离层/前端可改);每轮缺陷当轮修复+回归+入台账
+- 日期:2026-12-31(V1.0 → V1.1:基线切 DSH 0.4.0-rc.2、workflow 域改降级验证、补 0.4 新能力面)
+- 分支:`exp/m16-boundary-plan`(DSH 基底线,commit da284aab3 起)
+- 基线:DSH `@deepseek-ai/dsh@0.4.0-rc.2`(纯净安装,manifest 949 文件,哈希 `47466b77e0b4…`,CI 可复现已验证),glm-5.3 真模型;本地安装 `~/octo-dsh-runtime-04`(`OPENCODE_RUNTIME_DSH_BIN` 指向),0.3 安装保留为回退
+- 关联:验收记录第十一/十二批(已完成部分)、第十三批(DSH 0.4 升级与存量迁移);能力分界表(七能力域)见 M16 任务书
+- 约束:零 DSH 改动(隔离层/前端可改);每轮缺陷当轮修复+回归+入台账(第十四批起)
 
 ## 0. 环境与方法
 
 | 项 | 内容 |
 |---|---|
-| 环境 | dev 桌面端(`packages/desktop`,CDP 9222)+ DSH sidecar + 工作区 `/Users/myheaven/Documents/test` |
+| 环境 | dev 桌面端(`packages/desktop`,CDP 9222)+ DSH 0.4 sidecar + 工作区 `/Users/myheaven/Documents/test` |
 | 驱动 | Playwright 经 CDP(真实鼠标/键盘事件,非合成 `el.click()`);DSH 会话日志(`node:zlib` 的 `zstdDecompressSync` 解压 `session.v4.jsonl.zstd`)做服务端交叉验证;SSE 原始流探针(fetch 流式读,含 `event:` 命名事件) |
 | 判定 | 每用例三维度:①UI 渲染(截图+DOM 断言)②服务端落盘(journal 事件序列)③事件流(SSE 到达)——三者一致才判过 |
 | 已知环境限制(不测) | Studio 图像生成(dev 渠道指向 `localhost:3000` 本地 mock 未运行)、语音输入(无麦克风)、真实账号登录登出、打包版更新流 |
+| 0.4 专属注意 | workflow 家族已被 0.4 移除(§1.6);压缩策略走新语义(`headroomTokens`/`quoteRatio`,存量迁移已验);团队模式启用改 profile 级(README),团队用例需确认开关行为 |
 
 状态标记:✅ = 已覆盖(第十一/十二批);⬜ = 待测。
 
@@ -28,8 +29,9 @@
 - ⬜ 重新生成(regenerate)
 - ⬜ 继续(continue)
 - ⬜ 回合中模型切换(queued model switch hint 显示与生效)
-- ⬜ 上下文压缩:`/compact` 手动;长会话自动压缩触发
-- ⬜ 会话搜索(session-query)
+- ⬜ 上下文压缩:`/compact` 手动;长会话自动压缩触发(0.4 新策略:headroom/quote 语义)
+- ⬜ 会话搜索(0.4 新增 `dsh-session-search`:搜索触发→索引→结果渲染)
+- ⬜ 辅助模型链(0.4 新增 `dsh-auxiliary-model`:标题/时间线报告/翻译/auto-review 是否经辅助模型路由,标题生成实机验证)
 
 ### 1.2 Goal 目标
 
@@ -53,15 +55,17 @@
 
 ### 1.5 Agent Teams 团队
 
-- ⬜ 团队开关(NewSessionTeamToggle)建团队会话
+- ⬜ 团队开关(NewSessionTeamToggle)建团队会话(注意 0.4 启用语义改 profile 级,验证开关行为)
 - ⬜ **看板(team-tasks)渲染 + 事件驱动实时更新**(board SSE+team/task journal 事件,实机驱动而非仅守卫测试)
 - ⬜ 协作面板(collab panel)与 agent-instances 显示
 - ⬜ 子代理控制(subagent-control)
 
-### 1.6 Workflow 工作流
+### 1.6 Workflow 工作流(0.4 能力已移除,改降级验证)
 
-- ⬜ 工作流意图 chip、模式切换(toggleWorkflowMode)
-- ⬜ 一次完整 workflow 运行(workflow-run 事件与 UI)
+DSH 0.4 整体移除 workflow 家族(`tool-workflow/*` 事件保留 log-only 仅供旧日志)。原"运行完整 workflow"两用例失去 DSH 依托,改为:
+
+- ⬜ 前端入口降级:工作流意图 chip / addon 菜单项在 0.4 上的行为(不可触发/隐藏/明确报错)——**验收口径待产品决策**(接管该编排或下线入口)
+- ⬜ 旧会话轨迹只读:0.3 时代的 workflow 会话经 workflowTraceWindow 读 log-only 事件正常渲染
 
 ### 1.7 Jobs 定时任务
 
@@ -83,7 +87,7 @@
 - ⬜ 终端面板(DSH terminal)
 - ⬜ todo dock(任务清单渲染与勾选)
 - ⬜ question dock(模型提问应答)/ permission dock(工具授权,与 1.1 工具闭环同测)
-- ⬜ 长会话(30+ 轮)稳定性
+- ⬜ 长会话(30+ 轮)稳定性(兼测 0.4 自动压缩触发)
 
 ## 3. 技能/知识/资产
 
@@ -124,8 +128,8 @@
 ## 7. 执行计划与产出
 
 - **顺序**:§1→§2→§3→§4→§5,§6 贯穿记录;每个能力域一轮
-- **每轮产出**:用例截图 + journal 证据 + SSE 事件记录;缺陷当轮修复+回归,入验收记录第十三批起
-- **规模**:待测 ⬜ 约 55 个用例,预计 6–8 轮;高风险优先:工具授权、子代理、团队看板、定时任务全环、M17 深测
+- **每轮产出**:用例截图 + journal 证据 + SSE 事件记录;缺陷当轮修复+回归,入验收记录第十四批起
+- **规模**:待测 ⬜ 约 57 个用例(较 V1.0 +3:会话搜索/辅助模型/workflow 降级对),预计 6–8 轮;高风险优先:工具授权、子代理、团队看板、定时任务全环、M17 深测
 - **测试工作区操作授权**:附件/VCS(拉取/提交代码)等会写文件的操作默认在 `/Users/myheaven/Documents/test` 直接执行
 
 ## 8. 待确认决策点(用户)
@@ -133,3 +137,4 @@
 1. 范围增删(如 Studio 图像生成是否起本地 mock 一并测)
 2. 域优先级(默认按章节顺序,可指定先打穿某域)
 3. 测试工作区写操作授权(默认直接执行)
+4. workflow 前端入口的产品口径(§1.6:接管编排 / 下线入口——影响该域验收标准)
