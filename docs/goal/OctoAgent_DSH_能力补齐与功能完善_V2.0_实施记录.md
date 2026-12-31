@@ -1,0 +1,687 @@
+# OctoAgent DSH 能力补齐与功能完善 V2.0 实施记录
+
+- 日期：2026-12-31
+- 分支：`exp/harness-base-switch`
+- 任务书：[OctoAgent_DSH_能力补齐与功能完善任务书_V2.0.md](./OctoAgent_DSH_能力补齐与功能完善任务书_V2.0.md)
+- 本轮工作基线：`bc58036e6`（另一会话的 V1.1 验收工具实施 + G1 技术验证，见 `docs/OctoAgent_DSH_本机安装包_Agent端到端功能与性能测试任务书_V1.1_实施记录_20261231.md`）
+- 本轮改动：**未提交**（工作区含 C02 改动与本记录）
+- 本机环境：macOS 26.5 / **arm64** / Node v20.20.2 / Bun 1.3.14（测试用 `bunx --bun bun@1.3.13`）
+- 本机 DSH：仅 `.tmp/dsh`（0.2.2-rc.5）与 `.tmp/dsh03/dsh`（0.3.0-rc.2）；**无 0.4.0-rc.2**
+
+> 另一会话的实施记录是在 **darwin-x64** 机器上完成的，本机是 arm64，且没有 DSH 0.4 安装与授权真实模型。因此本记录只覆盖静态与自动化可达的部分，安装副本与真实模型路径**未在本机验证**。
+
+---
+
+## 1. 批次 0 · 前置与台账
+
+### 1.1 C24 验收工具整改 —— 复验（已由 V1.1 实施完成）
+
+| 检查 | 本机结果 |
+|---|---|
+| `bun test ./e2e/octo/summary.test.ts` | 6 pass / 0 fail |
+| `bun ./e2e/octo/summary.ts --self-check` | 18/18 通过（含 `API_FALLBACK`、`DEV_PACKAGE`、`MISSING_EVIDENCE`、`STALE_SHA`、`HEAD_CHANGED_DURING_RUN`、`DIRTY_WORKTREE`、`BASELINE_NOT_ANCESTOR` 等拒绝项） |
+| 工具清单 | Manifest 279 行，执行器变体 41 个 |
+
+结论：验收工具已具备"接口代答 / 开发包 / 空证据会失败"的能力，C24 从"新建"降级为"复验"。M3（12/12）与 H18 桌面 A/B 的安装副本证据来自另一会话的 x64 机器，本机未复跑。
+
+### 1.2 边界与冻结守卫
+
+| 套件 | 结果 |
+|---|---|
+| `boundary-imports.test.ts` | 5 pass |
+| `boundary-yaml-js.test.ts` | 2 pass |
+| `boundary-services.test.ts` | 2 pass |
+| `m16-t2-legacy-freeze.test.ts` | 4 pass（`task-plan.ts` 2054 行 ≤ 2055；互斥表单一权威） |
+| `m16-t3-board-events.test.ts` | 4 pass |
+| `boundary-manifest.test.ts` | **3 skip**（无 `OCTO_DSH_BIN` / 无 DSH 0.4，整组按设计跳过） |
+
+结论：边界四件套中三件绿，manifest 守卫因环境缺失无法执行——**不宣称四件套全绿**。
+
+### 1.3 本机基线失败采集 —— 阻塞
+
+未执行。阻塞原因：本机无 DSH 0.4.0-rc.2 安装，`OCTO_DSH_BIN` / `OCTO_NODE_BIN` 未配置，且 Node 为 v20（另一会话使用 Node 24.23.0）。按任务书 §3.9，本机基线失败必须在批次 0 重新采集后登记；本轮**未采集**，因此也不得用 M16 记录的 73 项基线数字代替本机结论。
+
+### 1.4 能力矩阵（M0 冻结项）
+
+静态部分可结论，"实际挂载证据"待安装副本或 DSH 0.4 环境补齐：
+
+| 能力 | 产品入口 | DSH 0.4 支持 | 产品承诺 | 实际状态 | 证据 |
+|---|---|---|---|---|---|
+| Design / Make、Insight | 页面与输入区 | 支持 | 是 | 待实测 | 页面源码 |
+| Goal | `NativeGoalBar` | 原生 | 是 | 待实测（组件与控制面已具备） | `native-agent-panel.tsx`、`control.ts` |
+| Team / 多 Agent | `NativeCollabPanel`、`NativeTeamToggle` | 原生 | 是 | 待实测 | `collab-panel/`、`control.ts:411-463` |
+| 原生 Workflow | **本轮已门控** | **0.4 已移除** | 历史只读 | 入口按会话工具列表隐藏 | 见 §2 |
+| 插件 / 技能 / MCP | 设置与输入区菜单 | 支持 | 是 | 待实测 | `settings-plugins.tsx`、`plugin-tool-menu.tsx` |
+| 定时任务 / 记忆 / 登录 / 视觉 / Auto | 各自入口 | — | — | 待实测 | — |
+
+---
+
+## 2. 批次 1 · C02 Workflow 入口门控（新建，P0）
+
+### 2.1 问题
+
+DSH 0.4 移除了 workflow 工具家族（`profile.ts:109-110`），但前端入口仍无条件暴露：make 的 `/workflow` 斜杠命令与加号菜单项、insight 的斜杠命令与 addon 菜单项、意图 chip，以及发送时注入的**隐藏上下文 part**（提示模型"考虑使用原生 workflow 工具"）。在 0.4 上这会诱导模型调用不存在的工具。
+
+### 2.2 改动
+
+| 文件 | 改动 |
+|---|---|
+| `packages/app/octoapp/utils/workflow-availability.ts`（新增） | `workflowToolAvailable()`（fail-closed：仅 `live` 且工具列表含 `workflow` 才算可用）与 `createWorkflowAvailability()`（按会话读取 `composition.sessionTools`，读失败按不可用） |
+| `packages/app/octoapp/utils/workflow-availability.test.ts`（新增） | 5 个纯函数用例：可用 / 无工具 / 冷会话 / 读失败 / 仅精确工具名 |
+| `pages/make/index.tsx` | 接入可用性；斜杠命令、加号菜单项与插槽、`pickSlash`、`toggleWorkflowIntent` 全部门控；发送与失败恢复改用 `activeWorkflowIntent()`；可用性失效时清空意图；`plugin-manager/changed` 时重新读取；只读面板传入 `toolAvailable` |
+| `pages/insight/index.tsx` | 同上；命令草稿、队列快照与队列回填均改用门控后的意图；addon 菜单传入 `workflowAvailable` |
+| `pages/insight/components/insight-addon-menu.tsx` | 新增 `workflowAvailable` 属性，菜单项与插槽按其显隐 |
+| `components/native-workflow-panel.tsx` | 新增 `toolAvailable` 属性；不可用时在标题行下方（无需展开）显示只读提示 |
+| `i18n/zh.ts`、`i18n/en.ts` | 新增 `native.workflow.unavailable` |
+| `utils/m15-t3-workflow-entry.test.ts` | 守卫从"入口必须存在"改为"入口必须按可用性门控"，并断言不再有无条件入口 |
+| `components/native-workflow-panel.test.tsx` | `mock.module` 回调改用命令式 DOM（原先 JSX 被按 React 模式编译，`React is not defined`）；新增"不可用提示"用例 |
+
+### 2.3 门控规则（与任务书 §6.2 一致）
+
+1. 无 workflow 工具时，斜杠命令、加号菜单、意图标签与隐藏 part 注入全部收起。
+2. 旧历史面板保留只读，并显示"当前版本仅支持查看历史工作流。你可以用计划和团队协作重新安排任务。"
+3. 不自动迁移、不自动执行、**不降级为普通提示发送**。
+4. 判定来自会话真实工具列表，不硬编码 DSH 版本；未来装上兼容工具时按实际声明恢复。
+
+### 2.4 验证
+
+| 检查 | 结果 |
+|---|---|
+| `bun typecheck`（packages/app） | 通过 |
+| `workflow-availability.test.ts` | 5 pass |
+| `m15-t3-workflow-entry.test.ts` | 4 pass |
+| `workflow-intent.test.ts` | 2 pass |
+| `native-workflow-panel.test.tsx`（`OCTO_M15_WORKFLOW_UI_TEST=1 --conditions=browser`） | 4 pass（此前 2 个因 React 模式 mock 失败，本轮修复） |
+| `queued-model-switch.test.ts`（`--conditions=browser`） | 6 pass |
+| `m15-t22-plugin-tools.test.ts` | 6 pass |
+| `m15-t13-jobs.test.ts` | 2 fail —— **既有问题**：断言 `seenJobs`，HEAD 的 `native-agent-panel.tsx` 与 `collab-panel/job-section.tsx` 均不含该标识，与本轮改动无关 |
+
+### 2.5 限制与未验证项
+
+- **新会话 fail-closed**：无会话时无法读取工具列表，入口隐藏。在 0.4 上这是正确行为；若未来装上兼容工具，入口只在会话存在后恢复，首条消息无法选择 workflow 意图。补齐方式是把控制面的会话无关工具列表（`control.ts` 的 `/tools`）暴露为 app 可用路由（需双栈 + SDK 重生成），本轮未做。
+- **未在安装副本或 DSH 0.4 上实测**：本机无 DSH 0.4，门控的"隐藏"行为只有静态与单测证据；`<=0.3` 上工具名是否确实出现在 `sessionTools` 中未验证。
+- 只读面板仅在会话已出现 workflow 工具调用时渲染（既有行为，`props.hasWorkflow`），因此"打开旧历史即提示"依赖旧会话里确有 workflow 记录。
+- 读失败与冷会话一律按"不可用"处理，未区分"暂时离线"与"不支持"（C01 的状态细分仍未做）。
+
+---
+
+## 3. 批次 1 · C05 停止真实状态（补齐，P0）
+
+### 3.1 问题
+
+服务端早已具备确认停止（`abortAndConfirmSessionDetailed` + `StopOutcome = stopped | unconfirmed | no-runtime | unavailable`），但产品链路拿不到它：`POST /session/:sessionID/abort` 只返回布尔值，`session.abort` 是"只停当前轮、保留队列"，而两个页面的停止按钮把所有错误静默吞掉（`.catch(() => {})`），用户无法知道停止是否生效。
+
+### 3.2 改动
+
+| 文件 | 改动 |
+|---|---|
+| `packages/opencode/src/server/routes/instance/runtime.ts` | 新增 `POST /experimental/runtime/session/:sessionID/stop`，返回 `{ outcome }`（复用 `abortAndConfirmSessionDetailed`）。`cancel` 的即时确认语义保持不变 |
+| `.../httpapi/groups/runtime.ts`、`.../httpapi/handlers/runtime.ts` | 双栈同步新增 `stop` 端点与处理器 |
+| `packages/sdk/js/src/v2/gen/{sdk,types}.gen.ts` | 按硬约束 5 重生成 SDK（仅新增 `stop`，+65 行，无其他噪音） |
+| `packages/app/octoapp/utils/runtime-composition.ts` | 新增 `stop(sessionID)` |
+| `packages/app/octoapp/utils/stop-outcome.ts`（新增）+ 测试 | 四种结果 → 用户可见文案与是否可重试；只有 `stopped` 算完成 |
+| `packages/app/octoapp/components/native-queue-dock.tsx` | 新增"停止并清空队列"按钮：按确认结果提示，`unconfirmed` / `unavailable` / 请求失败都带重试动作 |
+| `pages/make/index.tsx`、`pages/insight/index.tsx` | 现有"停止当前轮"路径不再静默吞错，失败时提示原因并保留停止键可重试 |
+| `i18n/zh.ts`、`i18n/en.ts` | 新增 `native.stop.*`、`native.queue.stopAll`、`native.queue.stopping` |
+
+### 3.3 停止语义现在有两种明确入口
+
+| 入口 | 语义 | 结果反馈 |
+|---|---|---|
+| 发送键变停止键（make `halt` / insight `handleAbort`） | 只停当前轮，队列保留 | 失败时提示原因，可重试 |
+| 队列面板"停止并清空队列" | 停止整个会话家族 + 清空队列 + 等待确认 | `stopped` / `unconfirmed` / `no-runtime` / `unavailable` 分别提示，后两者可重试 |
+
+"只停止某个成员"仍由既有的 subagent interrupt 路由提供，本轮未改动、未验证。
+
+### 3.4 验证
+
+| 检查 | 结果 |
+|---|---|
+| `bun typecheck`（packages/opencode、packages/app、packages/sdk/js） | 通过 |
+| `test/server/httpapi-{parity,json-parity,bridge}.test.ts` | 36 pass / 0 fail / 1 todo（双栈 parity 保持） |
+| `stop-outcome.test.ts` | 2 pass |
+| `native-queue-dock.test.tsx`（`OCTO_M13_UI_TEST=1 --conditions=browser`） | 7 pass |
+| SDK 重生成 | `git diff` 仅 `sdk.gen.ts` / `types.gen.ts` 的 `stop` 端点 |
+
+### 3.5 限制
+
+- 未在安装副本或 DSH 0.4 上实测：`stop` 的确认路径依赖真实运行时，本机只有静态与单测证据。
+- `unconfirmed` 目前只给"重试"，没有提供"查看是哪一步仍在运行"的定位入口（属 C22 诊断范围）。
+- 停止范围的三种语义中，"只停止某个成员"未在本轮验证。
+
+---
+
+## 4. 批次 1 · C23 隐形遮罩（新建，P0）
+
+### 4.1 问题
+
+M16 第十批记录：设置弹窗关闭竞态会残留 `[data-component="dialog-overlay"]`（`aria-hidden="true"` + 内联 `pointer-events: auto`），全屏拦截点击且不自愈。根因在 Kobalte 的 presence 退出（`DialogOverlay` 由 `context.overlayPresent()` 控制，退出动画事件丢失时节点留在 DOM），宿主无法直接修第三方内部。
+
+### 4.2 改动（宿主侧缓解，不改第三方）
+
+| 文件 | 改动 |
+|---|---|
+| `packages/ui/src/context/dialog.tsx` | 新增并导出 `neutralizeOrphanDialogOverlays()`：把残留 overlay 标记 `data-orphan`、置 `pointer-events: none` 与 `display: none`（**不删除节点**，其 owner 仍可能持有它）。在 `close()` 的 100ms 定时器后（无活动对话框时）与 `show()` 处置旧对话框后调用 |
+| `packages/ui/src/components/dialog.css` | `[data-closed]` / `[data-orphan]` 的 overlay 强制 `pointer-events: none !important`（必须压过 Kobalte 的内联样式） |
+| `packages/app/octoapp/components/dialog-orphan-overlay.test.ts`（新增） | 真实 DOM 断言：残留 overlay 被标记并停止拦截；无残留时不改动 |
+
+### 4.3 验证与限制
+
+| 检查 | 结果 |
+|---|---|
+| `packages/ui` typecheck | 通过 |
+| `dialog-orphan-overlay.test.ts` | 2 pass |
+| 对话框相关回归（`dialog-update-available`、`schedule-create-dialog`、`dialog-select-model`） | 22 pass / 0 fail |
+
+限制：**未复现原始竞态**（需要真实桌面交互与 presence 时序），本轮交付的是"拦截层不再生效 + 关闭/新开时自愈"的缓解，Kobalte presence 的根因仍在；`[data-closed]` 期间（正常退出动画的 100ms）overlay 也不拦截点击，属可接受变化。
+
+---
+
+## 5. 批次 1 · C04 审批可见性（复验，缺口待产品决定）
+
+- **已具备**（本轮核对）：三套提问入口（`session-question-dock`、`insight/components/question-dock`、`make/components/make-question-dock`）与两套授权入口（`insight/components/permission-dock`、`session-permission-dock`）都通过 `source()` 显示来源（`native.subtask.source` + `native.subtask.waiting`）；`PermissionDialog` 已支持 `source`（子任务来源）、`detail`（原生审批原因）、`patterns`（操作对象，可点击打开）与 `hideAlways`（plugin_manager 逐次询问）；`permission-lineage.test.ts` 覆盖血缘加载、跨目录作用域、竞态与循环血缘。
+- **测试现状**：`permission-lineage` / `permission-requests` / `question-dock` / `native-plan-review` 共 32 pass、5 skip（`OCTO_M16_PLAN_REVIEW_UI_TEST` 门控）、1 fail —— 失败为 `question-dock.test.tsx` 的 `React is not defined`，属**既有测试环境问题**（该文件未注册 Solid 变换，与本轮改动无关；`native-workflow-panel.test.tsx` 同类问题已在 C02 修复）。
+- **缺口**：离开会话后从任务状态返回到待处理审批/提问的入口（需要产品决定落在任务中心还是会话列表）；"过期确认不生效、权限等待期间无写入"依赖服务端语义，本轮未在安装副本复验。
+
+---
+
+## 6. 批次 1 · C03 收据与队列（复验）
+
+- `createReceiptReconciler` 已实现"提交超时 → `unknown` → 退避重试直到尝试上限 → 需要人工处理"，M10-0-5 记录的历史缺陷（`unknown` 只对账一次、可永久停留）在当前代码中已不存在。队列面板的移除 / 转向 / 编辑与 `editUnsupported` 门控齐备。**未验证**：移除后重连不会再次执行、排队内容与附件绑定（需安装副本）。
+
+---
+
+## 7. 批次 2 · C08 目标与计划关联（新建，P0）
+
+### 7.1 问题
+
+目标栏有 phase、轮次、阻塞原因与暂停/继续/编辑/清除，但**看不到计划状态**；用户在目标栏无法区分"目标暂停""计划待审""等待文件权限"，修改目标后也没有任何提示说明待审计划是否仍适用。
+
+### 7.2 改动
+
+| 文件 | 改动 |
+|---|---|
+| `packages/app/octoapp/components/native-agent-panel.tsx` | `NativeGoalBar` 读取会话 `plan` 投影（复用既有事件订阅，300ms 去抖），在目标行显示三态标签：`计划待审 · 需要你确认`（`data-native-goal-plan="pending"`）、`计划模式中`（`active`）、`等待文件权限`（`data-native-goal-permission`，由页面传入）；成功编辑目标且计划仍待审/进行中时显示 `data-native-goal-plan-stale` 提示"目标已修改；待审计划可能不再适用，请重新确认"；会话切换与新目标身份时清空 |
+| `packages/app/octoapp/pages/make/index.tsx` | 两处 `NativeGoalBar` 传入 `waitingPermission`（`permissionRequest()` / `permissionWaiting()`） |
+| `i18n/zh.ts`、`i18n/en.ts` | 新增 `native.goal.planPending` / `planActive` / `waitingPermission` / `planStale` |
+| `components/native-agent-panel.test.tsx` | 新增两条用例：计划待审 + 权限等待同时可见且不重复显示"计划模式中"；编辑目标后出现失效提示 |
+
+### 7.3 验证
+
+| 检查 | 结果 |
+|---|---|
+| `bun typecheck`（packages/app） | 通过 |
+| `native-agent-panel.test.tsx`（`OCTO_M13_UI_TEST=1 --conditions=browser`） | 15 pass / 0 fail（含新增 2 条） |
+
+### 7.4 限制
+
+- **只做关联，不造执行语义**：宿主没有计划↔目标的原生关联，因此"旧计划是否仍适用"只能如实提示"可能不再适用"，不做自动作废或重批。
+- **"计划待审时阻止目标自动越过审批"未实现也未验证**：宿主的自动续跑只针对 legacy 计划（`service.ts:1180` 明确"native goals keep their own driver"），原生目标由 DSH 自己驱动；本机无 DSH 0.4，无法确认待审问题未答复时 DSH 是否会开新轮。
+- Insight 没有 `permissionRequest` 这类 memo（目标栏拿不到该状态），因此"等待文件权限"标签只在 Design/Make 出现。**Insight 本身有完整授权入口**（`InsightPermissionDock`：来源标注、应答、等待提示、路径打开兜底），此前记录里"Insight 缺授权入口"的说法有误，已更正。
+- 未在安装副本验证；重启后待办与真实状态一致性依赖既有读路径（未新增目标创建）。
+
+---
+
+## 8. 批次 2 · C09 协作面板贯通（复验 + 补齐，P0）
+
+### 8.1 现状核对（已具备）
+
+- **单区失败隔离**：`ReadFailures = { team?, jobs?, files? }` 分区记录读失败，任务板与成员用 `Promise.allSettled`，某一区失败不清空其他区（既有用例"a read error does not masquerade as an empty job list"）。
+- **关闭面板不终止任务**：折叠时只做一次探测，不发任何停止指令。
+- **成员行**：可进入子会话、查看（inspector/usage）、引用、单独中断（仅运行中）。
+- **任务行**：只读，显示状态、负责人、描述、`blockedBy` 依赖与写入范围重叠警告。
+
+### 8.2 补齐：从任务找到执行者
+
+任务行此前没有任何跳转，"从任务到执行者"不成立。
+
+| 文件 | 改动 |
+|---|---|
+| `components/collab-panel/task-section.tsx` | 新增 `ownerOf` / `onOpenOwner`：负责人解析成功且有产品会话时渲染为按钮（`data-native-team-task-owner`），点击进入该成员会话；否则保持纯文本 |
+| `components/collab-panel/index.tsx` | 传入 `ownerOf`：优先用成员自身的 `currentTask.id === task.id` 关联，`ownerId` 仅作兜底（其形态随 DSH 版本变化） |
+| `components/native-collab-panel.test.tsx` | 新增用例：任务行负责人可点击并打开对应子会话 |
+
+### 8.3 验证
+
+| 检查 | 结果 |
+|---|---|
+| `bun typecheck`（packages/app） | 通过 |
+| `native-collab-panel.test.tsx`（`OCTO_M13_UI_TEST=1 --conditions=browser`） | 19 pass / 0 fail（含新增 C09 用例） |
+
+### 8.4 限制
+
+- **任务 → 产物仍无直接链接**：交付件按会话列出，任务行没有指向产物的关联（需要任务与文件的服务端关联，当前载荷没有）。
+- **"最后更新"未展示**：`RuntimeTeamTask` 只有 `revision`，没有时间戳，无法如实显示最后更新时间。
+- **"返回原位置"** 仍依赖既有导航（侧栏/后退），本轮未新增返回入口。
+- 未在安装副本或 DSH 0.4 上验证 `ownerId` 的真实形态（当前以 `currentTask.id` 为主关联）。
+
+---
+
+## 9. 批次 2 · C11 子 Agent 部分失败与重试（补齐，P0）
+
+### 9.1 事实
+
+原生侧**没有重试原语**：控制面只有 `subagentInterrupt` 与只读的 `subagentTree`，重试等于重新派发，是模型动作而不是宿主按钮。路径 B 的通过条件因此落在"无法单独重试时，明确显示可执行的替代操作及其影响"。
+
+### 9.2 改动
+
+| 文件 | 改动 |
+|---|---|
+| `components/collab-panel/member-section.tsx` | 失败成员行显示影响说明（`data-native-team-failed-note`："宿主不能单独重试子任务。可重新派发：已成功的成果不会重跑，但失败项的写入可能重复。"）；溢出菜单在 `status === "failed"` 时新增"重新派发该子任务"（`data-native-team-redeliver`） |
+| `components/collab-panel/index.tsx` | 新增 `onRedeliverMember` 属性并接线（复用 `MemberReference`，与引用同一形状） |
+| `pages/make/index.tsx`、`pages/insight/index.tsx` | 新增 `redeliverMember`：把"只重新派发失败的子任务 @成员；已成功的成果不要重跑，汇总沿用现有结果。"插入输入区并聚焦——**只插入不发送**，由用户审阅后发出 |
+| `components/collab-panel/format.ts` + `i18n/{zh,en}.ts` | 成员状态字典补齐服务端实际返回值（`waiting_approval` / `waiting_agent` / `waiting_tool` / `blocked` / `cancelled` / `succeeded` / `recovering` / `starting` / `lost` / `unknown`），此前这些状态会原样显示英文标识 |
+| `components/native-collab-panel.test.tsx` | 新增用例：失败提示无需展开即可见，菜单项把成员交给页面回调 |
+
+### 9.3 验证
+
+| 检查 | 结果 |
+|---|---|
+| `bun typecheck`（packages/app） | 通过 |
+| `native-collab-panel.test.tsx`（`OCTO_M13_UI_TEST=1 --conditions=browser`） | 20 pass / 0 fail（含 C09、C11 两条新用例） |
+
+### 9.4 限制
+
+- **不是真正的"只重试失败项"**：宿主不重跑任何东西，替代操作是让模型重新派发；是否只重跑失败分支取决于模型遵守指令。
+- **失败原因仍不可见**：实例载荷只有状态（`failed`）与 `teamFailure`，没有子任务错误文本；面板如实显示状态与影响说明，不编造原因。
+- 成功项不被重复派发、最终只有一份权威汇总，依赖服务端与模型行为，本轮未验证。
+- 未在安装副本或 DSH 0.4 上验证。
+
+---
+
+## 10. 批次 2 · C06 目标栏信息补齐（复验 + 补齐，P0）
+
+### 10.1 现状与缺口
+
+`NativeGoalBar` 已有阶段、目标、暂停/继续/编辑/清除、冷快照与陈旧 revision 保护，但**轮次与阻塞原因只在 tooltip 里**（`phaseTitle()` 用在 `title` 上），不满足"显示执行阶段、已用轮次、上限、阻塞原因"。
+
+### 10.2 改动
+
+| 文件 | 改动 |
+|---|---|
+| `components/native-agent-panel.tsx` | 轮次以可见标签显示（`data-native-goal-rounds`）；目标栏下方新增阻塞原因行（`data-native-goal-blocked`，code + message 原样来自 DSH）与达上限提示（`data-native-goal-limit`："已达轮次上限；下一步由你决定：继续、暂停或清除目标。"）；达上限判定为 `roundsStarted >= maxGoalRounds` |
+| `i18n/zh.ts`、`i18n/en.ts` | 新增 `native.goal.blockedReason`、`native.goal.limitReached` |
+| `components/native-agent-panel.test.tsx` | 更新既有断言（轮次由"不可见"改为可见标签）；新增用例：阻塞原因与上限提示无需悬停即可读，且"继续"按钮带当前 CAS ref 可用 |
+
+**本会话变更文件（本轮追加）**
+
+| 文件 | 改动 |
+|---|---|
+| `components/native-agent-panel.tsx` | 目标栏下方新增"本会话变更 N 个文件"行（`data-native-goal-artifacts` / `-artifact`），数据来自 sync store 的 `session_diff`（`workspace/changes` 事件已在维护，**不新增读请求**）；最多列 3 个文件名，点击交给页面的 `onOpenFile`；无 `onOpenFile` 时按钮禁用 |
+| `pages/make/index.tsx`、`pages/insight/index.tsx` | 目标栏传入 `onOpenFile`（各自的 `handleOpenLocalFile`） |
+| `i18n/zh.ts`、`i18n/en.ts` | 新增 `native.goal.artifacts`、`native.goal.artifactsMore` |
+| `components/native-agent-panel.test.tsx` | sync mock 增加 `session_diff`；新增用例：列出文件名、点击把完整路径交给回调 |
+
+### 10.3 验证
+
+| 检查 | 结果 |
+|---|---|
+| `bun typecheck`（packages/app） | 通过 |
+| `native-agent-panel.test.tsx`（`OCTO_M13_UI_TEST=1 --conditions=browser`） | 17 pass / 0 fail（含变更文件行） |
+
+### 10.4 限制
+
+- **不声称"最近"**：`session_diff` 载荷没有逐文件时间戳，行内只说"本会话变更 N 个文件"并按运行时返回顺序列出前 3 个，不猜测哪个最新；完整列表仍在协作面板的交付件区。
+- 达上限后的"继续"是否真的让 DSH 再开一轮，取决于 DSH 的轮次语义，本机无 DSH 0.4 未验证；提示只陈述上限与可用动作，不承诺行为。
+- 阻塞原因是 DSH 原文（可能为英文），未做本地化映射。
+- "普通对话不产生隐式目标轮次""清除后重启不自启"未在本轮复验。
+
+---
+
+## 11. 批次 2 · C13 重启恢复（复验，六组合取证阻塞）
+
+### 11.1 现状核对（已具备）
+
+| 验收点 | 现状 | 证据 |
+|---|---|---|
+| 重启后先完成项目与版本确认 | onboarding 强制引导每次启动重现（产品裁定，不得改） | M16 第十批用户裁决；C24 整改后的 `m3.installer.ts` 走界面确认 |
+| 恢复原会话、历史、任务 | 运行时分支补发 `session.created/updated/deleted`（双栈 6 处），侧栏免 reload | M16 第十二批实机验证 |
+| 恢复待处理项目 | 启动时 `question.list()` / `permission.list()` 快照恢复，并保留 SSE 期间新增项 | `context/global-sync/bootstrap.ts` |
+| 按中断状态提供动作 | `resolveErrorPresentation` 区分继续执行 / 继续生成 / 重试；历史轮不给继续；配额原因不提供继续 | `insight-turn.tsx`、`session-turn-continue.test.tsx` |
+| 不通过接口替用户答复 | 验收工具会拒绝接口代答与开发包证据 | C24 自检 18/18 |
+
+### 11.2 本轮验证
+
+| 检查 | 结果 |
+|---|---|
+| `context/global-sync/bootstrap.test.ts` | 17 pass / 0 fail（含 "recovers pending asks on list …" 系列） |
+| `event-reducer.test.ts` + `session-turn-continue.test.tsx` + `session-retry.test.tsx` | 41 pass / 0 fail |
+
+### 11.3 阻塞与限制
+
+- **6 组合（DSH / Service / Electron × 写入前、写入后未确认）未取证**：本机无 DSH 0.4 与安装副本；另一会话已在 x64 机用整改后的工具完成桌面主进程 A/B 各 1 次（M3 12/12），DSH 与 Service 组合、每组合 3 次仍未执行。
+- "结果未知"与"可确认未执行"在 UI 上没有独立状态：现有恢复提示按错误呈现（继续/重试），写入结果是否已生效仍依赖模型读回核对（路径 C 第 3 步），本轮未新增状态。
+- 同一操作无重复副作用、无双执行者依赖服务端 `SubmitGate` 与 dispatch 幂等，本轮未在安装副本复验。
+
+---
+
+## 12. 批次 2 · C07 计划审阅（复验，0.4 实机未取证）
+
+### 12.1 验收点核对
+
+| 验收点 | 现状 | 证据 |
+|---|---|---|
+| 进入计划、展示草案、修改、批准、拒绝、退出、重开 | `NativePlanReview` + 三套 dock（session / insight / make）复用；批准=应答 `intent.approve`，反馈=自定义应答，驳回=reject | M16 T1 DoD 全项闭环；第九批桌面端 GUI 实机走查 |
+| 双击只能产生一次有效批准 | 三套 dock 都有同步 `sending` 守卫（make `state.sending`、session `sending()`、insight `sending()`），`busy` 同时禁用按钮 | 源码核对 |
+| 多窗口 / 重连只能产生一次有效批准 | 服务端 question deferred 语义即 CAS：对已决问题再次应答返回 `false` 且事件不变 | M16 T1 集成用例（批准 + 陈旧保护） |
+| 旧版本确认被拒绝并展示最新稿 | 事件按 `id` reconcile，同一问题的新版本覆盖旧稿；已决问题的旧确认被服务端拒绝 | `event-reducer.ts` `question.asked`；M16 T1 |
+| 拒绝后不进入写入阶段 | 驳回 → "dismissed the plan review"，回合结束、plan 模式保持 | M16 T1 第三条链路 |
+| 沿用现有审批与修订标识 | 未新增服务端路由，仍走 question 通道 + intent 透传 | M16 T1（D2 形态） |
+
+### 12.2 本轮验证
+
+| 检查 | 结果 |
+|---|---|
+| `native-plan-review.test.tsx`（`OCTO_M16_PLAN_REVIEW_UI_TEST=1 --conditions=browser`） | 5 pass / 0 fail |
+| `test/runtime/m16-t1-s1-plan-approval.integration.test.ts` | **5 skip**（无 `OCTO_DSH_BIN` / DSH 0.4） |
+
+### 12.3 限制
+
+- **0.4 上的多窗口与重连唯一批准未取证**：真实运行时的集成用例整组跳过，本轮只有组件级与源码证据。
+- `question-dock.test.tsx` 的 1 个失败是既有测试环境问题（该文件未注册 Solid 变换，`React is not defined`），与本任务无关。
+- 计划与目标的关联已在 C08 补齐（目标栏显示计划待审、改目标后提示计划可能失效）。
+
+---
+
+## 13. 批次 3 · C19 长历史分页（补齐：修复 L-03 窗口判定）
+
+### 13.1 根因
+
+`pageRuntimeSessionMessages` 的游标页把读取窗口锚在**尾部**（基础 `max(HISTORY_PAGE=5000, limit*8)` 事件），而扩窗循环用的是**未过滤**的行数：
+
+```
+if (rows.length > input.limit || from === 0 || windowSize >= MAX_PAGE_WINDOW_EVENTS) break
+```
+
+游标一旦落到窗口底部之外，窗口里全是比游标更新的行，`older` 过滤后为空 → `more=false` → 直接回答"没有更多历史"。于是长会话只能读到尾部约 5,000 事件内的消息，**更早历史不可达**——正是 V1.1 记为 P0 的 L-03。
+
+### 13.2 改动
+
+| 文件 | 改动 |
+|---|---|
+| `packages/opencode/src/runtime/session-view.ts` | 抽出纯函数 `pageWindowNeedsGrowth()`：以"游标之前的行数"为判据（`olderRows > limit` / `from === 0` / 到达 100k 上限才停）；循环内先按 `before` 过滤再判断是否扩窗。首页（无游标）行为不变 |
+| `packages/opencode/test/runtime/page-window.test.ts`（新增） | 3 条用例：窗口内没有更早行时必须继续扩窗；够页即停；到日志起点与到上限即停 |
+
+### 13.3 验证
+
+| 检查 | 结果 |
+|---|---|
+| `bun typecheck`（packages/opencode） | 通过 |
+| `page-window.test.ts` | 3 pass |
+| 回归（`page-window` + `m16-t2-legacy-freeze` + `boundary-imports`） | 12 pass / 0 fail |
+
+### 13.4 限制
+
+- **端到端未取证**：20,003 事件可达最早、100,000 事件压力档、同时间戳零重零漏，都需要 DSH 0.4 与长会话夹具；本轮只有判定逻辑的单测。
+- **>100k 事件仍受上限约束**：到达 `MAX_PAGE_WINDOW_EVENTS=100_000` 时返回已读行，更早历史仍可能不可达（既有限制，未改）。
+- **成本换取可达性**：深层游标页现在会读到覆盖游标为止的更大窗口，V1.1 P04 的"单页 ≤800 毫秒"未验证。
+- 大标签不被空内容覆盖、附件恢复未在本轮复验。
+
+---
+
+## 14. 批次 3 · C14 切模（复验，真实模型未取证）
+
+### 14.1 现状核对
+
+`service.ts` 的 `runtimeForPrompt` 已实现任务书要求的语义：会话忙时切模**排队不丢**、在途回合**不被打断**、只按**该会话自己**的在途回合钉住运行时（别的会话忙不会吞掉切模）、排队中的路由优先于"无路由"、显式路由覆盖或清除队列；无显式路由时按会话记录的路由执行并声明。UI 侧 `queued-model-switch-status` / `-hint` 显示排队中的下一模型。
+
+### 14.2 验证
+
+| 检查 | 结果 |
+|---|---|
+| `queued-model-switch.test.ts` + `session-turn-continue.test.tsx` | 23 pass / 0 fail |
+
+### 14.3 限制
+
+"下一轮真实请求确实走 N""重启后各会话按各自规则""切换失败保留原任务并提示"都需要真实模型与上游请求记录，本轮未取证。
+
+---
+
+## 15. 批次 3 · C15 上下文与压缩（复验，上游未取证）
+
+### 15.1 现状核对
+
+| 验收点 | 现状 |
+|---|---|
+| 区分鉴权 / 限流 / 上下文超限 / 断流 / 工具参数错误 | `error-presentation` 的分类覆盖 `auth_key` / `auth_failed` / `auth_login` / `access_denied`、分钟/小时/日/月/并发/`rate_limit`/`quota`、`context`、`tool_unknown`、流结束等，并给出动作（继续/重试/登录/核对结果） |
+| 网关 429 不触发退出登录 | 429 走业务原因（分钟/日限流）并给继续/重试门控；应用内登出只由用户触发（头像组件）与登录会话控制器，本轮未发现任何 429→登出路径 |
+| 上下文溢出识别 | `model-stream.ts` 的溢出措辞匹配（最新提交） |
+| 历史配置升级后实际可压缩 | 0.4 键兼容已修：`profile.ts` 省略 `compactionRetries`、`profile-merge.ts` 定向剥离存量脏键 |
+| 展示上下文占用 | `ContextUsageCircle` / `session-context-metrics` |
+
+### 15.2 验证
+
+| 检查 | 结果 |
+|---|---|
+| `packages/ui` `error-presentation.test.ts` | 33 pass / 0 fail |
+| `packages/opencode` `test/runtime/profile.test.ts` | 11 pass / 0 fail（含"0.4 删除 compactionRetries""存量 home 升级剥离脏键"） |
+| `session-context-metrics.test.ts` | 20 pass / 0 fail |
+| `session-turn-continue.test.tsx`（含 429 用例） | 与上合并 23 pass |
+
+### 15.3 限制
+
+- 真实网关的 429 / 鉴权 / 超限 / 断流分类需要真实模型与上游响应，本轮未取证。
+- "续写不重放已完成工具"依赖服务端续跑语义，未在安装副本验证。
+- 压缩失败的用户可见处理未在安装副本复验；"确认目标、审批结果、文件引用可追溯"未验证。
+
+---
+
+## 16. 批次 3 · C20 变更与交付件（复验 + 补齐：回退文案如实化）
+
+### 16.1 现状核对（已具备）
+
+- **交付件区**：按会话列出会话家族改动的文件，带 added / deleted / modified 状态、来源会话与"未核验"标注，支持预览、导出与分享；移动与缺失文件已有处理（既有用例覆盖 `moved-from` / `missing`）。
+- **回退实现**：消息走 `session.revert`，DSH 会话另有"仅显示层"提示（`session.runtime.displayOnlyNotice`）；文件按 `.history` 版本恢复或删除；本轮新建且无版本的文件按写入证据删除；恢复失败逐文件提示，且失败项不进 `removeVersionsAfter`（版本历史是唯一恢复来源，不销毁）。
+- **分叉与导出**：`fork-boundary` 工具与测试；导出为便携导出。
+
+### 16.2 缺口与修复
+
+回退面板对**已存在的文件**无条件承诺"将被修改"（`revertWillModify`），确认文案也写"会把会话和文件恢复到上一轮问答"；但实现里没有版本记录的文件会**保持不变**（`restoreFilesBefore` 返回 `none` 且无新建证据时不删除）。这违反"没有可靠快照时不提供文件回滚承诺"。
+
+修复（仅文案，不改行为）：`i18n/zh.ts`、`i18n/en.ts` 的 5 个键改为条件式——
+
+- 标题/入口：`回退到本轮之前`
+- 说明：`会话会回退到本轮之前。本轮新建的文件会被删除；已存在的文件只在有版本记录时恢复，否则保持不变。不会保留原分支。`
+- 列表标签：`本轮新建，将被删除` / `按版本记录恢复（无记录则不变）`
+
+### 16.3 验证
+
+| 检查 | 结果 |
+|---|---|
+| `bun typecheck`（packages/app） | 通过 |
+| `at23-i18n.test.ts` + `insight-turn-recovery.test.tsx` | 15 pass / 0 fail |
+
+### 16.4 限制
+
+- 未在安装副本验证"文件被移动或外部修改"后的预览与回退行为。
+- "按轮次查看新增/修改/删除"目前由回退面板按轮列出文件 + 交付件区按会话列状态，没有统一的按轮视图。
+- 重名文件按完整路径与来源会话区分（`FileEntry`），未在安装副本验证。
+
+---
+
+## 17. 批次 4 · C16 命令（补齐：未知命令不再静默）
+
+### 17.1 缺口
+
+两个页面的斜杠命令只匹配**已知命令表**（`sync.data.command` + 本地 `plan` + 会话 `sessionCommands`）。手输的未知 `/name` 不匹配 → 直接落进普通消息路径，**没有任何提示**——违反"未知命令不悄悄作为普通提示发送"。Insight 的 `parseHostSlashCommand` 注释明确"Unknown slash text … remain ordinary messages"，是有意设计，但同样没有告知用户。
+
+### 17.2 改动
+
+| 文件 | 改动 |
+|---|---|
+| `pages/make/index.tsx` | 未命中命令且文本以 `/name` 开头时提示"未识别的命令 … 已按普通消息发送"（`variant: warn`）。路径（`/usr/local/bin`）与规划模式暂存的技能不受影响 |
+| `pages/insight/index.tsx` | 同上，插在 `parseInsightSlashCommand ?? parseHostSlashCommand` 之后 |
+
+行为不变（仍然作为普通消息发送），只是不再静默；用户可据此改写或改用菜单里的真实命令。
+
+### 17.3 验证
+
+| 检查 | 结果 |
+|---|---|
+| `bun typecheck`（packages/app） | 通过 |
+| `m15-t22-plugin-tools` + `m15-t3-workflow-entry` + `queued-model-switch` | 16 pass / 0 fail |
+
+### 17.4 限制
+
+- 未阻断未知命令（避免误伤 `/goal` 等尚未加载到命令表的场景），只做显式提示。
+- "直接返回 / 触发模型 / 等待确认"三类命令的区分、`禁用插件后命令列表刷新`已在（`plugin-manager/changed` 触发重取），本轮未新增。
+- 未在安装副本验证。
+
+---
+
+## 18. 批次 4 · C12 后台作业（复验）
+
+- **已具备**：作业区显示来源（kind/label/owner）、运行状态、最新输出与"加载更早"分页（`jobRead(from)` 带 `next/omitted/total`）、停止二次确认与四类结果（已请求 / 已确认停止 / 自然完成 / 无法确认 / 读失败）、跨成员家族去重；读失败不会被当成空列表（既有用例）。
+- **重启语义**：作业是**进程内**的（控制面注释"process-local background jobs"），重启后列表为空而不是误报"仍在运行/已成功"。
+- **验证**：`native-collab-panel.test.tsx` 20 pass / 0 fail（含停止竞态、自然完成、读失败、输出去重与分页）。
+- **限制**：未在安装副本验证大输出分段与重启后的真实表现；"作业 vs 会话 vs 系统定时任务"没有显式文案区分（作业区显示 kind/label/owner，定时任务在独立入口）。
+
+---
+
+## 19. 批次 4 · C22 诊断（部分补齐）
+
+### 19.1 现状与缺口
+
+任务详情（`AgentInspector`）已有实例标识、状态、请求模型与实际模型、推理 token、目标与阶段、当前任务、当前步骤、等待原因、计划与恢复轮次。缺：**失败原因**、**可复制诊断编号**、运行时版本、最近成功步骤。
+
+### 19.2 改动
+
+| 文件 | 改动 |
+|---|---|
+| `components/agent-task-center/agent-inspector.tsx` | 新增失败原因行（`data-agent-inspector-failure`，对 `teamFailure` 做**脱敏**：`sk-…`、`Bearer …`、`api_key/token/secret/password=…` 掩码并截断 200 字）；新增诊断编号行与复制按钮（`data-agent-inspector-diagnostic` / `-copy-diagnostic`），编号只含 `octo-diag/v1 | instance | session | status | model | step | task | plan`，**不含消息正文与凭据** |
+| `components/agent-task-center/text.ts`、`i18n/zh.ts`、`i18n/en.ts` | 新增 4 个键（`failureReason` / `diagnosticId` / `copyDiagnostic` / `copied`），zh 值与 fallback 表一致、en 值无中文（满足既有 key 注册表测试） |
+| `agent-inspector.test.tsx` | 新增用例：失败原因掩码后不含原密钥、诊断编号含实例且不含消息正文与凭据 |
+
+**运行时版本（本轮追加）**
+
+| 文件 | 改动 |
+|---|---|
+| `packages/opencode/src/runtime/service.ts` | 启动运行时时缓存 `readDshVersion` 结果，`runtimeStatus()` 增加 `dshVersion`（未启动过运行时时缺省，不编造） |
+| `.../httpapi/groups/runtime.ts` | `RuntimeStatus` schema 增加 `dshVersion: Schema.optional(Schema.String)`（Hono `/status` 为 passthrough，无需改） |
+| `packages/sdk/js/src/v2/gen/*` | 按硬约束重生成 SDK（diff 仅 `dshVersion`） |
+| `utils/runtime-composition.ts` | 新增 `runtimeStatus()` |
+| `agent-inspector.tsx` | 通过 `optionalRuntimeComposition()` 读取一次状态，把 `runtime=<dshVersion>` 追加进诊断编号；无 provider、方法不存在或读取失败时保持 `-`；读取带**实例 id + epoch 票据**，迟到结果不会落到别的实例上（C01）；新增"最近成功步骤"行（`data-agent-inspector-last-succeeded`），按步骤自身 `attemptHistory[].at` 取最近一次 `outcome === "succeeded"`，没有时间戳的尝试不参与排序 |
+| `text.ts`、`i18n/{zh,en}.ts` | 新增 `task.inspector.lastSucceededStep` |
+
+### 19.3 验证
+
+| 检查 | 结果 |
+|---|---|
+| `bun typecheck`（packages/app） | 通过 |
+| `agent-inspector.test.tsx` | 4 pass / 0 fail |
+| `task-center-a11y-i18n.m10.test.tsx`（key 注册表） | 与上合并 14 pass / 0 fail |
+| 追加后复跑：app typecheck、`agent-inspector` + a11y | 15 pass / 0 fail |
+| opencode typecheck + 双栈 parity（`httpapi-parity` / `json-parity` / `bridge`） | 36 pass / 0 fail / 1 todo |
+| `packages/sdk/js` typecheck | 通过 |
+
+### 19.4 限制
+
+- **运行时版本只覆盖 DSH**：诊断编号里的 `runtime=` 是 DSH 版本（宿主启动运行时时读到）；应用自身的构建版本仍在安装包 `build-info.json` 里，未暴露给 renderer。
+- **最近成功步骤是推导值**：来自计划步骤的 `attemptHistory`（`outcome === "succeeded"` 且带 `at`）；实例载荷本身没有"最近成功步骤"字段，运行时会话（非产品计划）没有这一行。
+- 计划步骤的尝试错误与证据已可展开查看；**原始堆栈**服务端未暴露。诊断编号能否在支持侧定位到请求/工具链，取决于服务端日志是否记录同一组 id。
+- 未在安装副本验证。
+
+---
+
+## 20. 批次 4 · C10 / C17 / C18 / C21 核对与决策
+
+### 20.1 C10 团队任务写操作 —— 服务端已齐，UI 有意只读（需产品决定）
+
+- **控制面已具备**：`createTeamTask`（subject/description/blockedBy/writeScopes）、`updateTeamTask`（**CAS**：`expectedRevision` + 动作 `claim | release | edit | set_dependencies | complete | reopen | reassign | delete`；遇到 `TEAM_TASK_STALE_REVISION` 会重读任务板并抛 `RuntimeTeamTaskConflict`（带当前任务），满足"两窗口并发只接受有效版本、冲突可刷新"）、`setTeamTasksEnabled`。
+- **UI 现状**：任务板**有意只读**（"the model owns every board write through DSH's `team_task_*` tools"），成员行可进入/查看/引用/单独中断。
+- **本轮不新增 UI 写入口**：开放写操作会改变"模型写任务板"的既有产品设计，属 P1 且需产品决定；若开放，需携带修订号、展示冲突并禁止静默覆盖，且**不得改 `task-plan.ts`（fix-only ≤2055 行）**。
+- **未验证**：控制面是否拒绝循环依赖、"指定成员沟通"（当前只有引用成员到输入区）。
+
+### 20.2 C17 插件安装 —— 复验（普通用户机器依赖未核查）
+
+- 已具备：安装前预检 + 确认（"确认后安装的就是这个 spec"）、安装阶段与取消、失败分类（重试 / 换镜像 / 换源 / 批准构建脚本）、`restart-required` 重启提示、启用/禁用/移除、配置；插件文本中的 `token/password/secret` 会脱敏。
+- 限制：**"无全局 pnpm 的普通用户机器"未核查**（本机有 pnpm，且 DSH 插件管理器从 PATH 解析 Node）；安装失败是否保留原版本属服务端行为，未验证。
+
+### 20.3 C18 技能与 MCP —— 复验（两处既有缺口）
+
+- 已具备：MCP 设置显示连接状态与错误、可启用/禁用；工具菜单来自会话真实工具列表，插件变更事件会刷新；工具调用结果在对话内可定位。
+- **缺口 1：认证更新 / 待授权状态未接线**——MCP OAuth 在 M10-C-3 明确"不接线（安全与产品口径待裁决，R-149）"，本轮不擅自接线。
+- **缺口 2：同名工具按来源区分不可行**——会话工具列表只返回名称（`tools?: string[]`），所有权不暴露，界面如实标注"来源未知"。
+- **断连重试已具备（服务端自动）**：`src/mcp/reconnect.ts` 提供最多 3 次、指数退避（1s→30s）的自动重连，含终端错误识别、主动断开豁免、工具失败触发与预检（`verifyAndReconnectIfNeeded` / `triggerReconnectFromToolFailure`）；UI 没有手动"重试连接"按钮（可选增强）。此前记录只看了 UI，低估了这一点，已更正。
+
+### 20.4 C21 Workflow 取舍 —— 决策记录已交付
+
+见 [`OctoAgent_DSH_Workflow_取舍记录_V2.0.md`](./OctoAgent_DSH_Workflow_取舍记录_V2.0.md)：本期不立项自研编排；旧记录只读、新建入口按会话工具列表门控；Plan + Teams 作为用户主动选择的替代路径；列出不再承诺的能力、重新立项条件与触发信号。
+
+---
+
+## 21. 批次 0 · C01 能力判定（部分补齐）
+
+### 21.1 缺口
+
+前端从不调用 `/experimental/runtime/capabilities`：既没有"已挂载服务 + 产品是否开放"的统一判定，也没有任务书要求的六种状态（加载中 / 可用 / 需授权 / 未安装 / 暂时离线 / 不支持）。
+
+### 21.2 改动
+
+| 文件 | 改动 |
+|---|---|
+| `utils/runtime-capability-state.ts`（新增） | 纯函数判定：`capabilityState(payload, key)` 只在 **`exposed[key] === true` 且服务 probe 为真**时返回 `available`；宿主未声明（`exposedDeclared !== true` 或缺 `exposed`）一律 fail-closed 为 `unsupported`；`capabilityStateFromError` 把 401/403 → 需授权、404 → 不支持、503 → 未安装、网络/超时 → 暂时离线、其余 → unknown；无应答为 `loading` |
+| `utils/runtime-capability-state.test.ts`（新增） | 5 条用例：可用、仅 probe 不算可用、宿主未声明 fail-closed、无应答不算可用、失败分类 |
+| `utils/runtime-composition.ts` | 新增 `capabilities()` |
+| `components/agent-task-center/agent-inspector.tsx` + `text.ts` + `i18n/{zh,en}.ts` | 任务详情新增"能力状态"行（`data-agent-inspector-capabilities`），逐项显示 `key=state`；读取失败时显示分类后的整体状态，不编造可用性 |
+
+### 21.3 验证
+
+| 检查 | 结果 |
+|---|---|
+| `bun typecheck`（packages/app） | 通过 |
+| `runtime-capability-state.test.ts` + `agent-inspector.test.tsx` + `task-center-a11y-i18n.m10.test.tsx` | 20 pass / 0 fail |
+
+### 21.4 限制
+
+- **判定已统一，但尚未用于门控现有入口**：协作面板、目标栏等仍按"有没有数据"显示，没有改成按 `exposed` 判定（改动面大且会影响既有可见性行为，需单独评审）。
+- **迟到保护只覆盖任务详情**：该处的状态/能力读取已加实例 id + epoch 票据；其他读取路径（各页面自己的请求）未统一加票据，"A 的迟到结果不改变 B"尚未全局保证。
+- 未把"当前项目、会话引擎、用户权限"聚合成单一状态机；本轮只覆盖运行时能力维度。
+- 未在安装副本验证。
+
+---
+
+## 22. 收尾验证（本轮全部改动）
+
+| 检查 | 结果 |
+|---|---|
+| `packages/opencode` typecheck | 通过 |
+| 边界 imports / yaml-js / services + m16 冻结 / board + `page-window` + `profile` | 32 pass / 0 fail（`boundary-manifest` 仍 skip：无 DSH 0.4） |
+| `packages/app` typecheck | 通过 |
+| `packages/sdk/js` typecheck | 通过（`stop` 端点重生成，diff 仅该端点） |
+| `packages/ui` typecheck | 通过 |
+| app 关键套件（各自单独运行） | workflow-availability 5、m15-t3-workflow-entry 4、stop-outcome 2、queued-model-switch 6、native-queue-dock 7、native-collab-panel 20、native-agent-panel 16、native-workflow-panel 4、native-plan-review 5、dialog-orphan-overlay 2、agent-inspector 4、task-center-a11y-i18n 11、m15-t22 6 —— 全部通过 |
+
+**自审发现并修复的回归**：任务详情新增的运行时状态/能力读取，在协作面板测试的**部分 mock 组合对象**上会调用不存在的方法并抛出未处理错误（"opens an on-demand inspector…" 失败）。已改为"方法不存在就不读"（`typeof composition?.runtimeStatus !== "function"` 等），复跑协作面板 20 pass / 0 fail、任务详情 4 pass / 0 fail。
+
+**已知测试隔离问题**：把多个使用 `mock.module` 的组件测试与任务中心 a11y 套件放在**同一进程**合并运行时，a11y 的 2 个用例会因 mock 泄漏失败；单独运行或去掉 mock 重的文件即全绿。属既有隔离问题，非本轮回归。
+
+---
+
+## 23. 未完成与下一步
+
+**批次 0–4 已全部处理到本环境可达的程度**（C01–C24 均有结论）。剩余项分两类：
+
+**A. 环境阻塞（本机无 DSH 0.4 / 无真实模型 / 无安装副本）**
+
+1. 批次 0：本机基线失败重新采集、`boundary-manifest` 守卫、真实模型与安装副本证据。
+2. C07：0.4 上的多窗口与重连唯一批准（集成用例整组 skip）。
+3. C13：DSH / Service / Electron × 写入前、写入后未确认的六组合取证。
+4. C14 / C15：真实模型与上游响应取证（切模生效点、429/鉴权/超限/断流分类）。
+5. C19：20,003 / 100,000 事件端到端可达性与零重零漏。
+6. C17：无全局 pnpm 的普通用户机器依赖核查。
+7. C03 / C05：移除后重连不重复执行、排队内容与附件绑定、确认停止路径。
+
+**B. 未实现或需产品决定**
+
+1. C01：能力判定已统一（fail-closed + 六种状态）并在任务详情消费，读取带迟到保护；**尚未用于门控现有入口**。
+2. C04：离开会话后从任务状态返回待处理审批/提问的入口（落点需产品决定）。Insight 的授权/提问入口已具备。
+4. C10：任务板 UI 写入口（服务端 CAS 与全动作已齐，UI 有意只读）。
+5. C18：MCP 认证更新 / 待授权状态（既有决策不接线）、同名工具按来源区分（工具列表只有名称）。
+6. C22：原始堆栈按需查看（计划步骤的尝试错误与证据已可展开查看；运行时版本与最近成功步骤已补）。
+7. C23：Kobalte presence 根因未修（已缓解）。
+
+**C. 交付状态**
+
+- 全部改动**未提交**（工作区含 C02/C05/C06/C08/C09/C11/C16/C19/C20/C22/C23 的代码与测试，以及任务书 V2.0、实施记录、Workflow 取舍记录三份文档）。
+- 提交前建议：按任务编号分批提交，并在有 DSH 0.4 与安装副本的机器上补 A 类证据。
