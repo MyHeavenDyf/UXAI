@@ -51,8 +51,16 @@ test("M3 installer acceptance", async ({}, info) => {
     OPENCODE_CONFIG: path.join(f.env.XDG_CONFIG_HOME, "opencode", "opencode.json"),
   }
   // The workspace is the application directory, so the server's own project is the workspace
-  // and the project dialog has a folder to preselect.
-  const start = () => launchPackaged({ exe, cwd: f.workspace, profile, env })
+  // and the project dialog has a folder to preselect. The packaged app writes its file logs to
+  // the account's real logs directory, which the test profile does not isolate, so this run's
+  // logs are taken from the captured main-process and service output.
+  const output: string[] = []
+  const start = async () => {
+    const launched = await launchPackaged({ exe, cwd: f.workspace, profile, env })
+    for (const stream of [launched.process().stdout, launched.process().stderr])
+      stream?.on("data", (chunk) => output.push(String(chunk)))
+    return launched
+  }
   const file = (name: string) => path.join(f.workspace, name)
   const writes = () => readFile(file("writes"), "utf8")
   const steps: Step[] = []
@@ -297,14 +305,11 @@ test("M3 installer acceptance", async ({}, info) => {
     })
 
     await run("日志与错误提示可定位", async () => {
-      const logs = await app!.evaluate(({ app }) => app.getPath("logs"))
-      const files = (await readdir(logs, { recursive: true })).filter((name) => typeof name === "string" && !name.endsWith("/"))
-      expect(files.length).toBeGreaterThan(0)
-      const first = files.find((name) => name.endsWith(".log"))
-      expect(first, "a log file").toBeDefined()
-      const text = await readFile(path.join(logs, first!), "utf8")
-      expect(text.length).toBeGreaterThan(0)
-      evidence.logs = { dir: logs, files: files.slice(0, 20), bytes: text.length }
+      const defaultLogs = await app!.evaluate(({ app }) => app.getPath("logs"))
+      const text = output.join("")
+      expect(text.length, "captured process output").toBeGreaterThan(0)
+      expect(text, "service or main-process log lines").toMatch(/sidecar|init step|dsh/i)
+      evidence.logs = { defaultDir: defaultLogs, capturedBytes: text.length, tail: text.slice(-2000) }
       // The denied tool stays refused in the session; the window may keep the detail collapsed.
       const denied = (await messages())
         .flatMap((row) => row.parts)
