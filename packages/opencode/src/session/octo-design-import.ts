@@ -106,6 +106,8 @@ const codeLabel = /(?:传送口令|分享口令|设计稿口令|设计稿\s*ID)\
 
 // 只匹配用户原文中唯一的设计码，保留原始格式（## 分享口令与裸 fileKey 在 MCP 语义不同）。
 export function detectDesignInput(text: string): DesignRequest | undefined {
+  // The pageId inside a design URL is not a standalone user-supplied file key.
+  if (/https?:\/\/[^\s|]+[?&#]uniqueId=/i.test(text)) return
   const message = text.replace(codeLabel, " ")
   const tokens = message.match(/(?<![\w#/\\-])(?:##[\w-]{8}##|[\w-]{8}|[\w-]{16}|_[a-z\d]{16})(?![\w#/\\-]|\.\w)/gi)
   if (!tokens) return

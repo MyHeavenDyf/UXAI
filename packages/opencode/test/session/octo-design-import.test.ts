@@ -295,6 +295,7 @@ test("fileKey results require the exact source, directory and emitted HTML, incl
 test("Octo URL conversion binds the literal source, including after a truncated task label", async () => {
   await using tmp = await tmpdir()
   const url = "https://design.example.test/editor#edit&uniqueId=Design+ID&pageId=Page1234"
+  expect(detectTransfer([{ type: "text", text: "获取设计稿 " + url }], [])).toBeUndefined()
   const base = converted(tmp.path)
   const req = { ...base, input: { input: url }, text: base.text.replace("fileKey " + code, "URL " + url) }
   const dir = path.join(tmp.path, ".octo", "支付 完成")

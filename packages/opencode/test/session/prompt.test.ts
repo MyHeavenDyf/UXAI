@@ -3738,6 +3738,33 @@ itDesign.live(
 )
 
 itDesign.live(
+  "Octo refuses a stale delegated input and hands off only the original user source",
+  () => provideTmpdirServer(
+    Effect.fnUntraced(function* ({ dir, llm }) {
+      const { prompt, sessions, chat, request } = yield* designSession("Delegated source")
+      yield* Effect.promise(() => Bun.write(path.join(dir, ".octo/订单详情/index.html"), "stale"))
+      yield* Effect.promise(() => Bun.write(path.join(dir, ".octo/AbCd1234/index.html"), "requested"))
+      yield* llm.tool("task", { description: "import", prompt: "导入设计稿", subagent_type: "octo_design" })
+      yield* llm.tool(designTool, { input: "d4Sc9e87", projectRoot: dir })
+      yield* llm.tool(designTool, { input: "##AbCd1234##", projectRoot: dir })
+      const reply = yield* prompt.prompt({
+        ...request,
+        parts: [{ type: "text", text: "下载设计稿 ##AbCd1234##", metadata: { octoDesignScope: "project" } }],
+      })
+      const [child] = yield* sessions.children(chat.id)
+      const tools = yield* designTools(child.id)
+      expect(tools).toHaveLength(1)
+      const preview = tools[0].state.metadata.octoDesignPreview
+      expect(reply.parts[0]).toMatchObject({ metadata: { octo: { designPending: { preview } } } })
+      expect(yield* Effect.promise(() => Bun.file(path.join(dir, preview.path)).text())).toBe("requested")
+      expect(yield* Effect.promise(() => Bun.file(path.join(dir, "output/D2C_订单详情/index.html")).exists())).toBe(false)
+    }),
+    { git: true, config: providerCfg },
+  ),
+  30_000,
+)
+
+itDesign.live(
   "Octo parallel imports announce only the preview handed off to the next turn",
   () => provideTmpdirServer(
     Effect.fnUntraced(function* ({ dir, llm }) {
