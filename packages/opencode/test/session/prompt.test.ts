@@ -3530,6 +3530,35 @@ itDesign.live(
 )
 
 itDesign.live(
+  "Octo Auto cancellation keeps a delegated design code out of the parent fallback title",
+  () => provideTmpdirServer(
+    Effect.fnUntraced(function* ({ dir, llm }) {
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const chat = yield* sessions.create({ permission: [{ permission: "*", pattern: "*", action: "allow" }] })
+      seedAutoHealth()
+      yield* llm.tool("task", { description: "import", prompt: "导入", subagent_type: "octo_design" })
+      yield* llm.tool(designTool, { input: "##AbCd1234##", projectRoot: dir })
+      // Missing HTML keeps the child running after the MCP call.
+      yield* llm.hang
+      const fiber = yield* prompt.prompt({
+        sessionID: chat.id, agent: "octo_make",
+        model: { providerID: ProviderID.make("auto"), modelID: ModelID.make("auto"), candidates: ["test/test-model"] },
+        parts: [{ type: "text", text: "下载设计稿 ##AbCd1234##", metadata: { octoDesignScope: "project" } }],
+      }).pipe(Effect.forkChild)
+      yield* llm.wait(3)
+      const [child] = yield* sessions.children(chat.id)
+      expect((yield* designTools(child.id)).some((p) => p.tool === designTool)).toBe(true)
+      yield* prompt.cancel(chat.id)
+      yield* Fiber.await(fiber)
+      expect((yield* sessions.get(chat.id)).title).toBe("下载设计稿")
+    }),
+    { git: true, config: autoCfg },
+  ),
+  30_000,
+)
+
+itDesign.live(
   "Octo first message keeps the design code out of the session title and title model",
   () => provideTmpdirServer(
     Effect.fnUntraced(function* ({ dir, llm }) {

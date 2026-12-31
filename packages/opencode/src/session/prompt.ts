@@ -307,6 +307,8 @@ export const layer = Layer.effect(
 
     const cancel = Effect.fn("SessionPrompt.cancel")(function* (sessionID: SessionID, expectedGeneration?: string) {
       yield* elog.info("cancel", { sessionID, expectedGeneration })
+      // 取消会清理本轮上下文。父会话可能只记录 task，先保留与子代理共享的实际下载来源。
+      const design = Array.from(designTurns.values()).find((turn) => turn.preview?.sessionID === sessionID)
       const cancelled = yield* state.cancel(sessionID, expectedGeneration)
       if (!cancelled) return false
       // 标题任务是挂在 layer scope 上的 daemon fiber，会话取消不会带走它；
@@ -321,8 +323,10 @@ export const layer = Layer.effect(
         const messages = yield* sessions.messages({ sessionID })
         const firstUser = messages.find(isRealTitleMessage)
         if (firstUser) {
-          const used = messages.some((msg) => msg.parts.some((part) => part.type === "tool" && part.tool === OctoDesignImport.DESIGN_TOOL))
-          const local = used && OctoDesignImport.localTitle(designTurns.get(firstUser.info.id), firstUser.parts)
+          const turn = design?.preview?.messageID === firstUser.info.id ? design : undefined
+          const used = turn?.sourceCode || messages.some((msg) => msg.info.role === "assistant" && msg.info.parentID === firstUser.info.id &&
+            msg.parts.some((part) => part.type === "tool" && part.tool === OctoDesignImport.DESIGN_TOOL))
+          const local = used && OctoDesignImport.localTitle(turn, firstUser.parts)
           yield* applyTitle(sessionID, local ? local.slice(0, TITLE_MAX) : fallbackTitle(firstUser))
         }
       }

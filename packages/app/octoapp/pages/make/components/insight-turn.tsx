@@ -2131,7 +2131,10 @@ export function InsightTurn(props: {
       buildRevertDraft(parts, revertSkillsFromConfig(props.skillConfig)).docJSON,
     )
     try {
-      await writeRichClipboard(html, text)
+      // 富文本的 mention 属性也可能带内部路径。发生脱敏时仅复制显示文本。
+      const visible = display(text)
+      if (visible !== text || display(html) !== html) await navigator.clipboard.writeText(visible)
+      else await writeRichClipboard(html, text)
       setCopied(true)
       if (copyTimer) clearTimeout(copyTimer)
       copyTimer = setTimeout(() => setCopied(false), 2000)
