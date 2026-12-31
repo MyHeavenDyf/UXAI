@@ -6,7 +6,7 @@ import { boardMedia, type BoardCard, type BoardResults } from "./studio-board-st
 import { boardResultsLayout } from "./studio-board-results-layout"
 import type { StudioImage } from "../types"
 import { createStudioDialogFocus } from "../studio-dialog-focus"
-import { StudioVideoPlayer } from "../studio-video-player"
+import { pauseStudioVideos, StudioVideoPlayer } from "../studio-video-player"
 
 export function StudioBoardResults(props: {
   card: BoardCard
@@ -305,11 +305,7 @@ export function StudioBoardResults(props: {
                             mount={() => panel}
                             onMetadata={(media) => setDimensions({ width: media.width, height: media.height })}
                             onRequestFullscreen={() => props.onPreview(ref.media)}
-                            onPlay={(current) =>
-                              (panel.closest(".studio-board") ?? panel).querySelectorAll("video").forEach((video) => {
-                                if (video !== current) video.pause()
-                              })
-                            }
+                            onPlay={(current) => pauseStudioVideos(panel.closest(".studio-board") ?? panel, current)}
                           />
                         </div>
                       </Show>

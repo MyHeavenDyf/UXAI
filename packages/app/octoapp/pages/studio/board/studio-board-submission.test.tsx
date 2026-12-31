@@ -1207,16 +1207,28 @@ test.each(["image", "video"] as const)(
         snapshot: { prompt: "这次生成的输入", settings: { ...card.draft.settings }, references: [] },
       },
     ]
+    const target = newBoardCard("preview-target", "image", { x: 500, y: 0 })
+    if (kind === "video") {
+      target.currentGenerationID = "active-task"
+      target.taskLinks = [{
+        generationID: "active-task", submissionID: crypto.randomUUID(), visible: true,
+        snapshot: { prompt: "生成中", settings: target.draft.settings, references: [] },
+      }]
+    }
     const value = await setup({
       document: {
         ...emptyBoard(),
-        cards: [card, newBoardCard("preview-target", "image", { x: 500, y: 0 })],
+        cards: [card, target],
         draftEdges:
           kind === "image"
             ? [{ id: "preview-edge", sourceID: card.id, targetID: "preview-target", role: "reference" }]
             : [],
       },
       results: {
+        "active-task": {
+          id: "active-task", status: "running", capability: "image.generate", provider: "internel",
+          model: "seedream-5-pro", prompt: "生成中", aspectRatio: "1:1", images: [], createdAt: 1,
+        },
         "preview-result": {
           id: "preview-result",
           status: "succeeded",
@@ -1241,6 +1253,16 @@ test.each(["image", "video"] as const)(
         value.container.querySelector(".studio-board-card-media")!.querySelector(kind === "image" ? "img" : "video")!
       const initial = cardMedia().getAttribute("src")
       const source = value.container.querySelector('[data-cell-id="preview-source"]')!
+      const loading = value.container.querySelector<HTMLVideoElement>(".studio-board-card-task-video")
+      if (kind === "video") {
+        // Happy DOM needs an explicit start for the autoplaying task animation.
+        await loading!.play()
+        const surface = source.querySelector(".studio-video-player")!
+        surface.dispatchEvent(new MouseEvent("mouseenter"))
+        expect(source.querySelector("video")!.paused).toBe(false)
+        surface.dispatchEvent(new MouseEvent("mouseleave"))
+        expect(loading!.paused).toBe(false)
+      }
       source.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))
       source.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 }))
       const open = () => button(value.container, "查看结果 2").click()
@@ -1266,8 +1288,13 @@ test.each(["image", "video"] as const)(
         expect(player.controls).toBe(false)
         expect(surface.querySelector(".studio-video-player-center-play")).not.toBeNull()
         expect(surface.querySelector(".studio-video-player-card-controls")).toBeNull()
+        const cardVideo = source.querySelector("video")!
+        source.querySelector(".studio-video-player")!.dispatchEvent(new MouseEvent("mouseenter"))
+        expect(cardVideo.paused).toBe(false)
         surface.dispatchEvent(new MouseEvent("mouseenter"))
         expect(player.paused).toBe(false)
+        expect(cardVideo.paused).toBe(true)
+        expect(loading!.paused).toBe(false)
         expect(player.muted).toBe(true)
         expect(surface.querySelector(".studio-video-player-card-controls")).not.toBeNull()
         expect(surface.querySelector("input")).toBeNull()
@@ -1279,6 +1306,7 @@ test.each(["image", "video"] as const)(
         surface.dispatchEvent(new MouseEvent("mouseenter"))
         button(surface, "进入全屏").click()
         expect(player.paused).toBe(true)
+        expect(loading!.paused).toBe(false)
       }
       const preview =
         kind === "image"

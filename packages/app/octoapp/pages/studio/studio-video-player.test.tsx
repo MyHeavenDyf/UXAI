@@ -20,10 +20,39 @@ plugin({
 })
 const { StudioVideoPlayer } = await import("./studio-video-player")
 
-test.each([false, true])("hover plays and leaving pauses without resetting progress, inline=%s", async (inline) => {
-  const view = mount(inline)
+test("previews loop muted, respect manual pause across hover and layout changes, and autoplay new sources", async () => {
+  const view = mount()
   try {
     await view.measure()
+    const video = view.video()
+    expect(video.paused).toBe(false)
+    expect(video.muted).toBe(true)
+    expect(video.loop).toBe(true)
+    view.player().dispatchEvent(new MouseEvent("mouseleave"))
+    expect(video.paused).toBe(false)
+    view.player().querySelector<HTMLButtonElement>('[aria-label="暂停"]')!.click()
+    view.player().dispatchEvent(new MouseEvent("mouseenter"))
+    expect(video.paused).toBe(true)
+    for (const hidden of [true, false]) {
+      view.setState("hidden", hidden)
+      window.dispatchEvent(new Event("resize"))
+      await view.measure()
+      expect(video.paused).toBe(true)
+    }
+    view.setState("src", "next.mp4")
+    expect(video.paused).toBe(false)
+    expect(video.muted).toBe(true)
+  } finally {
+    view.dispose()
+  }
+})
+
+test("inline hover plays and leaving pauses without resetting progress", async () => {
+  const view = mount(true)
+  try {
+    await view.measure()
+    expect(view.video().paused).toBe(true)
+    expect(view.video().loop).toBe(false)
     view.player().dispatchEvent(new MouseEvent("mouseenter"))
     expect(view.video().paused).toBe(false)
     expect(view.video().muted).toBe(true)
@@ -79,7 +108,7 @@ test("card selection keeps compact controls visible without starting playback", 
 })
 
 test.each([false, true])(
-  "fullscreen ignores hover playback and reconciles pointer on exit, inline=%s",
+  "fullscreen ignores hover and only cards reconcile the pointer on exit, inline=%s",
   async (inline) => {
     const view = mount(inline)
     try {
@@ -101,7 +130,7 @@ test.each([false, true])(
       await Bun.sleep(0)
       expect(view.video()).toBe(video)
       expect(video.currentTime).toBe(4)
-      expect(video.paused).toBe(true)
+      expect(video.paused).toBe(inline)
       view.player().dispatchEvent(new MouseEvent("mouseenter", { clientX: 200, clientY: 100 }))
       view.player().querySelector<HTMLButtonElement>('[aria-label="进入全屏"]')!.click()
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
@@ -112,6 +141,30 @@ test.each([false, true])(
     }
   },
 )
+
+test("a rejected manual play from the previous source cannot show an error over the new preview", async () => {
+  const view = mount()
+  const pending = Promise.withResolvers<void>()
+  try {
+    await view.measure()
+    view.player().querySelector<HTMLButtonElement>('[aria-label="暂停"]')!.click()
+    const play = spyOn(view.video(), "play").mockImplementationOnce(() => pending.promise)
+    try {
+      view.player().querySelector<HTMLButtonElement>('[aria-label="播放"]')!.click()
+      expect(play).toHaveBeenCalledTimes(1)
+    } finally {
+      play.mockRestore()
+    }
+    view.setState("src", "next.mp4")
+    expect(view.video().paused).toBe(false)
+    pending.reject(new DOMException("Source changed", "AbortError"))
+    await Bun.sleep(0)
+    expect(view.player().querySelector(".studio-video-player-error")).toBeNull()
+    expect(view.video().paused).toBe(false)
+  } finally {
+    view.dispose()
+  }
+})
 
 test("a delayed hover play cannot resume after the pointer leaves", async () => {
   const view = mount(true)
@@ -134,7 +187,7 @@ test("a delayed hover play cannot resume after the pointer leaves", async () => 
 function mount(inline = false) {
   const metadata: { width: number; height: number; duration: number }[] = []
   const plays: HTMLVideoElement[] = []
-  const [state, setState] = createStore({ boardOpen: false, hidden: false, selected: false })
+  const [state, setState] = createStore({ boardOpen: false, hidden: false, selected: false, src: "video.mp4" })
   const page = document.createElement("div")
   const container = document.createElement("div")
   page.append(container)
@@ -164,7 +217,9 @@ function mount(inline = false) {
         },
         get children() {
           return createComponent(StudioVideoPlayer, {
-            src: "video.mp4",
+            get src() {
+              return state.src
+            },
             mount: () => page,
             inline,
             get selected() {
@@ -325,6 +380,7 @@ test("a hidden preview container hides the portal, pauses media, and cancels a p
     window.dispatchEvent(new Event("resize"))
     await view.measure()
     expect(view.player().style.visibility).toBe("visible")
+    expect(view.video().paused).toBe(false)
   } finally {
     view.dispose()
   }

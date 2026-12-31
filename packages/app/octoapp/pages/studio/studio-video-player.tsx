@@ -1,4 +1,4 @@
-import { createEffect, createSignal, on, onCleanup, onMount, Show, type JSX } from "solid-js"
+import { createEffect, createMemo, createSignal, on, onCleanup, onMount, Show, type JSX } from "solid-js"
 import { Portal } from "solid-js/web"
 import { createStore } from "solid-js/store"
 import { tracker } from "@/utils/tracker"
@@ -10,6 +10,12 @@ export function formatStudioMediaTime(value: number) {
   if (!Number.isFinite(value)) return "00:00"
   const seconds = Math.max(0, Math.floor(value))
   return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`
+}
+
+export function pauseStudioVideos(root: Element, current?: HTMLVideoElement) {
+  root.querySelectorAll<HTMLVideoElement>("video.studio-video-player-media").forEach((video) => {
+    if (video !== current) video.pause()
+  })
 }
 
 export function StudioVideoPlayer(props: {
@@ -46,6 +52,8 @@ export function StudioVideoPlayer(props: {
   let positionFrame = 0
   let disposed = false
   let playbackAllowed = true
+  let playbackRequest = 0
+  let manuallyPaused = false
   let controlsTimer: ReturnType<typeof setTimeout> | undefined
   let playbackClickTimer: ReturnType<typeof setTimeout> | undefined
   const playing = () => playbackState() === "playing"
@@ -78,7 +86,6 @@ export function StudioVideoPlayer(props: {
         )
         if (availableWidth <= 0 || availableHeight <= 0) {
           setPosition((position) => (position.visible ? { ...position, visible: false } : position))
-          pausePlayback()
           return
         }
         // 容器比视频宽 → 高度撑满；容器比视频高 → 宽度撑满
@@ -125,6 +132,7 @@ export function StudioVideoPlayer(props: {
   }
 
   function startPlayback(reportError: boolean) {
+    const request = ++playbackRequest
     playbackAllowed = true
     if (videoRef.ended) {
       videoRef.currentTime = 0
@@ -133,15 +141,18 @@ export function StudioVideoPlayer(props: {
     setError("")
     void videoRef.play().then(
       () => {
+        if (request !== playbackRequest) return
         if (disposed || !playbackAllowed) videoRef.pause()
       },
       () => {
+        if (request !== playbackRequest) return
         if (reportError && !disposed && playbackAllowed) setError("视频播放失败，请重试")
       },
     )
   }
 
   function togglePlayback() {
+    manuallyPaused = !videoRef.paused
     if (!videoRef.paused) {
       tracker.interaction({ module: "studio", name: "video-pause" })
       pausePlayback()
@@ -160,6 +171,7 @@ export function StudioVideoPlayer(props: {
   }
 
   function playOnHover(event: MouseEvent) {
+    if (!props.inline) return
     setPointer({ hovered: true, x: event.clientX, y: event.clientY })
     if (fullscreen() || !videoRef.paused || error()) return
     if (!audioPreferenceTouched()) videoRef.muted = true
@@ -186,7 +198,7 @@ export function StudioVideoPlayer(props: {
     setFullscreen(false)
     setControlsVisible(true)
     props.onExitFullscreen?.()
-    if (!wasFullscreen) return
+    if (!wasFullscreen || !props.inline) return
     // The inline host has moved back into the card before checking the pointer.
     queueMicrotask(() => {
       if (disposed || fullscreen()) return
@@ -268,6 +280,7 @@ export function StudioVideoPlayer(props: {
     on(
       () => props.src,
       () => {
+        manuallyPaused = false
         clearPlaybackClickTimer()
         exitFullscreen()
         setPlaybackState("idle")
@@ -282,6 +295,20 @@ export function StudioVideoPlayer(props: {
       },
       { defer: true },
     ),
+  )
+
+  const visible = createMemo(() => fullscreen() || position().visible)
+  createEffect(
+    on([visible, () => props.src], ([shown, src]) => {
+      if (props.inline) return
+      if (!shown || !src) return pausePlayback()
+      if (manuallyPaused || !videoRef.paused || error()) return
+      if (!audioPreferenceTouched()) {
+        videoRef.muted = true
+        setMuted(true)
+      }
+      startPlayback(false)
+    }),
   )
 
   createEffect(() => {
@@ -363,12 +390,12 @@ export function StudioVideoPlayer(props: {
           }}
           onMouseEnter={playOnHover}
           onMouseLeave={(event) => {
-            setPointer({ hovered: false, x: event.clientX, y: event.clientY })
+            if (props.inline) setPointer({ hovered: false, x: event.clientX, y: event.clientY })
             if (fullscreen()) {
               if (playing() && !focused()) setControlsVisible(false)
               return
             }
-            pausePlayback()
+            if (props.inline) pausePlayback()
           }}
           onFocusIn={() => {
             setFocused(true)
@@ -385,6 +412,7 @@ export function StudioVideoPlayer(props: {
             src={props.src}
             poster={props.poster}
             class={`studio-video-player-media ${props.class ?? ""}`}
+            loop={!props.inline}
             playsinline
             preload={props.inline ? "metadata" : "auto"}
             onClick={() => {

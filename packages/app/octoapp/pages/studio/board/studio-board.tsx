@@ -80,7 +80,7 @@ import type { HistoryMedia } from "../studio-history-store"
 import { authTokenFromCredentials } from "@/utils/server"
 import { StudioFullscreenImage } from "../studio-fullscreen-image"
 import { createStudioDialogFocus } from "../studio-dialog-focus"
-import { StudioVideoPlayer } from "../studio-video-player"
+import { pauseStudioVideos, StudioVideoPlayer } from "../studio-video-player"
 import {
   boardResponse,
   boardImportRequest,
@@ -2669,11 +2669,7 @@ export default function StudioBoard(props: {
                     setState("resultsCardID", state.resultsCardID === id ? "" : id)
                     setState("inspectGenerationID", "")
                   }}
-                  onPlay={(current) =>
-                    board.querySelectorAll("video").forEach((video) => {
-                      if (video !== current) video.pause()
-                    })
-                  }
+                  onPlay={(current) => pauseStudioVideos(board, current)}
                 />
               )}
             </Show>
@@ -5400,7 +5396,7 @@ export default function StudioBoard(props: {
                   onClose={() => setState("resultsCardID", "")}
                   onInspect={(generationID) => setState("inspectGenerationID", generationID)}
                   onPreview={(media) => {
-                    board.querySelectorAll("video").forEach((video) => video.pause())
+                    pauseStudioVideos(board)
                     setState("fullscreenMedia", media)
                   }}
                   onCover={(cover) => {
