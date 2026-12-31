@@ -1,5 +1,5 @@
 import { createMemo, createRoot, createSignal, For, Index, onCleanup, Show, type JSX } from "solid-js"
-import { redactDesignText } from "../utils/design-preview"
+import { designToolRedactor } from "../utils/design-preview"
 import type { ToolCallStatus } from "../utils/tool-interruption"
 
 export type { ToolCallStatus }
@@ -309,6 +309,7 @@ export function ToolCallGroupCard(props: {
   onGroupToggle?: (key: string, open: boolean) => void
 }): JSX.Element {
   const specs = createMemo(() => groupByFamily(props.calls))
+  const redact = createMemo(() => props.redactText ?? designToolRedactor(props.calls))
   const specsByKey = createMemo(() => new Map(specs().map((spec) => [spec.key, spec])))
   // 稳定分组对象 + 独立响应式数据：同一 key 的分组只创建一次，工具状态/新增调用
   // 只更新该分组自己的 calls，<For> 不会重挂载分组组件、丢失展开状态。
@@ -347,7 +348,7 @@ export function ToolCallGroupCard(props: {
         {(group) => (
           <ToolGroupCard
             group={group}
-            redactText={props.redactText ?? redactDesignText}
+            redactText={redact()}
             expandedGroups={props.expandedGroups}
             onGroupToggle={props.onGroupToggle}
           />

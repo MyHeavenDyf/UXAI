@@ -120,21 +120,32 @@ const designMarker = /\.octo(?![\w.-])|\[设计文件\]/i
 const designPath = /(?:(?:[a-z][:：]|\.{1,2})?[/\\](?:[^:：]*?[/\\])?)?(?:\.octo(?![\w.-])|\[设计文件\])(?:[/\\](?:[^/\\:：]*[/\\])*(?:[^/\\:：]*\.\w+|[^\s/\\:：]*))?/gi
 const missingFile = /file not found[ \t]*[:：][ \t]*([^\r\n]+)(?:\r?\n\r?\nDid you mean one of these\?(?:\r?\n[^\r\n]+){1,3})?/gi
 
-export function redactDesignPaths(text: string) {
+// 普通会话的输出、附件也在 .octo 中。没有本轮设计工具时，只识别副本、口令路径和旧占位符。
+function designPathLabel(path: string, fromDesign: boolean) {
+  const relative = path.replace(/\\+/g, "/").split(/\.octo\//i).at(-1) ?? ""
+  if (/^ses_[\w-]+\//.test(relative)) return /^ses_[\w-]+\/outputs\/D2C_/i.test(relative) ? designFileLabel(path) : path
+  if (fromDesign || path.includes("[设计文件]") || relative.split(/[/ .]/).some((part) => designCode.test(part) && /\d/.test(part)))
+    return designFileLabel(path)
+  return path
+}
+
+export function redactDesignPaths(text: string, fromDesign = true) {
   if (!designMarker.test(text)) return text
   // read 报错第一行是完整路径，后面可能附带相邻文件建议。先处理整行，保留文件名中的空格。
   return text
     .replace(missingFile, (message, value: string) => {
       const path = value.trim().replace(/^[`"']|[`"']$/g, "")
-      return /(?:^|[/\\])(?:\.octo|\[设计文件\])(?:[/\\]|$)/i.test(path) ? "未找到" + designFileLabel(path) : message
+      if (!/(?:^|[/\\])(?:\.octo|\[设计文件\])(?:[/\\]|$)/i.test(path)) return message
+      const label = designPathLabel(path, fromDesign)
+      return label === path ? message : "未找到" + label
     })
     // 工具摘要、命令和 MCP 清单中也会出现路径，包括 JSON 转义后的反斜杠。
-    .replace(/[^\r\n`"'<>|&;，。；）)]+/g, (part) => (designMarker.test(part) ? part.replace(designPath, designFileLabel) : part))
+    .replace(/[^\r\n`"'<>|&;，。；）)]+/g, (part) => (designMarker.test(part) ? part.replace(designPath, (p) => designPathLabel(p, fromDesign)) : part))
 }
 
 // 口令也会以裸值出现在 taskId、压缩包名和返回的文件清单中。只改显示副本，保留原始入参供调用和轮询。
 const designCode = /^(?:[\w-]{8}|[\w-]{16}|_[a-z\d]{16})$/i
-const labeledCode = /((?:分享口令|传送口令|设计稿口令|设计稿\s*ID|fileKey|sc=|input:)\s*(?:是|为)?\s*[:：]?\s*)([\w-]{8}|[\w-]{16}|_[a-z\d]{16})(?![\w-])/gi
+const labeledCode = /((?:分享口令|传送口令|设计稿口令|设计稿\s*ID|fileKey|sc=)\s*(?:是|为)?\s*[:：]?\s*)([\w-]{8}|[\w-]{16}|_[a-z\d]{16})(?![\w-])/gi
 
 export function redactDesignText(text: string, input?: Record<string, unknown>) {
   const raw = typeof input?.input === "string" ? input.input.trim() : ""
@@ -143,12 +154,19 @@ export function redactDesignText(text: string, input?: Record<string, unknown>) 
   const code =
     raw.match(/##([\w-]{8})##/)?.[1] ??
     raw.match(designCode)?.[0] ??
+    text.match(/##([\w-]{8})##/)?.[1] ??
     text.matchAll(labeledCode).next().value?.[2] ??
     (task.startsWith("input:") ? task.slice(6).match(designCode)?.[0] : undefined)
   const masked = redactDesignPaths(text)
     .replace(/##[\w-]{8}##/g, "***")
     .replace(labeledCode, "$1***")
   return code ? masked.replaceAll(code, "***") : masked
+}
+
+export function designToolRedactor(calls: readonly { name: string; input?: Record<string, unknown> }[]) {
+  const designs = calls.filter((call) => call.name === DESIGN_DATA_TOOL)
+  if (!designs.length) return (text: string) => redactDesignPaths(text, false)
+  return (text: string) => designs.reduce((value, call) => redactDesignText(value, call.input), text)
 }
 
 // Only live tool completion may select a tab.

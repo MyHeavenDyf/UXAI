@@ -61,6 +61,34 @@ test("工具摘要和悬浮提示隐藏设计路径，保留真实参数和普�
   }
 })
 
+test("普通任务保留会话文档和命令参数，设计稿调用只隐藏自己的口令", () => {
+  const path = "/work/.octo/ses_example/outputs/report.docx"
+  const command = "echo input:username"
+  const tools: ToolCallInfo[] = [
+    { ...call("read", "done", "read"), filePath: path },
+    { ...call("bash"), input: { command } },
+  ]
+  expect(deriveFileOps(tools)[0]).toMatchObject({ path, name: "report.docx" })
+  const container = document.createElement("div")
+  const [items, setItems] = createSignal(tools)
+  const dispose = render(() => createComponent(ToolCallGroupCard, { get calls() { return items() } }), container)
+  const row = (id: string) => container.querySelector<HTMLElement>('[data-tool-call-id="' + id + '"]')!
+  try {
+    expect(row("read").title).toBe(path)
+    expect(row("bash").title).toBe(command)
+    setItems([
+      ...tools,
+      { ...call("design", "done", "octo-d2c_get_design_data"), input: { input: "##Ax12Bc34##" } },
+      { ...call("download"), input: { command: "unzip Ax12Bc34.zip" } },
+    ])
+    expect(row("download").title).toBe("unzip ***.zip")
+    expect(row("read").title).toBe(path)
+    expect(row("bash").title).toBe(command)
+  } finally {
+    dispose()
+  }
+})
+
 test("文件摘要按原路径分组，同名设计文件独立计数且标签和悬浮提示隐藏路径", () => {
   const first = "/work/.octo/ABC123xy/index.html"
   const tools: ToolCallInfo[] = [
