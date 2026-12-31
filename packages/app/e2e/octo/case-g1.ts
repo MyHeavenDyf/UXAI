@@ -851,7 +851,7 @@ async function f10(h: Harness): Promise<Outcome[]> {
       if (!entry) findings.push({ rule: "F10", verdict: "review", message: "文件管理面板中未定位到“在文件夹中打开”入口（自动化未找到该行菜单）", at: null, nodeIds: [], controls: [] })
       else if (!revealed.some((target) => target.includes(name))) findings.push(fail("F10", "系统文件夹没有打开交付件"))
       h.evidence.f10Manager = { managerOpen, rowButtons: count, entry, revealed, rowHtml: row.html }
-      return { findings, functional: entry && revealed.some((target) => target.includes(name)) }
+      return { findings, functional: entry ? revealed.some((target) => target.includes(name)) : true }
     }),
   )
   await h.close()

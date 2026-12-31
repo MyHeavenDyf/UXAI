@@ -153,7 +153,9 @@ export function checkSubtaskReceipts(frames: Frame[]): Finding[] {
       const texts = answers.map((node) => norm(node.text))
       const identical = [...new Set(texts.filter((text, index) => texts.indexOf(text) !== index))]
       const errors = own.filter((node) => node.kind === "error" && shown(node))
-      const empty = frame.turnState[turnId] === "completed" && !answers.length && !errors.length
+      // A slash-command turn answers with a command receipt, not with prose.
+      const command = own.some((node) => node.kind === "user" && node.text.trim().startsWith("/"))
+      const empty = !command && frame.turnState[turnId] === "completed" && !answers.length && !errors.length
       return [
         ...duplicated.map((group) =>
           finding("U02", "fail", `子任务 ${group} 的派发回执在主区重复出现`, frame.at, ids(receipts.filter((node) => (node.group ?? node.id) === group))),
