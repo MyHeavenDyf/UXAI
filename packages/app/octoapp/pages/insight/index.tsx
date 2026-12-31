@@ -113,6 +113,7 @@ import { PluginToolChip } from "@/components/plugin-tool-menu"
 import { WorkflowIntentChip } from "@/components/workflow-intent-chip"
 import { pluginToolIntentPart, pluginToolIntentText, type PluginToolSelection } from "@/utils/plugin-tool-intent"
 import { workflowIntentPart, workflowIntentText, type WorkflowIntent } from "@/utils/workflow-intent"
+import { createWorkflowAvailability } from "@/utils/workflow-availability"
 import { requestPluginInstall } from "@/utils/plugin-install-intent"
 import { validateInsightFile, validateFileForExternal, externalUploadErrorMessage, insightUploadErrorMessage, formatUploadsForPrompt, formatMentionedFilesForPrompt, formatDispatchNote, parseUploadedFiles, isImageFile, imageMimeFor, getExt, MENTION_BLOCK_HEADER } from "./lib/upload"
 import { importFileToWorktree } from "./utils/worktree-import"
@@ -813,12 +814,24 @@ function InsightContent() {
     },
   )
 
+  // C02: the workflow entry only exists while the session really lists the
+  // DSH workflow tool. DSH 0.4 removed the family, so an unconditional entry
+  // would inject a hidden intent part for a tool that is not mounted.
+  const { available: workflowEntryAvailable, refetch: refetchWorkflowAvailability } =
+    createWorkflowAvailability(
+      () => params.id,
+      (sessionID) => composition.sessionTools(sessionID),
+    )
+
   createEffect(() => {
     if (!params.id) return
     const controller = new AbortController()
     void composition
       .pluginEvents((event) => {
-        if (event === "plugin-manager/changed") void refetchDshCommands()
+        if (event === "plugin-manager/changed") {
+          void refetchDshCommands()
+          void refetchWorkflowAvailability()
+        }
       }, controller.signal)
       .catch(() => {})
     onCleanup(() => controller.abort())
@@ -842,12 +855,17 @@ function InsightContent() {
         description: language.t("prompt.slash.compact.description"),
         execute: true,
       },
-      {
-        trigger: "workflow",
-        title: language.t("prompt.workflow.title"),
-        description: language.t("prompt.workflow.description"),
-        execute: true,
-      },
+      // C02: no workflow tool in the session, no /workflow entry.
+      ...(workflowEntryAvailable()
+        ? [
+            {
+              trigger: "workflow",
+              title: language.t("prompt.workflow.title"),
+              description: language.t("prompt.workflow.description"),
+              execute: true,
+            },
+          ]
+        : []),
     ]
     const builtin = new Set(["goal", "plan", "compact", "workflow"])
     for (const command of sync.data.command ?? []) {
@@ -877,6 +895,7 @@ function InsightContent() {
 
   function handleSlashExecute(trigger: string) {
     if (trigger === "workflow") {
+      if (!workflowEntryAvailable()) return
       toggleWorkflowIntent()
       return
     }
@@ -1165,6 +1184,7 @@ function InsightContent() {
   const [workflowIntent, setWorkflowIntent] = createSignal<WorkflowIntent | null>(null)
 
   function toggleWorkflowIntent() {
+    if (!workflowEntryAvailable()) return
     setWorkflowIntent((current) => (current ? null : { mode: "foreground" }))
   }
 
@@ -1173,6 +1193,13 @@ function InsightContent() {
       current ? { mode: current.mode === "foreground" ? "background" : "foreground" } : current,
     )
   }
+
+  /** The intent the composer may actually send; unavailable means "no intent". */
+  const activeWorkflowIntent = () => (workflowEntryAvailable() ? workflowIntent() : null)
+
+  createEffect(() => {
+    if (!workflowEntryAvailable() && workflowIntent() !== null) setWorkflowIntent(null)
+  })
   const [isDragOver, setIsDragOver] = createSignal(false)
   // 首次带附件发送会 createAndNavigate 改 params.id,触发下方 session 切换 effect 清空附件草稿。
   // 但首次发送的这批附件要留给 doSendPrompt consume,不能被 effect 抢清 → 用此 flag 标记
@@ -1462,6 +1489,19 @@ function InsightContent() {
     const ref = pmRefWelcome?.isAlive() ? pmRefWelcome : pmRefConv
     if (!ref) return
     ref.insertText(`@${member.path || member.name} (member: ${member.sessionID}) `)
+    ref.focus()
+  }
+
+  /**
+   * C11: the host cannot retry a failed subtask on its own, so the alternative
+   * is a ready-made instruction the user can review and send.
+   */
+  function redeliverMember(member: { sessionID: string; name: string; path: string }) {
+    const ref = pmRefWelcome?.isAlive() ? pmRefWelcome : pmRefConv
+    if (!ref) return
+    ref.insertText(
+      `只重新派发失败的子任务 @${member.path || member.name} (member: ${member.sessionID})；已成功的成果不要重跑，汇总沿用现有结果。`,
+    )
     ref.focus()
   }
 
@@ -1893,8 +1933,8 @@ function InsightContent() {
       setFilesRefreshKey(k => k + 1)
     }
     const pluginIntent = opts.consumeAttachments ? pluginToolIntentText(pluginToolSelection()) : undefined
-    const workflowIntentValue = opts.consumeAttachments ? workflowIntentText(workflowIntent()) : undefined
-    const workflowIntentSnapshot = workflowIntent()
+    const workflowIntentValue = opts.consumeAttachments ? workflowIntentText(activeWorkflowIntent()) : undefined
+    const workflowIntentSnapshot = activeWorkflowIntent()
     const assetPrompt = prepareAssetReferences(text, opts.mentions?.files ?? [])
     const mentionFiles = assetPrompt.files
     // SPEC-INS-015 文件传参路由:发送时按「文件类 × 用途」分流(spec docs/specs/infra/insight-file-passing.md)。
@@ -2369,6 +2409,18 @@ function InsightContent() {
     }
 
     const slashCommand = parseInsightSlashCommand(text) ?? parseHostSlashCommand(text)
+    // C16: an unknown `/name` stays an ordinary message (see parseHostSlashCommand),
+    // but it must not go out silently.
+    if (!slashCommand) {
+      const unknown = /^\/([A-Za-z][\w-]*)(?:\s|$)/.exec(text.trim())
+      if (unknown) {
+        showOctoToast({
+          title: "未识别的命令",
+          description: `/${unknown[1]} 不在当前会话的可用命令中，已按普通消息发送。`,
+          variant: "warn",
+        })
+      }
+    }
     if (slashCommand) {
       // M14 T2: the DSH command plane can carry images but not arbitrary files
       // or @ references. Keep those in the composer and explain; never drop
@@ -2422,7 +2474,7 @@ function InsightContent() {
         skills: mentionSkills,
         files: mentionFileRefs,
         pluginTool: pluginToolSelection(),
-        workflow: workflowIntent(),
+        workflow: activeWorkflowIntent(),
         images: commandImages.map((image) => ({ ...image })),
       }
       const commandImageIDs = new Set(commandImages.map((image) => image.id))
@@ -2595,7 +2647,7 @@ function InsightContent() {
           ...request,
           chip: chipPayload,
           pluginTool: pluginToolSelection(),
-          workflow: workflowIntent(),
+          workflow: activeWorkflowIntent(),
           uploads: snap.uploads.length ? snap.uploads : undefined,
           images: snap.images.length ? snap.images : undefined,
         },
@@ -2663,7 +2715,7 @@ function InsightContent() {
       pmRefWelcome?.replaceDoc(doc, "end")
       pmRefConv?.replaceDoc(doc, "end")
       if (pluginToolSelection() === null && item.pluginTool) setPluginToolSelection(item.pluginTool)
-      if (workflowIntent() === null && item.workflow) setWorkflowIntent(item.workflow)
+      if (workflowEntryAvailable() && workflowIntent() === null && item.workflow) setWorkflowIntent(item.workflow)
     }
     // SPEC-INS-027 §3.7:取消排队 = 回到编辑态,把随这条消息快照走的附件也还原到附件栏(栏为空才还原,
     // 不覆盖用户正在选的附件),使编辑后可原样重发;文件本就在会话目录、不会丢,这里补回可见的 chip。
@@ -2788,8 +2840,14 @@ function InsightContent() {
     setAbortPending(true)
     try {
       await sdk.client.session.abort({ sessionID: sid })
-    } catch {
-      // session_status 事件自动同步状态，忽略网络错误
+    } catch (error) {
+      // C05: a failed stop must not look like a finished one; the stop key
+      // stays available while the turn is busy, so the user can try again.
+      showOctoToast({
+        title: language.t("native.stop.turnFailed"),
+        description: error instanceof Error ? error.message : String(error),
+        variant: "error",
+      })
     } finally {
       setAbortPending(false)
     }
@@ -3391,6 +3449,7 @@ function InsightContent() {
         onPluginToolSelect={(selection) => setPluginToolSelection(selection)}
         onPluginToolClear={() => setPluginToolSelection(null)}
         onWorkflowIntent={() => toggleWorkflowIntent()}
+        workflowAvailable={workflowEntryAvailable()}
       />
     }</Show>
   )
@@ -3539,7 +3598,7 @@ function InsightContent() {
                         onClear={() => setPluginToolSelection(null)}
                       />
                       <WorkflowIntentChip
-                        intent={workflowIntent()}
+                        intent={activeWorkflowIntent()}
                         onToggleMode={toggleWorkflowMode}
                         onClear={() => setWorkflowIntent(null)}
                       />
@@ -3827,12 +3886,13 @@ function InsightContent() {
                 {/* 超限图片自动压缩提示(输入框上方) */}
                 <ImageCompressNotice />
 
-                <NativeGoalBar sessionID={params.id ?? ""} />
+                <NativeGoalBar sessionID={params.id ?? ""} onOpenFile={(path) => handleOpenLocalFile(path)} />
                 <NativePlanStatus sessionID={params.id ?? ""} />
                 <Show when={nativeEngine() === "native"}>
                   <NativeWorkflowPanel
                     sessionID={params.id ?? ""}
                     hasWorkflow={hasWorkflowToolCall()}
+                    toolAvailable={workflowEntryAvailable()}
                     onOpenSession={(id) => navigate(`/make/${id}`)}
                   />
                   <NativeCollabPanel
@@ -3840,6 +3900,7 @@ function InsightContent() {
                     onOpenSession={(id, kind) => navigate(kind === "child" ? `/make/${id}` : `/insight/${id}`)}
                     onOpenFile={handleOpenLocalFile}
                     onReferenceMember={referenceMember}
+                    onRedeliverMember={redeliverMember}
                   />
                 </Show>
                 <Show when={nativeEngine() === "legacy"}>
@@ -3882,7 +3943,7 @@ function InsightContent() {
                     onClear={() => setPluginToolSelection(null)}
                   />
                   <WorkflowIntentChip
-                    intent={workflowIntent()}
+                    intent={activeWorkflowIntent()}
                     onToggleMode={toggleWorkflowMode}
                     onClear={() => setWorkflowIntent(null)}
                   />

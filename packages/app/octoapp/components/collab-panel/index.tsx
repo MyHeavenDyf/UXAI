@@ -1,4 +1,4 @@
-import { Show, createEffect, createMemo, on, onCleanup } from "solid-js"
+import { Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 import type { JSX } from "solid-js"
 import { Icon } from "@opencode-ai/ui/icon"
@@ -12,6 +12,7 @@ import {
   type RuntimeAgentInstance,
   type RuntimeAgentInstances,
   type RuntimeJob,
+  type RuntimeTeamTask,
   type RuntimeTeamTasks,
   type RuntimeTokenUsage,
   type RuntimeTrace,
@@ -25,7 +26,8 @@ import { DeliverableSection } from "./deliverable-section"
 import { baseName, memberLabel, mergeOutputTail } from "./format"
 import { JobSection } from "./job-section"
 import { MemberSection } from "./member-section"
-import { TaskSection } from "./task-section"
+import { TaskSection, type TaskWriteAction } from "./task-section"
+import { showOctoToast } from "@/pages/make/components/octo-toast"
 import type {
   FileEntry,
   JobEntry,
@@ -158,6 +160,8 @@ export function NativeCollabPanel(props: {
   onOpenFile?: (file: string) => void
   /** Insert a stable member reference into the parent composer. */
   onReferenceMember?: (member: MemberReference) => void
+  /** C11: insert a ready-made re-dispatch instruction for a failed member. */
+  onRedeliverMember?: (member: MemberReference) => void
 }): JSX.Element {
   const sdk = useSDK()
   const composition = useRuntimeComposition(sdk)
@@ -729,6 +733,52 @@ export function NativeCollabPanel(props: {
     return parts.join("/")
   }
   const running = createMemo(() => childMembers().filter((item) => item.running === true).length)
+
+  // C10: board writes. Every mutation carries the revision the row was read
+  // at; a stale revision is answered with a conflict and a re-read, never with
+  // an overwrite. A failed write keeps the row the user was looking at.
+  const [busyTaskId, setBusyTaskId] = createSignal<string | undefined>()
+  const [creatingTask, setCreatingTask] = createSignal(false)
+  const boardWritable = createMemo(
+    () => runtime() && state.team?.live === true && state.team?.enabled !== false && props.sessionID !== undefined,
+  )
+  const staleConflict = (error: unknown) =>
+    (error as { status?: number; code?: string } | undefined)?.status === 409 ||
+    (error as { code?: string } | undefined)?.code === "team-task/stale-revision"
+
+  const mutateTask = async (task: RuntimeTeamTask, action: TaskWriteAction) => {
+    const sessionID = props.sessionID
+    if (!sessionID || busyTaskId() !== undefined) return
+    setBusyTaskId(task.id)
+    try {
+      await composition.teamTaskUpdate(sessionID, { taskId: task.id, expectedRevision: task.revision, action })
+      await refresh({ team: true, members: true, jobs: false, files: false })
+    } catch (error) {
+      if (staleConflict(error)) {
+        showOctoToast({ title: t("native.team.conflict"), description: t("native.team.conflictHint"), variant: "warn" })
+        await refresh({ team: true, members: true, jobs: false, files: false })
+      } else {
+        showOctoToast({ title: t("native.team.writeFailed"), description: message(error), variant: "error" })
+      }
+    } finally {
+      setBusyTaskId(undefined)
+    }
+  }
+
+  const createTask = async (input: { subject: string; description: string }) => {
+    const sessionID = props.sessionID
+    if (!sessionID || creatingTask()) return
+    setCreatingTask(true)
+    try {
+      await composition.teamTaskCreate(sessionID, input)
+      await refresh({ team: true, members: false, jobs: false, files: false })
+    } catch (error) {
+      showOctoToast({ title: t("native.team.writeFailed"), description: message(error), variant: "error" })
+    } finally {
+      setCreatingTask(false)
+    }
+  }
+
   const tasks = createMemo(() => state.team?.tasks ?? [])
   const taskCount = createMemo(() => tasks().length)
   const jobCount = createMemo(() => state.jobs.length)
@@ -1070,6 +1120,21 @@ export function NativeCollabPanel(props: {
                 waiting={state.team?.live === false}
                 expanded={state.showAll.team === true}
                 onToggle={() => toggleSection("team")}
+                // C09: a task must lead to its executor. The member's own
+                // `currentTask` is the reliable link; `ownerId` is the fallback
+                // because its shape differs between DSH versions.
+                ownerOf={(task) =>
+                  childMembers().find(
+                    (item) =>
+                      item.currentTask?.id === task.id || (task.ownerId !== undefined && item.id === task.ownerId),
+                  )
+                }
+                onOpenOwner={(instance) => props.onOpenSession?.(instance.productSessionID!, "child")}
+                writable={boardWritable()}
+                busyTaskId={busyTaskId()}
+                onAction={(task, action) => void mutateTask(task, action)}
+                onCreate={(input) => void createTask(input)}
+                creating={creatingTask()}
                 t={t}
               />
             </Show>
@@ -1092,6 +1157,18 @@ export function NativeCollabPanel(props: {
                     ? (instance) => {
                         setState("openMenu", undefined)
                         props.onReferenceMember?.({
+                          sessionID: instance.productSessionID!,
+                          name: titleOf(instance),
+                          path: memberPath(instance),
+                        })
+                      }
+                    : undefined
+                }
+                onRedeliver={
+                  props.onRedeliverMember
+                    ? (instance) => {
+                        setState("openMenu", undefined)
+                        props.onRedeliverMember?.({
                           sessionID: instance.productSessionID!,
                           name: titleOf(instance),
                           path: memberPath(instance),

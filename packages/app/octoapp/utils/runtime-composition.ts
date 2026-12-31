@@ -13,6 +13,7 @@ import { authTokenFromCredentials } from "@/utils/server"
 import { serverAuthHeaders } from "@/utils/headers"
 import type { AgentTaskList, AgentTaskPlan } from "@/context/agent-task"
 import { createSharedEventStream } from "@/utils/shared-event-stream"
+import type { RuntimeCapabilitiesPayload } from "@/utils/runtime-capability-state"
 
 const sessionEventStream = createSharedEventStream()
 
@@ -648,15 +649,20 @@ export function useRuntimeComposition(sdk?: { readonly directory: string }) {
         ...(controller === undefined ? {} : { signal: controller.signal }),
       })
       if (!response.ok) {
-        const body = (await response.json().catch(() => undefined)) as { error?: { message?: string } } | undefined
-        if (body?.error?.message) throw new Error(body.error.message)
+        const body = (await response.json().catch(() => undefined)) as
+          | { error?: { message?: string; code?: string; name?: string } }
+          | undefined
         // A 401 here means the request went out without credentials the server
         // accepts; say so instead of a bare status the caller cannot act on.
-        throw new Error(
-          response.status === 401
+        const message =
+          body?.error?.message ??
+          (response.status === 401
             ? "request unauthorized (401): the active server connection carries no valid credentials"
-            : `request failed (${response.status})`,
-        )
+            : `request failed (${response.status})`)
+        // C10: a caller must be able to tell a stale-revision conflict (409)
+        // from a plain failure, so the status and the server's code travel with
+        // the error. The message stays exactly what it was.
+        throw Object.assign(new Error(message), { status: response.status, code: body?.error?.code })
       }
       return (await response.json()) as T
     } catch (error) {
@@ -812,6 +818,31 @@ export function useRuntimeComposition(sdk?: { readonly directory: string }) {
           definitionId?: string
         }>
       }>(`/experimental/runtime/session/${encodeURIComponent(sessionID)}/commands`)
+    },
+    /**
+     * C22: host runtime status. `dshVersion` is the DSH version the last
+     * started runtime launched; it is absent until a runtime has started.
+     */
+    runtimeStatus() {
+      return request<{ enabled: boolean; started: boolean; dshVersion?: string }>("/experimental/runtime/status")
+    },
+    /**
+     * C01: mounted services plus the product-open dimension. Availability is
+     * `exposed` ∧ probe — see `runtime-capability-state.ts`.
+     */
+    capabilities() {
+      return request<RuntimeCapabilitiesPayload>("/experimental/runtime/capabilities")
+    },
+    /**
+     * C05: stop the session family, clear its queue and confirm the outcome.
+     * Unlike `cancel`, this waits for the host's verdict, so the caller can
+     * tell a finished stop from one that may still be running.
+     */
+    stop(sessionID: string) {
+      return request<{ outcome: "stopped" | "unconfirmed" | "no-runtime" | "unavailable" }>(
+        `/experimental/runtime/session/${encodeURIComponent(sessionID)}/stop`,
+        { method: "POST", timeoutMs: 20_000 },
+      )
     },
     trace(sessionID: string, fromSeq = 0, limit = 500) {
       return request<RuntimeTrace>(

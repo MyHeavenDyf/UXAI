@@ -7,6 +7,17 @@
   background-color: hsl(from var(--background-base) h s l / 0.2);
 }
 
+/*
+ * C23: Kobalte sets an inline `pointer-events: auto` on the overlay, so a
+ * presence exit that is pending — or lost — keeps intercepting every click on
+ * the page. A closed or orphaned overlay must never do that; `!important` is
+ * required to win over the inline style.
+ */
+[data-component="dialog-overlay"][data-closed],
+[data-component="dialog-overlay"][data-orphan] {
+  pointer-events: none !important;
+}
+
 [data-component="dialog"] {
   position: fixed;
   inset: 0;

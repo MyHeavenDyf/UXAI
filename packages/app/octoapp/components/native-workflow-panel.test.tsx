@@ -89,7 +89,13 @@ if (process.env.OCTO_M15_WORKFLOW_UI_TEST) {
     }),
   }))
   mock.module("@opencode-ai/ui/icon", () => ({
-    Icon: () => <span data-test-icon />,
+    // Imperative DOM: JSX inside a mock.module callback is compiled in React
+    // mode and throws "React is not defined" (M16 environment note).
+    Icon: () => {
+      const span = document.createElement("span")
+      span.setAttribute("data-test-icon", "")
+      return span
+    },
   }))
 }
 
@@ -224,6 +230,25 @@ describe("M15 native workflow panel", () => {
         { sessionID: "ses_1", limit: 5000 },
         { sessionID: "ses_1", limit: 5000, beforeSeq: 10 },
       ])
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  skip("shows the read-only hint while the session does not mount the workflow tool", async () => {
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(
+      () => createComponent(NativeWorkflowPanel, { sessionID: "ses_1", hasWorkflow: true, toolAvailable: false }),
+      root,
+    )
+    try {
+      for (let attempt = 0; attempt < 80 && !root.querySelector("[data-workflow-unavailable]"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      // C02: the hint is visible without expanding the panel.
+      expect(root.querySelector("[data-workflow-unavailable]")?.textContent).toContain("native.workflow.unavailable")
     } finally {
       dispose()
       root.remove()

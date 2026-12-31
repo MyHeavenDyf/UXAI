@@ -24,7 +24,27 @@ export const memberLabel = (instance: RuntimeAgentInstance, sessionTitle?: strin
 
 export const baseName = (file: string) => file.split(/[/\\]/).pop() ?? file
 
-const MEMBER_STATUSES = new Set(["running", "waiting", "idle", "queued", "completed", "failed", "stopping"])
+const MEMBER_STATUSES = new Set([
+  "running",
+  "waiting",
+  "idle",
+  "queued",
+  "completed",
+  "failed",
+  "stopping",
+  // C11: the host's own instance statuses. Anything outside this set is still
+  // shown exactly as the runtime reported it.
+  "waiting_approval",
+  "waiting_agent",
+  "waiting_tool",
+  "blocked",
+  "cancelled",
+  "succeeded",
+  "recovering",
+  "starting",
+  "lost",
+  "unknown",
+])
 
 /** A status the dictionary does not know is shown as the runtime reported it. */
 export const memberStatusText = (t: Translate, status: string) =>
