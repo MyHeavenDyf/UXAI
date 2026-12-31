@@ -130,16 +130,19 @@ async function readPreview(url: string, range?: string, authorization?: string) 
   const root = path.join(workspace, ...parent, folder)
   await using marker = await openRegular(path.join(root, OctoDesignImport.marker))
   if (marker === undefined || (marker === null && !check)) return undefined
-  if (marker) {
-    const info = JSON.parse(await marker.readFile("utf8"))
-    if (info.kind !== "html" || typeof info.id !== "string" || !/^[a-f0-9]{12}$/.test(info.id)) return undefined
-    if (typeof info.sessionID !== "string" || !/^ses_[\w-]+$/.test(info.sessionID)) return undefined
-    if (session) {
-      if (info.workspace !== undefined || info.sessionID !== session.id) return undefined
-    } else if (info.workspace !== undefined) {
-      if (info.workspace !== OctoDesignImport.workspaceKey(workspace)) return undefined
-    } else if (owner(info.sessionID)?.directory !== directory) return undefined // Older project markers lack a workspace key.
+  if (!marker) {
+    // This is an identity probe, not a request to read an ordinary build output.
+    await lstat(path.join(root, name))
+    return Response.json({ kind: "plain" }, { headers: { "Cache-Control": "no-store" } })
   }
+  const info = JSON.parse(await marker.readFile("utf8"))
+  if (info.kind !== "html" || typeof info.id !== "string" || !/^[a-f0-9]{12}$/.test(info.id)) return undefined
+  if (typeof info.sessionID !== "string" || !/^ses_[\w-]+$/.test(info.sessionID)) return undefined
+  if (session) {
+    if (info.workspace !== undefined || info.sessionID !== session.id) return undefined
+  } else if (info.workspace !== undefined) {
+    if (info.workspace !== OctoDesignImport.workspaceKey(workspace)) return undefined
+  } else if (owner(info.sessionID)?.directory !== directory) return undefined // Older project markers lack a workspace key.
   const mime = extraMime[path.extname(name).toLowerCase()] ?? getMime(name)
   const headers = {
     "Content-Type": html ? "text/html; charset=utf-8" : mime,
@@ -156,8 +159,8 @@ async function readPreview(url: string, range?: string, authorization?: string) 
   let streaming = false
   try {
     if (check) {
-      const ticket = marker && desktop === null && authorization ? issuePreviewTicket(pathname, authorization) : undefined
-      return Response.json({ kind: marker ? "design" : "plain", ticket }, { headers: { "Cache-Control": "no-store" } })
+      const ticket = desktop === null && authorization ? issuePreviewTicket(pathname, authorization) : undefined
+      return Response.json({ kind: "design", ticket }, { headers: { "Cache-Control": "no-store" } })
     }
     if (/^(?:audio|video)\//.test(mime)) {
       const { size } = await handle.stat()

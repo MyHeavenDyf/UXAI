@@ -107,6 +107,7 @@ for (const backend of ["Hono", "Effect"] as const) {
         "css/app.css": 'body{background:url("../assets/图.png")}',
         "js/main.MJS": "export default 1",
         "assets/图.png": "png",
+        "assets/icons/menu.svg": "<svg/>",
         "assets/font.woff2": "woff2",
         "assets/clip.mp4": "0123456789",
         "assets/metadata.json": "{}",
@@ -155,6 +156,16 @@ for (const backend of ["Hono", "Effect"] as const) {
           }
           expect((yield* plain("css/app.css")).status).toBe(200)
           expect((yield* plain("index.html")).status).toBe(404)
+          expect((yield* plain("assets/icons/menu.svg")).status).toBe(404)
+          const svg = yield* request("assets/icons/menu.svg")
+          expect(svg.status).toBe(200)
+          expect(svg.headers["content-security-policy"]).toContain("sandbox")
+          yield* write(path.join(root, "../unmarked/assets/menu.svg"), "<svg/>")
+          expect((yield* plain("../unmarked/assets/menu.svg")).status).toBe(200)
+          if (process.platform !== "win32") {
+            yield* Effect.promise(() => symlink(path.join(root, "assets/icons/menu.svg"), path.join(root, "../unmarked/menu.svg")))
+            expect((yield* plain("../unmarked/menu.svg")).status).toBe(404)
+          }
           yield* write(path.join(root, "Renamed.html"), "<html>renamed</html>")
           expect((yield* plain("Renamed.html")).status).toBe(404)
         }
@@ -172,6 +183,9 @@ for (const backend of ["Hono", "Effect"] as const) {
         if (process.platform !== "win32") {
           yield* write(path.join(root, "../Report: Draft/index.html"), "ordinary")
           expect(yield* (yield* request("../Report%3A%20Draft/index.html?check=1")).json).toEqual({ kind: "plain" })
+          yield* Effect.promise(() => symlink("Report: Draft", path.join(root, "../build-link")))
+          expect(yield* (yield* request("../build-link/index.html?check=1")).json).toEqual({ kind: "plain" })
+          expect((yield* request("../build-link/index.html")).status).toBe(404)
         }
         yield* write(path.join(root, "../D2C_other/.octo-d2c.json"), "invalid")
         expect((yield* request("../D2C_other/index.html?check=1")).status).toBe(404)
