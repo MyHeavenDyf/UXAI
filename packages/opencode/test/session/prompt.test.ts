@@ -3747,9 +3747,10 @@ itDesign.live(
       yield* llm.tool("task", { description: "import", prompt: "导入设计稿", subagent_type: "octo_design" })
       yield* llm.tool(designTool, { input: "d4Sc9e87", projectRoot: dir })
       yield* llm.tool(designTool, { input: "##AbCd1234##", projectRoot: dir })
+      yield* llm.text("设计稿已导入，尚未修改组件。")
       const reply = yield* prompt.prompt({
         ...request,
-        parts: [{ type: "text", text: "下载设计稿 ##AbCd1234##", metadata: { octoDesignScope: "project" } }],
+        parts: [{ type: "text", text: "传送口令 ##AbCd1234##，更新 dropdown 组件", metadata: { octoDesignScope: "project" } }],
       })
       const [child] = yield* sessions.children(chat.id)
       const tools = yield* designTools(child.id)

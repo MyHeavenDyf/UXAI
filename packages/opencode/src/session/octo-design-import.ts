@@ -47,6 +47,7 @@ export type Context = {
   scope: OctoDesignPreview["scope"]
   remainingSkills?: string[]
   commandText?: string
+  requestedSources?: Set<string>
   pending: Map<string, string>
 }
 
@@ -103,19 +104,26 @@ const record = (value: unknown): Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
 
 const codeLabel = /(?:传送口令|分享口令|设计稿口令|设计稿\s*ID)\s*(?:是|为)?/gi
+const labeledSource = /((?:分享口令|传送口令|设计稿口令|设计稿\s*ID|fileKey|sc=)\s*(?:是|为)?\s*[:：]?\s*)([\w-]{8}|[\w-]{16}|_[a-z\d]{16})(?![\w-])/gi
+
+// Only the value next to a label is explicit. Unrelated words of the same length are not design sources.
+function designKeys(text: string) {
+  if (/https?:\/\/[^\s|]+[?&#]uniqueId=/i.test(text)) return
+  const named = new Set(Array.from(text.matchAll(labeledSource), (m) => m[2]))
+  const tokens = text.replace(codeLabel, " ").match(/(?<![\w#/\\-])(?:##[\w-]{8}##|[\w-]{8}|[\w-]{16}|_[a-z\d]{16})(?![\w#/\\-]|\.\w)/gi)
+  if (!tokens) return
+  const explicit = (key: string) => key.startsWith("##") || named.has(key)
+  const keys = new Set(tokens.filter((key) => explicit(key) || (/[a-z]/i.test(key) && /\d/.test(key))))
+  return { keys, explicit: tokens.some(explicit) }
+}
 
 // 只匹配用户原文中唯一的设计码，保留原始格式（## 分享口令与裸 fileKey 在 MCP 语义不同）。
 export function detectDesignInput(text: string): DesignRequest | undefined {
-  // The pageId inside a design URL is not a standalone user-supplied file key.
-  if (/https?:\/\/[^\s|]+[?&#]uniqueId=/i.test(text)) return
+  const sources = designKeys(text)
+  if (sources?.keys.size !== 1) return
+  const [input] = sources.keys
+  const explicit = sources.explicit
   const message = text.replace(codeLabel, " ")
-  const tokens = message.match(/(?<![\w#/\\-])(?:##[\w-]{8}##|[\w-]{8}|[\w-]{16}|_[a-z\d]{16})(?![\w#/\\-]|\.\w)/gi)
-  if (!tokens) return
-  const bare = (value: string) => /[a-z]/i.test(value) && /\d/.test(value)
-  const keys = message === text ? tokens.filter((t) => t.startsWith("##") || bare(t)) : tokens
-  if (new Set(keys).size !== 1) return
-  const input = keys[0]
-  const explicit = message !== text || input.startsWith("##")
   if (!explicit && !/设计|原稿/.test(message)) return
   const request = message.replaceAll(input, "").trim().replace(/\.$/, "")
     .replace(separators, "")
@@ -138,7 +146,9 @@ export function designScope(parts: readonly PromptPartLike[] = [], commandText?:
     const scope = part.metadata?.octoDesignScope
     if (scope !== "session" && scope !== "project") continue
     const skills = part.metadata?.octoRemainingSkills
-    return { scope, commandText, remainingSkills: Array.isArray(skills) ? skills.filter((s) => typeof s === "string") : undefined } as const
+    const sources = designKeys(commandText ?? requestText(undefined, parts, true))
+    const requestedSources = sources?.explicit ? sources.keys : undefined
+    return { scope, commandText, requestedSources, remainingSkills: Array.isArray(skills) ? skills.filter((s) => typeof s === "string") : undefined } as const
   }
   return undefined
 }
@@ -179,7 +189,6 @@ export function canStopDirectly(turn: DesignTurn | undefined) {
 const internalPath = /(?:(?:[a-z]:|\.{1,2}|~)?[/\\](?:[^\r\n，。；、"'\x60]*?[/\\])?)?\.octo\b(?:[/\\](?:[^\r\n，。；、"'\x60]*?\.[a-z0-9]{1,12}(?=$|[^\w./\\-])|[^\s，。；、"'\x60]*))?/gi
 
 // Keep the actual MCP source in memory only. Commands and delegated downloads may have no detected transfer.
-const labeledSource = /((?:分享口令|传送口令|设计稿口令|设计稿\s*ID|fileKey|sc=)\s*(?:是|为)?\s*[:：]?\s*)(?:[\w-]{8}|[\w-]{16}|_[a-z\d]{16})(?![\w-])/gi
 function redact(turn: DesignTurn, text: string, replacement = "设计稿") {
   let masked = text.replace(/##[\w-]{8}##/g, replacement)
   if (/\.octo\b/i.test(masked)) {

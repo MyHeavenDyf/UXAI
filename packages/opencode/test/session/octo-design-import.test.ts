@@ -99,6 +99,12 @@ test("detectDesignInput recognizes pure preview requests and preserves key forma
 })
 
 test("detectDesignInput separates compound edits from pure previews and ignores uncertain prompts", () => {
+  for (const key of ["##AbCd1234##", "abcdefgh", "12345678"]) {
+    for (const word of ["CHECKOUT", "componentLibrary", "dropdown"]) {
+      expect(detectDesignInput(`传送口令 ${key}，更新 ${word}`)).toEqual({ input: key, pure: false })
+    }
+  }
+  expect(detectDesignInput("传送口令 abcdefgh，分享口令 ijklmnop")).toBeUndefined()
   for (const text of [
     "AbCd1234 获取设计数据，生成 HTML，修改按钮颜色",
     "下载设计稿 AbCd1234 并优化一下页面",

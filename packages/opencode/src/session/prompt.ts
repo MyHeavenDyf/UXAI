@@ -1106,11 +1106,14 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               yield* ToolCalls.safely(() => ToolCalls.parameters(ctx.messageID, opts.toolCallId, args))
               const result: Awaited<ReturnType<NonNullable<typeof execute>>> = yield* Effect.gen(function* () {
                 // Delegated calls share the original user's source, even if the child guessed another key.
-                if (designTool && design && turn?.transfer && typeof args.input === "string" && !args.file && !args.task &&
-                  args.input.trim() !== turn.transfer.input) {
-                  const expected = OctoDesignImport.inputCode(turn.transfer.input)
-                  if (expected) (turn.sourceCodes ??= new Set()).add(expected)
-                  return yield* Effect.fail(new Error("设计来源不符，请原样使用本轮用户提供的设计口令，保留大小写和原有标记。"))
+                if (designTool && design && turn && typeof args.input === "string" && !args.file && !args.task) {
+                  const key = args.input.trim()
+                  const allowed = design.requestedSources?.has(key) ?? (!turn.transfer || key === turn.transfer.input)
+                  if (!allowed) {
+                    const expected = turn.transfer && OctoDesignImport.inputCode(turn.transfer.input)
+                    if (expected) (turn.sourceCodes ??= new Set()).add(expected)
+                    return yield* Effect.fail(new Error("设计来源不符，请原样使用本轮用户提供的设计口令，保留大小写和原有标记。"))
+                  }
                 }
                 yield* ctx.ask({ permission: key, metadata: {}, patterns: ["*"], always: ["*"] })
                 yield* ToolCalls.safely(() => ToolCalls.executing(ctx.messageID, opts.toolCallId))
