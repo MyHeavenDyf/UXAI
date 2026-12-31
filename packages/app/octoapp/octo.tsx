@@ -341,6 +341,8 @@ function MakeSidebarArea(props: ParentProps) {
         .make-icon-btn[data-expanded] [data-component="icon"], .make-icon-btn[data-state="open"] [data-component="icon"] { color: #0a59f7; }
         .make-chat-folded .make-chat-content { max-width: 824px; margin-left: auto; margin-right: auto; }
         .make-chat-folded .make-composer { max-width: 800px; margin-left: auto; margin-right: auto; }
+        .make-composer-receipt { margin-bottom: 8px; }
+        .make-chat-folded .make-composer-receipt { max-width: 800px; margin: 0 auto 8px; }
       `}</style>
       <div
         data-make-area="sidebar"

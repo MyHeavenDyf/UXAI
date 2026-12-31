@@ -10,6 +10,7 @@
  */
 import { useServer } from "@/context/server"
 import { authTokenFromCredentials } from "@/utils/server"
+import { serverAuthHeaders } from "@/utils/headers"
 import type { AgentTaskList, AgentTaskPlan } from "@/context/agent-task"
 import { createSharedEventStream } from "@/utils/shared-event-stream"
 
@@ -600,6 +601,21 @@ export function downloadArtifact(filename: string, blob: Blob) {
 }
 
 /**
+ * Credentials for one raw runtime request.
+ *
+ * These requests read `server.current` at call time, while the SDK keeps the
+ * connection it captured at startup (`context/global-sdk.tsx`). A current
+ * connection that carries no password used to send the request anonymously:
+ * the server answered 401 for the runtime surface while every SDK request kept
+ * working, and nothing told the two apart. Fall back to the credentials the SDK
+ * captured for the same origin, exactly like `runtime-warm.ts` does.
+ */
+export function runtimeAuthHeaders(url: string, http: { username?: string; password?: string }) {
+  if (!http.password) return serverAuthHeaders(url)
+  return { authorization: `Basic ${authTokenFromCredentials({ username: http.username, password: http.password })}` }
+}
+
+/**
  * The runtime endpoints of the composition-gap capabilities.
  *
  * They are served by the experimental runtime surface, which the generated SDK
@@ -615,10 +631,7 @@ export function useRuntimeComposition(sdk?: { readonly directory: string }) {
   ): Promise<T> => {
     const current = server.current
     if (!current) throw new Error("no server available")
-    const headers: Record<string, string> = {}
-    if (current.http.password) {
-      headers.authorization = `Basic ${authTokenFromCredentials({ username: current.http.username, password: current.http.password })}`
-    }
+    const headers: Record<string, string> = { ...runtimeAuthHeaders(current.http.url, current.http) }
     // Session endpoints check ownership against the routed workspace. Match
     // the SDK's encoded header, including on the very first Teams request.
     if (path.startsWith("/experimental/runtime/session/") && sdk?.directory)
@@ -636,7 +649,14 @@ export function useRuntimeComposition(sdk?: { readonly directory: string }) {
       })
       if (!response.ok) {
         const body = (await response.json().catch(() => undefined)) as { error?: { message?: string } } | undefined
-        throw new Error(body?.error?.message ?? `request failed (${response.status})`)
+        if (body?.error?.message) throw new Error(body.error.message)
+        // A 401 here means the request went out without credentials the server
+        // accepts; say so instead of a bare status the caller cannot act on.
+        throw new Error(
+          response.status === 401
+            ? "request unauthorized (401): the active server connection carries no valid credentials"
+            : `request failed (${response.status})`,
+        )
       }
       return (await response.json()) as T
     } catch (error) {
@@ -666,10 +686,7 @@ export function useRuntimeComposition(sdk?: { readonly directory: string }) {
   ) => {
     const current = server.current
     if (!current) return Promise.reject(new Error("no server available"))
-    const headers: Record<string, string> = {}
-    if (current.http.password) {
-      headers.authorization = `Basic ${authTokenFromCredentials({ username: current.http.username, password: current.http.password })}`
-    }
+    const headers: Record<string, string> = { ...runtimeAuthHeaders(current.http.url, current.http) }
     // Reconnect to the original session's directory after navigation.
     if (sdk?.directory) headers["x-opencode-directory"] = encodeURIComponent(sdk.directory)
     const aborted = () => signal?.aborted === true
@@ -837,10 +854,7 @@ export function useRuntimeComposition(sdk?: { readonly directory: string }) {
     ) {
       const current = server.current
       if (!current) return Promise.reject(new Error("no server available"))
-      const headers: Record<string, string> = {}
-      if (current.http.password) {
-        headers.authorization = `Basic ${authTokenFromCredentials({ username: current.http.username, password: current.http.password })}`
-      }
+      const headers: Record<string, string> = { ...runtimeAuthHeaders(current.http.url, current.http) }
       const aborted = () => signal?.aborted === true
       const query = directory === undefined ? "" : `?directory=${encodeURIComponent(directory)}`
       const connect = async () => {

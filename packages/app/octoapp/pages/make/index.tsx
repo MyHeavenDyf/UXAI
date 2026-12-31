@@ -9222,6 +9222,9 @@ const sessionMessagesLoaded = createMemo(() => {
                     <Show when={nativeEngine() === "native"}>
                       <NativeQueueDock sessionID={composerTargetSessionID()} />
                     </Show>
+                    <div class="make-composer-receipt">
+                      <SubmitReceiptStatus sessionID={composerTargetSessionID()} t={language.t} hideAccepted={nativeEngine() === "native"} />
+                    </div>
                     <div
                       class="rounded-[24px] flex flex-col transition-all duration-300 relative group"
                     style={{
@@ -9294,7 +9297,6 @@ const sessionMessagesLoaded = createMemo(() => {
                       </div>
                     </Show>
 
-                    <SubmitReceiptStatus sessionID={composerTargetSessionID()} t={language.t} hideAccepted={nativeEngine() === "native"} />
                     <QueuedModelSwitchHint sessionID={params.id} busy={effectiveBusy()} t={language.t} />
                     <AttachmentBar
                       attachments={attachments()}
@@ -9815,6 +9817,9 @@ onPreview={(url) => {
                 <Show when={nativeEngine() === "native"}>
                   <NativeQueueDock sessionID={composerTargetSessionID()} />
                 </Show>
+                <div class="make-composer-receipt">
+                  <SubmitReceiptStatus sessionID={composerTargetSessionID()} t={language.t} hideAccepted={nativeEngine() === "native"} />
+                </div>
                 <div
                   class="make-composer rounded-[16px] transition-all duration-300 relative group"
                   style={{
@@ -9878,7 +9883,6 @@ onPreview={(url) => {
                     </div>
                   </Show>
 
-                  <SubmitReceiptStatus sessionID={composerTargetSessionID()} t={language.t} hideAccepted={nativeEngine() === "native"} />
                   <QueuedModelSwitchHint sessionID={params.id} busy={effectiveBusy()} t={language.t} />
                   <AttachmentBar
                     attachments={attachments()}

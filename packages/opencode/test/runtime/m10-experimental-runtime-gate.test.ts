@@ -254,6 +254,44 @@ describeM10("M10-0-4 experimental runtime routes", () => {
       }
       SubmitGate.endStop(stop)
     }, 180_000)
+
+    test(`${backend}: a product session id reaches the same DSH session`, async () => {
+      const { createRuntimeSession } = await import("../../src/runtime/session-view")
+      const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
+
+      const app = await appFor(backend)
+      const created = await createRuntimeSession({ directory: workspace, title: `m10 product id ${backend}` })
+      const mapping = RuntimeSessionMap.byOctoSession(created.id)!
+      // A freshly created session is mapped with its own id on both sides, so
+      // the two sides only differ once the product holds a shadow id for it —
+      // which is what a session adopted from another host looks like.
+      const shadow = `ses_m10_shadow_${backend}`
+      RuntimeSessionMap.upsert({
+        dshSessionID: mapping.dshSessionID,
+        octoSessionID: shadow,
+        directory: workspace,
+        migrated: mapping.migrated,
+      })
+      expect(RuntimeSessionMap.byOctoSession(shadow)!.dshSessionID).toBe(mapping.dshSessionID)
+      expect(RuntimeSessionMap.get(shadow)).toBeUndefined()
+
+      // The shadow id is what the UI holds; the turn must land in the DSH
+      // session the mapping names, never in a session named by the shadow id.
+      const response = await app.request(
+        `/experimental/runtime/session/${shadow}/prompt`,
+        json({ parts: [{ type: "text", text: "product id probe" }] }),
+      )
+      expect(response.status).toBe(200)
+      expect(await idle(mapping.dshSessionID)).toBe(true)
+      expect(await turnStarts(mapping.dshSessionID)).toBe(1)
+      expect(RuntimeSessionMap.get(mapping.dshSessionID)?.materialized).toBe(true)
+
+      // The reads answer the shadow id too.
+      const messages = await app.request(`/experimental/runtime/session/${shadow}/messages`)
+      expect(messages.status).toBe(200)
+      const usage = await app.request(`/experimental/runtime/session/${shadow}/usage`)
+      expect(usage.status).toBe(200)
+    }, 240_000)
   }
 
   test("M10-C-4 S1: both HTTP stacks answer the native read bridge identically", async () => {

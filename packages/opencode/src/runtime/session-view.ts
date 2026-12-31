@@ -1835,8 +1835,12 @@ export function unsupportedRuntimeOperation(operation: string) {
  * Mapping of one session id, whichever side of the mapping the caller holds
  * (M10-C-1). The product UI works with shadow ids; the experimental runtime
  * surface works with DSH ids, and both must reach the same session.
+ *
+ * Exported for the session-scoped runtime routes: they gate on this mapping
+ * and then hand `mapping.dshSessionID` — never the requested id — to the
+ * runtime, so a product id reaches the same session a DSH id does.
  */
-function mappingFor(sessionID: string) {
+export function mappingFor(sessionID: string) {
   return RuntimeSessionMap.byOctoSession(sessionID) ?? RuntimeSessionMap.get(sessionID)
 }
 

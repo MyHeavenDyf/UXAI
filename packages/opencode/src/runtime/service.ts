@@ -815,9 +815,15 @@ function pluginRoot() {
  * (`session/overflow.ts` `COMPACTION_THRESHOLD = 0.85`, `session/compaction.ts`
  * preserve-recent share 0.25 and `SUMMARY_RESERVE_MIN = 16_000`) onto DSH's
  * `compaction-basic` configuration surface (decision D-035).
+ *
+ * `thresholdRatio` is 0.8 rather than the in-tree 0.85: pressure is checked at
+ * `agent/pre-step`, so the gap between the threshold and the provider's hard
+ * limit is the only room one step has to grow in. At 0.85 that room was ~153k
+ * tokens on a 1,024,000 window, which a single tool result plus one inlined
+ * image can exceed (2026-12-31 context-overflow incident).
  */
 export const OCTO_COMPACTION_POLICY = {
-  thresholdRatio: 0.85,
+  thresholdRatio: 0.8,
   retainRatio: 0.25,
   headroomTokens: 16_000,
   compactionRetries: 1,

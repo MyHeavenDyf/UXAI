@@ -81,6 +81,11 @@ type Adapter = {
   resolveModel: (provider: string, model: string) => Promise<Record<string, unknown>>
   listModels: (provider: string) => Promise<Array<Record<string, unknown>>>
   stream: (options: Record<string, unknown>) => AsyncGenerator<Record<string, unknown>>
+  imageRequestPricing: (
+    provider: string,
+    model: string,
+  ) => { priceImages: (images: unknown[]) => Array<{ visualTokens: number; text: string }> } | undefined
+  imageRequestTarget: (provider: string, model: string, image: unknown) => Record<string, number>
 }
 
 /** `attachments` is the DSH attachment service an image-capable composition mounts. */
@@ -216,5 +221,132 @@ describe("model bridge plugin (DSH side)", () => {
       process.env.OCTO_MODEL_BRIDGE_URL = base
       await new Promise<void>((resolve) => host.close(() => resolve()))
     }
+  })
+
+  /**
+   * Image economics (2026-12-31 incident). An inlined image travels as a base64
+   * data URL, so a text-billed route pays for the encoded characters. DSH's
+   * token meter priced the same occurrence as a JSON attachment reference, which
+   * kept the estimate far below the provider's 1,048,568 tokens and disabled
+   * pressure compaction for the whole session.
+   */
+  describe("image pricing, budget and target", () => {
+    const image = (bytes: number, extra: Record<string, unknown> = {}) => ({
+      type: "image",
+      attachment: { attachmentId: `att-${bytes}`, mediaType: "image/png", bytes, width: 1440, height: 900, name: "shot.png" },
+      ...extra,
+    })
+
+    test("an inlined occurrence is priced as the base64 text the request carries", async () => {
+      const plugin = (await import("../../../octo-model-bridge/index.js")) as {
+        inlineImageTokens: (bytes: number, rate?: number) => number
+      }
+      const store = { readImageRequest: async () => ({ data: new Uint8Array(8), mediaType: "image/png" }) }
+      const pricing = (await adapter(store)).imageRequestPricing("octo-test", "reasoner")!
+      const prices = pricing.priceImages([image(516_012), image(1_000, { offloaded: true })])
+      expect(prices).toHaveLength(2)
+      // Capped by the request target, never by the raw attachment size.
+      expect(prices[0]!.visualTokens).toBe(plugin.inlineImageTokens(150_000))
+      expect(prices[0]!.text).toBe("")
+      // An offloaded occurrence costs only its placeholder text.
+      expect(prices[1]!.visualTokens).toBe(0)
+      expect(prices[1]!.text).toContain("offloaded")
+    })
+
+    test("the calibrated estimate matches the observed provider billing", async () => {
+      const plugin = (await import("../../../octo-model-bridge/index.js")) as {
+        inlineImageTokens: (bytes: number, rate?: number) => number
+      }
+      // Observed on volcengine/deepseek-v4.1-flash: 516,012 bytes -> 480,433 tokens.
+      const estimate = plugin.inlineImageTokens(516_012)
+      expect(estimate).toBeGreaterThan(480_433 * 0.98)
+      expect(estimate).toBeLessThan(480_433 * 1.02)
+    })
+
+    test("a text-only route prices an image as its placeholder", async () => {
+      const store = { readImageRequest: async () => ({ data: new Uint8Array(8), mediaType: "image/png" }) }
+      const route = await adapter(store)
+      // Pricing reads the resolved catalog; `listModels` is what resolves it.
+      await route.listModels("octo-test")
+      const pricing = route.imageRequestPricing("octo-test", "plain")!
+      const [price] = pricing.priceImages([image(516_012)])
+      expect(price!.visualTokens).toBe(0)
+      expect(price!.text).toContain("does not accept image input")
+    })
+
+    test("the request target caps the longest edge and the encoded size", async () => {
+      const target = (await adapter()).imageRequestTarget("octo-test", "reasoner", {
+        width: 1440,
+        height: 900,
+        bytes: 516_012,
+      })
+      expect(target).toMatchObject({ width: 1024, height: 640, maxImageBytes: 150_000, imageTargetBytes: 150_000 })
+      // 0.2 reads `maxBytes`; one adapter serves both runtimes.
+      expect(target.maxBytes).toBe(150_000)
+    })
+
+    test("a request over the image budget answers IMAGE_OFFLOAD_REQUIRED", async () => {
+      const plugin = (await import("../../../octo-model-bridge/index.js")) as {
+        requiredImageOffload: (lengths: number[], budget: { maxImages: number; maxBytes: number }) => number
+      }
+      // Three 150 KB images: 600,000 base64 bytes and 3 occurrences over a
+      // 2-image / 400,000-byte budget.
+      expect(plugin.requiredImageOffload([200_000, 200_000, 200_000], { maxImages: 2, maxBytes: 400_000 })).toBe(1)
+      expect(plugin.requiredImageOffload([200_000, 200_000], { maxImages: 2, maxBytes: 400_000 })).toBe(0)
+      expect(plugin.requiredImageOffload([900_000], { maxImages: 2, maxBytes: 400_000 })).toBe(1)
+
+      const store = {
+        readImageRequest: async (ref: { bytes?: number }) => ({
+          data: new Uint8Array(ref.bytes ?? 8),
+          mediaType: "image/png",
+        }),
+      }
+      const chunks: Array<Record<string, unknown>> = []
+      for await (const chunk of (await adapter(store)).stream({
+        provider: "octo-test",
+        model: "reasoner",
+        messages: [{ role: "user", content: [image(150_000), image(150_000), image(150_000)] }],
+      })) {
+        chunks.push(chunk)
+      }
+      expect(chunks).toEqual([
+        {
+          type: "finish",
+          reason: {
+            kind: "error",
+            failure: {
+              code: "IMAGE_OFFLOAD_REQUIRED",
+              message: expect.stringContaining("image budget exceeded"),
+              offloadImages: 1,
+            },
+          },
+        },
+      ])
+    })
+
+    test("an env override can lift the budget", async () => {
+      process.env.OCTO_MODEL_BRIDGE_IMAGE_BUDGET_MAX_IMAGES = "0"
+      process.env.OCTO_MODEL_BRIDGE_IMAGE_BUDGET_MAX_BASE64_BYTES = "0"
+      try {
+        const store = {
+          readImageRequest: async (ref: { bytes?: number }) => ({
+            data: new Uint8Array(ref.bytes ?? 8),
+            mediaType: "image/png",
+          }),
+        }
+        const chunks: Array<Record<string, unknown>> = []
+        for await (const chunk of (await adapter(store)).stream({
+          provider: "octo-test",
+          model: "reasoner",
+          messages: [{ role: "user", content: [image(150_000), image(150_000), image(150_000)] }],
+        })) {
+          chunks.push(chunk)
+        }
+        expect(chunks.some((chunk) => JSON.stringify(chunk).includes("IMAGE_OFFLOAD_REQUIRED"))).toBe(false)
+      } finally {
+        delete process.env.OCTO_MODEL_BRIDGE_IMAGE_BUDGET_MAX_IMAGES
+        delete process.env.OCTO_MODEL_BRIDGE_IMAGE_BUDGET_MAX_BASE64_BYTES
+      }
+    })
   })
 })

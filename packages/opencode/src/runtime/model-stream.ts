@@ -42,6 +42,45 @@ function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {}
 }
 
+/**
+ * Context-overflow wording used by OpenAI-compatible providers.
+ *
+ * Mirrors DSH's own `isContextWindowExceededError`
+ * (`dsh-llm/src/error.ts`): this module must not import DSH packages (boundary
+ * charter), and the host is the only place that sees the provider's raw
+ * wording. Keep the two in sync when DSH changes its classifier.
+ */
+const STRUCTURED_CONTEXT_OVERFLOW =
+  /(?:^|[^a-z0-9])context[\s_-](?:length|window)[\s_-](?:exceed(?:ed|s)?|overflow(?:ed)?|limit[\s_-]exceeded)(?:$|[^a-z0-9])/i
+const MAXIMUM_CONTEXT = /\b(?:maximum|max)(?:\s+(?:allowed|supported))?\s+context\s+(?:length|window)\b/i
+const TOO_LARGE_FOR_CONTEXT =
+  /\b(?:request|prompt|input|messages?)\s+(?:is\s+|are\s+)?too\s+(?:large|long)\s+for\s+(?:(?:this|the)\s+)?(?:model(?:'s)?\s+)?context(?:\s+window)?\b/i
+const TOO_LONG_FOR_MODEL = /\b(?:input|prompt|request)\s+(?:is\s+)?too\s+(?:long|large)\s+for\s+(?:this|the)\s+model\b/i
+const EXCEEDS_MODEL_CONTEXT =
+  /\b(?:input|prompt|request|messages?)\b.{0,40}\b(?:exceed(?:s|ed)?|overflows?|is\s+larger\s+than)\b.{0,40}\b(?:the\s+)?(?:model(?:'s)?\s+)?context(?:\s+(?:length|window))?\b/i
+
+/** Whether one provider detail string identifies a request exceeding the model context window. */
+export function isContextWindowExceeded(detail: string): boolean {
+  return (
+    STRUCTURED_CONTEXT_OVERFLOW.test(detail) ||
+    MAXIMUM_CONTEXT.test(detail) ||
+    TOO_LARGE_FOR_CONTEXT.test(detail) ||
+    TOO_LONG_FOR_MODEL.test(detail) ||
+    EXCEEDS_MODEL_CONTEXT.test(detail)
+  )
+}
+
+/** Every text a provider error carries, so thrown and in-band deliveries share one classifier. */
+function failureDetail(data: Record<string, unknown>, message: string): string {
+  const parts = [message, typeof data.code === "string" ? data.code : "", typeof data.type === "string" ? data.type : ""]
+  const body = data.responseBody
+  if (typeof body === "string") parts.push(body.slice(0, 4_000))
+  const cause = (data as { cause?: unknown }).cause
+  if (cause instanceof Error) parts.push(cause.message)
+  else if (typeof cause === "string") parts.push(cause)
+  return parts.join(" ")
+}
+
 // HTTP failures carry statusCode. Embedded SSE errors can be plain objects.
 export function modelFailure(error: unknown) {
   const data = asRecord(error)
@@ -53,6 +92,10 @@ export function modelFailure(error: unknown) {
   if (status === 429 || (!status && /^(rate_limit_exceeded|rpm_limit)$/i.test(String(data.code))))
     return { message, code: "RATE_LIMIT", status: 429 }
   if (status && status >= 500) return { message, code: "SERVER", status }
+  // A rejected oversized request is recoverable: DSH's `compaction-basic`
+  // compacts and retries once on `CONTEXT_WINDOW_EXCEEDED`, while a generic
+  // `MODEL_ERROR` ends the turn and disarms an active goal.
+  if (isContextWindowExceeded(failureDetail(data, message))) return { message, code: "CONTEXT_WINDOW_EXCEEDED", status }
   if (
     message === "Response stream ended without a finish reason." ||
     (data.statusCode === 200 && message === "Failed to process successful response")

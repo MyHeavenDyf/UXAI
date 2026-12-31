@@ -84,6 +84,61 @@ export function modelUsageFromStep(part: unknown) {
   return { requestId: responseId.trim(), totalTokens: total }
 }
 
+/** Provider-reported input tokens of one finished step, when the provider sent them. */
+export function stepInputTokens(part: unknown) {
+  const event = asRecord(part)
+  if (event.type !== "finish-step") return undefined
+  const usage = asRecord(event.usage)
+  const input = Number(usage.inputTokens ?? usage.promptTokens)
+  return Number.isFinite(input) && input > 0 ? input : undefined
+}
+
+/**
+ * Tokens one base64 character of an inlined image costs on a text-billed route.
+ * Mirrors `OCTO_MODEL_BRIDGE_IMAGE_TOKENS_PER_BASE64_CHAR` in
+ * `packages/octo-model-bridge/index.js`; this estimate only feeds drift
+ * diagnostics, never a budget decision.
+ */
+const IMAGE_TOKENS_PER_BASE64_CHAR = 0.7
+
+/**
+ * Rough input-token estimate of one request, so a systematic gap between what
+ * DSH's token meter believes and what the provider bills becomes visible.
+ *
+ * The 2026-12-31 context-overflow incident had a meter estimate far below the
+ * provider's 1,048,568 tokens because inlined images were priced as JSON
+ * references; a drift warning would have surfaced it many turns earlier.
+ */
+export function estimateRequestInputTokens(messages: readonly unknown[], tools?: unknown) {
+  let textChars = 0
+  let imageChars = 0
+  let images = 0
+  if (tools !== undefined) textChars += JSON.stringify(tools)?.length ?? 0
+  for (const message of messages) {
+    const content = asRecord(message).content
+    if (typeof content === "string") {
+      textChars += content.length
+      continue
+    }
+    if (!Array.isArray(content)) continue
+    for (const part of content) {
+      const value = asRecord(part)
+      if (value.type === "image" && typeof value.image === "string") {
+        imageChars += value.image.length
+        images += 1
+        continue
+      }
+      textChars += JSON.stringify(part)?.length ?? 0
+    }
+  }
+  return {
+    tokens: Math.ceil(textChars / 4) + Math.ceil(imageChars * IMAGE_TOKENS_PER_BASE64_CHAR),
+    images,
+    imageChars,
+    textChars,
+  }
+}
+
 function json(res: ServerResponse, status: number, body: unknown) {
   const payload = JSON.stringify(body ?? null)
   res.writeHead(status, { "content-type": "application/json; charset=utf-8", "content-length": Buffer.byteLength(payload) })
@@ -538,6 +593,8 @@ export async function startModelBridge(options: ModelBridgeOptions): Promise<Mod
           },
           instanceCtx,
         )
+        const requestMessages = [...octoSystem, ...toModelMessages(body.messages ?? [], body.system)] as never
+        const estimate = estimateRequestInputTokens(requestMessages as unknown[], body.tools)
         const result = streamText({
           model: wrapLanguageModel({
             model: language,
@@ -554,7 +611,7 @@ export async function startModelBridge(options: ModelBridgeOptions): Promise<Mod
               },
             ],
           }),
-          messages: [...octoSystem, ...toModelMessages(body.messages ?? [], body.system)] as never,
+          messages: requestMessages,
           tools: toTools(body.tools),
           temperature: hookResult.params.temperature,
           topP: hookResult.params.topP,
@@ -604,6 +661,24 @@ export async function startModelBridge(options: ModelBridgeOptions): Promise<Mod
                 durationMs: Date.now() - stepStartedAt,
               })
               stepStartedAt = Date.now()
+            }
+            const providerInput = stepInputTokens(part)
+            // Small requests are dominated by fixed overheads (tool schemas,
+            // framing), so a ratio there says nothing about pricing drift.
+            if (providerInput !== undefined && providerInput >= 10_000) {
+              const ratio = providerInput / Math.max(1, estimate.tokens)
+              if (ratio > 1.25 || ratio < 0.75) {
+                log.warn("model request token estimate drift", {
+                  provider: model.providerID,
+                  model: model.id,
+                  ...(streamSession.length > 0 ? { sessionId: streamSession } : {}),
+                  providerInputTokens: providerInput,
+                  estimatedInputTokens: estimate.tokens,
+                  images: estimate.images,
+                  imageChars: estimate.imageChars,
+                  ratio: Math.round(ratio * 100) / 100,
+                })
+              }
             }
             for (const chunk of mapper.push(part)) await write(chunk)
           }

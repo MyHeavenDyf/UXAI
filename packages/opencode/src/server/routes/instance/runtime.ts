@@ -36,6 +36,7 @@ import {
   interruptRuntimeSubagent,
   killRuntimeJob,
   listRuntimeGoals,
+  mappingFor,
   readRuntimeJob,
   runtimeGoalAction,
   runtimeSessionOwnedBy,
@@ -279,10 +280,10 @@ export const RuntimeRoutes = () =>
       async (c) => {
         if (!runtimeEnabled()) return c.json(disabled(), 503)
         const { sessionID } = c.req.valid("param")
-        const mapping = RuntimeSessionMap.get(sessionID)
+        const mapping = mappingFor(sessionID)
         if (!mapping) return c.json(notMapped(sessionID), 404)
-        const runtime = await runtimeForSession(sessionID, mapping.directory)
-        const page = await runtime.control.events(sessionID, Number(c.req.query("fromSeq") ?? "0"), 1000)
+        const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+        const page = await runtime.control.events(mapping.dshSessionID, Number(c.req.query("fromSeq") ?? "0"), 1000)
         return c.json({ messages: buildMessageViews(page.events) })
       },
     )
@@ -297,10 +298,10 @@ export const RuntimeRoutes = () =>
       async (c) => {
         if (!runtimeEnabled()) return c.json(disabled(), 503)
         const { sessionID } = c.req.valid("param")
-        const mapping = RuntimeSessionMap.get(sessionID)
+        const mapping = mappingFor(sessionID)
         if (!mapping) return c.json(notMapped(sessionID), 404)
-        const runtime = await runtimeForSession(sessionID, mapping.directory)
-        return c.json({ usage: (await readTokenUsage(runtime.control, sessionID)) ?? null })
+        const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+        return c.json({ usage: (await readTokenUsage(runtime.control, mapping.dshSessionID)) ?? null })
       },
     )
     .get(
@@ -779,33 +780,34 @@ export const RuntimeRoutes = () =>
         if (!runtimeEnabled()) return c.json(disabled(), 503)
         const { sessionID } = c.req.valid("param")
         const body = c.req.valid("json")
-        const mapping = RuntimeSessionMap.get(sessionID)
+        const mapping = mappingFor(sessionID)
         if (!mapping) return c.json(notMapped(sessionID), 404)
+        const dshSessionID = mapping.dshSessionID
         // M10-0-4: the ticket is taken before a runtime is resolved, so a stop
         // that lands while this route is still starting one either refuses the
         // submit or drains it — it can never abort a turn enqueued behind it.
-        const ticket = SubmitGate.enter(sessionID)
+        const ticket = SubmitGate.enter(dshSessionID)
         if (!ticket) return c.json(stopping(), 409)
         let runtime: AgentRuntime | undefined
         try {
           // The prompt path records the route the turn really runs on, so a
           // later recovery rebuilds the same provider/model (M9-03).
-          runtime = await runtimeForPrompt(sessionID, mapping.directory)
-          markRuntimeBusy(runtime, sessionID)
+          runtime = await runtimeForPrompt(dshSessionID, mapping.directory)
+          markRuntimeBusy(runtime, dshSessionID)
           const key = c.req.header("x-opencode-idempotency-key")?.trim()
           const receipt = await runtime
-            .submit(sessionID, body.parts, key === undefined || key.length === 0 ? undefined : key)
+            .submit(dshSessionID, body.parts, key === undefined || key.length === 0 ? undefined : key)
             .catch((error: { code?: string }) => {
               if (error.code === "idempotency/conflict") return "conflict" as const
               if (error.code === "idempotency/pending") return "pending" as const
               throw error
             })
           if (receipt === "conflict") {
-            markRuntimeIdle(runtime, sessionID)
+            markRuntimeIdle(runtime, dshSessionID)
             return c.json(idempotency("IdempotencyConflict", "idempotency/conflict"), 409)
           }
           if (receipt === "pending") {
-            markRuntimeIdle(runtime, sessionID)
+            markRuntimeIdle(runtime, dshSessionID)
             return c.json(
               idempotency(
                 "IdempotencyPending",
@@ -817,13 +819,13 @@ export const RuntimeRoutes = () =>
           }
           // The SDK materializes the session on the first accepted prompt: from
           // here on a missing log is data loss, not an empty conversation (B12).
-          RuntimeSessionMap.markMaterialized(sessionID)
+          RuntimeSessionMap.markMaterialized(dshSessionID)
           // M9-10: a reused receipt belongs to a turn this call did not enqueue,
           // so no idle notice will ever release the busy marker it just added.
-          if (receipt.reused === true) markRuntimeIdle(runtime, sessionID)
+          if (receipt.reused === true) markRuntimeIdle(runtime, dshSessionID)
           return c.json(receipt)
         } catch (error) {
-          if (runtime) markRuntimeIdle(runtime, sessionID)
+          if (runtime) markRuntimeIdle(runtime, dshSessionID)
           throw error
         } finally {
           // The gate covers the enqueue only: a stop that begins afterwards must
@@ -843,12 +845,12 @@ export const RuntimeRoutes = () =>
       async (c) => {
         if (!runtimeEnabled()) return c.json(disabled(), 503)
         const { sessionID } = c.req.valid("param")
-        const mapping = RuntimeSessionMap.get(sessionID)
+        const mapping = mappingFor(sessionID)
         if (!mapping) return c.json(notMapped(sessionID), 404)
         // A cancel is the stop side of the gate: it must reach the runtime that
         // really owns the session, never "any runtime of this process".
-        const runtime = await runtimeForSession(sessionID, mapping.directory)
-        return c.json(await runtime.cancel(sessionID))
+        const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+        return c.json(await runtime.cancel(mapping.dshSessionID))
       },
     )
     .get(
@@ -862,9 +864,10 @@ export const RuntimeRoutes = () =>
       async (c) => {
       if (!runtimeEnabled()) return c.json(disabled(), 503)
       const { sessionID } = c.req.valid("param")
-      const mapping = RuntimeSessionMap.get(sessionID)
+      const mapping = mappingFor(sessionID)
       if (!mapping) return c.json(notMapped(sessionID), 404)
-      const runtime = await runtimeForSession(sessionID, mapping.directory)
+      const dshSessionID = mapping.dshSessionID
+      const runtime = await runtimeForSession(dshSessionID, mapping.directory)
       const rawLastEventId = c.req.header("last-event-id") ?? c.req.query("lastEventId")
       const parsedLastEventId = rawLastEventId === undefined ? Number.NaN : Number(rawLastEventId)
       const lastEventId = Number.isFinite(parsedLastEventId) && parsedLastEventId >= 0 ? parsedLastEventId : undefined
@@ -884,7 +887,7 @@ export const RuntimeRoutes = () =>
             event: event.type,
           })
         }
-        const unsubscribe = runtime.subscribe(sessionID, (event) => {
+        const unsubscribe = runtime.subscribe(dshSessionID, (event) => {
           if (replaying) {
             pending.push(event)
             return
@@ -892,8 +895,8 @@ export const RuntimeRoutes = () =>
           void write(event)
         })
         if (lastEventId !== undefined) {
-          const page = await runtime.control.events(sessionID, lastEventId + 1, 1000)
-          for (const raw of page.events) await write(fromSessionEvent(sessionID, raw))
+          const page = await runtime.control.events(dshSessionID, lastEventId + 1, 1000)
+          for (const raw of page.events) await write(fromSessionEvent(dshSessionID, raw))
         }
         replaying = false
         for (const event of pending) await write(event)

@@ -1,0 +1,382 @@
+/*
+ * Collaboration card above the composer, on Octo's token set (same approach as
+ * native-queue-dock.css). Rows stay dense: a status dot, a title with one meta
+ * line, and at most two or three text actions.
+ */
+.octo-collab {
+  margin: 0 0 8px;
+  border: 1px solid var(--octo-border-default, #e5e7eb);
+  border-radius: 12px;
+  background: var(--octo-surface-page, #fff);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  color: var(--octo-text-primary, #191919);
+  font-size: 12px;
+}
+
+.octo-collab-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 4px 8px 4px 12px;
+}
+
+.octo-collab-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.octo-collab-toggle:hover {
+  background: var(--octo-surface-hover, #f5f5f5);
+}
+
+.octo-collab-chevron {
+  display: inline-grid;
+  place-items: center;
+  color: var(--octo-text-tertiary, #86909c);
+  transition: transform 0.15s ease;
+}
+
+.octo-collab-chevron[data-expanded="true"] {
+  transform: rotate(180deg);
+}
+
+.octo-collab-count {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--octo-surface-subtle, rgba(0, 0, 0, 0.04));
+  color: var(--octo-text-secondary, #6b7280);
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.octo-collab-spacer {
+  flex: 1 1 auto;
+}
+
+.octo-collab-icon-button {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--octo-text-tertiary, #86909c);
+  cursor: pointer;
+}
+
+.octo-collab-icon-button:hover:not(:disabled) {
+  background: var(--octo-surface-hover, #f5f5f5);
+  color: var(--octo-text-primary, #191919);
+}
+
+.octo-collab-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 12px 10px;
+}
+
+.octo-collab-section {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.octo-collab-section-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 4px 0 2px;
+  color: var(--octo-text-secondary, #6b7280);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+}
+
+.octo-collab-section-count {
+  color: var(--octo-text-tertiary, #86909c);
+  font-weight: 400;
+}
+
+.octo-collab-row {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+}
+
+.octo-collab-row + .octo-collab-row {
+  border-top: 1px solid var(--octo-border-divider, rgba(0, 0, 0, 0.06));
+}
+
+.octo-collab-row-clickable {
+  cursor: pointer;
+}
+
+.octo-collab-row-main {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.octo-collab-row-title {
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+button.octo-collab-row-title {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+button.octo-collab-row-title:disabled {
+  cursor: default;
+}
+
+.octo-collab-row-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: var(--octo-text-secondary, #6b7280);
+  line-height: 18px;
+}
+
+.octo-collab-row-desc {
+  color: var(--octo-text-secondary, #6b7280);
+  line-height: 18px;
+  white-space: pre-wrap;
+}
+
+.octo-collab-row-truncate {
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.octo-collab-row-time {
+  color: var(--octo-text-tertiary, #86909c);
+  font-variant-numeric: tabular-nums;
+}
+
+.octo-collab-row-actions {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+
+.octo-collab-badge {
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--octo-surface-subtle, rgba(0, 0, 0, 0.04));
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.octo-collab-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--octo-text-tertiary, #86909c);
+}
+
+.octo-collab-dot-running {
+  background: var(--octo-brand, #0a59f7);
+}
+
+.octo-collab-dot-waiting,
+.octo-collab-dot-blocked {
+  background: var(--octo-warning, #b26a00);
+}
+
+.octo-collab-dot-done {
+  background: var(--octo-success, #16a34a);
+}
+
+.octo-collab-dot-failed {
+  background: var(--octo-danger, #dc2626);
+}
+
+.octo-collab-button {
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--octo-border-default, #e5e7eb);
+  border-radius: 6px;
+  background: var(--octo-surface-page, #fff);
+  color: var(--octo-text-secondary, #6b7280);
+  font: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.octo-collab-button:hover:not(:disabled) {
+  background: var(--octo-surface-hover, #f5f5f5);
+  color: var(--octo-text-primary, #191919);
+}
+
+.octo-collab-button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.octo-collab-button-primary {
+  border-color: var(--octo-brand, #0a59f7);
+  color: var(--octo-brand, #0a59f7);
+}
+
+.octo-collab-button-danger {
+  border-color: var(--octo-danger, #dc2626);
+  color: var(--octo-danger, #dc2626);
+}
+
+.octo-collab-menu {
+  position: absolute;
+  top: 28px;
+  right: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  min-width: 120px;
+  padding: 4px;
+  border: 1px solid var(--octo-border-default, #e5e7eb);
+  border-radius: 8px;
+  background: var(--octo-surface-page, #fff);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.12);
+}
+
+.octo-collab-menu button {
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.octo-collab-menu button:hover:not(:disabled) {
+  background: var(--octo-surface-hover, #f5f5f5);
+}
+
+.octo-collab-menu button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.octo-collab-confirm {
+  display: flex;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--octo-surface-subtle, rgba(0, 0, 0, 0.04));
+}
+
+.octo-collab-note {
+  color: var(--octo-text-secondary, #6b7280);
+  line-height: 18px;
+}
+
+.octo-collab-warn {
+  color: var(--octo-warning, #b26a00);
+  line-height: 18px;
+}
+
+.octo-collab-alert {
+  color: var(--octo-danger, #dc2626);
+  line-height: 18px;
+}
+
+.octo-collab-output {
+  flex: 1 0 100%;
+  max-height: 160px;
+  margin: 4px 0 0;
+  padding: 8px;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--octo-surface-subtle, rgba(0, 0, 0, 0.04));
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  line-height: 18px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.octo-collab-more {
+  align-self: flex-start;
+  height: 24px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--octo-brand, #0a59f7);
+  font: inherit;
+  cursor: pointer;
+}
+
+.octo-collab-more:hover {
+  background: var(--octo-surface-hover, #f5f5f5);
+}
+
+.octo-collab-share {
+  margin-top: 6px;
+  padding: 8px;
+  border: 1px solid var(--octo-border-default, #e5e7eb);
+  border-radius: 8px;
+  background: var(--octo-surface-soft, #f8fafc);
+}
+
+.octo-collab-share-title {
+  font-weight: 600;
+}
+
+.octo-collab-share ul {
+  margin: 4px 0;
+  padding: 0 0 0 18px;
+}
+
+.octo-collab-share-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.octo-collab-inspector {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--octo-border-divider, rgba(0, 0, 0, 0.1));
+}

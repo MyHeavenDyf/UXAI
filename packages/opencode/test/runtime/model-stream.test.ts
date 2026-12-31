@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test"
-import { StreamChunkMapper, normalizeUsage, toFinishReason } from "../../src/runtime/model-stream"
+import {
+  StreamChunkMapper,
+  isContextWindowExceeded,
+  modelFailure,
+  normalizeUsage,
+  toFinishReason,
+} from "../../src/runtime/model-stream"
 
 describe("AI SDK → DSH stream chunk mapping", () => {
   test("maps a text block with stable index", () => {
@@ -134,5 +140,42 @@ describe("AI SDK → DSH stream chunk mapping", () => {
       outputTokens: 4,
       totalTokens: 7,
     })
+  })
+})
+
+describe("provider failure classification", () => {
+  /**
+   * The 2026-12-31 incident: a 1,048,568-token request was rejected by the
+   * Volcengine gateway and classified as a generic `MODEL_ERROR`, so DSH's
+   * `compaction-basic` never ran its context-overflow recovery and the active
+   * goal was disarmed instead of being compacted and retried.
+   */
+  const overflow = {
+    message:
+      "Request d5ef3b87-3d29-444c-ab28-d1ace57a32b1 failed: Input exceeds the context limit (1048568 tokens). Please shorten the input. Request id: 021798684448103253f7940571c0ee5691a4981a60510e256a72c",
+    statusCode: 400,
+    code: "InvalidParameter",
+    responseBody: '{"error":{"code":"InvalidParameter","type":"BadRequest"}}',
+  }
+
+  test("an oversized request is classified as a context-window overflow", () => {
+    expect(modelFailure(overflow)).toMatchObject({ code: "CONTEXT_WINDOW_EXCEEDED", status: 400 })
+  })
+
+  test("the wording is recognized with and without the response body", () => {
+    expect(isContextWindowExceeded(overflow.message)).toBe(true)
+    expect(isContextWindowExceeded("This model's maximum context length is 128000 tokens")).toBe(true)
+    expect(isContextWindowExceeded("context_length_exceeded")).toBe(true)
+    expect(isContextWindowExceeded("The request is too large for this model's context window")).toBe(true)
+    expect(isContextWindowExceeded("prompt is too long for this model")).toBe(true)
+  })
+
+  test("unrelated failures keep their own codes", () => {
+    expect(isContextWindowExceeded("Rate limit reached for requests")).toBe(false)
+    expect(isContextWindowExceeded("tool execution failed")).toBe(false)
+    expect(modelFailure({ message: "Rate limit reached", statusCode: 429 })).toMatchObject({ code: "RATE_LIMIT" })
+    expect(modelFailure({ message: "boom", statusCode: 500 })).toMatchObject({ code: "SERVER" })
+    expect(modelFailure({ message: "bad key", statusCode: 401 })).toMatchObject({ code: "AUTH" })
+    expect(modelFailure(new Error("boom"))).toMatchObject({ code: "MODEL_ERROR" })
   })
 })

@@ -93,6 +93,57 @@ describe("runtime switch routes", () => {
     }
   })
 
+  test("session-scoped runtime routes accept a product session id on both stacks", async () => {
+    const previousRuntime = process.env.OPENCODE_RUNTIME
+    const previousBin = process.env.OPENCODE_RUNTIME_DSH_BIN
+    process.env.OPENCODE_RUNTIME = "dsh"
+    // No binary: the mapping gate is what this test reads, and the request
+    // fails afterwards on the missing runtime instead of on `not-mapped`.
+    delete process.env.OPENCODE_RUNTIME_DSH_BIN
+    await using tmp = await tmpdir({ git: true })
+    const { RuntimeSessionMap } = await import("../../src/runtime/session-map")
+    RuntimeSessionMap.upsert({
+      dshSessionID: "ses_m13_dsh_side",
+      octoSessionID: "ses_m13_product_side",
+      directory: tmp.path,
+      migrated: false,
+    })
+    try {
+      await WithInstance.provide({
+        directory: tmp.path,
+        fn: async () => {
+          for (const app of [Server.Default().app, Server.Legacy().app]) {
+            // Both sides of the mapping pass the gate of every route that
+            // resolves a runtime itself.
+            for (const id of ["ses_m13_product_side", "ses_m13_dsh_side"]) {
+              for (const route of ["messages", "usage", "events"]) {
+                const read = await app.request(`/experimental/runtime/session/${id}/${route}`)
+                expect(read.status).not.toBe(404)
+              }
+              const cancel = await app.request(`/experimental/runtime/session/${id}/cancel`, { method: "POST" })
+              expect(cancel.status).not.toBe(404)
+              const prompt = await app.request(`/experimental/runtime/session/${id}/prompt`, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ parts: [] }),
+              })
+              expect(prompt.status).not.toBe(404)
+            }
+            // An id neither side maps is still refused.
+            const unmapped = await app.request("/experimental/runtime/session/ses_m13_unmapped/events")
+            expect(unmapped.status).toBe(404)
+            expect(await unmapped.json()).toMatchObject({ error: { code: "session/not-mapped" } })
+          }
+        },
+      })
+    } finally {
+      if (previousRuntime === undefined) delete process.env.OPENCODE_RUNTIME
+      else process.env.OPENCODE_RUNTIME = previousRuntime
+      if (previousBin === undefined) delete process.env.OPENCODE_RUNTIME_DSH_BIN
+      else process.env.OPENCODE_RUNTIME_DSH_BIN = previousBin
+    }
+  })
+
   test("plugin operations are refused when the runtime is disabled", async () => {
     const previous = process.env.OPENCODE_RUNTIME
     process.env.OPENCODE_RUNTIME = "in-tree"

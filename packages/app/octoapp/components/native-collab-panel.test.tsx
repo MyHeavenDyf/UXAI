@@ -39,9 +39,14 @@ let childCurrentTask: { subject: string } | undefined
 let taskBlockedBy: string[] = []
 let stopOutcome: "requested" | "already-finished" = "requested"
 let failJobWait = false
+let hideJobs = false
+let untitledChild = false
+let teamDisabled = false
+const jobsCalls: string[] = []
+const diffSessions: string[] = []
 const eventSignals: AbortSignal[] = []
 const eventSessions: string[] = []
-let eventCallback: ((event?: string) => void) | undefined
+let eventCallback: ((event?: string, data?: unknown) => void) | undefined
 
 const job = {
   id: "job-1",
@@ -80,6 +85,7 @@ if (process.env.OCTO_M13_UI_TEST) {
       }),
       teamTasks: async (sessionID: string) => {
         teamTaskCalls += 1
+        if (teamDisabled) return { live: true, enabled: false, tasks: [] }
         if (sessionID === "ses_root2") {
           await new Promise((resolve) => setTimeout(resolve, 100))
           return { live: true, enabled: true, tasks: [] }
@@ -133,10 +139,10 @@ if (process.env.OCTO_M13_UI_TEST) {
           instances: [
             { id: "dsh:root", productSessionID: "ses_root", status: "idle" },
             {
-              id: "dsh:child",
+              id: untitledChild ? "dsh:ad46382f-ce4a-45a3-a432-84bedd5f4306" : "dsh:child",
               productSessionID: "ses_child",
               parentDSHSessionID: "root",
-              title: "child agent",
+              ...(untitledChild ? {} : { title: "child agent" }),
               status: childStatus,
               ...(childCurrentTask ? { currentTask: childCurrentTask } : {}),
               running: true,
@@ -157,7 +163,9 @@ if (process.env.OCTO_M13_UI_TEST) {
         }
       },
       jobs: async (sessionID: string) => {
+        jobsCalls.push(sessionID)
         if (jobsError) throw new Error("jobs read failed")
+        if (hideJobs) return { live: true, jobs: [] }
         return {
           live: true,
           jobs:
@@ -198,7 +206,7 @@ if (process.env.OCTO_M13_UI_TEST) {
           files: files.map((file) => ({ sessionID: file.sessionID ?? sessionID, path: file.path })),
         }
       },
-      events: (sessionID: string, onEvent: (event?: string) => void, signal?: AbortSignal) => {
+      events: (sessionID: string, onEvent: (event?: string, data?: unknown) => void, signal?: AbortSignal) => {
         eventSubscribeCalls += 1
         eventSessions.push(sessionID)
         eventCallback = onEvent
@@ -240,21 +248,10 @@ if (process.env.OCTO_M13_UI_TEST) {
       directory: "/tmp/ws",
       client: {
         session: {
-          diff: async (input: { sessionID: string }) => ({
-            data:
-              input.sessionID === "ses_root2"
-                ? []
-                : input.sessionID === "ses_root"
-                  ? [
-                    { file: "report.md", patch: "+3", additions: 3, deletions: 0, status: "modified" },
-                    { file: "missing.txt", patch: "-1", additions: 0, deletions: 1, status: "deleted" },
-                  ]
-                : [
-                    { file: "report.md", patch: "+1", additions: 1, deletions: 0, status: "modified" },
-                    { file: "moved-from.txt", patch: "-1", additions: 0, deletions: 1, status: "deleted" },
-                    { file: "moved.txt", patch: "+2", additions: 2, deletions: 0, status: "added" },
-                  ],
-          }),
+          diff: async (input: { sessionID: string }) => {
+            diffSessions.push(input.sessionID)
+            return { data: diffData(input.sessionID) }
+          },
         },
         file: {
           read: async (input: { path: string }) => {
@@ -287,6 +284,27 @@ const openPanel = async (root: HTMLElement) => {
   const toggle = root.querySelector("[data-native-collab-toggle]") as HTMLButtonElement | null
   toggle?.click()
   return toggle
+}
+
+const diffData = (sessionID: string) =>
+  sessionID === "ses_root2"
+    ? []
+    : sessionID === "ses_root"
+      ? [
+          { file: "report.md", patch: "+3", additions: 3, deletions: 0, status: "modified" },
+          { file: "missing.txt", patch: "-1", additions: 0, deletions: 1, status: "deleted" },
+        ]
+      : [
+          { file: "report.md", patch: "+1", additions: 1, deletions: 0, status: "modified" },
+          { file: "moved-from.txt", patch: "-1", additions: 0, deletions: 1, status: "deleted" },
+          { file: "moved.txt", patch: "+2", additions: 2, deletions: 0, status: "added" },
+        ]
+
+/** Member actions live in an overflow menu; open it before reaching for one. */
+const openMemberMenu = async (root: HTMLElement) => {
+  const menu = root.querySelector("[data-native-team-menu]") as HTMLButtonElement | null
+  menu?.click()
+  return waitFor(() => root.querySelector("[data-native-team-menu]")?.getAttribute("aria-expanded") === "true")
 }
 
 const describeM13 = process.env.OCTO_M13_UI_TEST ? describe : describe.skip
@@ -352,6 +370,10 @@ describeM13("M13 native collaboration panel", () => {
 
       const stop = root.querySelector("[data-native-job-stop]") as HTMLButtonElement | null
       stop?.click()
+      // Stopping is destructive: the first click only arms the button.
+      expect(jobKillCalls).toEqual([])
+      expect(stop?.textContent).toBe("native.jobs.stopConfirm")
+      stop?.click()
       expect(await waitFor(() => jobKillCalls.length === 1)).toBe(true)
       expect(jobKillCalls).toEqual([["ses_root", "job-1"]])
 
@@ -407,6 +429,7 @@ describeM13("M13 native collaboration panel", () => {
       ])
       expect(await waitFor(() => root.querySelector("[data-native-share-receipt]")?.textContent?.includes("1") === true)).toBe(true)
 
+      expect(await openMemberMenu(root)).toBe(true)
       const interrupt = root.querySelector("[data-native-team-interrupt]") as HTMLButtonElement | null
       interrupt?.click()
       expect(await waitFor(() => root.querySelector("[data-native-team-interrupt-confirm]") !== null)).toBe(true)
@@ -484,6 +507,7 @@ describeM13("M13 native collaboration panel", () => {
       ).toBe(true)
       expect(root.textContent).toContain("native.jobs.outputOmitted")
       const stop = root.querySelector("[data-native-job-stop]") as HTMLButtonElement | null
+      stop?.click()
       stop?.click()
       expect(await waitFor(() => root.textContent?.includes("native.jobs.stopConfirmed") === true)).toBe(true)
       await new Promise((resolve) => setTimeout(resolve, 800))
@@ -583,6 +607,7 @@ describeM13("M13 native collaboration panel", () => {
       expect(await waitFor(() => root.querySelector("[data-native-job]") !== null)).toBe(true)
       const stop = root.querySelector("[data-native-job-stop]") as HTMLButtonElement | null
       stop?.click()
+      stop?.click()
       expect(await waitFor(() => root.textContent?.includes("native.jobs.stopNatural") === true)).toBe(true)
     } finally {
       stopOutcome = "requested"
@@ -606,6 +631,7 @@ describeM13("M13 native collaboration panel", () => {
       await openPanel(root)
       expect(await waitFor(() => root.querySelector("[data-native-job]") !== null)).toBe(true)
       const stop = root.querySelector("[data-native-job-stop]") as HTMLButtonElement | null
+      stop?.click()
       stop?.click()
       expect(await waitFor(() => root.textContent?.includes("native.jobs.stopError") === true)).toBe(true)
     } finally {
@@ -692,6 +718,7 @@ describeM13("M13 native collaboration panel", () => {
     )
     try {
       await openPanel(root)
+      expect(await openMemberMenu(root)).toBe(true)
       expect(await waitFor(() => root.querySelector("[data-native-team-reference]") !== null, 3000)).toBe(true)
       const reference = root.querySelector("[data-native-team-reference]") as HTMLButtonElement
       reference.click()
@@ -714,6 +741,7 @@ describeM13("M13 native collaboration panel", () => {
     const dispose = render(() => createComponent(NativeCollabPanel, { sessionID: "ses_root" }), root)
     try {
       await openPanel(root)
+      expect(await openMemberMenu(root)).toBe(true)
       expect(await waitFor(() => root.querySelector("[data-native-team-inspect]") !== null, 3000)).toBe(true)
       const inspect = root.querySelector("[data-native-team-inspect]") as HTMLButtonElement
       inspect.click()
@@ -749,6 +777,112 @@ describeM13("M13 native collaboration panel", () => {
       )
     } finally {
       duplicateJob = false
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("shows only the sections that have content and localizes statuses", async () => {
+    hideJobs = true
+    jobsError = false
+    largeOutput = false
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(() => createComponent(NativeCollabPanel, { sessionID: "ses_root" }), root)
+    try {
+      await openPanel(root)
+      expect(await waitFor(() => root.querySelector("[data-native-team-task]") !== null, 3000)).toBe(true)
+      expect(await waitFor(() => root.querySelector("[data-native-deliverable]") !== null, 3000)).toBe(true)
+      expect(root.querySelector('[data-native-collab-section="jobs"]')).toBeNull()
+      expect(root.textContent).not.toContain("native.jobs.none")
+      expect(root.querySelector("[data-native-team-task-status]")?.textContent).toBe("native.team.status.in_progress")
+      expect(root.querySelector("[data-native-team-member-status]")?.textContent).toBe("native.team.memberStatus.running")
+      expect(root.querySelector("[data-native-deliverable-status]")?.textContent).toBe(
+        "native.deliverables.status.modified",
+      )
+    } finally {
+      hideJobs = false
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("a member without a title falls back to a short id", async () => {
+    untitledChild = true
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(() => createComponent(NativeCollabPanel, { sessionID: "ses_root" }), root)
+    try {
+      await openPanel(root)
+      expect(await waitFor(() => root.querySelector("[data-native-team-member]") !== null, 3000)).toBe(true)
+      const enter = root.querySelector("[data-native-team-enter]") as HTMLButtonElement | null
+      expect(enter?.textContent).toBe("dsh:ad46382f")
+      expect(enter?.getAttribute("title")).toBe("dsh:ad46382f-ce4a-45a3-a432-84bedd5f4306")
+    } finally {
+      untitledChild = false
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("team mode off replaces the empty board with a single notice", async () => {
+    teamDisabled = true
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(() => createComponent(NativeCollabPanel, { sessionID: "ses_root" }), root)
+    try {
+      await openPanel(root)
+      expect(await waitFor(() => root.querySelector("[data-native-team-member]") !== null, 3000)).toBe(true)
+      expect(root.textContent).toContain("native.team.closed")
+      expect(root.textContent).not.toContain("native.team.noTasks")
+    } finally {
+      teamDisabled = false
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("a board write re-reads only the task board", async () => {
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(() => createComponent(NativeCollabPanel, { sessionID: "ses_root" }), root)
+    try {
+      await openPanel(root)
+      expect(await waitFor(() => root.querySelector("[data-native-team-task]") !== null, 3000)).toBe(true)
+      // The opening read walks team → members → jobs → files; wait for the
+      // last section before counting what a board write re-reads.
+      expect(await waitFor(() => root.querySelector("[data-native-deliverable]") !== null, 3000)).toBe(true)
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      const teamCalls = teamTaskCalls
+      const jobsBefore = jobsCalls.length
+      const diffsBefore = diffSessions.length
+      eventCallback?.("raw", { type: "raw", eventType: "team/task" })
+      expect(await waitFor(() => teamTaskCalls > teamCalls, 3000)).toBe(true)
+      await new Promise((resolve) => setTimeout(resolve, 400))
+      expect(jobsCalls.length).toBe(jobsBefore)
+      expect(diffSessions.length).toBe(diffsBefore)
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("a file summary re-reads only that session's diff", async () => {
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(() => createComponent(NativeCollabPanel, { sessionID: "ses_root" }), root)
+    try {
+      await openPanel(root)
+      expect(await waitFor(() => root.querySelector("[data-native-deliverable]") !== null, 3000)).toBe(true)
+      const jobsBefore = jobsCalls.length
+      const diffsBefore = diffSessions.length
+      eventCallback?.("raw", { type: "raw", eventType: "workspace/changes" })
+      expect(await waitFor(() => diffSessions.length > diffsBefore, 3000)).toBe(true)
+      await new Promise((resolve) => setTimeout(resolve, 400))
+      expect(diffSessions.slice(diffsBefore)).toEqual(["ses_child"])
+      expect(jobsCalls.length).toBe(jobsBefore)
+      expect(root.querySelectorAll("[data-native-deliverable]")).toHaveLength(4)
+    } finally {
       dispose()
       root.remove()
     }

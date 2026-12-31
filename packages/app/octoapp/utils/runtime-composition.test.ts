@@ -7,10 +7,12 @@ import {
   localizedText,
   projectionUnit,
   reasoningTokensFromTrace,
+  runtimeAuthHeaders,
   type RuntimeTrace,
   type RuntimeProjection,
   type SessionStats,
 } from "./runtime-composition"
+import { setServerAuth } from "./headers"
 
 const snapshot = (values: Record<string, unknown>): RuntimeProjection => ({
   live: true,
@@ -91,5 +93,37 @@ describe("runtime composition helpers (M10-C-1)", () => {
         trace: { turns: [{ turn: 1, steps: [{ turn: 1, step: 1, assistantSeqs: [], attempts: [{ seq: 1, usage: {} }], toolCallIds: [] }] }], toolCalls: [] },
       } as unknown as RuntimeTrace),
     ).toBeUndefined()
+  })
+})
+
+describe("raw runtime request credentials", () => {
+  test("uses the credentials of the connection the request goes to", () => {
+    expect(runtimeAuthHeaders("http://127.0.0.1:4096", { username: "opencode", password: "pw" })).toEqual({
+      authorization: `Basic ${btoa("opencode:pw")}`,
+    })
+  })
+
+  // The panel reads `server.current` at call time while the SDK keeps the
+  // connection it captured at startup. Without the fallback a passwordless
+  // current connection sends the request anonymously and the server answers
+  // 401 while every SDK request keeps working.
+  test("falls back to the credentials the SDK captured for the same origin", () => {
+    setServerAuth({ url: "http://127.0.0.1:4096", username: "opencode", password: "sidecar" })
+    try {
+      expect(runtimeAuthHeaders("http://127.0.0.1:4096/experimental/runtime/status", {})).toEqual({
+        Authorization: `Basic ${btoa("opencode:sidecar")}`,
+      })
+    } finally {
+      setServerAuth(undefined)
+    }
+  })
+
+  test("stays anonymous for another origin instead of leaking credentials", () => {
+    setServerAuth({ url: "http://127.0.0.1:4096", username: "opencode", password: "sidecar" })
+    try {
+      expect(runtimeAuthHeaders("http://127.0.0.1:5173", {})).toEqual({})
+    } finally {
+      setServerAuth(undefined)
+    }
   })
 })

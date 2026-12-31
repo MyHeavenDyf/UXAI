@@ -42,6 +42,7 @@ import {
   interruptRuntimeSubagent,
   killRuntimeJob,
   listRuntimeGoals,
+  mappingFor,
   readRuntimeJob,
   runtimeGoalAction,
   runtimeSessionOwnedBy,
@@ -217,10 +218,10 @@ export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", 
         Effect.gen(function* () {
           if (!runtimeEnabled()) return yield* Effect.fail(disabled())
           const sessionID = ctx.params.sessionID
-          const mapping = RuntimeSessionMap.get(sessionID)
+          const mapping = mappingFor(sessionID)
           if (!mapping) return yield* Effect.fail(notMapped(sessionID))
-          const runtime = yield* Effect.promise(() => runtimeForSession(sessionID, mapping.directory))
-          const page = yield* Effect.promise(() => runtime.control.events(sessionID, 0, 1000))
+          const runtime = yield* Effect.promise(() => runtimeForSession(mapping.dshSessionID, mapping.directory))
+          const page = yield* Effect.promise(() => runtime.control.events(mapping.dshSessionID, 0, 1000))
           return { messages: [...buildMessageViews(page.events)] as unknown as Array<Record<string, unknown>> }
         }),
       )
@@ -259,10 +260,10 @@ export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", 
         Effect.gen(function* () {
           if (!runtimeEnabled()) return yield* Effect.fail(disabled())
           const sessionID = ctx.params.sessionID
-          const mapping = RuntimeSessionMap.get(sessionID)
+          const mapping = mappingFor(sessionID)
           if (!mapping) return yield* Effect.fail(notMapped(sessionID))
-          const runtime = yield* Effect.promise(() => runtimeForSession(sessionID, mapping.directory))
-          const usage = yield* Effect.promise(() => readTokenUsage(runtime.control, sessionID))
+          const runtime = yield* Effect.promise(() => runtimeForSession(mapping.dshSessionID, mapping.directory))
+          const usage = yield* Effect.promise(() => readTokenUsage(runtime.control, mapping.dshSessionID))
           return { usage: usage ?? null }
         }),
       )
@@ -557,12 +558,13 @@ export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", 
         Effect.gen(function* () {
           if (!runtimeEnabled()) return yield* Effect.fail(disabled())
           const sessionID = ctx.params.sessionID
-          const mapping = RuntimeSessionMap.get(sessionID)
+          const mapping = mappingFor(sessionID)
           if (!mapping) return yield* Effect.fail(notMapped(sessionID))
+          const dshSessionID = mapping.dshSessionID
           // The ticket is taken before a runtime is resolved, so a stop that
           // lands while this route is still starting one either refuses the
           // submit or drains it — it can never abort a turn enqueued behind it.
-          const ticket = SubmitGate.enter(sessionID)
+          const ticket = SubmitGate.enter(dshSessionID)
           if (!ticket)
             return yield* Effect.fail(
               refused("SessionStopping", SUBMIT_STOPPING, "the session is being stopped; no prompt can be enqueued"),
@@ -573,28 +575,28 @@ export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", 
             try {
               // The prompt path records the route the turn really runs on, so a
               // later recovery rebuilds the same provider/model (M9-03).
-              runtime = await runtimeForPrompt(sessionID, mapping.directory)
-              markRuntimeBusy(runtime, sessionID)
+              runtime = await runtimeForPrompt(dshSessionID, mapping.directory)
+              markRuntimeBusy(runtime, dshSessionID)
               const receipt = await runtime
-                .submit(sessionID, [...ctx.payload.parts], key === undefined || key.length === 0 ? undefined : key)
+                .submit(dshSessionID, [...ctx.payload.parts], key === undefined || key.length === 0 ? undefined : key)
                 .catch((error: { code?: string }) => {
                   if (error.code === "idempotency/conflict") return "conflict" as const
                   if (error.code === "idempotency/pending") return "pending" as const
                   throw error
                 })
               if (receipt === "conflict" || receipt === "pending") {
-                markRuntimeIdle(runtime, sessionID)
+                markRuntimeIdle(runtime, dshSessionID)
                 return receipt
               }
               // The SDK materializes the session on the first accepted prompt:
               // from here on a missing log is data loss (B12).
-              RuntimeSessionMap.markMaterialized(sessionID)
+              RuntimeSessionMap.markMaterialized(dshSessionID)
               // M9-10: a reused receipt belongs to a turn this call did not
               // enqueue, so no idle notice will release the busy marker.
-              if (receipt.reused === true) markRuntimeIdle(runtime, sessionID)
+              if (receipt.reused === true) markRuntimeIdle(runtime, dshSessionID)
               return receipt
             } catch (error) {
-              if (runtime) markRuntimeIdle(runtime, sessionID)
+              if (runtime) markRuntimeIdle(runtime, dshSessionID)
               throw error
             } finally {
               // The gate covers the enqueue only: a stop that begins afterwards
@@ -619,12 +621,12 @@ export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", 
         Effect.gen(function* () {
           if (!runtimeEnabled()) return yield* Effect.fail(disabled())
           const sessionID = ctx.params.sessionID
-          const mapping = RuntimeSessionMap.get(sessionID)
+          const mapping = mappingFor(sessionID)
           if (!mapping) return yield* Effect.fail(notMapped(sessionID))
           // A cancel is the stop side of the gate: it must reach the runtime
           // that really owns the session, never "any runtime of this process".
-          const runtime = yield* Effect.promise(() => runtimeForSession(sessionID, mapping.directory))
-          return yield* Effect.promise(() => runtime.cancel(sessionID))
+          const runtime = yield* Effect.promise(() => runtimeForSession(mapping.dshSessionID, mapping.directory))
+          return yield* Effect.promise(() => runtime.cancel(mapping.dshSessionID))
         }),
       )
       .handleRaw(
@@ -632,9 +634,10 @@ export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", 
         Effect.fn("RuntimeHttpApi.events")(function* (ctx: { params: { sessionID: string } }) {
           const sessionID = ctx.params.sessionID
           if (!runtimeEnabled()) return HttpServerResponse.jsonUnsafe(disabledPayload(), { status: 503 })
-          const mapping = RuntimeSessionMap.get(sessionID)
+          const mapping = mappingFor(sessionID)
           if (!mapping) return HttpServerResponse.jsonUnsafe(notMappedPayload(sessionID), { status: 404 })
-          const runtime = yield* Effect.promise(() => runtimeForSession(sessionID, mapping.directory))
+          const dshSessionID = mapping.dshSessionID
+          const runtime = yield* Effect.promise(() => runtimeForSession(dshSessionID, mapping.directory))
           const request = yield* HttpServerRequest.HttpServerRequest
           const rawLastEventId = request.headers["last-event-id"]
           const parsedLastEventId = rawLastEventId === undefined ? Number.NaN : Number(rawLastEventId)
@@ -643,15 +646,15 @@ export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", 
           const replay =
             lastEventId === undefined
               ? []
-              : (yield* Effect.promise(() => runtime.control.events(sessionID, lastEventId + 1, 1000))).events.map(
-                  (raw) => fromSessionEvent(sessionID, raw),
+              : (yield* Effect.promise(() => runtime.control.events(dshSessionID, lastEventId + 1, 1000))).events.map(
+                  (raw) => fromSessionEvent(dshSessionID, raw),
                 )
           let lastSent = lastEventId ?? -1
           for (const event of replay) {
             if ("seq" in event && typeof event.seq === "number") lastSent = Math.max(lastSent, event.seq)
           }
           const events = Stream.callback<{ type: string }>((queue) => {
-            const unsubscribe = runtime.subscribe(sessionID, (event) => {
+            const unsubscribe = runtime.subscribe(dshSessionID, (event) => {
               if ("seq" in event && typeof event.seq === "number") {
                 if (event.seq <= lastSent) return
                 lastSent = event.seq

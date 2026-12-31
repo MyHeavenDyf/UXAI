@@ -9,6 +9,14 @@ const AUTH_TOKEN_QUERY = "auth_token"
 const UNAUTHORIZED = 401
 const WWW_AUTHENTICATE = 'Basic realm="Secure Area"'
 
+// The legacy Hono `AuthMiddleware` lets CORS preflight through without
+// credentials. The Effect stack must answer the same way: a cross-origin
+// browser client sends its preflight before it can authenticate, and a 401
+// there fails the whole request before the real one is ever sent.
+function isPreflight(request: { readonly method: string }) {
+  return request.method === "OPTIONS"
+}
+
 // Avoid HttpApiSecurity alternatives here: Effect security middleware wraps the
 // full handler, so a downstream failure can make the next auth alternative run
 // and remap an authorized NotFound into Unauthorized.
@@ -24,18 +32,6 @@ function emptyCredential() {
     username: "",
     password: Redacted.make(""),
   }
-}
-
-function validateCredential<A, E, R>(
-  effect: Effect.Effect<A, E, R>,
-  credential: ServerAuth.DecodedCredentials,
-  config: ServerAuth.Info,
-) {
-  return Effect.gen(function* () {
-    if (!ServerAuth.required(config)) return yield* effect
-    if (!ServerAuth.authorized(credential, config)) return yield* new HttpApiError.Unauthorized({})
-    return yield* effect
-  })
 }
 
 function decodeCredential(input: string) {
@@ -74,6 +70,10 @@ function validateRawCredential<A, E, R>(
   config: ServerAuth.Info,
 ) {
   if (!ServerAuth.required(config)) return effect
+  // Both the router middleware and the group middleware answer with the same
+  // raw response, so a 401 always carries the challenge the legacy Hono
+  // `basicAuth` sends. Without it a browser can neither prompt nor cache the
+  // credentials, and every raw client just sees an unexplained 401.
   if (!ServerAuth.authorized(credential, config))
     return Effect.succeed(
       HttpServerResponse.empty({
@@ -93,6 +93,7 @@ export const authorizationRouterMiddleware = HttpRouter.middleware()(
       Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest
         const url = new URL(request.url, "http://localhost")
+        if (isPreflight(request)) return yield* effect
         if (isPublicUIPath(request.method, url.pathname)) return yield* effect
         if (hasPtyConnectTicketURL(url)) return yield* effect
         return yield* credentialFromURL(url, request).pipe(
@@ -110,8 +111,9 @@ export const authorizationLayer = Layer.effect(
     return Authorization.of((effect) =>
       Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest
+        if (isPreflight(request)) return yield* effect
         return yield* credentialFromRequest(request).pipe(
-          Effect.flatMap((credential) => validateCredential(effect, credential, config)),
+          Effect.flatMap((credential) => validateRawCredential(effect, credential, config)),
         )
       }),
     )
