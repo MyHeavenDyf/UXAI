@@ -269,6 +269,7 @@ test("M3 installer acceptance", async ({}, info) => {
       await closeApp(app!)
       app = await start()
       client = await connectPackaged(app, { profile, resources, directory: f.workspace })
+      await completeOnboarding(client, app, f.workspace)
       await openSessionFromSidebar(client, sessionId)
       const rows = await messages()
       expect(rows.map((row) => row.info.id)).toEqual(beforeRestart)

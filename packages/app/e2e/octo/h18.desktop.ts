@@ -180,6 +180,7 @@ test(`H18 ${target} ${faultWindow}`, async ({}, info) => {
     if (target === "desktop") {
       reopened = await start()
       client = await connect(reopened)
+      await completeOnboarding(client, reopened, f.workspace)
     }
     active = client
     await expect
