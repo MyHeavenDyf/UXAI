@@ -3,6 +3,8 @@ import { eq, and, asc, inArray } from "drizzle-orm"
 import * as Log from "@opencode-ai/core/util/log"
 import { Database } from "@/storage/db"
 import { SessionGroupTable, SessionGroupMappingTable, type SessionGroupNamespace } from "./session-group.sql"
+import { SessionTable } from "./session.sql"
+import { RuntimeSessionMap } from "@/runtime/session-map"
 import type { SessionID } from "./schema"
 import type { ProjectID } from "../project/schema"
 
@@ -169,6 +171,36 @@ export const layer = Layer.effect(
       mapSession: (sessionID, groupID, position) =>
         Effect.sync(() => {
           const now = Date.now()
+          // R8 D-6: DSH runtime sessions live in the RuntimeSessionMap, not the
+          // product `session` table — the FK on session_group_mapping.session_id
+          // rejected every mapping with "FOREIGN KEY constraint failed". Insert
+          // a shadow session row so the FK is satisfied for runtime sessions
+          // that never went through the legacy Session service.
+          Database.use((db) => {
+            const existing = db
+              .select({ id: SessionTable.id })
+              .from(SessionTable)
+              .where(eq(SessionTable.id, sessionID))
+              .get()
+            if (existing === undefined) {
+              const mapping = RuntimeSessionMap.byOctoSession(sessionID)
+              if (mapping !== undefined) {
+                db.insert(SessionTable)
+                  .values({
+                    id: sessionID,
+                    project_id: "global" as never,
+                    slug: `dsh-${mapping.dshSessionID}`,
+                    directory: mapping.directory,
+                    title: mapping.title ?? "DSH session",
+                    version: "local",
+                    time_created: now,
+                    time_updated: now,
+                  })
+                  .onConflictDoNothing()
+                  .run()
+              }
+            }
+          })
           const pos = position ?? Database.use((db) => {
             const maxRow = db
               .select({ max: SessionGroupMappingTable.position })
