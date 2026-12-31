@@ -196,3 +196,12 @@ R3 结果:PASS 1(稍后答复→重新唤起,全维度含 journal 明文 dismiss
 - **已修 P1(本批提交)NativePlanReview 视口溢出**:计划正文无高度约束(实测 2859px),把反馈输入框+发送按钮(长计划时连 footer 批准/稍后)推出视口 ~2000px,真实鼠标永远点不到。修复:`[data-native-plan-review-plan]` 加 `max-height: 40vh; overflow-y: auto`——正文视口内滚动,反馈控件与 footer 恒可达。组件测试 5 pass、typecheck 0。
 - **R2 SSE 修复连带定性**:R3 观察的"question.asked→dock 实时渲染约半数不出现(SSE 已到页,dock 不渲染,REST 兜底必达)"发生在 SSE 修复(985d76086)推送**之前**的运行实例上——与 R2 缺陷①(goal 面板冻结)同根同源,预期已随该修复解决;应用已重启携修复,后续轮次(R4+)顺带复验。
 - 备查记录(未修,低优先):子代理执行保真度(批准 IndexedDB 计划交付为 localStorage);用户反馈以 isError=true 回传模型(功能正常语义欠妥);批准后计划模式 chip 偶不消失(疑 SSE 修复前同源)。
+
+### 第十六批(R4 Subagent 域:2 PASS + P1 级联中止修复)
+
+R4 结果:PASS 2(派发 octo_code 全链 23s 零错——子会话创建/卡片指示/send_message 回传/核验整合/文件落盘;turn 序列与 SSE busy/idle 严格对应)/ FAIL 2(归属渲染、级联中止)。
+
+- **已修 P1(本批提交)中止不级联子代理**:`abortRuntimeSession` 只终止单会话——子代理继续跑完长任务(实测 5955 字节散文落盘),完成后还把已中止的父会话用 send_message 重新唤醒续跑。修复:级联到 RuntimeSessionMap ancestry 链解析的全部后代(与 `abortAndConfirmSessionDetailed` 的家系停止同语义),子先父后、子级失败不阻断父级。回归测试(ancestry 链解析:parent←child←grandchild+stranger 隔离)1 pass;既有 abort 集成 1 pass;typecheck 0。
+- **SSE 修复复验**:985d76086 生效——R4 全程所有事件 ≤1s 实时、零刷新兜底(R3 观察的"半数不实时"确认为修复前同源)。
+- 记录 P2(未修,归属渲染三重断链):①子会话无 session.created SSE(REST children 有 parentID 但前端列表不装载)②children Info 无 agent 字段,VISIBLE_CHILD_AGENTS 恒过滤 ③activation 使子任务卡片瞬时 done,两条装载路径均不可达;附 preset 枚举缺 octo_code/octo_design。修复方向详 R4 报告,涉及前端列表 store+children Info 输出+卡片状态驱动,留待前端专项。
+- 备查:卡片恒显「完成」、子会话无标题不可发现、中止后 footer 混合态;DSH 0.4 子代理为原生 subagent 工具+会话内后台代理(异步 activation+send_message),与经典 task 工具路径不同,手册预期按实际架构校正。

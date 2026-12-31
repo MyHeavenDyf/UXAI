@@ -1145,6 +1145,21 @@ export async function abortRuntimeSession(octoSessionID: string) {
   const mapping = RuntimeSessionMap.byOctoSession(octoSessionID)
   if (!mapping) return undefined
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  // R4: a stop must cascade to the delegated children — DSH runs subagents as
+  // background agents owned by the same runtime; aborting only the parent left
+  // the children running (they finished and even woke the aborted parent back
+  // up with `send_message`). `abortAndConfirmSessionDetailed` already stops the
+  // whole family the same way (ancestry walk); the plain abort now does too.
+  // Children stop first (the parent's own abort is last so the family's
+  // per-session locks stay short), and each child abort is best-effort: a dead
+  // child must not keep the parent's stop from running.
+  const children = RuntimeSessionMap.list()
+    .filter((entry) => entry.directory === mapping.directory)
+    .map((entry) => entry.dshSessionID)
+    .filter((id) => id !== mapping.dshSessionID && RuntimeSessionMap.ancestry(id).includes(mapping.dshSessionID))
+  for (const child of children) {
+    await abortDshSession(runtime, child).catch(() => undefined)
+  }
   await abortDshSession(runtime, mapping.dshSessionID)
   return true
 }
