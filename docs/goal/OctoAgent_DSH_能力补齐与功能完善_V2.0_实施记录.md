@@ -2033,3 +2033,24 @@ WorkspaceChangesSummary = {
 ### 63.5 未实施的理由
 
 涉及"产出文件"的产品语义与异步数据流改动，且属另一任务书范围；本轮已把 API 契约、步骤、覆盖范围与护栏补全，可直接落地。
+
+---
+
+## 64. U05 来源 A 的端点现状（本轮补全）
+
+§63 的蓝图假设 app 能直接拿到 workspace changes，**核实后需补齐跨栈链路**：
+
+| 层 | 现状 | 需新增 |
+|---|---|---|
+| DSH 控制面 | ✅ `control.workspaceChanges(sessionId)` 已有 | — |
+| 服务封装 | ✅ `src/runtime/workspace-diff.ts`（含 `available: false` 降级） | — |
+| `session-view` | ❌ 无导出 | `getRuntimeSessionWorkspaceChanges(sessionID)` |
+| httpapi 端点 | ❌ 只有 `workspaces`（工作区列表），**无** `workspace-changes` | `GET /experimental/runtime/session/:sessionID/workspace-changes` |
+| Hono 侧 | ❌ 无 | 若按双栈 parity 要求暴露，需同步新增 |
+| SDK | ❌ 无 | 重生成（`packages/sdk/js/script/build.ts`） |
+| app `runtime-composition` | ❌ 无封装（仅注释提到） | `workspaceChanges(sessionID)` |
+| `insight-turn.tsx` | ❌ 不访问 composition | `createResource` 拉取 + 并入 `producedFiles()` |
+
+**结论**：来源 A 不是"接一行"的小改动，而是**跨 opencode / 双栈 / SDK / app 的新增 API 链路**（约 5 处），且涉及"产出文件"的产品语义与异步渲染。
+
+**因此维持不擅自实施**：本轮已把链路缺口逐层列清，产品侧可据此直接落地（含双栈 parity 与 SDK 重生成）。
