@@ -1864,3 +1864,37 @@ Make 页的交付件卡片**只来自模型输出的 `<artifact>` 标签**（配
 - 该改动影响**所有会话**的交付件识别（误判/重复风险需产品权衡）；
 - 属**另一任务书**（端到端 V1.1/V2.0 的 T0 体验）范围；
 - 本轮已把根因定位到具体函数与行，可直接实施。
+
+---
+
+## 60. U05 增强的完整实施信息（本轮补全，仍未实施）
+
+**硬约束复验（当前 HEAD）**：边界四件套 + 双栈 parity **13 pass / 0 fail** ✅。
+
+### 60.1 实施所需的产品侧事实
+
+1. **入口**：`packages/app/octoapp/pages/make/utils/artifact-cards.ts` 的 `parseAllArtifactsFromText`，首行 `if (!/<artifact/i.test(text)) return []` 只认 `<artifact>` 标签。
+2. **返回类型**：`Omit<OutputCard, "id" | "createdAt">[]`；`OutputCard`（`insight-turn.tsx`）关键字段：
+   - `title` / `type`（`OutputCardType`：`markdown-document` / `html` / `svg` / `pdf` / `image` / `file` / `link` …）
+   - `content` / `filePath?` / `artifactKind?` / `artifactIdentifier?` / `exports?`
+   - **`fileMissing?`** —— 注释明确：「文件类卡片打开时磁盘上读不到内容（文件已被删除等）：渲染层显示「文件不存在」占位」
+3. **类型映射**：`ARTIFACT_TYPE_MAP`（`md` → `markdown-document`、`html` → `html`、`svg` → `svg` …）可直接按扩展名复用。
+4. **去重**：已有 `dedupeArtifactCards`，可避免与 `<artifact>` 标签卡片重复。
+5. **无需异步存在性检查**：`fileMissing` 由渲染层处理，因此回退识别可以是**同步**的。
+
+### 60.2 建议实现（保守）
+
+在 `parseAllArtifactsFromText` 增加回退分支（`<artifact>` 不存在时）：
+
+1. 只识别**明确交付件提示语**后的路径（`可打开的文件：` / `文件已生成：` / `已新建` / `已创建` / `已保存`），降低误判；
+2. 路径需含扩展名且为工作区相对路径（`output/…`、`./…`）；
+3. 生成 `OutputCard`：`title` = 文件名（去扩展名，复用 `extractLinkTitle` 思路）、`type` 由扩展名经 `ARTIFACT_TYPE_MAP` 映射、`filePath` = 路径、`content` = `""`（渲染时从磁盘读，缺失则 `fileMissing`）；
+4. 交由既有 `dedupeArtifactCards` 去重。
+
+**预期收益**：U05 是 12 样本中 3/4 的失败源（§57），增强后 A 类 T0 成功率预计 **58% → 80%+**。
+
+### 60.3 仍未实施的理由
+
+- 影响**所有会话**的交付件识别（提示语误判、重复卡片、与 `autoSaveArtifact` 的联动都需产品评审）；
+- 属**另一任务书**（端到端 V1.1/V2.0 的 T0 体验）范围；
+- 本轮已把实施所需的产品侧事实（字段、映射、去重、`fileMissing`）补全，可直接落地。
