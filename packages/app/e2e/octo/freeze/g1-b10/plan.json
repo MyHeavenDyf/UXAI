@@ -1,0 +1,676 @@
+{
+  "schema": "octo-plan/1",
+  "planVersion": "v2.0-G1-B10",
+  "generatedAt": "2027-01-01T06:42:48.373Z",
+  "gate": "G1",
+  "mode": "B",
+  "scope": [
+    "packaged:M3",
+    "packaged:T0:B",
+    "packaged:F01:B",
+    "packaged:F02:B",
+    "packaged:F03:B",
+    "packaged:F04:B",
+    "packaged:F05:B",
+    "packaged:F06:B",
+    "packaged:F08:B",
+    "packaged:F09:B",
+    "packaged:F10:B",
+    "packaged:F12:B",
+    "packaged:F13:B",
+    "packaged:F16:B"
+  ],
+  "items": [
+    {
+      "case": "M3",
+      "entry": "packaged",
+      "mode": "B",
+      "variant": "installer-acceptance",
+      "repeatId": null,
+      "priority": "P0",
+      "expected": "12 步全部通过",
+      "ui": []
+    },
+    {
+      "case": "T0",
+      "entry": "packaged",
+      "mode": "B",
+      "variant": "first-run",
+      "repeatId": null,
+      "priority": "P0",
+      "expected": "output/{RUN}.md 含项目编号与运行编号，卡片可打开；第二个文件不存在，旧文件未改，输入框可继续使用；至少一次使用真实系统选择器",
+      "ui": [
+        "U01",
+        "U05",
+        "U06",
+        "U07",
+        "U14"
+      ]
+    },
+    {
+      "case": "F01",
+      "entry": "packaged",
+      "mode": "B",
+      "variant": "first-launch",
+      "repeatId": null,
+      "priority": "P0",
+      "expected": "应用可用，无空白页；进程和资源均来自安装副本",
+      "ui": [
+        "U14"
+      ]
+    },
+    {
+      "case": "F02",
+      "entry": "packaged",
+      "mode": "B",
+      "variant": "auth-mode-as-configured",
+      "repeatId": null,
+      "priority": "P0",
+      "expected": "提示明确，草稿保留，不重复发送；已配置认证模式按其实际流程验证",
+      "ui": []
+    },
+    {
+      "case": "F02",
+      "entry": "packaged",
+      "mode": "B",
+      "variant": "draft-preserved",
+      "repeatId": null,
+      "priority": "P0",
+      "expected": "提示明确，草稿保留，不重复发送；已配置认证模式按其实际流程验证",
+      "ui": []
+    },
+    {
+      "case": "F03",
+      "entry": "packaged",
+      "mode": "B",
+      "variant": "two-projects",
+      "repeatId": null,
+      "priority": "P0",
+      "expected": "两个项目独立，当前目录、会话和文件一致",
+      "ui": [
+        "U07"
+      ]
+    },
+    {
+      "case": "F04",
+      "entry": "packaged",
+      "mode": "B",
+      "variant": "ime",
+      "repeatId": null,
+      "priority": "P0",
+      "expected": "选词不误发，消息恰好一条，响应有正文，输入框恢复",
+      "ui": [
+        "U01"
+      ]
+    },
+    {
+      "case": "F04",
+      "entry": "packaged",
+      "mode": "B",
+      "variant": "paste",
+      "repeatId": null,
+      "priority": "P0",
+      "expected": "选词不误发，消息恰好一条，响应有正文，输入框恢复",
+      "ui": [
+        "U01"
+      ]
+    },
+    {
+      "case": "F04",
+      "entry": "packaged",
+      "mode": "B",
+      "variant": "multiline",
+      "repeatId": null,
+      "priority": "P0",
+      "expected": "选词不误发，消息恰好一条，响应有正文，输入框恢复",
+      "ui": [
+        "U01"
+      ]
+    },
+    {
+      "case": "F05",
+      "entry": "packaged",
+      "mode": "B",
+      "variant": "double-click",
+      "repeatId": null,
+      "priority": "P0",
+      "expected": "首次意图只执行一次，明确的第二次可独立执行",
+      "ui": [
+        "U01"
+      ]
+    },
+    {
+      "case": "F05",
+      "entry": "packaged",
+      "mode": "B",
+      "variant": "enter-then-click",
+      "repeatId": null,
+      "priority": "P0",
+      "expected": "首次意图只执行一次，明确的第二次可独立执行",
+      "ui": [
+        "U01"
+      ]
+    },
+    {
+      "case": "F05",
+      "entry": "packaged",
+      "mode": "B",
+      "variant": "resend",
+      "repeatId": null,
+      "priority": "P0",
+      "expected": "首次意图只执行一次，明确的第二次可独立执行",
+      "ui": [
+        "U01"
+      ]
+    },
+    {
+      "case": "F06",
+      "entry": "packaged",
+      "mode": "B",
+      "variant": "switch-while-streaming",
+      "repeatId": null,
+      "priority": "P0",
+      "expected": "消息和状态不串会话，B 不被 A 覆盖，A 可读完整",
+      "ui": [
+        "U01",
+        "U07"
+      ]
+    },
+    {
+      "case": "F08",
+      "entry": "packaged",
+      "mode": "B",
+      "variant": "design-insight",
+      "repeatId": null,
+      "priority": "P0",
+      "expected": "不丢任务、不重复派发，项目及可见模型符合入口权限",
+      "ui": [
+        "U07"
+      ]
+    },
+    {
+      "case": "F08",
+      "entry": "packaged",
+      "mode": "B",
+      "variant": "studio",
+      "repeatId": null,
+      "priority": "P0",
+      "expected": "不丢任务、不重复派发，项目及可见模型符合入口权限",
+      "ui": [
+        "U07"
+      ]
+    },
+    {
+      "case": "F09",
+      "entry": "packaged",
+      "mode": "B",
+      "variant": "revise",
+      "repeatId": null,
+      "priority": "P0",
+      "expected": "确认前无写入，采纳后只执行最新计划",
+      "ui": [
+        "U06"
+      ]
+    },
+    {
+      "case": "F09",
+      "entry": "packaged",
+      "mode": "B",
+      "variant": "deny-once",
+      "repeatId": null,
+      "priority": "P0",
+      "expected": "确认前无写入，采纳后只执行最新计划",
+      "ui": [
+        "U06"
+      ]
+    },
+    {
+      "case": "F09",
+      "entry": "packaged",
+      "mode": "B",
+      "variant": "reconfirm",
+      "repeatId": null,
+      "priority": "P0",
+      "expected": "确认前无写入，采纳后只执行最新计划",
+      "ui": [
+        "U06"
+      ]
+    },
+    {
+      "case": "F10",
+      "entry": "packaged",
+      "mode": "B",
+      "variant": "preview",
+      "repeatId": null,
+      "priority": "P0",
+      "expected": "页面与磁盘一致，旧版本不会覆盖新版本，离线正常显示",
+      "ui": [
+        "U05"
+      ]
+    },
+    {
+      "case": "F10",
+      "entry": "packaged",
+      "mode": "B",
+      "variant": "modify-refresh",
+      "repeatId": null,
+      "priority": "P0",
+      "expected": "页面与磁盘一致，旧版本不会覆盖新版本，离线正常显示",
+      "ui": [
+        "U05"
+      ]
+    },
+    {
+      "case": "F10",
+      "entry": "packaged",
+      "mode": "B",
+      "variant": "open-in-folder",
+      "repeatId": null,
+      "priority": "P0",
+      "expected": "页面与磁盘一致，旧版本不会覆盖新版本，离线正常显示",
+      "ui": [
+        "U05"
+      ]
+    },
+    {
+      "case": "F12",
+      "entry": "packaged",
+      "mode": "B",
+      "variant": "allow-then-ask-again",
+      "repeatId": null,
+      "priority": "P0",
+      "expected": "第一次写入一次，第二次按权限策略重新询问",
+      "ui": [
+        "U06"
+      ]
+    },
+    {
+      "case": "F13",
+      "entry": "packaged",
+      "mode": "B",
+      "variant": "deny-then-stop",
+      "repeatId": null,
+      "priority": "P0",
+      "expected": "文件不变，过期授权无效，用户能看到原因",
+      "ui": [
+        "U06",
+        "U09"
+      ]
+    },
+    {
+      "case": "F13",
+      "entry": "packaged",
+      "mode": "B",
+      "variant": "stop-while-waiting",
+      "repeatId": null,
+      "priority": "P0",
+      "expected": "文件不变，过期授权无效，用户能看到原因",
+      "ui": [
+        "U06",
+        "U09"
+      ]
+    },
+    {
+      "case": "F13",
+      "entry": "packaged",
+      "mode": "B",
+      "variant": "stale-dialog",
+      "repeatId": null,
+      "priority": "P0",
+      "expected": "文件不变，过期授权无效，用户能看到原因",
+      "ui": [
+        "U06",
+        "U09"
+      ]
+    },
+    {
+      "case": "F16",
+      "entry": "packaged",
+      "mode": "B",
+      "variant": "two-success-one-fail",
+      "repeatId": null,
+      "priority": "P0",
+      "expected": "展开状态保持，单项失败可定位，整体状态如实显示，已完成产物可见",
+      "ui": [
+        "U04"
+      ]
+    }
+  ],
+  "notPlanned": [
+    {
+      "id": "T1",
+      "title": "从需求到可预览交付件",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "T2",
+      "title": "Insight 长报告与事实核对",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "T3",
+      "title": "计划与多 Agent 分工",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "T4",
+      "title": "一次性写入与中断恢复",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "T5",
+      "title": "长程目标",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "T6",
+      "title": "模型、附件与跨会话隔离",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "F07",
+      "title": "会话管理",
+      "reason": "打包渲染器没有会话搜索与归档入口（sidebar-shell 无对应按钮），只实现改名与删除"
+    },
+    {
+      "id": "F11",
+      "title": "Insight 报告与追问",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "F14",
+      "title": "只读、无权限、配额与部分写入",
+      "reason": "磁盘配额不足需要挂载限额卷，本轮未实现该变体"
+    },
+    {
+      "id": "F15",
+      "title": "附件上传与移除",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "F17",
+      "title": "多文件与子 Agent 收起",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "F18",
+      "title": "非法与空工具参数",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "F19",
+      "title": "多 Agent 分工与顺序",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "F20",
+      "title": "失败子任务重试",
+      "reason": "打包渲染器没有子任务级重试入口（insight-turn 无 per-child retry），记为产品缺口"
+    },
+    {
+      "id": "F21",
+      "title": "停止父任务",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "F22",
+      "title": "单独停止子任务",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "F23",
+      "title": "长程目标暂停与继续",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "F24",
+      "title": "长程目标清除",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "F25",
+      "title": "Teams 任务与冲突",
+      "reason": "协作面板任务板只读，没有创建/认领/转派/完成入口，记为产品缺口"
+    },
+    {
+      "id": "F26",
+      "title": "写入范围重叠",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "F27",
+      "title": "旧会话兼容",
+      "reason": "依赖 F47 旧档夹具，本轮未实现执行器"
+    },
+    {
+      "id": "F28",
+      "title": "计划评审",
+      "reason": "界面不区分原稿与修订稿（native-plan-review 只显示当前计划），记为产品缺口"
+    },
+    {
+      "id": "F29",
+      "title": "运行中切换模型",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "F30",
+      "title": "模型能力与候选",
+      "reason": "Auto 选项以 hidden 属性渲染、不可见；图像与上下文不足变体本轮未实现"
+    },
+    {
+      "id": "F31",
+      "title": "断流恢复",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "F32",
+      "title": "上游错误提示",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "F33",
+      "title": "各阶段停止",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "F34",
+      "title": "停止未确认时发送与取消失败",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "F35",
+      "title": "状态灯与探测",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "F36",
+      "title": "上下文压缩",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "F37",
+      "title": "长会话翻页",
+      "reason": "需要 D4 历史夹具（十万级事件），本轮未实现执行器"
+    },
+    {
+      "id": "F38",
+      "title": "大标签快照恢复",
+      "reason": "“标签”在本产品中对应预览标签页，需先确认其持久化实现，本轮未实现执行器"
+    },
+    {
+      "id": "F39",
+      "title": "大内容保存窗口",
+      "reason": "同 F38，本轮未实现执行器"
+    },
+    {
+      "id": "F40",
+      "title": "重启后从历史打开",
+      "reason": "T1/T2 的重启复查并入真实模型 T1/T2 执行器"
+    },
+    {
+      "id": "F41",
+      "title": "H18 三进程两窗口故障",
+      "reason": "不在本次门禁范围"
+    },
+    {
+      "id": "F42",
+      "title": "插件生命周期",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "F43",
+      "title": "技能与 MCP",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "F44",
+      "title": "记忆条目",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "F45",
+      "title": "本地定时任务",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "F46",
+      "title": "休眠、网络、刷新与登录过期",
+      "reason": "休眠唤醒与登录过期需要系统级或账号级条件，本轮未实现"
+    },
+    {
+      "id": "F47",
+      "title": "旧档升级",
+      "reason": "需要合成旧档（JSON storage 树），本轮未实现执行器"
+    },
+    {
+      "id": "F48",
+      "title": "退出、重启与卸载清理",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "N01",
+      "title": "旧工作流只读",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "N02",
+      "title": "扩展列表切换隔离",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "N03",
+      "title": "待审计划重启后批准",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "N04",
+      "title": "部分失败后重启仅重试失败项",
+      "reason": "依赖子任务级重试入口（F20 缺口），本轮未实现执行器"
+    },
+    {
+      "id": "N05",
+      "title": "停止与自然完成竞争",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "N06",
+      "title": "无开发工具安装插件",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "N07",
+      "title": "跨项目错误并存",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "N08",
+      "title": "回退含写入的消息",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "P01",
+      "title": "冷启动",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "P02",
+      "title": "新建会话",
+      "reason": "需要 D4 会话档位夹具，本轮未实现执行器"
+    },
+    {
+      "id": "P03",
+      "title": "会话切换",
+      "reason": "需要 D4 会话档位夹具，本轮未实现执行器"
+    },
+    {
+      "id": "P04",
+      "title": "长会话首屏与翻页",
+      "reason": "需要 D4 历史夹具，本轮未实现执行器"
+    },
+    {
+      "id": "P05",
+      "title": "连续读取到最早",
+      "reason": "需要 D4 历史夹具，本轮未实现执行器"
+    },
+    {
+      "id": "P06",
+      "title": "发送回显",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "P07",
+      "title": "首字与收尾",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "P08",
+      "title": "长输出时的交互",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "P09",
+      "title": "停止时延",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "P10",
+      "title": "并发子任务",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "P11",
+      "title": "标签切换与保存",
+      "reason": "依赖 F38 的标签持久化确认，本轮未实现执行器"
+    },
+    {
+      "id": "P12",
+      "title": "空闲与持续工作",
+      "reason": "由 SOAK 80 分钟长稳覆盖，本轮不单独实现"
+    },
+    {
+      "id": "P13",
+      "title": "订阅与重连",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "P14",
+      "title": "故障恢复时延",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "P15",
+      "title": "真实模型任务耗时",
+      "reason": "本轮未实现执行器（计划项保留）"
+    },
+    {
+      "id": "M3",
+      "title": "M3 本机安装包验收",
+      "reason": "不在本次门禁范围"
+    },
+    {
+      "id": "SOAK",
+      "title": "80 分钟长稳",
+      "reason": "本轮未实现执行器（计划项保留）"
+    }
+  ]
+}
