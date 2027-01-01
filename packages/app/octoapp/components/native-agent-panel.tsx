@@ -224,7 +224,12 @@ function GoalInlineEditor(props: {
 }
 
 /** DSH-like goal dock: one 36px row with phase, truncated objective and icon actions. */
-export function NativeGoalBar(props: { sessionID: string }): JSX.Element {
+export function NativeGoalBar(props: {
+  sessionID: string
+  waitingPermission?: boolean
+  /** C06: open one of the session's changed files. */
+  onOpenFile?: (path: string) => void
+}): JSX.Element {
   const composition = useRuntimeComposition(useSDK())
   const sync = useSync()
   const language = useLanguage()
@@ -238,15 +243,53 @@ export function NativeGoalBar(props: { sessionID: string }): JSX.Element {
   const [editing, setEditing] = createSignal(false)
   const [draft, setDraft] = createSignal("")
   const [confirmClear, setConfirmClear] = createSignal(false)
+  /** C08: the session's native plan state, so goal / plan / permission waits stay distinguishable. */
+  const [plan, setPlan] = createSignal<{ active: boolean; pending: boolean }>()
+  const [planStale, setPlanStale] = createSignal(false)
+
+  /**
+   * C06: the files this session changed, from the store the workspace/changes
+   * events already keep current — no extra read. The payload carries no
+   * per-file timestamp, so the row states the count and the runtime's order
+   * instead of claiming which file is the newest.
+   */
+  const changedFiles = createMemo(() => {
+    const list = (sync.data as { session_diff?: Record<string, Array<{ file?: string }>> } | undefined)?.session_diff?.[
+      props.sessionID
+    ]
+    return (list ?? []).flatMap((entry) => (typeof entry?.file === "string" && entry.file.length > 0 ? [entry.file] : []))
+  })
 
   let refreshTimer: ReturnType<typeof setTimeout> | undefined
   let read = 0
+  let planRead = 0
   const scheduleRefresh = () => {
     if (refreshTimer !== undefined) return
     refreshTimer = setTimeout(() => {
       refreshTimer = undefined
       void refresh()
+      void refreshPlan()
     }, 300)
+  }
+
+  const refreshPlan = async () => {
+    const id = props.sessionID
+    if (!id || !runtime()) return
+    const ticket = ++planRead
+    try {
+      const projection = await composition.projection(id, "plan")
+      if (ticket !== planRead || id !== props.sessionID) return
+      const value = projection.values.plan as { active?: unknown; pending?: unknown } | undefined
+      if (value === undefined || typeof value.active !== "boolean") {
+        setPlan(undefined)
+        return
+      }
+      const next = { active: value.active, pending: value.pending === true }
+      setPlan(next)
+      if (!next.active && !next.pending) setPlanStale(false)
+    } catch {
+      if (ticket === planRead) setPlan(undefined)
+    }
   }
 
   const refresh = async () => {
@@ -280,6 +323,7 @@ export function NativeGoalBar(props: { sessionID: string }): JSX.Element {
       () => [props.sessionID, runtime()] as const,
       ([sessionID, onRuntime]) => {
         read += 1
+        planRead += 1
         if (!sessionID) return
         setGoal(undefined)
         setColdGoal(null)
@@ -288,10 +332,15 @@ export function NativeGoalBar(props: { sessionID: string }): JSX.Element {
         setError(undefined)
         setWriteFailure(false)
         setOffline(false)
+        setPlan(undefined)
+        setPlanStale(false)
         // The session metadata can arrive after the page mounts; read the goal
         // again once we know this is a runtime session instead of waiting for
         // the first event on the stream.
-        if (onRuntime) void refresh()
+        if (onRuntime) {
+          void refresh()
+          void refreshPlan()
+        }
       },
     ),
   )
@@ -325,6 +374,7 @@ export function NativeGoalBar(props: { sessionID: string }): JSX.Element {
         setEditing(false)
         setError(undefined)
         setConfirmClear(false)
+        setPlanStale(false)
       },
       { defer: true },
     ),
@@ -348,6 +398,9 @@ export function NativeGoalBar(props: { sessionID: string }): JSX.Element {
       })
       if (action === "edit") setEditing(false)
       if (action === "clear") setConfirmClear(false)
+      // C08: a plan drafted for the previous objective may no longer apply; the
+      // host has no plan↔goal link, so say so instead of implying it still does.
+      if (action === "edit" && (plan()?.active === true || plan()?.pending === true)) setPlanStale(true)
       setWriteFailure(false)
       setError(undefined)
       await refresh()
@@ -388,6 +441,16 @@ export function NativeGoalBar(props: { sessionID: string }): JSX.Element {
     return language.t("native.goal.rounds", { used: current.roundsStarted, max: current.maxGoalRounds })
   }
 
+  /** C06: the round budget is spent; the next step is the user's call. */
+  const atLimit = () => {
+    const current = display()
+    return (
+      current?.roundsStarted !== undefined &&
+      current?.maxGoalRounds !== undefined &&
+      current.roundsStarted >= current.maxGoalRounds
+    )
+  }
+
   const phaseTitle = () => {
     const blocked = display()?.blockedReason
     if (blocked) return `${blocked.code}: ${blocked.message}`
@@ -417,6 +480,28 @@ export function NativeGoalBar(props: { sessionID: string }): JSX.Element {
     overflow: "hidden",
     "text-overflow": "ellipsis",
     "white-space": "nowrap",
+  } as const
+
+  const chipStyle = {
+    "flex-shrink": 0,
+    "font-size": "11px",
+    "line-height": "16px",
+    padding: "1px 6px",
+    "border-radius": "999px",
+    border: "1px solid var(--octo-border-default, #E5E7EB)",
+    color: "var(--octo-text-secondary, #777)",
+  } as const
+
+  const chipWarnStyle = {
+    ...chipStyle,
+    color: "var(--octo-warning, #b26a00)",
+    "border-color": "var(--octo-warning, #b26a00)",
+  } as const
+
+  const noticeStyle = {
+    color: "var(--octo-text-secondary, #777)",
+    "font-size": "11px",
+    "line-height": "16px",
   } as const
 
   const barStyle = {
@@ -483,6 +568,26 @@ export function NativeGoalBar(props: { sessionID: string }): JSX.Element {
               >
                 {display()?.objective}
               </span>
+              <Show when={plan()?.pending === true}>
+                <span data-native-goal-plan="pending" style={chipWarnStyle}>
+                  {language.t("native.goal.planPending")}
+                </span>
+              </Show>
+              <Show when={plan()?.active === true && plan()?.pending !== true}>
+                <span data-native-goal-plan="active" style={chipStyle}>
+                  {language.t("native.goal.planActive")}
+                </span>
+              </Show>
+              <Show when={props.waitingPermission}>
+                <span data-native-goal-permission style={chipWarnStyle}>
+                  {language.t("native.goal.waitingPermission")}
+                </span>
+              </Show>
+              <Show when={rounds()}>
+                <span data-native-goal-rounds style={chipStyle}>
+                  {rounds()}
+                </span>
+              </Show>
               <Show when={error()}>
                 <span data-native-goal-error role="alert" title={error()} style={errorStyle}>
                   {language.t("native.goal.error", { reason: error() ?? "" })}
@@ -560,6 +665,57 @@ export function NativeGoalBar(props: { sessionID: string }): JSX.Element {
                 <GoalIcon name="close" />
               </GoalIconButton>
             </div>
+          </div>
+        </Show>
+
+        <Show when={display()?.blockedReason}>
+          {(reason) => (
+            <div data-native-goal-blocked style={noticeStyle}>
+              {language.t("native.goal.blockedReason", { code: reason().code, message: reason().message })}
+            </div>
+          )}
+        </Show>
+
+        <Show when={atLimit()}>
+          <div data-native-goal-limit style={noticeStyle}>
+            {language.t("native.goal.limitReached")}
+          </div>
+        </Show>
+
+        <Show when={changedFiles().length > 0}>
+          <div data-native-goal-artifacts style={noticeStyle}>
+            {language.t("native.goal.artifacts", { count: changedFiles().length })}{" "}
+            <For each={changedFiles().slice(0, 3)}>
+              {(file) => (
+                <button
+                  type="button"
+                  data-native-goal-artifact
+                  disabled={!props.onOpenFile}
+                  title={file}
+                  onClick={() => props.onOpenFile?.(file)}
+                  style={{
+                    "font-size": "11px",
+                    color: "var(--octo-text-secondary, #777)",
+                    background: "transparent",
+                    border: "none",
+                    padding: 0,
+                    cursor: props.onOpenFile ? "pointer" : "default",
+                    "text-decoration": props.onOpenFile ? "underline" : "none",
+                  }}
+                >
+                  {file.split(/[/\\]/).pop() ?? file}
+                </button>
+              )}
+            </For>
+            <Show when={changedFiles().length > 3}>
+              <span>{language.t("native.goal.artifactsMore", { count: changedFiles().length - 3 })}</span>
+            </Show>
+          </div>
+        </Show>
+
+        <Show when={planStale()}>
+          <div data-native-goal-plan-stale style={noticeStyle}>
+            {language.t("native.goal.planStale")}
           </div>
         </Show>
 

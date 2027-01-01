@@ -16,6 +16,7 @@ import { DialogRemoveGroup } from "@/components/dialog-remove-group"
 import { GroupContextMenu } from "@/components/group-context-menu"
 import { IconTableEllipsis } from "@/pages/make/icons/design-files-icons"
 import { tracker } from "@/utils/tracker"
+import { sessionAttention } from "@/utils/session-attention"
 import folderLinePng from "@/pages/_shell/icons/Folder_line.png"
 import folderLineClosePng from "@/pages/_shell/icons/Folder_line_close.png"
 import folderOpenedPng from "@/pages/_shell/icons/ic_bpit_floder_opened.png"
@@ -364,6 +365,13 @@ export function GroupedSidebar(props: GroupedSidebarProps) {
                           hoverOnActive
                           leading={api.renderLeading}
                           onSessionClick={api.onSessionClick}
+                          attentionOf={(session) => {
+                            // C04: a session waiting for the user stays findable from the list.
+                            const directory = session.directory ?? projectDir()
+                            if (!directory) return undefined
+                            const [store] = globalSync.child(directory, { bootstrap: false })
+                            return sessionAttention(store.session, store.permission, store.question, session.id)
+                          }}
                           onSessionContextMenu={api.onSessionContextMenu}
                           onSessionActionClick={api.onSessionContextMenu}
                           isContextTarget={api.isContextTarget}

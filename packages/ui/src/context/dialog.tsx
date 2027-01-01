@@ -29,6 +29,25 @@ type Active = {
 
 const Context = createContext<ReturnType<typeof init>>()
 
+/**
+ * C23: a presence exit that never completes can leave the overlay mounted with
+ * an inline `pointer-events: auto`, which blocks every click on the page and
+ * never heals itself (M16 第十批记录).
+ *
+ * With no dialog open such an overlay is an orphan. It is neutralized rather
+ * than removed, because its owner may still hold the node and a later cleanup
+ * would fail on a detached child.
+ */
+export function neutralizeOrphanDialogOverlays(root: ParentNode = document): number {
+  const overlays = root.querySelectorAll<HTMLElement>('[data-component="dialog-overlay"]')
+  overlays.forEach((overlay) => {
+    overlay.setAttribute("data-orphan", "true")
+    overlay.style.pointerEvents = "none"
+    overlay.style.display = "none"
+  })
+  return overlays.length
+}
+
 function init() {
   const [active, setActive] = createSignal<Active | undefined>()
   const timer = { current: undefined as ReturnType<typeof setTimeout> | undefined }
@@ -60,6 +79,9 @@ function init() {
       current.dispose()
       if (active()?.id === id) setActive(undefined)
       lock.value = false
+      // C23: nothing is open any more, so a surviving overlay is an orphan that
+      // would keep intercepting clicks.
+      if (!active()) neutralizeOrphanDialogOverlays()
     }, 100)
   }
 
@@ -84,6 +106,9 @@ function init() {
       current.dispose()
       setActive(undefined)
     }
+    // C23: the disposed dialog can leave its overlay behind; the new dialog
+    // mounts its own, and a leftover one would stack a second blocking layer.
+    neutralizeOrphanDialogOverlays()
 
     if (timer.current !== undefined) {
       clearTimeout(timer.current)

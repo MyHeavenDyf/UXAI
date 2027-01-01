@@ -15,6 +15,7 @@ import {
 } from "@/utils/runtime-inbox"
 import { showOctoToast } from "@/pages/make/components/octo-toast"
 import { pendingQueueReceipts } from "@/utils/queue-receipt-match"
+import { stopFeedback } from "@/utils/stop-outcome"
 import "./native-queue-dock.css"
 
 type QueueMutation = {
@@ -238,6 +239,37 @@ export function NativeQueueDock(props: { sessionID: string }): JSX.Element {
     }
   }
 
+  const [stopping, setStopping] = createSignal(false)
+
+  /**
+   * C05: stop the session family and clear the queue, then report what the
+   * host confirmed. An unconfirmed or unavailable stop keeps a retry action,
+   * because a turn may still be running.
+   */
+  const stopAll = async () => {
+    if (stopping()) return
+    setStopping(true)
+    try {
+      const { outcome } = await composition.stop(props.sessionID)
+      const feedback = stopFeedback(outcome)
+      showOctoToast({
+        title: language.t(feedback.key),
+        variant: feedback.variant,
+        ...(feedback.retry ? { action: { label: language.t("native.stop.retry"), onClick: () => void stopAll() } } : {}),
+      })
+      await refresh()
+    } catch (error) {
+      showOctoToast({
+        title: language.t("native.stop.failed"),
+        description: errorMessage(error),
+        variant: "error",
+        action: { label: language.t("native.stop.retry"), onClick: () => void stopAll() },
+      })
+    } finally {
+      setStopping(false)
+    }
+  }
+
   const startEdit = (item: RuntimeInboxMessage) => {
     const text = inboxItemText(item.content)
     setEditing({ id: item.id, text, original: text })
@@ -287,6 +319,23 @@ export function NativeQueueDock(props: { sessionID: string }): JSX.Element {
           >
             {language.t("native.queue.stopHint")}
           </div>
+          <button
+            type="button"
+            data-native-queue-stop-all
+            disabled={stopping()}
+            onClick={() => void stopAll()}
+            style={{
+              "font-size": "11px",
+              color: "var(--octo-text-tertiary, #999)",
+              padding: "0 10px 6px",
+              background: "transparent",
+              border: "none",
+              "text-decoration": "underline",
+              cursor: stopping() ? "default" : "pointer",
+            }}
+          >
+            {language.t(stopping() ? "native.queue.stopping" : "native.queue.stopAll")}
+          </button>
           <ul class="octo-queue-list" hidden={!listVisible()}>
             <Show when={listVisible()}>
               <For each={visibleItems()}>

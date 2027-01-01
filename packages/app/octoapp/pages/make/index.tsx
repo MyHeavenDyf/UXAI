@@ -117,6 +117,7 @@ import { PluginToolChip, PluginToolMenu } from "@/components/plugin-tool-menu"
 import { WorkflowIntentChip } from "@/components/workflow-intent-chip"
 import { pluginToolIntentPart, type PluginToolSelection } from "@/utils/plugin-tool-intent"
 import { workflowIntentPart, type WorkflowIntent } from "@/utils/workflow-intent"
+import { createWorkflowAvailability } from "@/utils/workflow-availability"
 import { requestPluginInstall } from "@/utils/plugin-install-intent"
 import { interpretSessionCommandResult, verifyCommandState, type SessionCommandOutcome } from "@/utils/command-receipt"
 import { projectionUnit, useRuntimeComposition } from "@/utils/runtime-composition"
@@ -3335,12 +3336,31 @@ const sessionMessagesLoaded = createMemo(() => {
     },
   )
 
+  // C02: the workflow entry only exists while the session really lists the
+  // DSH workflow tool. DSH 0.4 removed the family, so an unconditional entry
+  // would inject a hidden intent part for a tool that is not mounted.
+  const { available: workflowEntryAvailable, refetch: refetchWorkflowAvailability } =
+    createWorkflowAvailability(
+      () => params.id,
+      (sessionID) => composition.sessionTools(sessionID),
+    )
+
+  /** The intent the composer may actually send; unavailable means "no intent". */
+  const activeWorkflowIntent = () => (workflowEntryAvailable() ? workflowIntent() : null)
+
+  createEffect(() => {
+    if (!workflowEntryAvailable() && workflowIntent() !== null) setWorkflowIntent(null)
+  })
+
   createEffect(() => {
     if (!params.id) return
     const controller = new AbortController()
     void composition
       .pluginEvents((event) => {
-        if (event === "plugin-manager/changed") void refetchDshCommands()
+        if (event === "plugin-manager/changed") {
+          void refetchDshCommands()
+          void refetchWorkflowAvailability()
+        }
       }, controller.signal)
       .catch(() => {})
     onCleanup(() => controller.abort())
@@ -3402,13 +3422,18 @@ const sessionMessagesLoaded = createMemo(() => {
         id: "builtin.compact",
         source: "builtin",
       },
-      {
-        trigger: "workflow",
-        title: language.t("prompt.workflow.title"),
-        description: language.t("prompt.workflow.description"),
-        id: "builtin.workflow",
-        source: "builtin",
-      },
+      // C02: no workflow tool in the session, no /workflow entry.
+      ...(workflowEntryAvailable()
+        ? ([
+            {
+              trigger: "workflow",
+              title: language.t("prompt.workflow.title"),
+              description: language.t("prompt.workflow.description"),
+              id: "builtin.workflow",
+              source: "builtin",
+            },
+          ] as SlashCommand[])
+        : []),
     )
 
     // Builtin: /preview command
@@ -6447,6 +6472,20 @@ const sessionMessagesLoaded = createMemo(() => {
 
       octoLog("[MakePage] slash-detect result:", { hasCommand, cmdSegments, cleanPrompt })
 
+      // C16: a leading `/name` that matches no available command must not go out
+      // as an ordinary message without saying so. Paths (`/usr/local/bin`) and
+      // stashed plan skills keep their current behaviour.
+      if (!hasCommand && hostMatch === undefined) {
+        const unknown = /^\/([A-Za-z][\w-]*)(?:\s|$)/.exec(rawText)
+        if (unknown) {
+          showOctoToast({
+            title: "未识别的命令",
+            description: `/${unknown[1]} 不在当前会话的可用命令中，已按普通消息发送。`,
+            variant: "warn",
+          })
+        }
+      }
+
       // 规划模式:@选择 或 手输 /skill 的技能都不进规划子会话,统一暂存 handoff
       // (与初始页进入规划时的 savePlanSkillHandoff 同源),由 handleConfirmPlan
       // 在确认方案后发到主会话(octo_make)执行
@@ -6517,7 +6556,7 @@ const sessionMessagesLoaded = createMemo(() => {
             if (manifestPart) cmdParts.push(manifestPart)
             const pluginIntent = pluginToolIntentPart(pluginTool)
             if (pluginIntent) cmdParts.push(pluginIntent)
-            const workflowPart = workflowIntentPart(workflowIntent())
+            const workflowPart = workflowIntentPart(activeWorkflowIntent())
             if (workflowPart) cmdParts.push(workflowPart)
           }
           
@@ -6651,9 +6690,9 @@ const sessionMessagesLoaded = createMemo(() => {
       parts.push(...fileParts)
       const pluginIntent = pluginToolIntentPart(pluginTool)
       if (pluginIntent) parts.push(pluginIntent)
-      const workflowPart = workflowIntentPart(workflowIntent())
+      const workflowPart = workflowIntentPart(activeWorkflowIntent())
       if (workflowPart) parts.push(workflowPart)
-      const workflowIntentSnapshot = workflowIntent()
+      const workflowIntentSnapshot = activeWorkflowIntent()
       setPluginToolSelection(null)
       setWorkflowIntent(null)
       // Normal messages keep the prompt-facing prefix. Clear only the
@@ -7199,18 +7238,28 @@ const sessionMessagesLoaded = createMemo(() => {
     }
   }
 
-  /** 终止当前生成 */
+  const reportStopFailure = (error: unknown) => {
+    showOctoToast({
+      title: language.t("native.stop.turnFailed"),
+      description: error instanceof Error ? error.message : String(error),
+      variant: "error",
+    })
+  }
+
+  /** 终止当前生成（只停当前轮，队列保留） */
   async function halt() {
     const childId = activePlanForCurrentSession()
     if (childId && childBusy()) {
       tracker.interaction({ module: "design", name: "stop-generation" })
-      await sdk.client.session.abort({ sessionID: childId }).catch(() => {})
+      await sdk.client.session.abort({ sessionID: childId }).catch(reportStopFailure)
       return
     }
     const sid = params.id
     if (!sid) return
     tracker.interaction({ module: "design", name: "stop-generation" })
-    await sdk.client.session.abort({ sessionID: sid }).catch(() => {})
+    // C05: a failed stop must not look like a finished one. The stop button
+    // stays available while the turn is busy, so the user can try again.
+    await sdk.client.session.abort({ sessionID: sid }).catch(reportStopFailure)
   }
 
   function handleCompositionStart() {
@@ -7354,6 +7403,10 @@ const sessionMessagesLoaded = createMemo(() => {
 
     const ref = hasSessionView() ? proseMirrorRef2 : proseMirrorRef1
     if (cmd.id === "builtin.workflow") {
+      if (!workflowEntryAvailable()) {
+        setSlashState(null)
+        return
+      }
       ref?.replaceSlashCommand?.("")
       setSlashState(null)
       toggleWorkflowIntent()
@@ -7396,6 +7449,7 @@ const sessionMessagesLoaded = createMemo(() => {
   }
 
   function toggleWorkflowIntent() {
+    if (!workflowEntryAvailable()) return
     setWorkflowIntent((current) => (current ? null : { mode: "foreground" }))
   }
 
@@ -8722,6 +8776,19 @@ const sessionMessagesLoaded = createMemo(() => {
     ref.focus()
   }
 
+  /**
+   * C11: the host cannot retry a failed subtask on its own, so the alternative
+   * is a ready-made instruction the user can review and send.
+   */
+  function redeliverMember(member: { sessionID: string; name: string; path: string }) {
+    const ref = proseMirrorRef1 ?? proseMirrorRef2
+    if (!ref) return
+    ref.insertText(
+      `只重新派发失败的子任务 @${member.path || member.name} (member: ${member.sessionID})；已成功的成果不要重跑，汇总沿用现有结果。`,
+    )
+    ref.focus()
+  }
+
   function handleOpenLocalFile(filePath: string, sessionArea = false) {
     const dir = projectDir()
 
@@ -9199,12 +9266,13 @@ const sessionMessagesLoaded = createMemo(() => {
                     {/* 超限图片自动压缩提示(输入框上方) */}
                     <ImageCompressNotice />
 
-                    <NativeGoalBar sessionID={params.id ?? ""} />
+                    <NativeGoalBar sessionID={params.id ?? ""} waitingPermission={!!permissionRequest() || !!permissionWaiting()} onOpenFile={(path) => handleOpenLocalFile(path)} />
                 <NativePlanStatus sessionID={params.id ?? ""} />
                     <Show when={nativeEngine() === "native"}>
                       <NativeWorkflowPanel
                         sessionID={params.id ?? ""}
                         hasWorkflow={hasWorkflowToolCall()}
+                        toolAvailable={workflowEntryAvailable()}
                         onOpenSession={(id) => navigate(`/make/${id}`)}
                       />
                       <NativeCollabPanel
@@ -9212,6 +9280,7 @@ const sessionMessagesLoaded = createMemo(() => {
                         onOpenSession={(id) => navigate(`/make/${id}`)}
                         onOpenFile={handleOpenLocalFile}
                         onReferenceMember={referenceMember}
+                        onRedeliverMember={redeliverMember}
                       />
                     </Show>
                     <Show when={nativeEngine() === "legacy"}>
@@ -9308,7 +9377,7 @@ const sessionMessagesLoaded = createMemo(() => {
                       onClear={() => setPluginToolSelection(null)}
                     />
                     <WorkflowIntentChip
-                      intent={workflowIntent()}
+                      intent={activeWorkflowIntent()}
                       onToggleMode={toggleWorkflowMode}
                       onClear={() => setWorkflowIntent(null)}
                     />
@@ -9367,7 +9436,7 @@ onPreview={(url) => {
                         <AddonMenu
                           closeWhen={lastOpenedPopover() === "model"}
                           onOpen={() => setLastOpenedPopover("addon")}
-                          items={["skills", "assetLibrary", "designStrategy", "patternPage", "workflow", "plugins", "addAttachment"]}
+                          items={["skills", "assetLibrary", "designStrategy", "patternPage", ...(workflowEntryAvailable() ? ["workflow"] : []), "plugins", "addAttachment"]}
                           slots={[
                             {
                               key: "designStrategy",
@@ -9403,7 +9472,7 @@ onPreview={(url) => {
                                 </button>
                               ),
                             },
-                            workflowAddonSlot,
+                            ...(workflowEntryAvailable() ? [workflowAddonSlot] : []),
                             pluginsAddonSlot,
                           ]}
                           selections={mentionSelections()}
@@ -9794,12 +9863,13 @@ onPreview={(url) => {
                 {/* 超限图片自动压缩提示(输入框上方) */}
                 <ImageCompressNotice />
 
-                <NativeGoalBar sessionID={params.id ?? ""} />
+                <NativeGoalBar sessionID={params.id ?? ""} waitingPermission={!!permissionRequest() || !!permissionWaiting()} onOpenFile={(path) => handleOpenLocalFile(path)} />
                 <NativePlanStatus sessionID={params.id ?? ""} />
                 <Show when={nativeEngine() === "native"}>
                   <NativeWorkflowPanel
                     sessionID={params.id ?? ""}
                     hasWorkflow={hasWorkflowToolCall()}
+                    toolAvailable={workflowEntryAvailable()}
                     onOpenSession={(id) => navigate(`/make/${id}`)}
                   />
                   <NativeCollabPanel
@@ -9807,6 +9877,7 @@ onPreview={(url) => {
                     onOpenSession={(id) => navigate(`/make/${id}`)}
                     onOpenFile={handleOpenLocalFile}
                     onReferenceMember={referenceMember}
+                    onRedeliverMember={redeliverMember}
                   />
                 </Show>
                 <Show when={nativeEngine() === "legacy"}>
@@ -9894,7 +9965,7 @@ onPreview={(url) => {
                     onClear={() => setPluginToolSelection(null)}
                   />
                   <WorkflowIntentChip
-                    intent={workflowIntent()}
+                    intent={activeWorkflowIntent()}
                     onToggleMode={toggleWorkflowMode}
                     onClear={() => setWorkflowIntent(null)}
                   />
@@ -9950,7 +10021,7 @@ onPreview={(url) => {
                       <AddonMenu
                         closeWhen={lastOpenedPopover() === "model"}
                         onOpen={() => setLastOpenedPopover("addon")}
-                        items={["skills", "assetLibrary", "designStrategy", "patternPage", "workflow", "plugins", "addAttachment"]}
+                        items={["skills", "assetLibrary", "designStrategy", "patternPage", ...(workflowEntryAvailable() ? ["workflow"] : []), "plugins", "addAttachment"]}
                         slots={[
                           {
                             key: "designStrategy",
@@ -9986,7 +10057,7 @@ onPreview={(url) => {
                               </button>
                             ),
                           },
-                          workflowAddonSlot,
+                          ...(workflowEntryAvailable() ? [workflowAddonSlot] : []),
                           pluginsAddonSlot,
                         ]}
                         selections={mentionSelections()}

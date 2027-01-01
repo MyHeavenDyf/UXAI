@@ -18,6 +18,12 @@ plugin({
   },
 })
 
+const taskWriteCalls: Array<{ sessionID: string; input: Record<string, unknown> }> = []
+const taskCreateCalls: Array<{ sessionID: string; input: Record<string, unknown> }> = []
+let taskWriteError: unknown
+let capabilitiesPayload: unknown
+let capabilitiesError: unknown
+const toasts: Array<{ title?: string; description?: string; variant?: string }> = []
 const jobReadCalls: Array<[string, string, number]> = []
 const jobKillCalls: Array<[string, string]> = []
 const interruptCalls: Array<[string, string]> = []
@@ -35,7 +41,7 @@ let largeOutput = false
 let includeLateChild = false
 let duplicateJob = false
 let childStatus: string = "running"
-let childCurrentTask: { subject: string } | undefined
+let childCurrentTask: { id?: string; subject: string; status?: string } | undefined
 let taskBlockedBy: string[] = []
 let stopOutcome: "requested" | "already-finished" = "requested"
 let failJobWait = false
@@ -197,6 +203,20 @@ if (process.env.OCTO_M13_UI_TEST) {
       interruptSubagent: async (sessionID: string, target: string) => {
         interruptCalls.push([sessionID, target])
       },
+      teamTaskUpdate: async (sessionID: string, input: Record<string, unknown>) => {
+        taskWriteCalls.push({ sessionID, input })
+        if (taskWriteError !== undefined) throw taskWriteError
+        return { live: true, task: { id: String(input.taskId), revision: Number(input.expectedRevision) + 1 } }
+      },
+      capabilities: async () => {
+        if (capabilitiesError !== undefined) throw capabilitiesError
+        return capabilitiesPayload
+      },
+      teamTaskCreate: async (sessionID: string, input: Record<string, unknown>) => {
+        taskCreateCalls.push({ sessionID, input })
+        if (taskWriteError !== undefined) throw taskWriteError
+        return { live: true, task: { id: "task-new", revision: 1 } }
+      },
       shareDeliverables: async (sessionID: string, files: Array<{ sessionID?: string; path: string }>) => {
         shareCalls.push({ sessionID, files })
         return {
@@ -223,6 +243,12 @@ if (process.env.OCTO_M13_UI_TEST) {
         })
       },
     }),
+  }))
+  mock.module("@/pages/make/components/octo-toast", () => ({
+    showOctoToast: (options: { title?: string; description?: string; variant?: string }) => {
+      toasts.push(options)
+      return 1
+    },
   }))
   mock.module("@/context/sync", () => ({
     useSync: () => ({
@@ -310,6 +336,295 @@ const openMemberMenu = async (root: HTMLElement) => {
 const describeM13 = process.env.OCTO_M13_UI_TEST ? describe : describe.skip
 
 describeM13("M13 native collaboration panel", () => {
+  const mountPanel = () => {
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(() => createComponent(NativeCollabPanel, { sessionID: "ses_root" }), root)
+    return { root, dispose }
+  }
+  const openTaskMenu = async (root: HTMLElement) => {
+    await waitFor(() => root.querySelector("[data-native-team-task-menu]") !== null)
+    const menu = root.querySelector("[data-native-team-task-menu]") as HTMLButtonElement
+    menu.click()
+    return waitFor(() => root.querySelector('[data-native-team-task-action="complete"]') !== null)
+  }
+
+  test("C01 hides a section only when the host positively declares it closed", async () => {
+    capabilitiesPayload = {
+      subagents: true,
+      agentTeams: true,
+      jobs: true,
+      agentPresets: true,
+      mcpManager: true,
+      compaction: true,
+      toolResultPruner: true,
+      tokenMeter: true,
+      exposed: { jobs: true },
+      exposedDeclared: true,
+    }
+    const { root, dispose } = mountPanel()
+    try {
+      await openPanel(root)
+      expect(await waitFor(() => root.querySelector("[data-native-job]") !== null)).toBe(true)
+      expect(root.querySelector("[data-native-team-task]")).toBeNull()
+      expect(root.querySelector("[data-native-team-member]")).toBeNull()
+    } finally {
+      capabilitiesPayload = undefined
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("C01 a failed capability read never hides a working section", async () => {
+    capabilitiesError = new Error("offline")
+    const { root, dispose } = mountPanel()
+    try {
+      await openPanel(root)
+      expect(await waitFor(() => root.querySelector("[data-native-team-task]") !== null)).toBe(true)
+      expect(await waitFor(() => root.querySelector("[data-native-job]") !== null)).toBe(true)
+    } finally {
+      capabilitiesError = undefined
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("C10 a task write carries the revision the row was read at", async () => {
+    taskWriteCalls.length = 0
+    const { root, dispose } = mountPanel()
+    try {
+      await openPanel(root)
+      expect(await openTaskMenu(root)).toBe(true)
+      const readsBefore = teamTaskCalls
+      const complete = root.querySelector('[data-native-team-task-action="complete"]') as HTMLButtonElement
+      complete.click()
+      expect(await waitFor(() => taskWriteCalls.length > 0)).toBe(true)
+      expect(taskWriteCalls[0]).toEqual({
+        sessionID: "ses_root",
+        input: { taskId: "task-1", expectedRevision: 1, action: "complete" },
+      })
+      // The board is re-read after a write instead of trusting the local row.
+      expect(await waitFor(() => teamTaskCalls > readsBefore)).toBe(true)
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("C10 a stale revision is a conflict, never an overwrite", async () => {
+    taskWriteCalls.length = 0
+    toasts.length = 0
+    taskWriteError = Object.assign(new Error("the task moved; refresh before retrying"), {
+      status: 409,
+      code: "team-task/stale-revision",
+    })
+    const { root, dispose } = mountPanel()
+    try {
+      await openPanel(root)
+      expect(await openTaskMenu(root)).toBe(true)
+      const complete = root.querySelector('[data-native-team-task-action="complete"]') as HTMLButtonElement
+      complete.click()
+      expect(await waitFor(() => toasts.length > 0)).toBe(true)
+      // Exactly one attempt: the conflict is reported, not retried blindly.
+      expect(taskWriteCalls).toHaveLength(1)
+      expect(toasts[0]?.title).toBe("native.team.conflict")
+      expect(toasts[0]?.variant).toBe("warn")
+    } finally {
+      taskWriteError = undefined
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("C10 deleting a task needs a confirmation", async () => {
+    taskWriteCalls.length = 0
+    const { root, dispose } = mountPanel()
+    try {
+      await openPanel(root)
+      expect(await openTaskMenu(root)).toBe(true)
+      const remove = root.querySelector('[data-native-team-task-action="delete"]') as HTMLButtonElement
+      remove.click()
+      // The first click only arms the action.
+      expect(taskWriteCalls).toHaveLength(0)
+      expect(await waitFor(() => root.querySelector("[data-native-team-task-delete-confirm]") !== null)).toBe(true)
+      const confirm = root.querySelector(
+        "[data-native-team-task-delete-confirm] .octo-collab-button-danger",
+      ) as HTMLButtonElement
+      confirm.click()
+      expect(await waitFor(() => taskWriteCalls.length > 0)).toBe(true)
+      expect(taskWriteCalls[0]?.input.action).toBe("delete")
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("C10 edits content and dependencies with the row's revision", async () => {
+    taskWriteCalls.length = 0
+    const { root, dispose } = mountPanel()
+    try {
+      await openPanel(root)
+      expect(await openTaskMenu(root)).toBe(true)
+      const edit = root.querySelector("[data-native-team-task-edit]") as HTMLButtonElement
+      edit.click()
+      expect(await waitFor(() => root.querySelector("[data-native-team-task-edit-form]") !== null)).toBe(true)
+      const subject = root.querySelector("[data-native-team-task-edit-subject]") as HTMLInputElement
+      subject.value = "renamed task"
+      subject.dispatchEvent(new Event("input", { bubbles: true }))
+      const save = root.querySelector("[data-native-team-task-edit-save]") as HTMLButtonElement
+      save.click()
+      expect(await waitFor(() => taskWriteCalls.length > 0)).toBe(true)
+      expect(taskWriteCalls[0]?.input).toEqual({
+        taskId: "task-1",
+        expectedRevision: 1,
+        action: "edit",
+        subject: "renamed task",
+        description: "shared task",
+      })
+
+      expect(await openTaskMenu(root)).toBe(true)
+      const dependencies = root.querySelector("[data-native-team-task-dependencies]") as HTMLButtonElement
+      dependencies.click()
+      expect(await waitFor(() => root.querySelector("[data-native-team-task-dependencies-form]") !== null)).toBe(true)
+      const input = root.querySelector("[data-native-team-task-dependencies-input]") as HTMLInputElement
+      input.value = "task-2"
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+      const saveDependencies = root.querySelector("[data-native-team-task-dependencies-save]") as HTMLButtonElement
+      saveDependencies.click()
+      expect(await waitFor(() => taskWriteCalls.length > 1)).toBe(true)
+      expect(taskWriteCalls[1]?.input).toEqual({
+        taskId: "task-1",
+        expectedRevision: 1,
+        action: "set_dependencies",
+        blockedBy: ["task-2"],
+      })
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("C10 refuses a dependency set that would close a cycle", async () => {
+    taskWriteCalls.length = 0
+    const { root, dispose } = mountPanel()
+    try {
+      await openPanel(root)
+      expect(await openTaskMenu(root)).toBe(true)
+      const dependencies = root.querySelector("[data-native-team-task-dependencies]") as HTMLButtonElement
+      dependencies.click()
+      expect(await waitFor(() => root.querySelector("[data-native-team-task-dependencies-form]") !== null)).toBe(true)
+      const input = root.querySelector("[data-native-team-task-dependencies-input]") as HTMLInputElement
+      // The task would depend on itself.
+      input.value = "task-1"
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+      const save = root.querySelector("[data-native-team-task-dependencies-save]") as HTMLButtonElement
+      save.click()
+      expect(await waitFor(() => root.querySelector("[data-native-team-task-dependencies-error]") !== null)).toBe(true)
+      // Nothing reached the board.
+      expect(taskWriteCalls).toHaveLength(0)
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("C10 reassigns to a member's DSH session id and can unassign", async () => {
+    taskWriteCalls.length = 0
+    const { root, dispose } = mountPanel()
+    try {
+      await openPanel(root)
+      expect(await openTaskMenu(root)).toBe(true)
+      const reassign = root.querySelector("[data-native-team-task-reassign]") as HTMLButtonElement
+      reassign.click()
+      expect(await waitFor(() => root.querySelector("[data-native-team-task-reassign-form]") !== null)).toBe(true)
+      const select = root.querySelector("[data-native-team-task-reassign-select]") as HTMLSelectElement
+      // The member id reaches the board without the app's `dsh:` prefix.
+      expect([...select.options].map((option) => option.value)).toEqual(["", "child"])
+      select.value = "child"
+      select.dispatchEvent(new Event("change", { bubbles: true }))
+      const save = root.querySelector("[data-native-team-task-reassign-save]") as HTMLButtonElement
+      save.click()
+      expect(await waitFor(() => taskWriteCalls.length > 0)).toBe(true)
+      expect(taskWriteCalls[0]?.input).toEqual({
+        taskId: "task-1",
+        expectedRevision: 1,
+        action: "reassign",
+        owner: "child",
+      })
+
+      expect(await openTaskMenu(root)).toBe(true)
+      const again = root.querySelector("[data-native-team-task-reassign]") as HTMLButtonElement
+      again.click()
+      await waitFor(() => root.querySelector("[data-native-team-task-reassign-form]") !== null)
+      const unassign = root.querySelector("[data-native-team-task-reassign-save]") as HTMLButtonElement
+      unassign.click()
+      expect(await waitFor(() => taskWriteCalls.length > 1)).toBe(true)
+      expect(taskWriteCalls[1]?.input).toEqual({ taskId: "task-1", expectedRevision: 1, action: "reassign" })
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("C11 a failed member states the impact and offers re-dispatch", async () => {
+    childStatus = "failed"
+    const redelivered: Array<{ sessionID: string; name: string; path: string }> = []
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(
+      () =>
+        createComponent(NativeCollabPanel, {
+          sessionID: "ses_root",
+          onRedeliverMember: (member: { sessionID: string; name: string; path: string }) => redelivered.push(member),
+        }),
+      root,
+    )
+    try {
+      await openPanel(root)
+      expect(await waitFor(() => root.querySelector("[data-native-team-failed-note]") !== null)).toBe(true)
+      // The alternative and its impact are visible without opening the menu.
+      expect(root.querySelector("[data-native-team-failed-note]")?.textContent).toBe("native.team.redeliverHint")
+      await openMemberMenu(root)
+      const redeliver = root.querySelector("[data-native-team-redeliver]") as HTMLButtonElement | null
+      expect(redeliver).not.toBeNull()
+      redeliver?.click()
+      expect(redelivered).toHaveLength(1)
+      expect(redelivered[0]?.sessionID).toBe("ses_child")
+      expect(redelivered[0]?.path).toContain("child agent")
+    } finally {
+      childStatus = "running"
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("C09 a task leads to the member that owns it", async () => {
+    childCurrentTask = { id: "task-1", subject: "M13 native task", status: "in_progress" }
+    openCalls.length = 0
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(
+      () =>
+        createComponent(NativeCollabPanel, {
+          sessionID: "ses_root",
+          onOpenSession: (id: string, kind: string) => openCalls.push([id, kind]),
+        }),
+      root,
+    )
+    try {
+      await openPanel(root)
+      expect(await waitFor(() => root.querySelector("[data-native-team-task-owner]") !== null)).toBe(true)
+      const owner = root.querySelector("[data-native-team-task-owner]") as HTMLButtonElement | null
+      owner?.click()
+      expect(openCalls).toEqual([["ses_child", "child"]])
+    } finally {
+      childCurrentTask = undefined
+      openCalls.length = 0
+      dispose()
+      root.remove()
+    }
+  })
+
   test("shows team, jobs and deliverables and wires output/stop/preview/interrupt", async () => {
     const root = document.createElement("div")
     document.body.appendChild(root)

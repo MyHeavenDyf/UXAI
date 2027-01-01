@@ -36,6 +36,7 @@ let goal: {
   activation: "armed" | "disarmed"
   maxGoalRounds: number
   roundsStarted: number
+  blockedReason?: { code: string; message: string }
 } = initialGoal
 let onGoalEvent: (() => void) | undefined
 let goalActionHook: ((input: { action: string; ref?: unknown; objective?: string }) => Promise<unknown>) | undefined
@@ -52,6 +53,8 @@ let planProjection = {
   values: { plan: { active: false, pending: false } },
   asOfSeq: 1,
 }
+/** C06: the store's per-session changed files. */
+let sessionDiffs: Record<string, Array<{ file: string; status?: string }>> = {}
 const planCommands: Array<Record<string, unknown>> = []
 
 if (process.env.OCTO_M13_UI_TEST) {
@@ -95,7 +98,7 @@ if (process.env.OCTO_M13_UI_TEST) {
     }),
   }))
   mock.module("@/context/sync", () => ({
-    useSync: () => ({ session: { get: () => ({ slug: sessionSlug() }) } }),
+    useSync: () => ({ session: { get: () => ({ slug: sessionSlug() }) }, data: { session_diff: sessionDiffs } }),
   }))
   mock.module("@/context/language", () => ({
     useLanguage: () => ({ t: (key: string) => key }),
@@ -183,7 +186,9 @@ describeM13("M13 native goal bar", () => {
       )
       expect(actionOrder).toEqual(["pause", "edit", "clear"])
       expect(root.querySelector('[data-native-goal-action="expand"]')).toBeNull()
-      expect(root.textContent).not.toContain("native.goal.rounds")
+      // C06: the round budget is visible, not only a tooltip.
+      expect(root.querySelector("[data-native-goal-rounds]")?.textContent).toBe("native.goal.rounds")
+      expect(root.querySelector("[data-native-goal-limit]")).toBeNull()
       const pause = root.querySelector('[data-native-goal-action="pause"]') as HTMLButtonElement | null
       expect(pause).not.toBeNull()
       pause?.click()
@@ -272,6 +277,136 @@ describeM13("M13 native goal bar", () => {
     } finally {
       goalActionHook = undefined
       goal = initialGoal
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("C06 lists the session's changed files and opens one on click", async () => {
+    goal = initialGoal
+    sessionDiffs = {
+      ses_goal: [
+        { file: "/tmp/out/report.md", status: "added" },
+        { file: "/tmp/out/board.html", status: "modified" },
+      ],
+    }
+    const opened: string[] = []
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(
+      () => createComponent(NativeGoalBar, { sessionID: "ses_goal", onOpenFile: (path: string) => opened.push(path) }),
+      root,
+    )
+    try {
+      for (let attempt = 0; attempt < 50 && !root.querySelector("[data-native-goal-artifacts]"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(root.querySelector("[data-native-goal-artifacts]")?.textContent).toContain("native.goal.artifacts")
+      const files = [...root.querySelectorAll("[data-native-goal-artifact]")].map((node) => node.textContent)
+      expect(files).toEqual(["report.md", "board.html"])
+      const first = root.querySelector("[data-native-goal-artifact]") as HTMLButtonElement | null
+      first?.click()
+      expect(opened).toEqual(["/tmp/out/report.md"])
+    } finally {
+      sessionDiffs = {}
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("C06 shows the blocked reason and hands the next step to the user at the round limit", async () => {
+    goal = {
+      ...initialGoal,
+      phase: "blocked",
+      activation: "disarmed",
+      roundsStarted: 8,
+      blockedReason: { code: "round-limit", message: "no rounds left" },
+    }
+    calls.length = 0
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(() => createComponent(NativeGoalBar, { sessionID: "ses_goal" }), root)
+    try {
+      for (let attempt = 0; attempt < 50 && !root.querySelector("[data-native-goal-blocked]"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      // The reason and the limit are readable without hovering the phase label.
+      expect(root.querySelector("[data-native-goal-blocked]")?.textContent).toBe("native.goal.blockedReason")
+      expect(root.querySelector("[data-native-goal-limit]")?.textContent).toBe("native.goal.limitReached")
+      // The user decides: continue is offered and sends the current CAS ref.
+      const resume = root.querySelector('[data-native-goal-action="resume"]') as HTMLButtonElement | null
+      expect(resume).not.toBeNull()
+      resume?.click()
+      for (let attempt = 0; attempt < 50 && calls.length === 0; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(calls.at(-1)).toEqual({ action: "resume", ref: { id: "goal-1", revision: 1 } })
+    } finally {
+      goal = initialGoal
+      calls.length = 0
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("shows the plan state and the permission wait next to the goal", async () => {
+    goal = initialGoal
+    goalLive = true
+    planProjection = { ...planProjection, values: { plan: { active: true, pending: true } } }
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(
+      () => createComponent(NativeGoalBar, { sessionID: "ses_goal", waitingPermission: true }),
+      root,
+    )
+    try {
+      for (let attempt = 0; attempt < 50 && !root.querySelector('[data-native-goal-plan="pending"]'); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(root.querySelector('[data-native-goal-plan="pending"]')?.textContent).toBe("native.goal.planPending")
+      // A pending review must not also read as a plain "plan mode" chip.
+      expect(root.querySelector('[data-native-goal-plan="active"]')).toBeNull()
+      expect(root.querySelector("[data-native-goal-permission]")?.textContent).toBe("native.goal.waitingPermission")
+    } finally {
+      planProjection = { ...planProjection, values: { plan: { active: false, pending: false } } }
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("flags a pending plan as possibly stale after the goal is edited", async () => {
+    goal = initialGoal
+    goalActionHook = undefined
+    calls.length = 0
+    planProjection = { ...planProjection, values: { plan: { active: false, pending: true } } }
+    const root = document.createElement("div")
+    document.body.appendChild(root)
+    const dispose = render(() => createComponent(NativeGoalBar, { sessionID: "ses_goal" }), root)
+    try {
+      for (let attempt = 0; attempt < 50 && !root.querySelector('[data-native-goal-plan="pending"]'); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(root.querySelector("[data-native-goal-plan-stale]")).toBeNull()
+      const edit = root.querySelector('[data-native-goal-action="edit"]') as HTMLButtonElement | null
+      edit?.click()
+      for (let attempt = 0; attempt < 50 && !root.querySelector("[data-native-goal-edit]"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      const input = root.querySelector("[data-native-goal-edit]") as HTMLTextAreaElement | null
+      if (input) {
+        input.value = "edited objective"
+        input.dispatchEvent(new Event("input", { bubbles: true }))
+      }
+      const save = root.querySelector('[data-native-goal-action="save"]') as HTMLButtonElement | null
+      save?.click()
+      for (let attempt = 0; attempt < 50 && !root.querySelector("[data-native-goal-plan-stale]"); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      expect(root.querySelector("[data-native-goal-plan-stale]")?.textContent).toBe("native.goal.planStale")
+    } finally {
+      planProjection = { ...planProjection, values: { plan: { active: false, pending: false } } }
+      goal = initialGoal
+      calls.length = 0
       dispose()
       root.remove()
     }

@@ -143,6 +143,52 @@ const mount = (props: Partial<Parameters<typeof AgentInspector>[0]>) => {
 }
 
 describe("agent inspector", () => {
+  test("C22 shows a redacted failure reason and a copyable diagnostic id", () => {
+    const { root, dispose } = mount({
+      instance: {
+        ...instance,
+        teamFailure: "tool failed with api_key=abcd1234 and sk-live-abcdefgh12345",
+      },
+      plans: [plan],
+    })
+    try {
+      const failure = root.querySelector("[data-agent-inspector-failure]")?.textContent ?? ""
+      expect(failure).toContain("失败原因")
+      expect(failure).toContain("api_key=***")
+      expect(failure).toContain("sk-***")
+      expect(failure).not.toContain("abcd1234")
+      expect(failure).not.toContain("sk-live-abcdefgh12345")
+
+      const diagnostic = root.querySelector("[data-agent-inspector-diagnostic]")?.textContent ?? ""
+      expect(diagnostic).toContain("octo-diag/v1")
+      expect(diagnostic).toContain(`instance=${instance.id}`)
+      // The id carries ids and state only — never message text or credentials.
+      expect(diagnostic).not.toContain("sk-live")
+      expect(diagnostic).not.toContain("api_key")
+      expect(diagnostic).not.toContain("tool failed")
+
+      const copy = root.querySelector("[data-agent-inspector-copy-diagnostic]") as HTMLButtonElement | null
+      expect(copy).not.toBeNull()
+      copy?.click()
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
+  test("C22 names the last step that really succeeded", () => {
+    const { root, dispose } = mount({ plans: [plan] })
+    try {
+      const row = root.querySelector("[data-agent-inspector-last-succeeded]")
+      expect(row?.textContent).toContain("最近成功步骤")
+      expect(row?.textContent).toContain("build")
+      expect(row?.textContent).toContain(new Date(2).toISOString())
+    } finally {
+      dispose()
+      root.remove()
+    }
+  })
+
   test("renders backend turns, tool calls and messages", () => {
     const { root, dispose } = mount({ trace, plans: [plan] })
     try {

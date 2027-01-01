@@ -21,6 +21,8 @@ export function MemberSection(props: {
   onOpen?: (instance: RuntimeAgentInstance) => void
   onInspect?: (instance: RuntimeAgentInstance) => void
   onReference?: (instance: RuntimeAgentInstance) => void
+  /** C11: the alternative to a retry the host cannot perform. */
+  onRedeliver?: (instance: RuntimeAgentInstance) => void
   confirmInterrupt: string | undefined
   interrupting: string | undefined
   onRequestInterrupt: (instance: RuntimeAgentInstance) => void
@@ -77,6 +79,11 @@ export function MemberSection(props: {
                   <span class="octo-collab-row-time">{formatElapsed(instance.startedAt, instance.finishedAt)}</span>
                 </Show>
               </span>
+              <Show when={instance.status === "failed"}>
+                <span class="octo-collab-row-note" data-native-team-failed-note>
+                  {props.t("native.team.redeliverHint")}
+                </span>
+              </Show>
             </div>
             <div class="octo-collab-row-actions" onClick={(event) => event.stopPropagation()}>
               <button
@@ -118,6 +125,16 @@ export function MemberSection(props: {
                       onClick={() => props.onRequestInterrupt(instance)}
                     >
                       {props.t("native.team.interrupt")}
+                    </button>
+                  </Show>
+                  <Show when={instance.status === "failed" && props.onRedeliver}>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-native-team-redeliver
+                      onClick={() => props.onRedeliver?.(instance)}
+                    >
+                      {props.t("native.team.redeliver")}
                     </button>
                   </Show>
                 </div>

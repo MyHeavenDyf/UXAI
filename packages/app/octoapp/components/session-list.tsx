@@ -94,6 +94,7 @@ import { Spinner } from "@opencode-ai/ui/spinner"
 import { Icon } from "@opencode-ai/ui/icon"
 import { sessionTitle } from "@/utils/session-title"
 import { useNotification } from "@/context/notification"
+import type { SessionAttention } from "@/utils/session-attention"
 import { usePermission } from "@/context/permission"
 import { sessionPermissionRequest } from "@/pages/session/composer/session-request-tree"
 import type { Session } from "@opencode-ai/sdk/v2/client"
@@ -181,6 +182,8 @@ export type SessionListItemProps = {
   onDrop?: (e: DragEvent) => void
   /** Leading content rendered in the row's left slot (e.g. studio thumbnails). Replaces the status indicator when provided. */
   leading?: JSX.Element
+  /** C04: this session (or a delegated child) is waiting for the user. */
+  attention?: SessionAttention
 }
 
 export function SessionListItem(props: SessionListItemProps) {
@@ -370,6 +373,17 @@ export function SessionListItem(props: SessionListItemProps) {
             {title()}
           </span>
         </div>
+        <Show when={props.attention}>
+          {(kind) => (
+            <span
+              data-session-attention={kind()}
+              class="shrink-0 rounded-full px-1.5 text-[10px] leading-[16px]"
+              style={{ background: "rgba(178,106,0,0.12)", color: "#b26a00" }}
+            >
+              {language.t(kind() === "permission" ? "sidebar.attention.permission" : "sidebar.attention.question")}
+            </span>
+          )}
+        </Show>
         <Show when={props.onActionClick}>
           <div
             class="absolute right-[4px] top-1/2 -translate-y-1/2 flex items-center justify-center hover:bg-[rgba(0,0,0,0.06)]"
@@ -420,6 +434,8 @@ export type SessionListProps = {
   loadingMore?: boolean
   /** Custom render for each session item (for rename, etc.) */
   renderItem?: (session: Session) => JSX.Element
+  /** C04: marks the sessions that are waiting for the user. */
+  attentionOf?: (session: Session) => SessionAttention | undefined
   /** Ref callback for session items (for scroll-into-view) */
   itemRef?: (session: Session, el: HTMLElement) => void
   /** Check if context menu is targeting this session */
@@ -553,6 +569,7 @@ export function SessionList(props: SessionListProps) {
                     isDropTarget={props.dragOverSessionId === session.id}
                     dropIndicator={props.dragOverSessionId === session.id ? props.sessionDropPosition : null}
                     leading={props.leading?.(session)}
+                    attention={props.attentionOf?.(session)}
                     onDragStart={(e) => {
                       if (e.dataTransfer) {
                         e.dataTransfer.effectAllowed = "move"

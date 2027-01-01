@@ -246,6 +246,16 @@ describeM9("M9 stop coordination and route persistence", () => {
 
     const created = await createRuntimeSession({ directory: workspace, title: "m9 accepted" })
     const mapping = RuntimeSessionMap.byOctoSession(created.id)!
+    // M9-05 covers the legacy TaskPlan compensation path. A native session owns
+    // its own Goal driver and is never continued by a sweep (A09), so the
+    // mapping binds the legacy engine before the plan is recovered.
+    RuntimeSessionMap.upsert({
+      dshSessionID: mapping.dshSessionID,
+      octoSessionID: created.id,
+      directory: workspace,
+      engine: "legacy",
+      migrated: false,
+    })
     expect(await submitRuntimePromptAsync(created.id, [{ type: "text", text: "accepted probe" }])).toBe(true)
     expect(await waitFor(async () => (await stateOf(mapping.dshSessionID)).state.running === false)).toBe(true)
 
@@ -280,6 +290,14 @@ describeM9("M9 stop coordination and route persistence", () => {
 
     const created = await createRuntimeSession({ directory: workspace, title: "m9 accepted gone" })
     const mapping = RuntimeSessionMap.byOctoSession(created.id)!
+    // Same as above: the recovery path under test is the legacy one (A09).
+    RuntimeSessionMap.upsert({
+      dshSessionID: mapping.dshSessionID,
+      octoSessionID: created.id,
+      directory: workspace,
+      engine: "legacy",
+      migrated: false,
+    })
     expect(await submitRuntimePromptAsync(created.id, [{ type: "text", text: "gone probe" }])).toBe(true)
     expect(await waitFor(async () => (await stateOf(mapping.dshSessionID)).state.running === false)).toBe(true)
 

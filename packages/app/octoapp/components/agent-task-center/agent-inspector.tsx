@@ -1,7 +1,14 @@
-import { For, Show } from "solid-js"
+import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import type { JSX } from "solid-js"
 import type { AgentTaskPlan } from "@/context/agent-task"
 import { reasoningTokensFromTrace, type RuntimeAgentInstance, type RuntimeTrace } from "@/utils/runtime-composition"
+import {
+  RUNTIME_CAPABILITY_KEYS,
+  capabilitiesReadState,
+  capabilityState,
+  type RuntimeCapabilitiesPayload,
+} from "@/utils/runtime-capability-state"
+import { optionalRuntimeComposition } from "./agent-topology"
 import { useTaskText } from "./text"
 
 export type AgentInspectorProps = {
@@ -30,6 +37,19 @@ const jsonText = (value: unknown) => {
     return clip(String(value), 500)
   }
 }
+
+/**
+ * C22: a diagnostic surface must never carry credentials. Only the shapes that
+ * look like secrets are masked; the rest of the reason stays readable.
+ */
+const redact = (value: string) =>
+  clip(
+    value
+      .replace(/sk-[A-Za-z0-9_-]{8,}/g, "sk-***")
+      .replace(/(Bearer\s+)[A-Za-z0-9._-]+/gi, "$1***")
+      .replace(/((?:api[_-]?key|token|secret|password)\s*[:=]\s*)\S+/gi, "$1***"),
+    200,
+  )
 
 /**
  * M11-C-2 Inspector read surface.
@@ -131,6 +151,99 @@ export function AgentInspector(props: AgentInspectorProps): JSX.Element {
       }
     })
   }
+  const [copied, setCopied] = createSignal(false)
+  let copyTimer: ReturnType<typeof setTimeout> | undefined
+  onCleanup(() => {
+    if (copyTimer !== undefined) clearTimeout(copyTimer)
+  })
+
+  // C22: the runtime version belongs in a diagnostic. Without a provider (or
+  // before a runtime starts) it stays unknown instead of being invented. An
+  // injected/partial composition that does not serve the route is skipped, and
+  // a late answer can never land on another instance (C01).
+  const composition = optionalRuntimeComposition()
+  const [runtimeVersion, setRuntimeVersion] = createSignal<string>()
+  const [capabilities, setCapabilities] = createSignal<RuntimeCapabilitiesPayload>()
+  const [capabilitiesError, setCapabilitiesError] = createSignal<unknown>()
+  let readEpoch = 0
+  createEffect(() => {
+    const epoch = ++readEpoch
+    const instanceID = props.instance.id
+    setRuntimeVersion(undefined)
+    setCapabilities(undefined)
+    setCapabilitiesError(undefined)
+    if (typeof composition?.runtimeStatus === "function") {
+      void composition
+        .runtimeStatus()
+        .then((status) => {
+          if (epoch === readEpoch && instanceID === props.instance.id) setRuntimeVersion(status.dshVersion)
+        })
+        .catch(() => {})
+    }
+    // C01: mounted services and the product-open dimension, fail-closed.
+    if (typeof composition?.capabilities !== "function") return
+    void composition
+      .capabilities()
+      .then((payload) => {
+        if (epoch !== readEpoch || instanceID !== props.instance.id) return
+        setCapabilities(payload)
+        setCapabilitiesError(undefined)
+      })
+      .catch((error: unknown) => {
+        if (epoch === readEpoch && instanceID === props.instance.id) setCapabilitiesError(error)
+      })
+  })
+
+  const capabilitySummary = () => {
+    const read = capabilitiesReadState({ payload: capabilities(), error: capabilitiesError() })
+    if (read !== "available") return read
+    return RUNTIME_CAPABILITY_KEYS.map((key) => `${key}=${capabilityState(capabilities(), key)}`).join(" · ")
+  }
+
+  /**
+   * C22: the last step that really succeeded, by its own attempt timestamp.
+   * Steps carry no completion time, so an attempt without `at` is not ranked.
+   */
+  const lastSucceededStep = createMemo(() => {
+    const plan = matchPlan()?.plan
+    if (!plan) return undefined
+    let best: { title: string; at: number } | undefined
+    for (const step of plan.steps) {
+      for (const attempt of step.attemptHistory ?? []) {
+        if (attempt.outcome !== "succeeded" || typeof attempt.at !== "number") continue
+        if (best === undefined || attempt.at > best.at) {
+          best = { title: step.spec.title ?? step.stepId, at: attempt.at }
+        }
+      }
+    }
+    return best
+  })
+
+  /** C22: ids and state only — no message text and no credentials. */
+  const diagnosticId = () =>
+    [
+      "octo-diag/v1",
+      `instance=${props.instance.id}`,
+      `session=${props.instance.productSessionID ?? "-"}`,
+      `status=${props.instance.status || "unknown"}`,
+      `model=${model() || "unknown"}`,
+      `step=${props.instance.currentStep ? `${props.instance.currentStep.turn}.${props.instance.currentStep.step}` : "-"}`,
+      `task=${props.instance.currentTask?.id ?? "-"}`,
+      `plan=${matchPlan()?.plan.planId ?? "-"}`,
+      `runtime=${runtimeVersion() ?? "-"}`,
+    ].join(" | ")
+
+  const copyDiagnostic = async () => {
+    try {
+      await navigator.clipboard?.writeText(diagnosticId())
+    } catch {
+      // The clipboard can be unavailable; the id stays readable on screen.
+    }
+    setCopied(true)
+    if (copyTimer !== undefined) clearTimeout(copyTimer)
+    copyTimer = setTimeout(() => setCopied(false), 1500)
+  }
+
   return (
     <div
       data-agent-inspector
@@ -196,6 +309,43 @@ export function AgentInspector(props: AgentInspectorProps): JSX.Element {
           <div data-agent-inspector-waiting style={{ color: "var(--octo-text-tertiary, #9a9a9a)" }}>
             {t("task.inspector.waitingReason")} {waitingReason()}
           </div>
+        </Show>
+        <Show when={props.instance.teamFailure}>
+          <div data-agent-inspector-failure style={{ color: "var(--octo-danger, #d93025)" }}>
+            {t("task.inspector.failureReason")} {redact(props.instance.teamFailure ?? "")}
+          </div>
+        </Show>
+        <div style={{ display: "flex", "align-items": "center", gap: "6px", "margin-top": "2px" }}>
+          <span
+            data-agent-inspector-diagnostic
+            style={{ color: "var(--octo-text-tertiary, #9a9a9a)", "font-size": "11px" }}
+          >
+            {t("task.inspector.diagnosticId")} {diagnosticId()}
+          </span>
+          <button
+            type="button"
+            data-agent-inspector-copy-diagnostic
+            onClick={() => void copyDiagnostic()}
+            style={{ "font-size": "11px", color: "var(--octo-text-tertiary, #9a9a9a)", cursor: "pointer" }}
+          >
+            {copied() ? t("task.inspector.copied") : t("task.inspector.copyDiagnostic")}
+          </button>
+        </div>
+        <div
+          data-agent-inspector-capabilities
+          style={{ color: "var(--octo-text-tertiary, #9a9a9a)", "font-size": "11px", "margin-top": "2px" }}
+        >
+          {t("task.inspector.capabilities")} {capabilitySummary()}
+        </div>
+        <Show when={lastSucceededStep()}>
+          {(step) => (
+            <div
+              data-agent-inspector-last-succeeded
+              style={{ color: "var(--octo-text-tertiary, #9a9a9a)", "font-size": "11px", "margin-top": "2px" }}
+            >
+              {t("task.inspector.lastSucceededStep")} {step().title} · {new Date(step().at).toISOString()}
+            </div>
+          )}
         </Show>
       </div>
       <section data-agent-inspector-plan style={{ "margin-top": "8px" }}>

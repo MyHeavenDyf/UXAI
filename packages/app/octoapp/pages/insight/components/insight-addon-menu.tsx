@@ -1,7 +1,7 @@
 import { createEffect, createMemo, For, onCleanup, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Icon } from "@opencode-ai/ui/icon"
-import { AddonMenu, type MenuSelection } from "@/pages/make/components/addon-menu"
+import { AddonMenu, type AddonMenuSlot, type MenuSelection } from "@/pages/make/components/addon-menu"
 import { assetFileId, type AssetFile } from "@/pages/make/components/addon-menu/asset-library"
 import { showToast } from "@opencode-ai/ui/toast"
 import { tracker } from "@/utils/tracker"
@@ -39,6 +39,8 @@ export function InsightAddonMenu(props: {
   onMcpClear: () => void
   onOpenPlugins?: (tab?: "installed" | "discover") => void
   onWorkflowIntent?: () => void
+  /** C02: false while the session does not mount the DSH workflow tool. */
+  workflowAvailable?: boolean
   pluginToolSelection: PluginToolSelection | null
   onPluginToolSelect: (selection: PluginToolSelection) => void
   onPluginToolClear: () => void
@@ -119,7 +121,7 @@ export function InsightAddonMenu(props: {
   return <>
     <AddonMenu
       closeWhen={props.closeWhen} onOpen={props.onOpen}
-      items={["skills", "assetLibrary", "workflow", "plugins", "addAttachment", "insightMcp"]}
+      items={["skills", "assetLibrary", ...(props.workflowAvailable ? ["workflow"] : []), "plugins", "addAttachment", "insightMcp"]}
       strictAssetLibraryMessages
       cancelOnDispose skillsLoading={props.skillsLoading}
       skillConfig={{ panel: { octo_make: props.skills.platform, common: props.skills.custom } }}
@@ -139,22 +141,26 @@ export function InsightAddonMenu(props: {
       onAssetDownloadError={() => showToast({ title: "部分资产未导入", description: "成功项已保留，请重试或移除未完成项。" })}
       onAddAttachment={props.onAttachment} maxAttachments={props.maxAttachments} trackerModule="insight"
       slots={[
-        {
-          key: "workflow",
-          render: ctx => (
-            <button
-              type="button"
-              class="addon-menu-item"
-              onClick={() => {
-                ctx.closeMenu()
-                props.onWorkflowIntent?.()
-              }}
-            >
-              <span class="addon-menu-item-icon"><Icon name="fork" size="small" /></span>
-              <span class="addon-menu-item-text">{language.t("prompt.workflow.menu")}</span>
-            </button>
-          ),
-        },
+        ...(props.workflowAvailable
+          ? ([
+              {
+                key: "workflow",
+                render: ctx => (
+                  <button
+                    type="button"
+                    class="addon-menu-item"
+                    onClick={() => {
+                      ctx.closeMenu()
+                      props.onWorkflowIntent?.()
+                    }}
+                  >
+                    <span class="addon-menu-item-icon"><Icon name="fork" size="small" /></span>
+                    <span class="addon-menu-item-text">{language.t("prompt.workflow.menu")}</span>
+                  </button>
+                ),
+              },
+            ] as AddonMenuSlot[])
+          : []),
         {
           key: "plugins",
           render: ctx => (

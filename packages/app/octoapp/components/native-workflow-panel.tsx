@@ -38,6 +38,8 @@ export const NativeWorkflowPanel: Component<{
   sessionID: string
   /** True when the currently visible conversation already shows a workflow tool call. */
   hasWorkflow?: boolean
+  /** False when the session does not mount the DSH workflow tool (C02). */
+  toolAvailable?: boolean
   onOpenSession?: (id: string) => void
 }> = (props) => {
   const language = useLanguage()
@@ -224,6 +226,11 @@ export const NativeWorkflowPanel: Component<{
               {expanded() ? language.t("native.workflow.collapse") : language.t("native.workflow.expand")}
             </span>
           </button>
+          <Show when={props.toolAvailable === false}>
+            <div data-workflow-unavailable style={{ ...subtle, padding: "0 12px 6px" }}>
+              {language.t("native.workflow.unavailable")}
+            </div>
+          </Show>
           <Show when={expanded()}>
             <div
               data-native-workflow-runs
