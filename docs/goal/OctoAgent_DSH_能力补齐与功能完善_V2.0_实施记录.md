@@ -1170,6 +1170,12 @@ M3 覆盖：安装包身份与包内资源、首次启动与三类进程、本�
 
 **未完成**：**实机复验**——原竞态触发序列与干净「开→Esc」各复验一次（DoD 要求）。本会话的 CUA 访问此前未获授权，未能驱动 UI 复验。
 
+**组件级复验尝试（未成功，如实记录）**：尝试在 happy-dom 中渲染真实 `DialogProvider` + Kobalte 并断言"关闭后不留下 overlay"，遇到两处环境限制：
+1. 测试文件本身不能含 JSX（solid 插件只编译组件文件；改为直接返回 DOM 节点后，Kobalte 渲染触发 `RangeError: Maximum call stack size exceeded`）；
+2. happy-dom 与 Kobalte 的 presence/Portal 行为与真实浏览器不同，无法复现真实竞态。
+
+→ 结论：C23 的**根因修复与单元行为**已验证（`dialog-orphan-overlay.test.ts` 3 pass），但 **DoD 要求的触发序列复验仍需真实浏览器/安装副本**；临时测试已删除、未入库。
+
 ---
 
 ## 37. 全量基线复验（2027-01-01）与新增 4 项失败的归因
