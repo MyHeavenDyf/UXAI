@@ -3,7 +3,10 @@ export const baseline = {
   // Product-code commit this harness targets (DSH 0.4.0-rc.2 upgrade). The actual
   // HEAD of every run is recorded separately and must descend from this commit.
   candidate: "a9352939cc74061b6e7fea14abbba94c622e0b98",
-  platform: "darwin-x64",
+  // The run is per machine (V1.1 §1): derive the platform from the host instead
+  // of pinning another machine's, so a shared checkout can be verified on the
+  // machine that actually builds and installs the package.
+  platform: process.platform + "-" + process.arch,
   dsh: "0.4.0-rc.2",
   node: "24.23.0",
   bun: "1.3.13",

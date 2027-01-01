@@ -9,6 +9,13 @@ import { recordBlocked } from "./report"
 import { buildSummary, renderMarkdown, type RunInfo, type RunRecord, type Suite } from "./summary"
 import { realModelEnv, resolveRealModel } from "./real-model"
 
+// A harness that itself runs inside Electron (a nested desktop session, a CI job
+// driven by an Electron host) exports ELECTRON_RUN_AS_NODE. Every child spawned
+// below inherits it, and Electron then starts the installed app as a plain Node
+// process: no window, exit code 0, and the packaged steps fail as "main window
+// did not appear". The app under test must always start as Electron.
+delete process.env.ELECTRON_RUN_AS_NODE
+
 const args = process.argv.slice(2)
 const flags = args.filter((arg) => arg.startsWith("--"))
 const value = (name: string) => {
