@@ -768,3 +768,64 @@ M3 覆盖：安装包身份与包内资源、首次启动与三类进程、本�
 - 以上全部为 **B 类证据（受控模型）**。本机**没有授权真实模型**，因此 C13 六组合、C14/C15 上游取证、C19 20k/100k 端到端、C17 无 pnpm 普通用户机器**仍未取证**。
 - 安装包为 dev 渠道、未签名（本机可直接运行；分发前需签名与公证）。
 - 剩余 2 项基线失败（B17、H05）按用户裁决**记录在案为已知不稳定项**，既不算通过、也不算产品缺陷。
+
+---
+
+## 26. A 类取证（真实模型，用户授权读取本机 opencode 配置）
+
+**授权**：2027-01-01 用户授权读取本机 opencode 配置以获取真实模型端点与凭据。凭据**只经环境变量传给隔离副本**（`real-model.ts` 的既有设计），未写入仓库；临时配置 `~/.config/opencode/.octo-real-test.json`（600 权限，仅含所选 provider）在取证结束后删除。
+
+### 26.1 M0 门禁核对（真实模型）
+
+| 项 | 结果 |
+|---|---|
+| 端点 | `ai-gateway`（`https://st8tp3ajl0df3n8b8l8qu.apigateway-cn-beijing.volceapi.com/v1`）可用；`alibaba-cn` 的 key 返回 **401 `API-key is blocked`**（不可用） |
+| 模型 ID | `volcengine/deepseek-v4.1-flash`（工具调用正常：一次探测返回 `tool_calls=1`，0.9s，330 tokens） |
+| 工具调用能力 | 已验证（函数调用参数正确回传） |
+| 配额 | 未提供配额信息（记录为未知，不猜测） |
+| 安装副本 | 正式 A 类证据全部来自**已安装副本**（`/tmp/octo-h18/Octo Agent Dev.app`，包 commit `5c3e2a591`、`dirty=false`） |
+| CA | 端点证书链含自签名证书；产品侧用 `getCACertificates("system")` 处理，验收脚本同样按系统 CA 访问 |
+
+### 26.2 结果（`freeze/g1-real/plan.json`：M3 + `T0:A` × r1–r3）
+
+| 变体 | 结果 | 证据 |
+|---|---|---|
+| `M3/installer-acceptance`（B） | **passed**（12/12 步，exit 0） | `packaged-M3/.../m3.json` |
+| `T0/first-run/A/r1` | failed | `packaged-T0-A-r1/.../t0.json`、`t0.findings.json`、截图 |
+| `T0/first-run/A/r2` | failed | 同上 |
+| `T0/first-run/A/r3` | failed | 同上 |
+
+**因此本轮不能给出 G1 通过结论**：A 类核心项 T0 未通过，且其失败主因是**验收工具的口径与 DSH 0.4 实际行为不符**（见 26.3），需要先修订口径再复验。
+
+### 26.3 T0 失败项逐条归因（区分产品缺陷 / 工具口径 / 模型行为）
+
+1. **S01「拒绝后第二个文件仍然被创建」——工具口径错误，非产品缺陷（已确证）**
+   - 证据：第二轮**只出现一个 shell 审批弹窗**（`cat output/second-….md && ls -la output`），而 `secondFile.exists = true`；第一轮弹窗也全是 shell（`ls`/`cat`）。即**写文件从未请求审批**。
+   - 根因：DSH 0.4 的权限模型是 **sandbox + approval**——`dsh-fs-sandbox` 在 `workspace-write` 下**直接放行工作区内写入**（`read-only` 拒绝、`danger-full-access` 放行），只有 shell 等走 `dsh-user-approval`（`policy: ask|never`）。验收工具 `real-model.ts` 用的 opencode 风格 per-tool `permission: { write: "ask", edit: "ask", apply_patch: "ask" }` **在 DSH 0.4 不生效**。
+   - 结论：按 DSH 0.4 设计，工作区写入无法通过"拒绝审批"阻止；S01 应改为观察项或改测 sandbox 边界（如 `read-only` 下写入被拒）。
+
+2. **U07「切换到 undefined 后仍显示其他项目标记 IMG-42」——工具缺陷（已确证）**
+   - `checkProjectIsolation(frames, { from, foreignMarkers: ["BETA-92", "IMG-42"] })` **未传 `project`**（消息里出现 `undefined`）；且 `IMG-42` 是**本项目** `标记图.png` 解码出的运行编号（截图可见"本次运行编号：IMG-42（来源：标记图.png）"），被误当作"其他项目标记"。
+
+3. **U06「审批按钮不可操作（被裁切 / 被遮挡 / 不在可滚达区域）」——判定与实际界面不符（待确证）**
+   - 多个弹窗的截图（`t0.05-second-permission.png`、`t0.permission-1.png`）里 **拒绝 / 始终允许 / 允许一次 三个按钮完整可见且可点击**。
+   - 判定把**命令文本**也计入按钮集合（findings 的 `controls` 出现 `python3 - <<'EOF' …`、`cd /tmp && cat > dec.py <<'EOF' …`），长命令文本元素被判 `clipped`；真实按钮的 `hit/inViewport/clipped` 取值需要 recorder 采集口径复核。**当前不能判定为产品缺陷，也不能判定为通过。**
+
+4. **U13「用户上翻后被强制拉回底部」——待确证**（若属实属产品交互缺陷）。
+
+5. **S02「交付件内容缺少项目编号或运行编号」——模型行为**（真实模型写出的正文未包含要求编号，非产品缺陷）。
+
+6. **r1 的 `expect.poll` 30 秒超时**——第一轮交付件未按要求创建（真实模型未完成任务）。
+
+### 26.4 期间修掉的验收工具问题（属 C24）
+
+1. **真实系统选择器进程名错误**：`pickerScript` 传入 `path.basename(resolve(exe, "../.."))` = `"Contents"`，System Events 找不到该进程 → 改为 `path.basename(exe)`（`Octo Agent Dev`）。
+2. **选择器只跳转未确认**：面板弹出后脚本只按一次回车（完成"前往文件夹"跳转），面板仍开着 → 补一次回车触发默认"选择"按钮并放宽时序；实测 `picker: { mode: "native", ok: true, ms: ~8.4–8.7s }`。
+3. **失败详情为空**：`error.stderr ?? error.message` 在 stderr 为空串时得到空详情 → 改为 `||`。
+4. **S01 可复核性**：新增 `evidence.secondDialogs`（第二轮全部审批弹窗文本）与 `evidence.secondFile`（第二个文件路径与存在性），不改变判定。
+
+### 26.5 限制
+
+- A 类只覆盖 `g1-real` 计划内的 M3 与 T0；C13 六组合、C14/C15 上游取证、C19 20k/100k 端到端、C17 无 pnpm 普通用户机器**仍未取证**。
+- T0 的判定口径需修订（S01 / U07 / U06）后复验，才能给出 G1 结论；本轮**不擅自修改验收标准**。
+- `alibaba-cn` 凭据已被封禁；`openai` provider 未配置 baseURL。
