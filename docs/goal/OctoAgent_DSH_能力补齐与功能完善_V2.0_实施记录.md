@@ -1898,3 +1898,47 @@ Make 页的交付件卡片**只来自模型输出的 `<artifact>` 标签**（配
 - 影响**所有会话**的交付件识别（提示语误判、重复卡片、与 `autoSaveArtifact` 的联动都需产品评审）；
 - 属**另一任务书**（端到端 V1.1/V2.0 的 T0 体验）范围；
 - 本轮已把实施所需的产品侧事实（字段、映射、去重、`fileMissing`）补全，可直接落地。
+
+---
+
+## 61. U05 增强尝试与回退（本轮，如实记录）
+
+### 61.1 尝试
+
+在 `parseAllArtifactsFromText` 增加**纯文本交付件回退**（提交 `92785a1e5` + `cb2d1142d`）：
+
+- 文本无 `<artifact>` 标签时，识别**明确交付件提示语**后的路径（`可打开的文件` / `文件已生成` / `已新建` / `新建了` / `已创建` / `创建了` / `已保存` / `保存了` / `生成的文件` / `生成了` / `已输出` / `输出到`）；
+- 生成 `OutputCard`（`type` 经 `ARTIFACT_TYPE_MAP` 映射、`filePath` 为路径、`content` 为空，缺失由 `fileMissing` 处理）；
+- 单测 **13 pass / 0 fail**（含"只新建了 T0-xxx.md"等措辞）。
+
+### 61.2 端到端验证：**未生效**
+
+重新打包并重跑 T0 A：
+
+- **正则匹配成功**（例如 `文件已生成，并已展示：output/T0-e4c1fa40.md` → `match: output/T0-e4c1fa40.md`）；
+- 但该轮**仍无 artifact 节点**（`U05 主区找不到交付件卡片` 依旧）。
+
+**根因**：调用方（`insight-turn.tsx`）对该函数结果的处理是
+
+```ts
+const parsedArtifacts = parseAllArtifactsFromText(resultContent)
+for (const a of parsedArtifacts) {
+  if (!subtaskArtifactSeen(artifactOutputs, a.artifactIdentifier, a.content)) {
+    artifactOutputs.push({ ...a, identifier: a.artifactIdentifier ?? "" })
+  }
+}
+```
+
+即：这条路径是**子任务产物**（`artifactOutputs`），且去重依赖 `artifactIdentifier` + `content`（回退卡片的 `identifier` 为 undefined、`content` 为空）。**主消息的交付件卡片走另一条渲染路径**（本轮未定位到）。
+
+### 61.3 处置：已回退
+
+两个提交均已 revert（`c72a36294`、`bbfcf64a5`），源码与测试**完全还原**（`parsePlaintextDeliverables` 与相关测试均已移除，工作区干净）。
+
+**理由**：该实现未产生预期效果，且在未定位到正确渲染路径前，保留它只会引入潜在误判（提示语误识别、重复卡片）。
+
+### 61.4 结论与建议
+
+- **U05 的正确修复点不是 `parseAllArtifactsFromText` 的回退**，而是**主消息交付件卡片的渲染路径**（需先定位它如何从消息/工具结果生成 `button.octo-preview-entry` 或 `div[title] > button`）。
+- 建议由产品侧定位该渲染路径后接入"文本路径 → 卡片"，再复测 12 样本。
+- 当前 A 类 T0 成功率维持 **58%**（§57），唯一稳定失败源仍是 U05。
