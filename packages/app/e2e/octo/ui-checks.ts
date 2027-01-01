@@ -153,9 +153,12 @@ export function checkSubtaskReceipts(frames: Frame[]): Finding[] {
       const texts = answers.map((node) => norm(node.text))
       const identical = [...new Set(texts.filter((text, index) => texts.indexOf(text) !== index))]
       const errors = own.filter((node) => node.kind === "error" && shown(node))
-      // A slash-command turn answers with a command receipt, not with prose.
+      // A slash-command turn answers with a command receipt, not with prose, and
+      // a turn the user ended by declining a plan review or a permission has
+      // nothing to answer: the card already carries the outcome.
       const command = own.some((node) => node.kind === "user" && node.text.trim().startsWith("/"))
-      const empty = !command && frame.turnState[turnId] === "completed" && !answers.length && !errors.length
+      const declined = own.some((node) => shown(node) && /未批准|已拒绝|declined|dismissed/i.test(node.text))
+      const empty = !command && !declined && frame.turnState[turnId] === "completed" && !answers.length && !errors.length
       return [
         ...duplicated.map((group) =>
           finding("U02", "fail", `子任务 ${group} 的派发回执在主区重复出现`, frame.at, ids(receipts.filter((node) => (node.group ?? node.id) === group))),

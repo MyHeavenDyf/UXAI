@@ -615,6 +615,14 @@ async function f09(h: Harness): Promise<Outcome[]> {
   await settleApp(h.client!)
   await sendPrompt(h.client!, "/plan")
   await expect(h.page.getByText(/Plan mode on|规划模式/, { exact: false }).first()).toBeVisible({ timeout: 30000 })
+  // Every variant starts in a fresh session with plan mode on: approving a plan
+  // leaves plan mode, and the plan-mode bar can lag behind the DSH state.
+  const freshPlanSession = async () => {
+    await newSessionFromSidebar(h.client!)
+    await h.page.waitForTimeout(600)
+    await sendPrompt(h.client!, "/plan")
+    await expect(h.page.getByText(/Plan mode on/, { exact: false }).first()).toBeVisible({ timeout: 30000 })
+  }
   const review = h.page.locator("[data-native-plan-review]")
   const feedback = h.page.locator("textarea[data-native-plan-review-input]")
   const button = (name: RegExp) => review.getByRole("button", { name }).first()
@@ -651,6 +659,7 @@ async function f09(h: Harness): Promise<Outcome[]> {
   })
   // One probe decides the case: without a live review every variant fails on the same evidence.
   const probe = async (): Promise<Outcome[] | null> => {
+    await freshPlanSession()
     await sendPrompt(h.client!, `请先给出实现计划，等我确认后再执行。运行编号 ${r}`)
     await expect(review).toBeVisible({ timeout: 8000 }).catch(() => undefined)
     const visible = await review.isVisible().catch(() => false)
@@ -696,6 +705,7 @@ async function f09(h: Harness): Promise<Outcome[]> {
   })
   out.push(
     await attempt(h, "deny-once", async () => {
+      await freshPlanSession()
       await sendPrompt(h.client!, `请先给出实现计划，等我确认后再执行。运行编号 ${d}`)
       await liveReview("deny-1")
       await button(/稍后答复|Dismiss/).click({ timeout: 10000 })
@@ -721,6 +731,7 @@ async function f09(h: Harness): Promise<Outcome[]> {
   })
   out.push(
     await attempt(h, "reconfirm", async () => {
+      await freshPlanSession()
       await sendPrompt(h.client!, `请先给出实现计划，等我确认后再执行。运行编号 ${c}`)
       await liveReview("reconfirm")
       await button(/批准计划|Approve plan/).dblclick({ timeout: 10000 })
