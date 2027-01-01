@@ -332,7 +332,10 @@ async function t0(h: Harness): Promise<Outcome> {
       await noteDialog()
     },
   })
-  await expect.poll(() => exists(target), { timeout: 30000 }).toBe(true)
+  // A real model needs several tool round-trips (plus host approvals) before the
+  // deliverable exists; this is a functional wait, not a latency gate, so mode A
+  // allows more than the scripted 30s.
+  await expect.poll(() => exists(target), { timeout: mode === "A" ? 90_000 : 30_000 }).toBe(true)
   await h.recorder!.stable({ timeout: 15000 }).catch(() => undefined)
   const done = await frame()
   const firstTurn = [...done.nodes].reverse().find((node) => node.kind === "user")?.turnId
