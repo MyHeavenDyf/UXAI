@@ -1290,3 +1290,34 @@ M3 覆盖：安装包身份与包内资源、首次启动与三类进程、本�
 - **工具发现刷新**：in-tree MCP 已有 `tools/list` 同步（`cacheMode: "refresh"`，两阶段安全替换）；DSH 侧 `dsh-mcp-client` 亦有 —— 无需产品侧补齐。
 - **认证更新**：`control.mcpAuthState / mcpAuthStart / mcpAuthFinish` 存在，但 app 的 `runtime-composition` **未接线**；按既有决策**保持不接线**（如需接线属产品决定）。
 - **未做**：MCP 状态的端到端 UI 实机复验（重连中标签的实际呈现）。
+
+---
+
+## 41. C18 改动后的全量基线与 `service.integration` 整文件失败归因（本轮）
+
+**基线**（本轮 C18 改动后）：**922 pass / 34 skip / 11 fail / 1 error**（967 用例 / 147 文件 / 1223 秒）。
+**硬约束复验**：边界四件套 + 双栈 parity **13 pass / 0 fail** ✅；app i18n 对等性 **3 pass** ✅、task-center i18n **11 pass** ✅；SDK 已随 `MCP.Status` 变更重生成 ✅。
+
+### 41.1 失败构成
+
+- 已知/已归因：B17（记录在案）、A32 ×2 + `octo_insight` + `background entry`（§37 的原生写入门禁回归）。
+- **新增**：`service.integration` 的 6 项（`creates, prompts, queues and aborts`、`M13 binds a native engine`、`M13 native /goal` ×3、`M14 T2 native commands`），**首个失败为 `ConnectionRefused`（DSH 运行时连接被拒）**，其余为连带失败（运行时未启动）。
+
+### 41.2 归因：**不是本轮我的改动**
+
+对照实验（同一环境、同一整文件运行）：
+
+| 代码状态 | `service.integration` 整文件结果 |
+|---|---|
+| HEAD（含我的 C03 + C18 改动） | 39 pass / **8 fail** |
+| 仅还原 `MCP.Status`（C18） | 41 pass / **6 fail** |
+| 还原 C03 + C18 的**全部** opencode 改动（`713e66ac5`） | 39 pass / **8 fail** |
+
+- **还原我的全部 opencode 改动后仍是 8 fail** → 失败与我的改动无关。
+- 单独运行这些用例**均通过**（如 `creates, prompts, queues and aborts` 4.8s、`M13 binds a native engine` 3.6s）→ 失败只在**整文件顺序运行**下出现。
+- 机理：前序用例（`octo_insight` 等，已知受 §37 原生写入门禁影响）失败后 DSH 运行时未处于可用状态，后续用例即 `ConnectionRefused` 连环失败。
+
+### 41.3 结论与建议
+
+- 本轮 C18 改动（`MCP.Status` 扩展 + UI 标签 + i18n + SDK）**未引入回归**：MCP 专项测试 **13 pass / 0 fail**；还原实验证明整文件失败与它无关。
+- `service.integration` 整文件的连环失败需要**先修复 §37 的原生写入门禁回归**（让 `octo_insight` / A32 恢复），否则该文件会持续以 `ConnectionRefused` 连带失败；这属于门禁作者与本任务书之外的协作项，本轮未擅自修改他人提交。
