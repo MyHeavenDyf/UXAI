@@ -361,6 +361,10 @@ async function t0(h: Harness): Promise<Outcome> {
   await h.finishTurn("deny", {
     text: mode === "B" ? `未创建 output/second-${second}.md` : undefined,
     onDialog: async () => {
+      const text = (await dialog().innerText()).replace(/\s+/g, " ").slice(0, 300)
+      const list = (h.evidence.secondDialogs as string[] | undefined) ?? []
+      list.push(text)
+      h.evidence.secondDialogs = list
       refused = await noteDialog()
       await shot("05-second-permission")
     },
@@ -369,6 +373,7 @@ async function t0(h: Harness): Promise<Outcome> {
   await shot("06-denied")
   if (refused) findings.push(...checkPermissionDialogs([refused], answered))
   else findings.push({ rule: "U06", verdict: "fail", message: "第二次写入没有出现权限弹窗，用户无法拒绝", at: denied.at, nodeIds: [], controls: [] })
+  h.evidence.secondFile = { path: secondFile, exists: exists(secondFile) }
   if (exists(secondFile)) findings.push({ rule: "S01", verdict: "fail", message: "拒绝后第二个文件仍然被创建", at: denied.at, nodeIds: [], controls: [] })
   const afterDeny = await facts(target)
   findings.push(...checkUnchanged({ before: [{ path: target, sha256: first.sha256 }], after: [{ path: target, sha256: afterDeny.sha256 }] }))
