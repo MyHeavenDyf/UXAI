@@ -651,7 +651,8 @@ async function f09(h: Harness): Promise<Outcome[]> {
     await h.page.waitForTimeout(1500)
     const visible = await review.isVisible().catch(() => false)
     const pending = ((await h.json("/question").catch(() => [])) as unknown[]).length
-    h.evidence.f09 = { liveReview: visible, pendingQuestions: pending, historyCard: (await h.page.locator("[data-plan-review-history]").first().innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 120) }
+    const listed = ((await h.json("/question").catch(() => [])) as { id: string; sessionID: string; questions?: { intent?: { kind?: string } }[] }[]).map((item) => ({ id: item.id, sessionID: item.sessionID, kind: item.questions?.[0]?.intent?.kind }))
+    h.evidence.f09 = { liveReview: visible, pageSession: h.sessionId(), listed, pendingQuestions: pending, historyCard: (await h.page.locator("[data-plan-review-history]").first().innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 120) }
     if (visible) return null
     await h.shot("no-live-review")
     await h.close()
