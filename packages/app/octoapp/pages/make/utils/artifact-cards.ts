@@ -58,41 +58,11 @@ export function extractLinkTitle(content: string): string {
   return filename
 }
 
-/**
- * A model that answers with a plain-text path instead of an `<artifact>` block
- * still names a deliverable the user should be able to open. Only an explicit
- * delivery phrase is honoured, so ordinary prose that mentions a path does not
- * turn into a card.
- */
-const PLAINTEXT_DELIVERABLE =
-  /(?:可打开的文件|文件已生成|已新建|已创建|已保存|生成的文件|已输出)[^\n]{0,24}?(?:[：:]\s*|\s+)`?([^\s`，。；、"'<>]+?\.[a-z0-9]{1,8})`?/gi
-
-function parsePlaintextDeliverables(text: string): Omit<OutputCard, "id" | "createdAt">[] {
-  const cards: Omit<OutputCard, "id" | "createdAt">[] = []
-  const seen = new Set<string>()
-  for (const match of text.matchAll(PLAINTEXT_DELIVERABLE)) {
-    const filePath = match[1]
-    if (!filePath || seen.has(filePath)) continue
-    seen.add(filePath)
-    const extension = filePath.split(".").pop()?.toLowerCase() ?? ""
-    cards.push({
-      title: extractLinkTitle(filePath),
-      type: ARTIFACT_TYPE_MAP[extension] ?? "file",
-      // The renderer reads the file from disk and shows the "file missing"
-      // placeholder when it is gone, so no existence check is needed here.
-      content: "",
-      filePath,
-      designSystemId: null,
-    })
-  }
-  return cards
-}
-
 export function parseAllArtifactsFromText(
   text: string,
   options?: { includeFallback?: boolean },
 ): Omit<OutputCard, "id" | "createdAt">[] {
-  if (!/<artifact/i.test(text)) return parsePlaintextDeliverables(text)
+  if (!/<artifact/i.test(text)) return []
   const results: Omit<OutputCard, "id" | "createdAt">[] = []
   const includeFallback = options?.includeFallback !== false
 

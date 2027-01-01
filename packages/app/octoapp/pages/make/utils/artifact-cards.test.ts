@@ -76,29 +76,3 @@ describe("parseAllArtifactsFromText", () => {
     expect(cards).toEqual([])
   })
 })
-
-describe("plain-text deliverable fallback", () => {
-  test("a delivered path after an explicit phrase becomes a card", () => {
-    const cards = parseAllArtifactsFromText("已完成。可打开的文件：output/T0-abc123.md")
-    expect(cards).toHaveLength(1)
-    expect(cards[0]!.filePath).toBe("output/T0-abc123.md")
-    expect(cards[0]!.type).toBe("markdown-document")
-    expect(cards[0]!.title).toBe("T0-abc123")
-    expect(cards[0]!.content).toBe("")
-  })
-
-  test("ordinary prose that mentions a path stays prose", () => {
-    expect(parseAllArtifactsFromText("我参考了 output/other.md 的写法")).toEqual([])
-  })
-
-  test("an artifact block still wins over the fallback", () => {
-    const cards = parseAllArtifactsFromText('<artifact type="html">x</artifact> 可打开的文件：output/a.md')
-    expect(cards).toHaveLength(1)
-    expect(cards[0]!.type).toBe("html")
-  })
-
-  test("the same path is only carded once", () => {
-    const cards = parseAllArtifactsFromText("已新建 output/a.md。已新建 output/a.md。")
-    expect(cards).toHaveLength(1)
-  })
-})
