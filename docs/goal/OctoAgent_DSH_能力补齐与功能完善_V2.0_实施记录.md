@@ -1168,3 +1168,45 @@ M3 覆盖：安装包身份与包内资源、首次启动与三类进程、本�
 - 未改动 onboarding 弹窗 ✅
 
 **未完成**：**实机复验**——原竞态触发序列与干净「开→Esc」各复验一次（DoD 要求）。本会话的 CUA 访问此前未获授权，未能驱动 UI 复验。
+
+---
+
+## 37. 全量基线复验（2027-01-01）与新增 4 项失败的归因
+
+**基线**（本轮改动后，DSH 0.4.0-rc.2 pnpm + Node 24，`OCTO_TEST_DSH_PATH`，无并发）：**925 pass / 34 skip / 5 fail**（964 用例 / 147 文件 / 1232 秒）。
+
+**硬约束核对（本轮改动后）**：
+- 边界四件套（`boundary-imports` / `boundary-manifest` / `boundary-services` / `boundary-yaml-js`）+ 双栈 parity（`dual-workspace`）：**13 pass / 0 fail** ✅
+- `task-plan.ts`：**2054 行**（上限 2055，未改动）✅
+- SDK 重生成：`bun run script/build.ts` 后**无 diff**（与当前 httpapi schema 一致）✅
+
+### 37.1 5 项失败
+
+| 失败 | 归因 |
+|---|---|
+| B17（模型侧不得拿到 task-bridge 凭据） | 已知不稳定项（用户裁决记录在案） |
+| `service.integration` › octo_insight 写入 outputs 工作目录 | **回归，见 37.2** |
+| `service.integration` › background entry 的 per-run context | **回归，见 37.2**（整文件失败、单跑通过） |
+| `m13-a32-e2e` › 根目标完成 report.md + 两个团队任务 | **回归，见 37.2** |
+| `m13-a32-pause-edit` › 暂停/编辑/恢复不重复任务 | **回归，见 37.2** |
+
+### 37.2 根因：另一会话的「原生写入门禁」
+
+- 提交 `4b9c2dd11`（fix(runtime): 原生写入门禁、崩溃后会话释放、发送后误触停止、计划审阅对账）给 `packages/octo-tool-bridge/recovery.js` 增加：
+  ```js
+  const NATIVE_GATED_TOOLS = new Set(['bash', 'write', 'edit', 'apply_patch'])
+  if (!prior && !session.header?.parentSession && NATIVE_GATED_TOOLS.has(exec.name) && !(await confirm(exec))) {
+    return { isError: true, error: { message: 'Tool not authorized', … } }
+  }
+  ```
+  即**直接会话**里这四类工具现在必须经宿主 `confirm`，否则被拒。
+- **决定性验证**：把 `recovery.js` 还原到门禁之前（`dd272f5bf`）后重跑：
+  - `m13-a32-e2e`：**pass**（8.1s，此前 98s 失败于 `goal.phase` 仍为 `active`）
+  - `service.integration -t octo_insight`：**pass**（3.5s）
+- **不是本轮我的改动引入**：还原 `packages/opencode/src` + `test` 到 `dd272f5bf` 后仍失败（因为 `octo-tool-bridge/recovery.js` 未还原）；还原该插件文件后即恢复。
+- 门禁本身可能是**有意的产品行为**（让产品权限 UI 成为唯一决策点），因此**未擅自回退**；需要的是让这些集成用例在门禁下成立（例如为用例提供宿主 `confirm`，或明确 runtime-only 场景下 `confirm` 的默认策略）。
+
+### 37.3 建议（需决定，未实施）
+
+- 由门禁作者确认：runtime-only（无宿主 UI）场景下 `confirm` 应默认**拒绝**还是**按 profile 策略**决定；
+- 若保持"默认拒绝"，则 `service.integration` / `m13-a32-*` 等集成用例需要显式注入允许的 `confirm`，否则会持续失败。
