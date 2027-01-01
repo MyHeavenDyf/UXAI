@@ -142,7 +142,7 @@ export function checkSingleEcho(frames: Frame[]): Finding[] {
 const RECEIPT = /子\s*Agent\s*执行成功|子任务执行成功|sub-?agent\s+(succeeded|completed|finished)/i
 
 // U02 · a sub-task receipt is not a final answer: no duplicate dispatch, no empty or duplicated conclusion
-export function checkSubtaskReceipts(frames: Frame[]): Finding[] {
+export function checkSubtaskReceipts(frames: Frame[], options?: UiCheckOptions): Finding[] {
   return frames.flatMap((frame) =>
     turns(frame).flatMap((turnId) => {
       const own = ofTurn(frame, turnId)
@@ -158,7 +158,14 @@ export function checkSubtaskReceipts(frames: Frame[]): Finding[] {
       // nothing to answer: the card already carries the outcome.
       const command = own.some((node) => node.kind === "user" && node.text.trim().startsWith("/"))
       const declined = own.some((node) => shown(node) && /未批准|已拒绝|declined|dismissed/i.test(node.text))
-      const empty = !command && !declined && frame.turnState[turnId] === "completed" && !answers.length && !errors.length
+      const dispatched = own.some((node) => node.kind === "subtask" && shown(node))
+      const empty =
+        !command &&
+        !declined &&
+        !(options?.subagentDispatchIsNotEmpty && dispatched) &&
+        frame.turnState[turnId] === "completed" &&
+        !answers.length &&
+        !errors.length
       return [
         ...duplicated.map((group) =>
           finding("U02", "fail", `子任务 ${group} 的派发回执在主区重复出现`, frame.at, ids(receipts.filter((node) => (node.group ?? node.id) === group))),
@@ -587,6 +594,11 @@ export type UiCheckOptions = {
    * operable. Only an invisible button is then a failure; the rest is a review.
    */
   transientOperabilityIsReview?: boolean
+  /**
+   * A turn that ends by dispatching a subagent is answered by the turn the
+   * subagent's message opens, so the dispatching turn itself carries no prose.
+   */
+  subagentDispatchIsNotEmpty?: boolean
 }
 
 export function checkStreamingStability(frames: Frame[], options?: UiCheckOptions): Finding[] {
@@ -749,7 +761,7 @@ export function checkFrames(frames: Frame[], options?: UiCheckOptions): Finding[
   return [
     ...checkReceiptNotice(frames),
     ...checkSingleEcho(frames),
-    ...checkSubtaskReceipts(frames),
+    ...checkSubtaskReceipts(frames, options),
     ...checkReasoningDuplicates(frames),
     ...checkToolGroups(frames),
     ...checkPermissionDialogs(frames, [], options),

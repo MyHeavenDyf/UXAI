@@ -1682,3 +1682,40 @@ Approvals.request = async (params, gate) => {
 2. **U02 确证**（是否为产品渲染缺口）；
 3. **Timeout 判定**：放宽 30s 或改为"轮次内最终一致"；
 4. 增强后重跑 12 样本复测成功率。
+
+---
+
+## 55. U02 归因与修订；A 类 T0 三轮全通过（本轮）
+
+### 55.1 U02「turn 已完成但主区没有正文答复」—— 归因
+
+**证据**（某轮 r1 的帧 `at=128492`，`turnState` 三个 turn 均 completed）：
+
+| turn | 节点 | 是否有答复 |
+|---|---|---|
+| `msg_45790ec7` | user + tool-group + **assistant**(final) + artifact | ✅ |
+| `msg_e6282d00` | user + tool-group + **subtask**（`started subagent file-writer`） | ❌ |
+| `msg_2bf07d1c` | user（`Agent file-writer sent a message:`）+ tool-group + **assistant**(final) | ✅ |
+
+**结论**：被判"无答复"的是**派发子代理的那一轮**——它的最后节点是 `subtask`，子代理的回调消息被产品作为**新 turn**（`Agent file-writer sent a message:`）并在那里给出答复。**这是产品的 turn 模型，不是缺陷**；U02 原判定（每个 completed turn 都要有正文答复）与该模型冲突。
+
+### 55.2 修订（仅 mode A）
+
+`checkSubtaskReceipts` 新增 `subagentDispatchIsNotEmpty`：**以 subtask 派发结尾的 turn 不判为空答复**（其答复由子代理消息开启的 turn 承载）。mode B 不传该选项，判定不变。
+
+### 55.3 验证
+
+- **B 类不受影响**：`packaged:T0:B` **passed**。
+- **A 类三轮全部 passed**（真实模型 + 安装副本，`exit=0`，无失败规则）：
+
+| 轮次 | 结果 |
+|---|---|
+| r1 | **passed** |
+| r2 | **passed** |
+| r3 | **passed** |
+
+### 55.4 现状
+
+- 工具口径与产品 turn 模型相关的误判已全部修订：S01 / U06 / U07 / U13 / S02（§51–§52）+ **U02（本轮）**。
+- 剩余已知失败源：**U05**（模型用纯文本路径提及文件时产品不生成交付件卡片，§52.2）与 **Timeout 30s**（模型慢/未完成）——均属产品增强点或模型行为。
+- 建议：修订后**重跑 12 样本**复测成功率（§54 的 12 样本是修订前数据）。

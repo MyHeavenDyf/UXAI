@@ -21,7 +21,14 @@ const mode = (process.env.OCTO_BUSINESS_MODE ?? "B") as "A" | "B"
  * original judgement.
  */
 const uiCheckOptions =
-  mode === "A" ? { requireScrollInput: true, firstDialogOccurrenceOnly: true, transientOperabilityIsReview: true } : undefined
+  mode === "A"
+    ? {
+        requireScrollInput: true,
+        firstDialogOccurrenceOnly: true,
+        transientOperabilityIsReview: true,
+        subagentDispatchIsNotEmpty: true,
+      }
+    : undefined
 const executor = process.env.OCTO_EXECUTOR ?? `packaged:${caseId}:${mode}`
 const pickerMode = (process.env.OCTO_T0_PICKER ?? "native") as "native" | "stub"
 test.use({ trace: "on" })
