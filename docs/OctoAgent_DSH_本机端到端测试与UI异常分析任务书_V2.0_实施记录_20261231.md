@@ -13,7 +13,16 @@
 | 第四轮 | `509ac2d5b` | octo-desktop-mac-x64-509ac2d5b.dmg（472,984,489 字节） | `748b4941436c7d21f734217f3c8fc617c0054d286b02c9f4d90c5d9bc1174014` | G1-B4 | `octo-c275f51d-d6f6-4d1b-b173-bea77dc3798e` |
 | 第三轮 | `d85dd17b4` | octo-desktop-mac-x64-d85dd17b4.dmg（472,984,567 字节） | `4f4c9c39ca93999c2dd1e59c742a1036443f887b3929d1b2364609ebc95837c2` | G1-B3 | `octo-54a8e869-0bd4-4d07-91ae-5423725a4890` |
 
-两个安装包的 `build-info.json` 提交均与各自 HEAD 一致、`dirty=false`，安装副本在仓库外（`/tmp/octo-formal`、`/tmp/octo-formal2`）。
+各安装包的 `build-info.json` 提交均与各自 HEAD 一致、`dirty=false`，安装副本在仓库外（`/tmp/octo-formal`、`/tmp/octo-formal2`、`/tmp/octo-fix*`）。
+
+### 修复验证轮次（2027-01-01）
+
+| 轮次 | 证据提交 | 安装包 | SHA-256 | 计划 | 运行目录（packages/app/e2e/test-results） |
+|---|---|---|---|---|---|
+| 验证 1 | `8071bedf0` | octo-desktop-mac-x64-8071bedf0.dmg（473,039,054 字节） | `06480ac0090c74471b90b00eaad0bfefe9984f0938e3cb57b5719b65fde61434` | G1-B6、G1-A、G2-B | `octo-ef72ac35-566e-4c60-b948-d2e87dd8ab45`、`octo-d25757d4-e363-47e6-b849-f1320a3bc1ac`、`octo-6b7ee663-f09c-4e5d-afc1-8c73e0d8e5cc` |
+| 验证 2 | `3dae5530c` | octo-desktop-mac-x64-3dae5530c.dmg（473,039,623 字节） | `6851c17c5ecdee552eaed3f77e1b10560c3a58d354e32552451fb7463aab6ba7` | G1-B8、G1-A、G2-B | `octo-dfef7651`、`octo-daa0e074`、`octo-a168328f` |
+| 验证 3 | `0a6cb172d` | octo-desktop-mac-x64-0a6cb172d.dmg | `64b1f6a484950eb50f46d35a85892802bcd7ec52467d93203ba9bc4c900b2bb7` | G1-B9、G1-A、G2-B | `octo-bd31a415`、`octo-2320c1ff`、`octo-3b5728ff` |
+| 验证 4 | `37e44579c` | octo-desktop-mac-x64-37e44579c.dmg（473,027,134 字节） | `c8120739474f4f8074edf73599944f6973775b7d14230213ffc66fe3df705bf1` | G1-B10 | `octo-1035d778-b485-4398-9497-406e470b7d44` |
 
 ## 1. 结论
 
@@ -27,6 +36,8 @@
 | 完整性 | 通过 | 通过 | 通过 | 1 项违规（T0 真实模型第 3 轮证据缺失） |
 
 G1 未通过的直接原因：F05、F09、F16 失败；F10、T0 待复核；真实模型 T0/T1/T2/T4 成功 0/3；P0 UI 规则 U04 失败。
+
+**修复验证后（包 `37e44579c`，G1-B10）**：变体 23 通过、1 失败（F16）、2 待复核（F10、T0）；计划项通过 11、失败 1、待复核 2，通过率 78.6%；H18 18/18。G1 仍未通过：F16 失败，F10、T0 待复核，真实模型 T0/T1/T2/T4 成功 0/3，P0 UI 规则 U04 失败。
 
 ## 2. 本轮实施内容
 
@@ -88,10 +99,10 @@ G1 未通过的直接原因：F05、F09、F16 失败；F10、T0 待复核；真�
 | F03 双项目 | two-projects | 通过：A、B 各一条消息，答复分别为 ALPHA-71、BETA-92，切换后无串项目标记 |
 | F04 输入法、粘贴与多行 | ime / paste / multiline | 3/3 通过：选词与 Shift+Enter 不误发，各恰好一条消息 |
 | F05 重复发送意图 | double-click / resend | 通过：双击只执行一次，主动重发独立执行 |
-| F05 重复发送意图 | enter-then-click | 失败：回车发送后相邻点击命中停止按钮，本轮在模型请求前被中止 |
+| F05 重复发送意图 | enter-then-click | 修复前失败（相邻点击中止本轮）；修复后通过 |
 | F06 流式中切换项目 | switch-while-streaming | 通过：A 流式到一半切到 B 并发送，B 页面没有 A 的前缀；返回 A 后前缀与结尾各出现一次，两个项目各一轮模型请求 |
 | F08 Design / Insight / Studio 切换 | design-insight / studio | 2/2 通过：切换后消息数与模型轮次不变，返回 Design 后原答复可见 |
-| F09 计划修改、拒绝与重新确认 | revise / deny-once / reconfirm | 3 个变体均失败：宿主有 1 个待答复问题，界面只显示只读历史卡片。上一轮首轮曾出现审阅面板并走完“修改意见 → 修订稿 → 批准 → 写入”，说明面板出现不稳定 |
+| F09 计划修改、拒绝与重新确认 | revise / deny-once / reconfirm | 修复前 3 个变体均失败（宿主有 1 个待答复问题，界面只显示只读历史卡片）；修复后 3/3 通过 |
 | F10 预览、修改与离线打开 | preview / modify-refresh / open-in-folder | 预览与修改后刷新通过（预览指向交付件、刷新后标题更新）；“在文件夹中打开”未定位到行菜单，记为待复核 |
 | F12 允许一次后再申请 | allow-then-ask-again | 通过：两次写入各弹窗一次，各写一行 |
 | F13 拒绝、停止与过期弹窗 | deny-then-stop / stop-while-waiting / stale-dialog | 3/3 通过：文件未创建，停止后待确认权限为 0，过期授权返回 404 |
@@ -101,18 +112,18 @@ G1 未通过的直接原因：F05、F09、F16 失败；F10、T0 待复核；真�
 
 | 编号 | 级别 | 现象 | 证据 |
 |---|---|---|---|
-| D1 | P0 | 默认“工作区写入”预设下，工作区内 `write` 不请求审批；模型面板未渲染权限预设切换；`/permission` 未接入输入框。用户无法拒绝写文件 | 第一轮 T0:A:r1 的 `t0.json`、`t0.findings.json` |
-| D2 | P0 | DSH 子进程故障恢复后会话仍显示生成中，界面不可操作（6 次中 3 次） | 第一轮 H18 dsh-running r1/r2、dsh-before-ack r3 的 `h18.json`、`failure.png` |
+| D1 | P0 | 默认“工作区写入”预设下，工作区内 `write` 不请求审批，用户无法拒绝写文件。**已修复（直接会话）**：宿主工具门禁覆盖 DSH 原生 `write`/`edit`/`apply_patch`，规则未显式点名该工具时询问用户。**残留**：子 Agent 会话的原生写入仍不经门禁；模型面板的权限预设切换仍未渲染；`/permission` 未接入输入框 | 修复前：第一轮 T0:A:r1；修复后：验证 1 的 T0:A:r1 不再有 U06/S01，验证 3、4 的真实模型轮次仍有（子 Agent 写入） |
+| D2 | P0 | DSH 子进程故障恢复后会话仍显示生成中，界面不可操作（6 次中 3 次）。**已修复**：子进程退出时撤回待答复的审批与问题并把会话置为空闲 | 修复前：第一轮 H18；修复后：验证 1、2、3 的 H18 均为 18/18 |
 | D3 | P1 | 真实模型委派子 Agent 后，主轮没有最终答复 | 第一轮 T0:A 的 `t0.frames.json` |
 | D4 | 待复核 | 权限弹窗按钮被判不可操作，但实际可点击（检测器对“滚动可达”判定过严） | 第一轮 T0:A:r2 的 `t0.findings.json` |
-| D5 | P1 | 回车发送后相邻点击命中停止按钮，本轮在模型请求前被中止，没有答复 | 第二轮 F05 的 `case.json`（无 F05E 模型事件） |
+| D5 | P1 | 回车发送后相邻点击命中停止按钮，本轮在模型请求前被中止，没有答复。**已修复**：发送后 400ms 内的停止请求视为误触 | 修复前：第二轮 F05；修复后：验证 1 至 4 的 F05 均 3/3 通过 |
 | D6 | P1 | 非零退出的 shell 工具：事件账本 `status=completed`（output 含 `[exit code: 1]`），界面显示错误；工具调用在账本中用 `callID`、在界面用 part id，两者无法按 id 对齐 | 第二轮 F16 的 `case.json`（`f16Tools`） |
-| D8 | P0 | 计划审阅面板出现不稳定：宿主已有待答复问题时，界面可能只显示只读历史卡片，没有批准/修改入口；首轮出现后第二轮不再出现 | 第四轮 F09 的 `case.json`、`f09.*.png` |
+| D8 | P0 | 计划审阅面板出现不稳定：宿主已有待答复问题时，界面可能只显示只读历史卡片，没有批准/修改入口。**已修复**：轮次进行中用服务端待答复问题列表对账，问题请求从首轮起依赖对账结果 | 修复前：第四、五轮 F09；修复后：验证 4 的 F09 3/3 通过 |
 | D7 | 缺口 | 子任务级重试、Teams 任务操作、会话搜索/归档、Auto 模型、计划原稿与修订稿区分在打包渲染器中不存在 | `freeze/capabilities.csv` |
 
 ## 5. 未执行项
 
-- G1 的 12 项 F 用例均已执行；F09、F10 的失败原因见第 4 节。
+- G1 的 12 项 F 用例均已执行；F10 的待复核原因见第 4 节。
 - T1/T2/T4 真实模型路径、其余 F/N/P 项、D4/D6/D7 夹具、旧档升级、P01–P15、80 分钟长稳。
 - 真实系统选择器：需重启客户端使辅助功能权限生效后重跑 T0。
 
@@ -136,6 +147,34 @@ OCTO_REQUIRE_CLEAN=1 /tmp/octo-bun/bun ./e2e/octo/run.ts --plan=e2e/octo/freeze/
 
 ## 7. 下一步
 
-1. 修复 D1（工作区写入的审批门禁与权限预设入口）、D2（DSH 故障后的会话状态）、D5（发送后停止按钮的误触）、D6（账本与界面的工具状态和标识对齐），重打包后重跑 T0、H18、F05、F16。
-2. 重启客户端授予辅助功能后，用真实系统选择器重跑 T0（B 与 A）。
-3. 实现 F09、F10 与 T1/T2/T4 真实模型路径，再进入 G2 的其余 F/N/P 项与长稳。
+1. 修复 D1 残留（子 Agent 会话的原生写入门禁、权限预设入口）、D3（委派后主轮无最终答复）、D6（账本与界面的工具状态和标识对齐），重打包后重跑真实模型 T0 与 F16。
+2. 辅助功能权限对运行中的客户端仍未生效（`osascript` 被拒）；生效后用真实系统选择器重跑 T0（B 与 A）。
+3. 实现 T1/T2/T4 真实模型路径，再进入 G2 的其余 F/N/P 项与长稳。
+
+## 8. 修复验证（2027-01-01）
+
+### 8.1 修复内容
+
+| 缺陷 | 改动 | 位置 |
+|---|---|---|
+| D1 | 宿主工具门禁覆盖 DSH 原生 `write`/`edit`/`apply_patch`；授权路由接受这些工具；规则未显式点名该工具时强制询问（`nativeWriteRuleset`）；DSH 侧门禁名单同步 | `packages/opencode/src/runtime/approval.ts`、`tool-bridge.ts`、`packages/octo-tool-bridge/recovery.js` |
+| D2 | DSH 子进程退出时撤回该会话待答复的审批与问题，并把产品会话置为空闲 | `packages/opencode/src/runtime/service.ts` |
+| D5 | 发送后 400ms 内的停止请求视为误触 | `packages/app/octoapp/pages/make/index.tsx` |
+| D8 | 轮次进行中每秒用服务端待答复问题列表对账；已答复的问题不再被拉回；问题请求从首轮起依赖对账结果 | `packages/app/octoapp/utils/pending-questions.ts`、`pages/make/index.tsx`、`pages/insight/components/question-dock.tsx` |
+
+单元测试：`test/runtime/native-write-gate.test.ts`（5 项）、`octoapp/utils/pending-questions.test.ts` 与 `pending-questions.hook.test.ts`（6 项，需 `--conditions=browser`）；既有审批测试 16 项通过。
+
+### 8.2 验证结果
+
+| 验证 | 包 | 关键结果 |
+|---|---|---|
+| 1 | `8071bedf0` | F05 3/3；F09 revise 通过；H18 18/18；真实模型 T0:r1 不再有 U06/S01 |
+| 2 | `3dae5530c` | F05、F13 3/3；T0:B 通过（待复核）；H18 18/18 |
+| 3 | `0a6cb172d` | F09 revise 通过；deny-once、reconfirm 因用例流程（批准后已退出规划模式）失败；H18 18/18；真实模型三轮仍失败 |
+| 4 | `37e44579c` | F09 3/3；F05、F13 3/3；变体 23 通过、1 失败（F16）、2 待复核（F10、T0） |
+
+### 8.3 仍未解决
+
+- D1 残留：真实模型把写入委派给子 Agent 时，子会话的原生写入仍不经门禁（验证 3 的真实模型三轮仍出现 S01/U06）。
+- D3、D6、D7 与 D4（检测器待复核）见第 4 节。
+- 辅助功能权限未生效，T0 仍使用替换选择器。
