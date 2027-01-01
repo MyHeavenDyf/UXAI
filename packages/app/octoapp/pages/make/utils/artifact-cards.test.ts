@@ -87,13 +87,6 @@ describe("plain-text deliverable fallback", () => {
     expect(cards[0]!.content).toBe("")
   })
 
-  test("a bare file name after a creation phrase becomes a card", () => {
-    const cards = parseAllArtifactsFromText("已完成。我已读取需求.md，并在 output 目录中只新建了 T0-e4d424ce.md，其中写入：项目编号 ALPHA-71")
-    expect(cards).toHaveLength(1)
-    expect(cards[0]!.filePath).toBe("T0-e4d424ce.md")
-    expect(cards[0]!.type).toBe("markdown-document")
-  })
-
   test("ordinary prose that mentions a path stays prose", () => {
     expect(parseAllArtifactsFromText("我参考了 output/other.md 的写法")).toEqual([])
   })

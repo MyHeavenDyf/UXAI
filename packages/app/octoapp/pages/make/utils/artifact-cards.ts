@@ -65,7 +65,7 @@ export function extractLinkTitle(content: string): string {
  * turn into a card.
  */
 const PLAINTEXT_DELIVERABLE =
-  /(?:可打开的文件|文件已生成|已新建|新建了|已创建|创建了|已保存|保存了|生成的文件|生成了|已输出|输出到)[^\n]{0,24}?(?:[：:]\s*|\s+)`?([^\s`，。；、"'<>]+?\.[a-z0-9]{1,8})`?/gi
+  /(?:可打开的文件|文件已生成|已新建|已创建|已保存|生成的文件|已输出)[^\n]{0,24}?(?:[：:]\s*|\s+)`?([^\s`，。；、"'<>]+?\.[a-z0-9]{1,8})`?/gi
 
 function parsePlaintextDeliverables(text: string): Omit<OutputCard, "id" | "createdAt">[] {
   const cards: Omit<OutputCard, "id" | "createdAt">[] = []
