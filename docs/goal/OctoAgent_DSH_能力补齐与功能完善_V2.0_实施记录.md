@@ -1830,3 +1830,37 @@ button.octo-preview-entry
    - 纯展示，不改变消息内容与工具语义。
 
 **预期收益**：U05 是当前 12 样本中 3/4 的失败源（§57），增强后 A 类 T0 成功率预计可从 **58% 提升到 80% 以上**。
+
+---
+
+## 59. U05 精确根因：产品只识别 `<artifact>` 标签（本轮）
+
+**定位**（`packages/app/octoapp/pages/make/utils/artifact-cards.ts`）：
+
+```ts
+export function parseAllArtifactsFromText(text, options) {
+  if (!/<artifact/i.test(text)) return []   // ← 只认模型输出的 <artifact> 标签
+  …
+}
+```
+
+Make 页的交付件卡片**只来自模型输出的 `<artifact>` 标签**（配套 `createArtifactParser` / `scanArtifactHeaders` / `matchStreamingArtifacts` / `dedupeArtifactCards` / `autoSaveArtifact`）。
+
+**U05 失败时**：模型回复是**纯文本路径**（`可打开的文件：output/T0-xxx.md`），**没有 `<artifact>` 标签** → `parseAllArtifactsFromText` 直接返回 `[]` → 无卡片 → recorder 采不到 artifact 节点。
+
+### 59.1 增强点（精确）
+
+在 `parseAllArtifactsFromText`（或其调用处 `insight-turn.tsx`）增加**回退识别**：
+
+1. 从 assistant 文本提取工作区相对路径（`output/…`、`./…`，含扩展名）；
+2. 通过既有文件接口确认**文件实际存在**（避免把普通文本误判为交付件）；
+3. 存在则生成 `OutputCard`（与 `<artifact>` 卡片同一渲染路径），并 `dedupeArtifactCards` 去重（避免与标签卡片重复）；
+4. 纯展示，不改消息内容与工具语义。
+
+**预期收益**：U05 是 12 样本中 3/4 的失败源（§57），增强后 A 类 T0 成功率预计 **58% → 80%+**。
+
+### 59.2 未实施的理由
+
+- 该改动影响**所有会话**的交付件识别（误判/重复风险需产品权衡）；
+- 属**另一任务书**（端到端 V1.1/V2.0 的 T0 体验）范围；
+- 本轮已把根因定位到具体函数与行，可直接实施。
