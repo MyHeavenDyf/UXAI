@@ -1468,3 +1468,33 @@ M3 覆盖：安装包身份与包内资源、首次启动与三类进程、本�
 **基线轨迹**：887 / 27 → 906 / 8 → 914 / 8 → 918 / 4 → 920 / 2 → 925 / 5 → 922 / 11（间歇连环）→ **929 / 5**。
 
 **硬约束（本 HEAD）**：边界四件套 + 双栈 parity **13 pass / 0 fail**；`task-plan.ts` **2054 行**；SDK 与 schema 一致（重生成无 diff）；DSH 零改动。
+
+---
+
+## 48. 原生写入门禁回归的完整根因链与修复建议（本轮，未改他人代码）
+
+**基线 5 项失败中的 4 项**（`m13-a32-e2e`、`m13-a32-pause-edit`、`service.integration` 的 background entry 与 octo_insight）根因链已完整确证：
+
+1. **提交 `4b9c2dd11`（另一会话）同时引入两端门禁**：
+   - `packages/opencode/src/runtime/approval.ts`：`NATIVE_GATED_TOOLS = { bash, write, edit, apply_patch }`
+   - 插件端 `packages/octo-tool-bridge/recovery.js`：直接会话（非 parentSession）的这四类工具必须 `await confirm(exec)`，否则返回 `Tool not authorized`
+   - 宿主端 `packages/opencode/src/runtime/tool-bridge.ts`：`POST /runtime/tool/authorize` → `Approvals.request({ sessionId, toolName, callId }, { previous, signal, command, manual })`，**只有 `outcome === "allowed-once"` 才回 `confirmed: true`**
+2. **tool bridge 始终启用**：`service.ts:1065-1066` 启动 DSH 运行时时**总是注入** `OCTO_TOOL_BRIDGE_URL` / `OCTO_TOOL_BRIDGE_TOKEN`（插件端未设这两个变量才会禁用桥接）。
+3. **集成测试无人答复审批** → `confirmed: false` → `write` / `bash` 被拒 → 任务无法完成（`goal.phase` 停在 `active`；`octo_insight` 写 outputs 失败）。
+
+**决定性验证**（§37.2）：把 `recovery.js` 还原到门禁之前 → `m13-a32-e2e` **pass**、`octo_insight` **pass**。
+
+### 48.1 可执行修复建议（供门禁作者 / 用户选择，本轮未实施）
+
+| 方案 | 做法 | 影响 |
+|---|---|---|
+| **A. 测试侧** | 为受影响的集成用例**答复审批**（allow-once），例如在用例中订阅/答复 `Approvals` 请求 | 符合"用户批准"语义，且**保留门禁验证**；改动只在测试 |
+| **B. 宿主侧语义** | 明确 `Approvals.request` 在**无宿主 UI / 无人答复**时的默认策略（当前 = 拒绝）；若期望 runtime-only 保持 DSH 原有放行语义，需区分"有宿主 UI"与"无宿主 UI" | 需产品决定安全默认值 |
+| **C. 门禁范围** | 门禁只在**宿主明确要求审批**时拦截，而非无条件拦截直接会话的所有写工具 | 改动门禁语义，属提交作者决策 |
+
+**验证方式**：任一方案落地后重跑 `service.integration` + `m13-a32-e2e` + `m13-a32-pause-edit` 应恢复通过；全量基线应回到 **929 pass / 1 fail（仅 B17）**。
+
+### 48.2 备注
+
+- 门禁本身可能是**有意的产品行为**（让产品权限 UI 成为唯一决策点），本轮**未擅自回退或修改**他人提交。
+- 本轮我的改动（还原实验）已全部撤回，工作区与远端一致。
