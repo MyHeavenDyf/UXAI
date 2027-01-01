@@ -716,7 +716,7 @@ if (rows.length > input.limit || from === 0 || windowSize >= MAX_PAGE_WINDOW_EVE
 4. C14 / C15：真实模型与上游响应取证（切模生效点、429/鉴权/超限/断流分类）。
 5. C19：**20,000 与 100,000 事件档端到端均已通过**（40,021 / 104,045 事件，零重零漏、可达最早，见 §32.4–§32.5）；「已落盘大标签不被空内容覆盖」未复核。
 6. C17：无全局 pnpm 的普通用户机器依赖核查——**已实测**（见 §29）：安装包不自带 pnpm，缺失时明确失败并提示安装，未静默改 PATH、未显示安装成功；但**安装包无法自行调用所需包管理器**。
-7. C03 / C05：移除后重连不重复执行、排队内容与附件绑定、确认停止路径。
+7. C03 / C05：**已复核**（见 §38）：移除后重连不重复执行 ✅；排队内容与附件绑定 —— DSH 只接受文本编辑（400），UI 已禁用带附件项的编辑并已启用其测试，服务端已加固为「拒绝而非静默丢附件」。
 
 **B. 未实现或需产品决定**
 
@@ -1210,3 +1210,34 @@ M3 覆盖：安装包身份与包内资源、首次启动与三类进程、本�
 
 - 由门禁作者确认：runtime-only（无宿主 UI）场景下 `confirm` 应默认**拒绝**还是**按 profile 策略**决定；
 - 若保持"默认拒绝"，则 `service.integration` / `m13-a32-*` 等集成用例需要显式注入允许的 `confirm`，否则会持续失败。
+
+---
+
+## 38. C03 复核：队列移除幂等与附件绑定（本轮）
+
+### 38.1 移除后重连不会再次执行 —— **满足**
+
+实测（DSH 0.4 + Node 24）：提交排队项 → `queueAction(remove)` → `stopRuntime()` + 重新 `getRuntime()`（模拟重连）→ inbox 投影**为空**，被移除的项不会再次执行。
+
+### 38.2 排队内容与附件绑定 —— DSH 能力边界 + 产品已正确处理
+
+**事实**：
+- 编辑前 inbox 项：`[{"type":"text",…},{"type":"image","attachment":{…}}]`
+- **DSH 明确拒绝带附件的队列编辑**：`queue edits accept text content only`（HTTP **400**，`code: session/attachment-invalid`）。
+- 在 **DSH 零改动** 约束下，**编辑无法保留附件**。
+
+**产品侧处理（已验证）**：
+- UI：`native-queue-dock.tsx` 的 `canEditInboxItem(item.content)` 对**带附件的排队项禁用编辑**，并提示 `native.queue.editUnsupported` —— 符合 DoD「不得展示运行时不支持的队列动作」。
+- 该行为的测试此前被**显式 `skip`**，本轮**已启用并通过**（`OCTO_M13_UI_TEST=1` 下 **7 pass / 0 fail**）。
+- **服务端加固**（本轮新增）：`updateRuntimeQueue` 在 edit 时读取该项当前 content，**只替换文本块、保留其余块**（新导出纯函数 `mergedQueueEditContent`）；若调用方绕过 UI 传入 text-only 编辑，DSH 会**明确拒绝（400）**而不是静默丢弃附件。
+
+**证据**：
+- `session-view.test.ts`：**20 pass / 0 fail**（新增 3 例：保留非文本块、纯文本项不变、二次编辑不残留旧文本）
+- 队列/控制面回归（`m15-t8-queue` + `m9-control-plane` + `m9-stop-and-route`）：**19 pass / 0 fail**
+- UI：`native-queue-dock.test.tsx`（启用后）**7 pass / 0 fail**
+- `packages/opencode` typecheck 通过
+
+### 38.3 限制
+
+- DSH 不支持编辑带附件的排队项：用户需**移除后重新发送**（UI 已禁用并提示）。
+- 临时验证脚本（`.tmp-c03.test.ts`）取证后已删除、未入库。

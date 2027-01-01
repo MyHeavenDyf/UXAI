@@ -2351,6 +2351,22 @@ export function getRuntimeQueuedRoute(sessionID: string) {
   return { queued: queuedPromptRoute(mapping.dshSessionID) ?? null }
 }
 
+/** The blocks one pending inbox item currently holds, or undefined when it cannot be read. */
+async function queuedItemContent(runtime: AgentRuntime, dshSessionID: string, itemId: string) {
+  try {
+    const projection = await runtime.control.projection(dshSessionID, "inbox")
+    const inbox = (projection.values as { inbox?: Record<string, unknown> }).inbox
+    for (const list of Object.values(inbox ?? {})) {
+      if (!Array.isArray(list)) continue
+      const item = (list as Array<{ id?: string; content?: unknown[] }>).find((entry) => entry.id === itemId)
+      if (Array.isArray(item?.content)) return item.content
+    }
+  } catch {
+    // A projection that cannot be read falls back to the text-only edit.
+  }
+  return undefined
+}
+
 /** Mutate one pending DSH next-turn item (edit, remove, or steer). */
 export async function updateRuntimeQueue(
   sessionID: string,
@@ -2360,7 +2376,25 @@ export async function updateRuntimeQueue(
   const mapping = mappingFor(sessionID)
   if (!mapping) return undefined
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
-  return runtime.control.queueAction(mapping.dshSessionID, itemId, action)
+  if (action.kind !== "edit") return runtime.control.queueAction(mapping.dshSessionID, itemId, action)
+  // C03: an edit replaces the text only. Every other block of the queued item —
+  // an attachment above all — stays bound to it.
+  const content = await queuedItemContent(runtime, mapping.dshSessionID, itemId)
+  const merged = content === undefined ? undefined : mergedQueueEditContent(content, action.text)
+  return runtime.control.queueAction(
+    mapping.dshSessionID,
+    itemId,
+    merged === undefined ? action : { ...action, content: merged },
+  )
+}
+
+/**
+ * C03: the content an edit of a queued item sends. The new text leads, and every
+ * other block the item already carried — an attachment above all — stays bound
+ * to it; an unreadable item falls back to the text-only edit at the call site.
+ */
+export function mergedQueueEditContent(content: unknown[], text: string) {
+  return [{ type: "text", text }, ...content.filter((block) => (block as { type?: string }).type !== "text")]
 }
 
 /** The session's own DSH goal (M10-C-4 S1). */

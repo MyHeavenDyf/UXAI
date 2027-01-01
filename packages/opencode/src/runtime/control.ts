@@ -18,7 +18,8 @@ export type ControlFrame = { event: string; data: unknown }
 export type RuntimeQueueAction =
   | { kind: "remove" }
   | { kind: "steer" }
-  | { kind: "edit"; text: string }
+  /** `content` carries the whole edited item when the caller kept its other blocks. */
+  | { kind: "edit"; text: string; content?: unknown[] }
 
 /** One file a `workspace/changes` summary lists (M10-C-1). */
 export type WorkspaceChangedFile = {
@@ -333,7 +334,7 @@ export class ControlPlane {
       itemId,
       action:
         action.kind === "edit"
-          ? { kind: "edit", content: [{ type: "text", text: action.text }] }
+          ? { kind: "edit", content: action.content ?? [{ type: "text", text: action.text }] }
           : { kind: action.kind },
     })
   }

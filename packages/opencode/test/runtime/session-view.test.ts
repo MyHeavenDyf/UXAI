@@ -1,7 +1,31 @@
 import { describe, expect, test } from "bun:test"
 import { toWithParts } from "../../src/runtime/memory"
-import { needsSessionModelSelect, toolSourceOf } from "../../src/runtime/session-view"
+import { mergedQueueEditContent, needsSessionModelSelect, toolSourceOf } from "../../src/runtime/session-view"
 import { inspectMessages } from "../../src/server/routes/instance/message-inspect"
+
+describe("queued item edit", () => {
+  test("keeps every non-text block bound to the item", () => {
+    const content = [
+      { type: "text", text: "old" },
+      { type: "image", attachment: { attachmentId: "att-1", mediaType: "image/png", bytes: 12 } },
+      { type: "file", attachment: { attachmentId: "att-2" } },
+    ]
+    expect(mergedQueueEditContent(content, "new")).toEqual([
+      { type: "text", text: "new" },
+      { type: "image", attachment: { attachmentId: "att-1", mediaType: "image/png", bytes: 12 } },
+      { type: "file", attachment: { attachmentId: "att-2" } },
+    ])
+  })
+
+  test("a text-only item stays text-only", () => {
+    expect(mergedQueueEditContent([{ type: "text", text: "old" }], "new")).toEqual([{ type: "text", text: "new" }])
+  })
+
+  test("the old text never survives a second edit", () => {
+    const once = mergedQueueEditContent([{ type: "text", text: "old" }, { type: "image" }], "new")
+    expect(mergedQueueEditContent(once, "newer")).toEqual([{ type: "text", text: "newer" }, { type: "image" }])
+  })
+})
 
 describe("tool source", () => {
   test("an MCP tool names its server", () => {
