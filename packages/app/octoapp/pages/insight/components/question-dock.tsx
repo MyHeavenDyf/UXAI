@@ -1,5 +1,5 @@
 import { octoLog } from "@/utils/octo-log"
-import { For, Show, createMemo, onCleanup, onMount } from "solid-js"
+import { For, Show, createMemo, onCleanup, onMount, createSignal } from "solid-js"
 import { createStore } from "solid-js/store"
 import type { QuestionAnswer, QuestionRequest } from "@opencode-ai/sdk/v2"
 import { Button } from "@opencode-ai/ui/button"
@@ -610,12 +610,12 @@ export function InsightQuestionDock(props: { sessionID?: string }) {
   const sync = useSync()
   const language = useLanguage()
 
-  const answered = new Set<string>()
+  const [answered, setAnswered] = createSignal<ReadonlySet<string>>(new Set())
   const store = useReconciledQuestions({
     store: () => sync.data.question,
     sessionID: () => props.sessionID,
     active: () => !!props.sessionID && sync.data.session_status[props.sessionID]?.type === "busy",
-    answered: () => answered,
+    answered,
     list: async () => (await sdk.client.question.list()).data,
   })
 
@@ -645,7 +645,7 @@ export function InsightQuestionDock(props: { sessionID?: string }) {
     sdk.client.question
       .reply({ requestID: req.id, answers })
       .then((result) => {
-        if (!result.error) answered.add(req.id)
+        if (!result.error) setAnswered((previous) => new Set(previous).add(req.id))
         return finish(result.error ? "failure" : "success", result.error ? { reason: "request" } : {})
       })
       .catch((error) => { finish("failure", { reason: "request" }); fail(error) })
@@ -660,7 +660,7 @@ export function InsightQuestionDock(props: { sessionID?: string }) {
     sdk.client.question
       .reject({ requestID: req.id })
       .then((result) => {
-        if (!result.error) answered.add(req.id)
+        if (!result.error) setAnswered((previous) => new Set(previous).add(req.id))
         return finish(result.error ? "failure" : "success", result.error ? { reason: "request" } : {})
       })
       .catch((error) => { finish("failure", { reason: "request" }); fail(error) })

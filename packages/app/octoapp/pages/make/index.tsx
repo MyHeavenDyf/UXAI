@@ -8939,12 +8939,12 @@ const sessionMessagesLoaded = createMemo(() => {
     void handleSubmit()
   }
 
-  const answeredQuestions = new Set<string>()
+  const [answeredQuestions, setAnsweredQuestions] = createSignal<ReadonlySet<string>>(new Set())
   const questionStore = useReconciledQuestions({
     store: () => sync.data.question,
     sessionID: () => params.id,
     active: () => !!params.id && effectiveBusy(),
-    answered: () => answeredQuestions,
+    answered: answeredQuestions,
     list: async () => (await sdk.client.question.list()).data,
   })
 
@@ -9856,7 +9856,7 @@ onPreview={(url) => {
                         request={request}
                         currentSessionID={params.id}
                         onSubmitted={() => {
-                          answeredQuestions.add(request.id)
+                          setAnsweredQuestions((previous) => new Set(previous).add(request.id))
                           sync.session.sync(params.id!)
                         }}
                       />

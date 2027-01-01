@@ -11,11 +11,12 @@ import { createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 export function mergePendingQuestions(
   store: Record<string, QuestionRequest[] | undefined>,
   listed: ReadonlyArray<QuestionRequest | undefined>,
+  answered: ReadonlySet<string> = new Set(),
 ) {
   const merged: Record<string, QuestionRequest[] | undefined> = { ...store }
   const bySession = new Map<string, QuestionRequest[]>()
   for (const item of listed) {
-    if (!item?.id || !item.sessionID) continue
+    if (!item?.id || !item.sessionID || answered.has(item.id)) continue
     const bucket = bySession.get(item.sessionID) ?? []
     bucket.push(item)
     bySession.set(item.sessionID, bucket)
@@ -32,8 +33,12 @@ export function mergePendingQuestions(
 
 /**
  * The store's question buckets with the server's pending list merged in. While
- * `active` is true the list is polled every second (and once right away); ids the user already
- * answered are never brought back by a poll that raced the reply.
+ * `active` is true the list is polled every second (and once right away).
+ *
+ * The last list stays while no turn is running: a turn can flicker between
+ * busy and idle while it waits for an answer, and clearing on every idle
+ * moment would hide the dock again. Entries the user answered are dropped by
+ * the memo, and the next poll removes whatever the server no longer lists.
  */
 export function useReconciledQuestions(input: {
   store: () => Record<string, QuestionRequest[] | undefined>
@@ -44,19 +49,12 @@ export function useReconciledQuestions(input: {
 }) {
   const [listed, setListed] = createSignal<QuestionRequest[]>([])
   createEffect(() => {
-    if (!input.active() || !input.sessionID()) {
-      setListed([])
-      return
-    }
+    if (!input.active() || !input.sessionID()) return
     const poll = () => {
       input
         .list()
         .then((items) =>
-          setListed(
-            (items ?? []).filter(
-              (item): item is QuestionRequest => !!item?.id && !!item.sessionID && !input.answered().has(item.id),
-            ),
-          ),
+          setListed((items ?? []).filter((item): item is QuestionRequest => !!item?.id && !!item.sessionID)),
         )
         .catch(() => {})
     }
@@ -64,5 +62,5 @@ export function useReconciledQuestions(input: {
     const timer = setInterval(poll, 1000)
     onCleanup(() => clearInterval(timer))
   })
-  return createMemo(() => mergePendingQuestions(input.store(), listed()))
+  return createMemo(() => mergePendingQuestions(input.store(), listed(), input.answered()))
 }

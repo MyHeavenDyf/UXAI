@@ -22,6 +22,11 @@ describe("mergePendingQuestions", () => {
     expect(merged.ses_2?.map((item) => item.id)).toEqual(["q3"])
   })
 
+  test("never brings back a question the user already answered", () => {
+    const merged = mergePendingQuestions({ ses_1: [] }, [request("q1", "ses_1")], new Set(["q1"]))
+    expect(merged.ses_1?.map((item) => item.id) ?? []).toEqual([])
+  })
+
   test("keeps buckets sorted by id", () => {
     const merged = mergePendingQuestions({ ses_1: [request("q5", "ses_1")] }, [request("q2", "ses_1")])
     expect(merged.ses_1?.map((item) => item.id)).toEqual(["q2", "q5"])

@@ -348,6 +348,8 @@ async function f13(h: Harness): Promise<Outcome[]> {
       await expect(dialog).toBeVisible({ timeout: 60000 })
       const waiting = await h.capture()
       await h.shot("waiting")
+      // The product ignores a stop within 400 ms of the send (mis-click guard); a deliberate stop comes later.
+      await h.page.waitForTimeout(600)
       await h.stop()
       await expect(dialog).toBeHidden({ timeout: 15000 })
       await h.page.waitForTimeout(1500)
@@ -369,6 +371,7 @@ async function f13(h: Harness): Promise<Outcome[]> {
       await sendPrompt(h.client!, `请执行 shell 命令把 z 追加到 output/f13-c-${c}.log。运行编号 ${c}`)
       await expect(dialog).toBeVisible({ timeout: 60000 })
       stale = await h.pendingPermission()
+      await h.page.waitForTimeout(600)
       await h.stop()
       await expect(dialog).toBeHidden({ timeout: 15000 })
       await h.page.waitForTimeout(1500)
