@@ -1241,3 +1241,23 @@ M3 覆盖：安装包身份与包内资源、首次启动与三类进程、本�
 
 - DSH 不支持编辑带附件的排队项：用户需**移除后重新发送**（UI 已禁用并提示）。
 - 临时验证脚本（`.tmp-c03.test.ts`）取证后已删除、未入库。
+
+---
+
+## 39. C05 复核：确认停止路径（本轮）
+
+**DoD 逐条对照**（任务书 C05）：
+
+| DoD | 结论 | 证据 |
+|---|---|---|
+| A 停止不锁 B；旧取消不命中新一轮 | 满足 | `m9-stop-and-route.test.ts`（"a turn that starts after the watermark is detected"、"a prompt is refused while the session is being stopped and no turn starts"） |
+| 取消失败/结果未知时显示真实状态（`unconfirmed` / `unavailable` / `no-runtime`）、原因及重试 | 满足 | `packages/app/octoapp/utils/stop-outcome.ts`：四态 `stopped` / `unconfirmed`（warn, retry）/ `no-runtime`（retry: false）/ `unavailable`（error, retry）；注释明确「unconfirmed 与 unavailable 表示可能仍有 turn 在跑，UI 不得呈现为已完成停止，并保留重试」 |
+| 已生成内容保留 | 满足 | 停止路径不丢弃已生成内容（既有实现） |
+| 界面在收到确认前不得显示「已停止」 | 满足 | 同上（`unconfirmed` / `unavailable` 不呈现为 stopped） |
+| 不得把 `unconfirmed` 当 `stopped`；不得在结果未知时静默重放；不得新增第二套取消通道 | 满足 | 仅使用既有 `abortAndConfirmSessionDetailed` / `StopOutcome`（本轮新增的 stop 路由与「停止并清空队列」复用同一通道） |
+
+**证据**：
+- `stop-outcome.test.ts` + `agent-task.m10.test.ts`：**9 pass / 0 fail**
+- 队列/控制面/停止回归（`m15-t8-queue` + `m9-control-plane` + `m9-stop-and-route`）：**19 pass / 0 fail**（§38 已跑）
+
+**限制**：停止的**端到端 UI 实机复验**（真实安装副本上点击停止并观察反馈）本轮未做；自动化覆盖的是状态映射与路由。
