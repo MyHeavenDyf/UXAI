@@ -10,9 +10,12 @@ import { mcpQueryKey } from "@/context/global-sync"
 import { directoryKey } from "@/context/global-sync/utils"
 
 const statusLabels = {
+  connecting: "mcp.status.connecting",
   connected: "mcp.status.connected",
+  reconnecting: "mcp.status.reconnecting",
   failed: "mcp.status.failed",
   needs_auth: "mcp.status.needs_auth",
+  needs_client_registration: "mcp.status.needs_client_registration",
   disabled: "mcp.status.disabled",
 } as const
 

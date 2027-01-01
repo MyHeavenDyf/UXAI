@@ -723,7 +723,7 @@ if (rows.length > input.limit || from === 0 || windowSize >= MAX_PAGE_WINDOW_EVE
 1. C01：能力判定已统一并在任务详情消费；协作面板的团队/作业区已按"明确未开放才隐藏"门控（§24.3）。其余入口未门控。
 2. C04：会话列表入口已加（§24.2）。Insight 的授权/提问入口已具备。
 4. C10：写入口已开放（§24.1）；转派 / 取消指派、编辑内容、编辑依赖（含循环依赖拒绝）**已实现并提交**（`746c1a767`、`780cace1c`）。
-5. C18：**同名工具按来源区分已补齐**（见 §34）；MCP 认证更新 / 待授权状态仍按既有决策不接线。
+5. C18：**同名工具按来源区分已补齐**（§34）；**断连重试状态已接入 API 契约与 UI**（§40）；MCP 认证更新仍按既有决策不接线。
 6. C22：**详细堆栈按需查看已补齐**（产品侧错误，见 §35）；任务步骤（DSH agent 执行）的堆栈因 DSH 不记录而无法提供。
 7. C23：**根因已修**（presence 退出窗口后移除孤儿 overlay，见 §36）；**实机复验待做**。
 
@@ -1261,3 +1261,32 @@ M3 覆盖：安装包身份与包内资源、首次启动与三类进程、本�
 - 队列/控制面/停止回归（`m15-t8-queue` + `m9-control-plane` + `m9-stop-and-route`）：**19 pass / 0 fail**（§38 已跑）
 
 **限制**：停止的**端到端 UI 实机复验**（真实安装副本上点击停止并观察反馈）本轮未做；自动化覆盖的是状态映射与路由。
+
+---
+
+## 40. C18 补齐：断连重试状态接入契约与 UI（本轮）
+
+### 40.1 事实
+
+- **断连重试已存在**：`packages/opencode/src/mcp/reconnect.ts` 有完整重连循环（指数退避 `initialDelayMs * 2 ** (failedAttempts - 1)`、`maxAttempts`、终态错误计数），并在触发时**立即把状态写成 `reconnecting`**（注释：为防止 `tools()` 在重连期间继续返回旧 client）。
+- **但契约缺这一态**：`MCP.Status` union 只有 `connecting / connected / disabled / failed / needs_auth / needs_client_registration`；`reconnect.ts` 用 `status: Record<string, any>` **绕过类型**写入 `reconnecting` → API 契约与 SDK 都没有该状态。
+- **UI 标签不全**：`dialog-select-mcp.tsx` 的 `statusLabels` 只有 4 项（connected / failed / needs_auth / disabled），缺 `connecting`、`needs_client_registration`、`reconnecting` → 这些状态下**不显示任何标签**。
+
+### 40.2 修复
+
+1. `packages/opencode/src/mcp/index.ts`：新增 `StatusReconnecting`（`{ status: "reconnecting", error }`）并加入 `Status` union。
+2. **双栈自动同步**：Hono（`z.record(z.string(), MCP.Status.zod)`）与 httpapi（`Schema.Record(Schema.String, MCP.Status)`）**共用同一 `MCP.Status`**，无需分别改。
+3. **SDK 已重生成**（`packages/sdk/js/script/build.ts`）：`types.gen.ts` +6 行，含 `status: "reconnecting"`。
+4. UI：`statusLabels` 补齐 `connecting` / `needs_client_registration` / `reconnecting`；i18n（zh/en）新增 `mcp.status.reconnecting`。
+
+### 40.3 证据与硬约束
+
+- `packages/opencode` 与 `packages/app` typecheck 通过。
+- MCP 相关测试（`mcp-bridge.test.ts` + `fix-b18-mcp-bridge.test.ts`）：**13 pass / 0 fail**。
+- DSH 零改动 ✅；双栈 parity ✅（共用 schema）；SDK 重生成 ✅。
+
+### 40.4 工具发现刷新与认证更新
+
+- **工具发现刷新**：in-tree MCP 已有 `tools/list` 同步（`cacheMode: "refresh"`，两阶段安全替换）；DSH 侧 `dsh-mcp-client` 亦有 —— 无需产品侧补齐。
+- **认证更新**：`control.mcpAuthState / mcpAuthStart / mcpAuthFinish` 存在，但 app 的 `runtime-composition` **未接线**；按既有决策**保持不接线**（如需接线属产品决定）。
+- **未做**：MCP 状态的端到端 UI 实机复验（重连中标签的实际呈现）。

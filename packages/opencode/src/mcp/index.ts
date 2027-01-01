@@ -127,6 +127,16 @@ const StatusNeedsClientRegistration = Schema.Struct({
   error: Schema.String,
 }).annotate({ identifier: "MCPStatusNeedsClientRegistration" })
 
+/**
+ * C18: `reconnect.ts` writes this while it retries a lost connection, so the
+ * status map must carry it — otherwise the API drops the state and the product
+ * cannot show that a server is coming back.
+ */
+const StatusReconnecting = Schema.Struct({
+  status: Schema.Literal("reconnecting"),
+  error: Schema.String,
+}).annotate({ identifier: "MCPStatusReconnecting" })
+
 export const Status = Schema.Union([
   StatusConnecting,
   StatusConnected,
@@ -134,6 +144,7 @@ export const Status = Schema.Union([
   StatusFailed,
   StatusNeedsAuth,
   StatusNeedsClientRegistration,
+  StatusReconnecting,
 ])
   .annotate({ identifier: "MCPStatus", discriminator: "status" })
   .pipe(withStatics((s) => ({ zod: effectZod(s) })))

@@ -487,6 +487,7 @@ export const dict = {
 
   "mcp.status.connected": "已连接",
   "mcp.status.connecting": "连接中",
+  "mcp.status.reconnecting": "重连中",
   "mcp.status.failed": "失败",
   "mcp.status.needs_auth": "需要授权",
   "mcp.status.needs_client_registration": "需要客户端注册",

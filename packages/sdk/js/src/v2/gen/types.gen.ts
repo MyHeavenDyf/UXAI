@@ -1884,6 +1884,11 @@ export type McpStatusNeedsClientRegistration = {
   error: string
 }
 
+export type McpStatusReconnecting = {
+  status: "reconnecting"
+  error: string
+}
+
 export type McpStatus =
   | McpStatusConnecting
   | McpStatusConnected
@@ -1891,6 +1896,7 @@ export type McpStatus =
   | McpStatusFailed
   | McpStatusNeedsAuth
   | McpStatusNeedsClientRegistration
+  | McpStatusReconnecting
 
 export type McpUnsupportedOAuthError = {
   error: string

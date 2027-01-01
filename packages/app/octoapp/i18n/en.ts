@@ -473,6 +473,7 @@ export const dict = {
 
   "mcp.status.connected": "connected",
   "mcp.status.connecting": "connecting",
+  "mcp.status.reconnecting": "reconnecting",
   "mcp.status.failed": "failed",
   "mcp.status.needs_auth": "needs auth",
   "mcp.status.needs_client_registration": "needs client registration",
