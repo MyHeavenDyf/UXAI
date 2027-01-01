@@ -10,11 +10,16 @@ export type Client = {
 }
 
 export function launchPackaged(input: { exe: string; cwd: string; profile?: string; env: Record<string, string> }) {
+  // Same guard as in run.ts, for callers that build their own environment: an
+  // inherited ELECTRON_RUN_AS_NODE turns the installed app into a Node process
+  // that exits before any window opens.
+  const env = { ...input.env }
+  delete env.ELECTRON_RUN_AS_NODE
   return _electron.launch({
     executablePath: input.exe,
     cwd: input.cwd,
     args: input.profile ? ["--user-data-dir=" + input.profile] : [],
-    env: input.env,
+    env,
   })
 }
 
