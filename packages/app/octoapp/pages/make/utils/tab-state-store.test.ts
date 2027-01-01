@@ -647,3 +647,17 @@ describe("tab-state-store", () => {
     })
   })
 })
+
+describe("空态保存对已落盘大存档的影响", () => {
+  test("an empty save overwrites an already landed large archive", () => {
+    // 一个超过同步写入阈值的大存档:先落盘(同步元数据 + 空闲帧补写完整内容)。
+    const big = makeTab({ id: "big", content: "x".repeat(200_000) })
+    saveSessionTabs("s-empty", [big], "big")
+    flushPendingTabWrites()
+    expect(loadSessionTabs("s-empty")?.tabs.length).toBe(1)
+
+    // 切换/卸载兜底以空 tabs 调用 saveSessionTabs(allowEmpty=true)时,已落盘的大存档被清空。
+    saveSessionTabs("s-empty", [], null)
+    expect(loadSessionTabs("s-empty")?.tabs.length).toBe(0)
+  })
+})

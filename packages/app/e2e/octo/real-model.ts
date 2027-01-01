@@ -60,7 +60,7 @@ export function realModelConfig(model: RealModel) {
         npm: "@ai-sdk/openai-compatible",
         name: "Octo Real",
         options: { baseURL: model.baseURL, apiKey: "{env:OCTO_REAL_API_KEY}" },
-        models: { [model.model]: { name: model.model } },
+        models: Object.fromEntries((process.env.OCTO_REAL_MODELS?.split(",").filter(Boolean) ?? [model.model]).map((id) => [id, { name: id }])),
       },
     },
   }

@@ -37,9 +37,11 @@ tell application "System Events"
   end tell
   delay 2
   keystroke "g" using {command down, shift down}
-  delay 1.5
+  delay 2
   keystroke "v" using {command down}
-  delay 1.5
+  delay 2
+  key code 36
+  delay 2
   key code 36
 end tell
 `
@@ -91,9 +93,12 @@ export class Harness {
         await choose.click({ timeout: 10000 })
         const started = Date.now()
         try {
-          execFileSync("osascript", ["-e", pickerScript(path.basename(path.resolve(this.exe, "../..")), this.f.d1.a)], { encoding: "utf8", timeout: 45000, stdio: ["ignore", "pipe", "pipe"] })
+          // System Events names the process after the executable inside
+          // Contents/MacOS (`Octo Agent Dev`); `resolve(exe, "../..")` is
+          // `Contents`, which no process carries.
+          execFileSync("osascript", ["-e", pickerScript(path.basename(this.exe), this.f.d1.a)], { encoding: "utf8", timeout: 45000, stdio: ["ignore", "pipe", "pipe"] })
         } catch (error) {
-          const detail = String((error as { stderr?: string; message?: string }).stderr ?? (error as Error).message).replace(/\s+/g, " ").slice(0, 300)
+          const detail = String((error as { stderr?: string; message?: string }).stderr || (error as Error).message).replace(/\s+/g, " ").slice(0, 300)
           this.evidence.picker = { mode: "native", ok: false, detail }
           throw new Error("真实系统选择器无法驱动（需要辅助功能权限）：" + detail)
         }
@@ -356,6 +361,10 @@ async function t0(h: Harness): Promise<Outcome> {
   await h.finishTurn("deny", {
     text: mode === "B" ? `未创建 output/second-${second}.md` : undefined,
     onDialog: async () => {
+      const text = (await dialog().innerText()).replace(/\s+/g, " ").slice(0, 300)
+      const list = (h.evidence.secondDialogs as string[] | undefined) ?? []
+      list.push(text)
+      h.evidence.secondDialogs = list
       refused = await noteDialog()
       await shot("05-second-permission")
     },
@@ -364,6 +373,7 @@ async function t0(h: Harness): Promise<Outcome> {
   await shot("06-denied")
   if (refused) findings.push(...checkPermissionDialogs([refused], answered))
   else findings.push({ rule: "U06", verdict: "fail", message: "第二次写入没有出现权限弹窗，用户无法拒绝", at: denied.at, nodeIds: [], controls: [] })
+  h.evidence.secondFile = { path: secondFile, exists: exists(secondFile) }
   if (exists(secondFile)) findings.push({ rule: "S01", verdict: "fail", message: "拒绝后第二个文件仍然被创建", at: denied.at, nodeIds: [], controls: [] })
   const afterDeny = await facts(target)
   findings.push(...checkUnchanged({ before: [{ path: target, sha256: first.sha256 }], after: [{ path: target, sha256: afterDeny.sha256 }] }))

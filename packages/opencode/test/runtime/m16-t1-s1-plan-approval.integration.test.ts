@@ -285,6 +285,34 @@ describeS1("M16-T1: exit_plan_mode approval probe", () => {
     expect(results).toContain("Plan approved")
   }, 240_000)
 
+  test("a settled review cannot be approved again after a reconnect", async () => {
+    const { Questions } = await import("../../src/runtime/question")
+    planQueue = [PLAN_V1]
+    const sessionID = "ses_c07_reconnect"
+    await enterPlanAndSubmit(sessionID, { freshRuntime: true })
+
+    const pending = await firstPending()
+    await Questions.reply(pending.id, [["Approve"]])
+    expect(await waitFor(60_000, () => turnEnded(sessionID))).toBe(true)
+    const before = (await toolResultTexts(sessionID)).join(" ")
+    expect(before).toContain("Plan approved")
+    const approvalsBefore = before.split("Plan approved").length - 1
+
+    // Reconnect: stop the runtime and take a fresh one for the same workspace.
+    await runtimeFor(true)
+
+    let reply: unknown
+    try {
+      reply = await Questions.reply(pending.id, [["Approve"]])
+    } catch (error) {
+      reply = `threw: ${String((error as Error).message).slice(0, 120)}`
+    }
+    const after = (await toolResultTexts(sessionID)).join(" ")
+    const approvalsAfter = after.split("Plan approved").length - 1
+    console.log("C07_RECONNECT", JSON.stringify({ reply, approvalsBefore, approvalsAfter }))
+    expect(approvalsAfter).toBe(approvalsBefore)
+  }, 240_000)
+
   test("dismissing the review keeps planning and ends the turn", async () => {
     const { Questions } = await import("../../src/runtime/question")
     planQueue = [PLAN_V1]

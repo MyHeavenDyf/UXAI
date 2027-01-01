@@ -366,6 +366,7 @@ describeM13("M13 native collaboration panel", () => {
     try {
       await openPanel(root)
       expect(await waitFor(() => root.querySelector("[data-native-job]") !== null)).toBe(true)
+      expect(root.querySelector("[data-native-jobs-hint]")?.textContent).toContain("native.jobs.hint")
       expect(root.querySelector("[data-native-team-task]")).toBeNull()
       expect(root.querySelector("[data-native-team-member]")).toBeNull()
     } finally {

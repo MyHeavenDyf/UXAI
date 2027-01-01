@@ -4705,7 +4705,11 @@ const sessionMessagesLoaded = createMemo(() => {
   // 大存档在 tab-state-store 里是「同步元数据 + 空闲帧补写完整内容」,卸载路径必须
   // 同步 flush,否则补写永远不会发生(组件已卸载,空闲回调仍会跑但会与本次兜底竞争)。
   onCleanup(() => {
-    persistTabsFor(params.id, true)
+    // C19: an empty tab list at unload time is almost always a session switch in
+    // flight, not the user closing every tab — handleCloseTab saves that case
+    // explicitly. Saving the empty list here would overwrite an already landed
+    // large archive with empty content, so the unload path skips it.
+    persistTabsFor(params.id)
     flushPendingTabWrites()
   })
   onCleanup(() => {

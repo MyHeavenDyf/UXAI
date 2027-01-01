@@ -10,6 +10,7 @@ import {
 } from "@/utils/runtime-capability-state"
 import { optionalRuntimeComposition } from "./agent-topology"
 import { useTaskText } from "./text"
+import { readBeacons } from "@/pages/insight/lib/error-beacon"
 
 export type AgentInspectorProps = {
   instance: RuntimeAgentInstance
@@ -49,6 +50,16 @@ const redact = (value: string) =>
       .replace(/(Bearer\s+)[A-Za-z0-9._-]+/gi, "$1***")
       .replace(/((?:api[_-]?key|token|secret|password)\s*[:=]\s*)\S+/gi, "$1***"),
     200,
+  )
+
+/** The same masking as `redact`, with room for a whole stack. */
+const redactStack = (value: string) =>
+  clip(
+    value
+      .replace(/sk-[A-Za-z0-9_-]{8,}/g, "sk-***")
+      .replace(/(Bearer\s+)[A-Za-z0-9._-]+/gi, "$1***")
+      .replace(/((?:api[_-]?key|token|secret|password)\s*[:=]\s*)\S+/gi, "$1***"),
+    2000,
   )
 
 /**
@@ -152,6 +163,20 @@ export function AgentInspector(props: AgentInspectorProps): JSX.Element {
     })
   }
   const [copied, setCopied] = createSignal(false)
+  /**
+   * C22: the detailed stack is on demand only. It reads the product's own
+   * error beacons (uncaught errors and boundary crashes) and never shows a
+   * response body, which could carry message text.
+   */
+  const [showStack, setShowStack] = createSignal(false)
+  const stackBeacons = createMemo(() => {
+    if (!showStack()) return []
+    try {
+      return readBeacons().slice(-5).reverse()
+    } catch {
+      return []
+    }
+  })
   let copyTimer: ReturnType<typeof setTimeout> | undefined
   onCleanup(() => {
     if (copyTimer !== undefined) clearTimeout(copyTimer)
@@ -336,6 +361,53 @@ export function AgentInspector(props: AgentInspectorProps): JSX.Element {
           style={{ color: "var(--octo-text-tertiary, #9a9a9a)", "font-size": "11px", "margin-top": "2px" }}
         >
           {t("task.inspector.capabilities")} {capabilitySummary()}
+        </div>
+        <div style={{ "margin-top": "2px" }}>
+          <button
+            type="button"
+            data-agent-inspector-stack-toggle
+            onClick={() => setShowStack((value) => !value)}
+            style={{ "font-size": "11px", color: "var(--octo-text-tertiary, #9a9a9a)", cursor: "pointer" }}
+          >
+            {showStack() ? t("task.inspector.stackHide") : t("task.inspector.stackToggle")}
+          </button>
+          <Show when={showStack()}>
+            <div data-agent-inspector-stack style={{ "margin-top": "4px" }}>
+              <Show
+                when={stackBeacons().length > 0}
+                fallback={
+                  <div style={{ color: "var(--octo-text-tertiary, #9a9a9a)", "font-size": "11px" }}>
+                    {t("task.inspector.stackEmpty")}
+                  </div>
+                }
+              >
+                <For each={stackBeacons()}>
+                  {(beacon) => (
+                    <div data-agent-inspector-stack-item style={{ "margin-top": "4px" }}>
+                      <div style={{ color: "var(--octo-text-tertiary, #9a9a9a)", "font-size": "11px" }}>
+                        {t("task.inspector.stackType")} {beacon.type}
+                      </div>
+                      <Show when={beacon.message}>
+                        <div style={{ "font-size": "11px" }}>{redact(beacon.message ?? "")}</div>
+                      </Show>
+                      <Show when={beacon.stack}>
+                        <pre
+                          style={{
+                            "font-size": "10px",
+                            "white-space": "pre-wrap",
+                            "word-break": "break-all",
+                            "margin": "2px 0 0",
+                          }}
+                        >
+                          {redactStack(beacon.stack ?? "")}
+                        </pre>
+                      </Show>
+                    </div>
+                  )}
+                </For>
+              </Show>
+            </div>
+          </Show>
         </div>
         <Show when={lastSucceededStep()}>
           {(step) => (

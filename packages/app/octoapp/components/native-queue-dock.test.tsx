@@ -258,7 +258,7 @@ describe("M13 native queue dock", () => {
     }
   })
 
-  skip("disables edit for a queue item with an attachment", async () => {
+  test("disables edit for a queue item with an attachment", async () => {
     queue = [
       {
         id: "user-att",

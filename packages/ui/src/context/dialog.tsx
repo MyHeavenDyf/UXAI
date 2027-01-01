@@ -48,6 +48,22 @@ export function neutralizeOrphanDialogOverlays(root: ParentNode = document): num
   return overlays.length
 }
 
+/**
+ * C23: neutralizing keeps the node, so the trigger sequence still leaves an
+ * element behind. Once the presence exit window has passed, an overlay that is
+ * still mounted has no owner left and is removed. Kobalte's own cleanup uses
+ * `element.remove()`, which is a no-op on a detached node, so removing here
+ * cannot break a later cleanup.
+ */
+export function removeOrphanDialogOverlays(root: ParentNode = document): number {
+  const overlays = root.querySelectorAll<HTMLElement>('[data-component="dialog-overlay"]')
+  overlays.forEach((overlay) => overlay.remove())
+  return overlays.length
+}
+
+/** Presence exits are short; this is the window after which a mounted overlay is an orphan. */
+const ORPHAN_REMOVE_DELAY = 300
+
 function init() {
   const [active, setActive] = createSignal<Active | undefined>()
   const timer = { current: undefined as ReturnType<typeof setTimeout> | undefined }
@@ -81,7 +97,12 @@ function init() {
       lock.value = false
       // C23: nothing is open any more, so a surviving overlay is an orphan that
       // would keep intercepting clicks.
-      if (!active()) neutralizeOrphanDialogOverlays()
+      if (!active()) {
+        neutralizeOrphanDialogOverlays()
+        setTimeout(() => {
+          if (!active()) removeOrphanDialogOverlays()
+        }, ORPHAN_REMOVE_DELAY)
+      }
     }, 100)
   }
 
@@ -109,6 +130,14 @@ function init() {
     // C23: the disposed dialog can leave its overlay behind; the new dialog
     // mounts its own, and a leftover one would stack a second blocking layer.
     neutralizeOrphanDialogOverlays()
+    setTimeout(() => {
+      // The new dialog owns its own overlay by now; whatever is still mounted
+      // belongs to the disposed one.
+      const overlays = document.querySelectorAll<HTMLElement>('[data-component="dialog-overlay"]')
+      overlays.forEach((overlay) => {
+        if (overlay.getAttribute("data-orphan") === "true") overlay.remove()
+      })
+    }, ORPHAN_REMOVE_DELAY)
 
     if (timer.current !== undefined) {
       clearTimeout(timer.current)

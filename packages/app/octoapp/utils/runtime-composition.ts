@@ -803,7 +803,11 @@ export function useRuntimeComposition(sdk?: { readonly directory: string }) {
       )
     },
     sessionTools(sessionID: string) {
-      return request<{ live: boolean; tools?: string[] }>(
+      return request<{
+        live: boolean
+        tools?: string[]
+        sources?: Record<string, { kind: "mcp"; server: string } | { kind: "builtin" }>
+      }>(
         `/experimental/runtime/session/${encodeURIComponent(sessionID)}/tools`,
       )
     },

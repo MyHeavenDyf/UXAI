@@ -29,6 +29,10 @@ export function JobSection(props: {
       onToggle={props.onToggle}
       t={props.t}
     >
+      {/* C12: say what a job is not — a session or a scheduled task — and that it is process-local. */}
+      <p class="octo-collab-row-note" data-native-jobs-hint>
+        {props.t("native.jobs.hint")}
+      </p>
       <For each={visibleRows(props.jobs, props.expanded)}>
         {(entry) => (
           <div class="octo-collab-row" data-native-job>
