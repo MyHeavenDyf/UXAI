@@ -143,6 +143,42 @@ const mount = (props: Partial<Parameters<typeof AgentInspector>[0]>) => {
 }
 
 describe("agent inspector", () => {
+  test("C22 shows the detailed stack only on demand, redacted and without a response body", async () => {
+    globalThis.localStorage?.setItem(
+      "octo:insight:error-beacons",
+      JSON.stringify([
+        {
+          ts: 1,
+          type: "uncaught",
+          message: "boom with token=abcd1234",
+          stack: "at a\nat b sk-live-abcdefgh12345",
+          body: "secret response body",
+        },
+      ]),
+    )
+    const { root, dispose } = mount({ instance, plans: [plan] })
+    try {
+      expect(root.querySelector("[data-agent-inspector-stack]")).toBeNull()
+      const toggle = root.querySelector("[data-agent-inspector-stack-toggle]") as HTMLButtonElement | null
+      expect(toggle?.textContent).toContain("查看详细堆栈")
+      toggle?.click()
+      await Promise.resolve()
+      const stack = root.querySelector("[data-agent-inspector-stack]")?.textContent ?? ""
+      expect(stack).toContain("uncaught")
+      expect(stack).toContain("token=***")
+      expect(stack).toContain("sk-***")
+      expect(stack).not.toContain("abcd1234")
+      expect(stack).not.toContain("sk-live-abcdefgh12345")
+      // A response body could carry message text, so it is never shown.
+      expect(stack).not.toContain("secret response body")
+      expect(toggle?.textContent).toContain("收起详细堆栈")
+    } finally {
+      dispose()
+      root.remove()
+      globalThis.localStorage?.removeItem("octo:insight:error-beacons")
+    }
+  })
+
   test("C22 shows a redacted failure reason and a copyable diagnostic id", () => {
     const { root, dispose } = mount({
       instance: {

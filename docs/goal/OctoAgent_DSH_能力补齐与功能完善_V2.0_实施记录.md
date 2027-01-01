@@ -724,7 +724,7 @@ if (rows.length > input.limit || from === 0 || windowSize >= MAX_PAGE_WINDOW_EVE
 2. C04：会话列表入口已加（§24.2）。Insight 的授权/提问入口已具备。
 4. C10：写入口已开放（§24.1）；转派 / 取消指派、编辑内容、编辑依赖（含循环依赖拒绝）**已实现并提交**（`746c1a767`、`780cace1c`）。
 5. C18：**同名工具按来源区分已补齐**（见 §34）；MCP 认证更新 / 待授权状态仍按既有决策不接线。
-6. C22：原始堆栈按需查看（计划步骤的尝试错误与证据已可展开查看；运行时版本与最近成功步骤已补）。
+6. C22：**详细堆栈按需查看已补齐**（产品侧错误，见 §35）；任务步骤（DSH agent 执行）的堆栈因 DSH 不记录而无法提供。
 7. C23：Kobalte presence 根因未修（已缓解）。
 
 **C. 交付状态**
@@ -1113,3 +1113,33 @@ M3 覆盖：安装包身份与包内资源、首次启动与三类进程、本�
 **限制**：
 - server 名按**第一个** `__` 切分（假设 server 名不含双下划线）；若出现含 `__` 的 server 名会截断。
 - 「MCP 认证更新 / 待授权状态」仍按既有决策不接线；断连重试、工具发现刷新等 C18 其余子项未在本轮处理。
+
+---
+
+## 35. C22 补齐：详细堆栈按需查看（本轮）
+
+**此前状态**：诊断面板已有脱敏失败原因、实际模型、当前阶段、最近成功步骤、运行时版本与可复制诊断编号，但**详细堆栈无法查看**（服务端未暴露）。
+
+### 35.1 实现（纯产品侧，未改 DSH / 服务端）
+
+- **数据源**：产品已有的 `pages/insight/lib/error-beacon` —— 出错那一刻同步写 localStorage（环形 5 条），记录未捕获异常与整页崩的 `message` + `stack`（各截断 2000），以及 HTTP 4xx/5xx 的 `status` / `url` / `body`。
+- **UI**：`agent-inspector.tsx` 新增「查看详细堆栈 / 收起详细堆栈」按钮，**默认折叠**；展开后列出最近 5 条的 `type`、`message`、`stack`。
+- **脱敏**：复用既有 `redact` 的掩码规则（`sk-…`、`Bearer …`、`api_key/token/secret/password`），堆栈用同一规则 + 2000 字符上限。
+- **不展示响应体**：beacon 的 `body` 可能携带正文，**一律不显示**（C22 约束：不得输出凭据或完整正文）。
+- i18n：`task.inspector.stackToggle` / `stackHide` / `stackEmpty` / `stackType` 三处同步（`text.ts` / `zh.ts` / `en.ts`）。
+
+### 35.2 关键限制（如实记录）
+
+- **DSH 不把错误堆栈写入事件日志**：`dsh-agent-loop` 明确只复制 `turn/end` 记录的字段，并注释说明 Node 的 `stack` 会被 `Session.append` 记录或因非 JSON 被拒。
+  → 因此**任务步骤失败（由 DSH agent 执行）的堆栈拿不到**；本实现覆盖的是**产品侧错误**（未捕获异常、整页崩）。计划步骤仍可展开查看尝试错误消息与证据（既有能力）。
+- HTTP 类 beacon 无 `message`/`stack`，仅显示类型；响应体不展示。
+
+### 35.3 证据
+
+- `agent-inspector.test.tsx`：**6 pass / 0 fail**（新增「shows the detailed stack only on demand, redacted and without a response body」：默认不渲染、展开后脱敏、**不出现响应体**、按钮文案切换）。
+- i18n 同步测试 `task-center-a11y-i18n.m10.test.tsx` 通过（与 inspector 合计 **16 pass / 1708 断言**）。
+- `packages/app` `bun typecheck` 通过。
+
+### 35.4 硬约束核对
+
+- DSH 零改动 ✅；无服务端 schema 变更（纯 UI）✅；无需 SDK 重生成 ✅；不改 onboarding ✅；诊断不输出凭据/正文 ✅。
