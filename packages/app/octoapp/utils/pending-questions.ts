@@ -32,7 +32,7 @@ export function mergePendingQuestions(
 
 /**
  * The store's question buckets with the server's pending list merged in. While
- * `active` is true the list is polled every two seconds; ids the user already
+ * `active` is true the list is polled every second (and once right away); ids the user already
  * answered are never brought back by a poll that raced the reply.
  */
 export function useReconciledQuestions(input: {
@@ -48,7 +48,7 @@ export function useReconciledQuestions(input: {
       setListed([])
       return
     }
-    const timer = setInterval(() => {
+    const poll = () => {
       input
         .list()
         .then((items) =>
@@ -59,7 +59,9 @@ export function useReconciledQuestions(input: {
           ),
         )
         .catch(() => {})
-    }, 2000)
+    }
+    poll()
+    const timer = setInterval(poll, 1000)
     onCleanup(() => clearInterval(timer))
   })
   return createMemo(() => mergePendingQuestions(input.store(), listed()))

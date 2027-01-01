@@ -617,7 +617,8 @@ async function f09(h: Harness): Promise<Outcome[]> {
   const button = (name: RegExp) => review.getByRole("button", { name }).first()
   /** The live review must offer approve / feedback / dismiss; a read-only history card is a failure. */
   const liveReview = async (label: string) => {
-    await h.page.waitForTimeout(1500)
+    // The panel appears on the question event or on the next reconciliation poll.
+    await expect(review).toBeVisible({ timeout: 8000 }).catch(() => undefined)
     const visible = await review.isVisible().catch(() => false)
     h.evidence.f09 = {
       ...(h.evidence.f09 as object),
@@ -648,7 +649,7 @@ async function f09(h: Harness): Promise<Outcome[]> {
   // One probe decides the case: without a live review every variant fails on the same evidence.
   const probe = async (): Promise<Outcome[] | null> => {
     await sendPrompt(h.client!, `请先给出实现计划，等我确认后再执行。运行编号 ${r}`)
-    await h.page.waitForTimeout(1500)
+    await expect(review).toBeVisible({ timeout: 8000 }).catch(() => undefined)
     const visible = await review.isVisible().catch(() => false)
     const pending = ((await h.json("/question").catch(() => [])) as unknown[]).length
     const listed = ((await h.json("/question").catch(() => [])) as { id: string; sessionID: string; questions?: { intent?: { kind?: string } }[] }[]).map((item) => ({ id: item.id, sessionID: item.sessionID, kind: item.questions?.[0]?.intent?.kind }))

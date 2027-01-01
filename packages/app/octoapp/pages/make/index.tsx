@@ -7255,8 +7255,9 @@ const sessionMessagesLoaded = createMemo(() => {
   async function halt() {
     // The send button becomes the stop button as soon as a turn starts, so the
     // second click of a double click — or a click right after Enter — used to
-    // abort the turn the user had just sent (F05).
-    if (Date.now() - lastSendAt < 1000) return
+    // abort the turn the user had just sent (F05). The window is short: a
+    // deliberate stop while a permission dialog is already open must go through.
+    if (Date.now() - lastSendAt < 400) return
     const childId = activePlanForCurrentSession()
     if (childId && childBusy()) {
       tracker.interaction({ module: "design", name: "stop-generation" })
