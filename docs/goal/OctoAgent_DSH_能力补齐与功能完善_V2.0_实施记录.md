@@ -715,7 +715,7 @@ if (rows.length > input.limit || from === 0 || windowSize >= MAX_PAGE_WINDOW_EVE
 3. C13：DSH / Service / Electron × 写入前、写入后未确认的六组合取证。
 4. C14 / C15：真实模型与上游响应取证（切模生效点、429/鉴权/超限/断流分类）。
 5. C19：20,003 / 100,000 事件端到端可达性与零重零漏。
-6. C17：无全局 pnpm 的普通用户机器依赖核查。
+6. C17：无全局 pnpm 的普通用户机器依赖核查——**已实测**（见 §29）：安装包不自带 pnpm，缺失时明确失败并提示安装，未静默改 PATH、未显示安装成功；但**安装包无法自行调用所需包管理器**。
 7. C03 / C05：移除后重连不重复执行、排队内容与附件绑定、确认停止路径。
 
 **B. 未实现或需产品决定**
@@ -882,3 +882,43 @@ M3 覆盖：安装包身份与包内资源、首次启动与三类进程、本�
 - 无人答复的审批有界（超时拒绝、无残留）、always-allow 不覆盖 preset deny、过期确认需重新一次性决定、取消的会话以关闭方式失败其待批审批、执行者身份隔离（两个 runtime 各自记录）。
 
 **仍未覆盖**（需实机）：**双击 / 重连 / 多窗口只能产生一次有效批准**。现有自动化只在单会话内验证「已结算审阅不可再答复」，没有跨窗口与重连场景；未新增用例（避免超出本任务书范围），按任务书口径记为**待实机取证**。
+
+---
+
+## 29. C17 复验：无全局 pnpm 的普通用户机器（本轮实测）
+
+**方法**：用**安装副本内的 DSH**（`/tmp/octo-h18/Octo Agent Dev.app/Contents/Resources/dsh/.../bin.js` + 包内 Node 24.23.0），在**隔离且无 pnpm 的环境**（`env -i HOME=/tmp/c17home PATH=/usr/bin:/bin`）执行插件安装。
+
+### 29.1 事实
+
+- **安装包不自带 pnpm**：`Contents/Resources` 只有 `dsh/`、`node/`、`plugin-sdk/`、`runtime-plugins/`（7 个插件）与 `runtime-manifest.json`，没有任何 `pnpm*`。
+- 实测输出（`plugin --profile c17 add <pkg>`）：
+  ```
+  dsh: initialized profile c17 at /tmp/c17home/.dsh/profiles/c17
+  Command failed with ENOENT: pnpm add '<pkg>'
+  spawn pnpm ENOENT
+  dsh: pnpm was not found; install pnpm and make it available on PATH.
+  dsh: plugin command failed; diagnostics: .../profiles/c17/.plugin-manager/logs/operation-*/pnpm.log
+  ```
+  退出码 **127**。
+- **未静默修改用户 PATH**：隔离 HOME 下只生成了 `.dsh/profiles/c17`（profile 初始化），没有任何系统目录写入。
+- **未显示安装成功**：命令以非 0 退出并明确失败，且给出诊断日志路径。
+
+### 29.2 对照任务书 C17 DoD
+
+| DoD | 结论 |
+|---|---|
+| 依赖缺失时不得显示安装成功 | **满足**（退出码 127 + 明确失败文案） |
+| 不得静默修改用户系统 PATH | **满足**（未改动 PATH、未写系统目录） |
+| **在无全局 pnpm 的普通用户机器上核查安装包能否实际调用所需包管理器** | **不能**——安装包不自带 pnpm，普通用户必须自行安装 pnpm 才能装插件 |
+| 优先复用产品已批准的内置依赖 | **未满足**——产品未内置 pnpm（当前只内置 DSH + Node + 7 个插件） |
+
+### 29.3 产品侧失败分类链路
+
+- DSH 插件管理器的安装结果 schema 含 `kind: "pnpm-missing"`；
+- 产品 `packages/app/octoapp/utils/plugin-install-failure.ts` 将 `kind` 映射到 `settings.plugins.install.failure.pnpm-missing`（另有 timeout / not-found / network / disk-full / permission / build-blocked / integrity）。
+- **未实机验证**该 i18n 文案在安装副本 UI 上的最终呈现（本次只验证到 DSH 层与分类映射）。
+
+### 29.4 可选改进（需产品决定，本轮未做）
+
+在 `stage-runtime-resources.ts` 内置 pnpm，并通过插件管理器的 `pnpmCommand` / `profile.packageManager` 指向包内路径，使普通用户无需安装开发工具即可装插件（符合「优先复用产品已批准的内置依赖」）。代价：安装包体积增加（pnpm 约 10–20 MB）与随包分发策略；**属打包与依赖策略变更，未擅自实施**。
