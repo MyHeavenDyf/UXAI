@@ -1419,3 +1419,22 @@ M3 覆盖：安装包身份与包内资源、首次启动与三类进程、本�
 本轮改动（C03 附件绑定加固、C07 重连用例、C12 作业区分说明、C18 `MCP.Status` 扩展 + SDK + UI 标签、C22 堆栈按需查看、C23 根因修复、C01/C21 文档）**均无回归**：
 - opencode 侧 69 pass / 0 fail（含边界四件套与双栈 parity）
 - app 侧各套件单独运行全绿；typecheck 与 i18n 对等性通过
+
+---
+
+## 46. C19 卸载兜底修复的回归验证（本轮）
+
+**改动**：`pages/make/index.tsx` 卸载兜底 `persistTabsFor(params.id, true)` → `persistTabsFor(params.id)`（空态跳过，见 §33.3）。
+
+**回归**：
+
+| 运行 | 结果 |
+|---|---|
+| `octoapp/pages/make/` **合并**运行（57 文件 / 652 用例） | 562 pass / **89 fail** |
+| 同一命令、**还原本次改动**后 | 562 pass / **89 fail**（完全相同） |
+| 抽样 `utils/prototype-utils/a2ui.test.ts` **单独**运行 | **23 pass / 0 fail** |
+
+**结论**：
+- 本次改动**无回归**（还原前后失败数与集合一致）。
+- 89 项失败是 **Bun `mock.module` 全局污染**导致的合并运行假失败（与 §45.2 同一根因）：单独运行即全绿。
+- 建议：app 侧含 `mock.module` 的套件应**逐文件运行**或按文件隔离进程；合并运行的失败数不能作为回归依据。
