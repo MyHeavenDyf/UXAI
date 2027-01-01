@@ -37,9 +37,11 @@ tell application "System Events"
   end tell
   delay 2
   keystroke "g" using {command down, shift down}
-  delay 1.5
+  delay 2
   keystroke "v" using {command down}
-  delay 1.5
+  delay 2
+  key code 36
+  delay 2
   key code 36
 end tell
 `
