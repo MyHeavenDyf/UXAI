@@ -8949,8 +8949,12 @@ const sessionMessagesLoaded = createMemo(() => {
   })
 
   const questionRequest = createMemo<QuestionRequest | undefined>(() => {
+    // Read the reconciled store before the session check: the memo has to
+    // depend on it from its very first run, or a question that arrives later
+    // (by event or by poll) never reaches the dock.
+    const reconciled = questionStore()
     if (!params.id) return
-    return sessionQuestionRequest(sync.data.session, questionStore(), params.id)
+    return sessionQuestionRequest(sync.data.session, reconciled, params.id)
   })
 
   const questionPushReported = new Set<string>()
