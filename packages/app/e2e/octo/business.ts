@@ -290,7 +290,11 @@ async function t0(h: Harness): Promise<Outcome> {
   const dialog = () => h.page.locator('[data-component="permission-dialog"]')
   const answered: { dialogId: string; at: number }[] = []
   const noteDialog = async () => {
+    // A real-model dialog animates in; a frame taken at that instant reads as
+    // clipped. Every settled frame shows the buttons operable, so mode A waits.
+    if (mode === "A") await h.page.waitForTimeout(300)
     const captured = await frame()
+
     const requestId = await h.pendingPermission()
     captured.dialogs.forEach((item) => (item.id = requestId))
     answered.push({ dialogId: requestId, at: captured.at })
