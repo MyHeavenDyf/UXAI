@@ -741,16 +741,17 @@ if (rows.length > input.limit || from === 0 || windowSize >= MAX_PAGE_WINDOW_EVE
 ### 25.1 构建与安装
 
 - 暂存运行时：`OCTO_DSH_SOURCE=.tmp/dsh04p/node_modules`（pnpm 安装的 DSH 0.4.0-rc.2）+ `OCTO_NODE_BIN=Node 24.23.0 arm64` → `packages/desktop/runtime`（7 个插件齐全）。
-- `bun run build` 成功；`resources/build-info.json` 记录 commit `7d43dc89b`、`dirty=false`、`dsh=0.4.0-rc.2`。
-- `bun run package` 成功 → `packages/desktop/dist/octo-desktop-mac-arm64.dmg`（469,084,531 字节，**未签名**，dev 渠道）与同名 zip；sha256 `409151892f6e89a1e8bf35e6f91574f2b8e32425c78a61c41e3dcfde243ff3ae`。
+- `bun run build` 成功；`resources/build-info.json` 记录 commit `fdf680401`（= 最终推送的 HEAD）、`dirty=false`、`dsh=0.4.0-rc.2`。
+- `bun run package` 成功 → `packages/desktop/dist/octo-desktop-mac-arm64.dmg`（469,083,057 字节，**未签名**，dev 渠道）与同名 zip；sha256 `31aaa02a47f65cccfc70231b7400daa601755966aa756bd36691199805a875dc`。
+- 与另一会话的提交 rebase 合并后**重新构建打包并重跑**了下面全部验收，保证包内 commit 与最终 HEAD 一致、证据可复验。
 
 ### 25.2 验收结果（证据类别均为 **B：受控模型**）
 
 | 项 | 结果 | 证据 |
 |---|---|---|
 | M3 本机安装包验收（G1 / B / P0） | **12 步全部 passed**，exit 0 | `packaged-M3/m3.installer.ts-M3-installer-acceptance/m3.json` |
-| `packaged:H18:desktop:running`（U2 / darwin-arm64） | **passed**，7 断言 | `packaged-H18-desktop-running/.../h18.json` + trace |
-| `packaged:H18:desktop:before-ack`（U2 / darwin-arm64） | **passed**，7 断言 | `packaged-H18-desktop-before-ack/.../h18.json` + trace |
+| `packaged:H18:desktop:running` × r1/r2/r3（U2 / darwin-arm64） | **3/3 passed**（各 7 断言，五项 pass/n/a/pass/n/a/pass） | `packaged-H18-desktop-running-r{1,2,3}/.../h18.json` + trace |
+| `packaged:H18:desktop:before-ack` × r1/r2/r3（U2 / darwin-arm64） | **3/3 passed**（同上） | `packaged-H18-desktop-before-ack-r{1,2,3}/.../h18.json` + trace |
 
 M3 覆盖：安装包身份与包内资源、首次启动与三类进程、本地服务地址与鉴权、Make 页面与从界面创建会话、真实模型请求与只读工具、受控文件写入与权限弹窗、拒绝生效、会话历史重新打开、退出并重启后仍然存在、服务进程故障恢复、日志与错误提示可定位、清理与残留检查。完整性核对通过（无重复、无未声明、无空证据）。
 
@@ -759,7 +760,8 @@ M3 覆盖：安装包身份与包内资源、首次启动与三类进程、本�
 1. **被测应用以 Node 模式启动即退出（`main window did not appear` 的真根因）**：本次会话运行在 Electron 宿主内，shell 继承了 `ELECTRON_RUN_AS_NODE=1`；`run.ts` 用 `...process.env` 把它传给 Playwright 子进程，Electron 于是把**安装副本**当作普通 Node 进程启动——无窗口、退出码 0、无崩溃报告。
    - 修复：`run.ts` 入口 `delete process.env.ELECTRON_RUN_AS_NODE`；`launchPackaged` 对传入 env 再剔除一次（覆盖自建 env 的调用方）。默认行为不变，只在宿主是 Electron 时生效。
    - 验证：不带任何手工 `env -u` 重跑，M3 12/12 通过。
-2. **基线平台钉死另一台机器**：`baseline.ts` 原为 `platform: "darwin-x64"`；改为 `process.platform + "-" + process.arch`（x64 机器取值不变），符合 V1.1 "验收按机器给出结论"。已确认 HEAD 是 `baseline.candidate`（`a9352939c`）的后代。
+2. **H18 调用方式随另一会话的验收工具演进而变**：packaged H18 现在是「三类进程 × 两个故障窗口 × 三轮独立重复」，执行器 id 为 `packaged:H18:<target>:<window>:<round>`；旧的 `--only=packaged:H18:desktop:running` 只是指向 r1 的 legacy 别名，直接用会触发 `OUT_OF_SCOPE_RESULT`（结果不在本次计划范围内）。正确方式是选择器 `--h18-desktop:desktop:running` / `--h18-desktop:desktop:before-ack`（各自一次计划 r1–r3）。
+3. **基线平台钉死另一台机器**：`baseline.ts` 原为 `platform: "darwin-x64"`；改为 `process.platform + "-" + process.arch`（x64 机器取值不变），符合 V1.1 "验收按机器给出结论"。已确认 HEAD 是 `baseline.candidate`（`a9352939c`）的后代。
 
 ### 25.4 限制（不得据此给 A 类或 G1/G2 结论）
 
