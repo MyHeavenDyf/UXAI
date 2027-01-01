@@ -1392,3 +1392,29 @@ M3 覆盖：安装包身份与包内资源、首次启动与三类进程、本�
 
 - 未把"当前项目、会话引擎、用户权限"聚合成单一状态机（当前只覆盖运行时能力维度）。
 - 未在安装副本验证能力判定的实际呈现。
+
+---
+
+## 45. 本轮全部改动的集中回归（本轮）
+
+### 45.1 opencode 侧：全部通过
+
+`session-view` / `m16-t1-s1-plan-approval`（含 C07 新增重连例）/ `m15-t8-queue` / `m9-control-plane` / `m9-stop-and-route` / `mcp-bridge` / `fix-b18-mcp-bridge` / **边界四件套** / **双栈 parity**：
+**69 pass / 0 fail**（12 文件）。
+
+### 45.2 app 侧：逐文件全绿；多文件合并运行有假失败
+
+| 运行方式 | 结果 |
+|---|---|
+| 9 个受影响套件**合并**运行 | 69 pass / **5 fail** |
+| `agent-inspector.test.tsx` **单独** | **6 pass / 0 fail** |
+| `agent-task.m10.test.ts` **单独** | **7 pass / 0 fail** |
+
+- 合并运行的 5 项失败（`agent inspector` ×4、`M10-D-2 可访问性` ×1）**在单独运行时全部通过** → 根因是 Bun `mock.module` 的**全局污染**（这些套件各自 mock `@/utils/runtime-composition`、`@/context/language`、`@opencode-ai/ui/icon` 等，合并运行互相覆盖），**不是本轮改动引入的回归**。
+- 建议：这些含 `mock.module` 的 app 套件应**逐文件运行**（或按文件隔离进程），否则合并运行会持续出现假失败。
+
+### 45.3 结论
+
+本轮改动（C03 附件绑定加固、C07 重连用例、C12 作业区分说明、C18 `MCP.Status` 扩展 + SDK + UI 标签、C22 堆栈按需查看、C23 根因修复、C01/C21 文档）**均无回归**：
+- opencode 侧 69 pass / 0 fail（含边界四件套与双栈 parity）
+- app 侧各套件单独运行全绿；typecheck 与 i18n 对等性通过
