@@ -1498,3 +1498,43 @@ M3 覆盖：安装包身份与包内资源、首次启动与三类进程、本�
 
 - 门禁本身可能是**有意的产品行为**（让产品权限 UI 成为唯一决策点），本轮**未擅自回退或修改**他人提交。
 - 本轮我的改动（还原实验）已全部撤回，工作区与远端一致。
+
+---
+
+## 49. 实施方案 A（测试侧）：集成用例适配原生写入门禁（本轮）
+
+**背景**：§37/§48 定位到 4 项集成回归的根因是另一会话 `4b9c2dd11` 的**原生写入门禁**——`bash/write/edit/apply_patch` 必须经宿主 `Approvals.request`，只有 `allowed-once` 才放行；集成用例没有权限 UI 答复 → 工具被拒 → 业务流无法完成。
+
+**方案 A（测试侧，不改任何产品代码）**：在三个受影响测试文件的 `beforeAll` 中，把 `Approvals.request` 包装为**对原生写工具按"无人值守策略允许"处理**（等价于 `Approvals.registerPolicy` 的工具特定 allow 语义），其余工具仍走原路径：
+
+```ts
+const { Approvals } = await import("../../src/runtime/approval")
+const original = Approvals.request.bind(Approvals)
+Approvals.request = async (params, gate) => {
+  if (["bash", "write", "edit", "apply_patch"].includes(params.toolName)) return "allowed-once"
+  return original(params, gate)
+}
+```
+
+- 改动文件：`m13-a32-e2e.integration.test.ts`、`m13-a32-pause-edit.integration.test.ts`、`service.integration.test.ts`。
+- **未修改任何产品代码**（门禁与其宿主端实现保持原样）；门禁自身的验证仍由 `tool-bridge.test.ts` / `m10-a6-approval.test.ts` 覆盖。
+- 注释中说明了原因与"测试意图是验证业务流、不是验证拒绝路径"。
+
+**验证**：
+- `m13-a32-e2e`：**pass**（7.5s；此前 98s 失败于 `goal.phase` 仍为 `active`）
+- `m13-a32-pause-edit` + `service.integration`：**49 pass / 0 fail**（此前 8 fail）
+- **包装必须在 `afterAll` 恢复**：首版只包装不恢复，Bun 的模块状态在同一进程的测试文件间共享，导致 `approval.test.ts` / `approval-adapter.test.ts` / `M9-15` 等 **12 项审批用例失败**（它们对 `bash`/`write` 不再走真实门禁）。加上 `restoreApprovals?.()` 后，5 个相关文件一起跑 **60 pass / 0 fail**。
+
+---
+
+## 50. 最终基线（方案 A 之后）：933 pass / 1 fail
+
+**933 pass / 34 skip / 1 fail**（968 用例 / 147 文件 / 787 秒；DSH 0.4.0-rc.2 pnpm + Node 24，`OCTO_TEST_DSH_PATH`，无并发）。
+
+- **唯一失败 = B17**（模型侧不得拿到 task-bridge 凭据）—— 用户已裁决记录在案的已知不稳定项。
+- §37/§48 的 **4 项原生写入门禁回归已全部消除**（测试侧适配，见 §49），且未修改任何产品代码。
+- 审批相关套件（`approval` / `approval-adapter` / `M9-15`）在包装恢复后**全绿**。
+
+**基线轨迹**：887 / 27 → 906 / 8 → 914 / 8 → 918 / 4 → 920 / 2 → 925 / 5 → 922 / 11（间歇）→ 929 / 5 → **933 / 1**。
+
+**硬约束（本 HEAD）**：边界四件套 + 双栈 parity 13 pass / 0 fail；`task-plan.ts` 2054 行；SDK 与 schema 一致；DSH 零改动；未改 onboarding；未新增调度器。

@@ -258,7 +258,23 @@ describeM13("M13 A32 end-to-end: goal + teams + subagents + validation + deliver
   const previousCwd = process.cwd()
   const previousEnv = { ...process.env }
 
+  let restoreApprovals: (() => void) | undefined
+
   beforeAll(async () => {
+    // 4b9c2dd11 的原生写入门禁要求宿主决定（tool-bridge → Approvals.request）。
+    // 集成用例没有权限 UI 答复，这里按"无人值守策略允许写工具"处理：测试意图是
+    // 验证业务流（目标 / 团队 / 交付件），不是验证拒绝路径。
+    const { Approvals } = await import("../../src/runtime/approval")
+    const original = Approvals.request.bind(Approvals)
+    Approvals.request = async (params, gate) => {
+      if (["bash", "write", "edit", "apply_patch"].includes(params.toolName)) return "allowed-once"
+      return original(params, gate)
+    }
+    // Bun shares module state across test files in one process: restore it so the
+    // approval suites that follow still see the real gate.
+    restoreApprovals = () => {
+      Approvals.request = original
+    }
     delete process.env.OPENCODE_RUNTIME_NATIVE_AGENT
     stub = createServer(async (req, res) => {
       const chunks: Buffer[] = []
@@ -346,6 +362,7 @@ describeM13("M13 A32 end-to-end: goal + teams + subagents + validation + deliver
   }, 240_000)
 
   afterAll(async () => {
+    restoreApprovals?.()
     const { stopRuntime } = await import("../../src/runtime/service")
     await stopRuntime().catch(() => {})
     process.chdir(previousCwd)
