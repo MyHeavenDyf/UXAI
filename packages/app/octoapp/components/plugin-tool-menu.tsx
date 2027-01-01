@@ -40,6 +40,7 @@ export function PluginToolMenu(props: {
   const language = useLanguage()
   const composition = useRuntimeComposition()
   const [tools, setTools] = createSignal<string[]>()
+  const [sources, setSources] = createSignal<Record<string, { kind: "mcp"; server: string } | { kind: "builtin" }>>({})
   const [loading, setLoading] = createSignal(false)
   const [error, setError] = createSignal<string>()
   const [status, setStatus] = createSignal<{
@@ -101,6 +102,7 @@ export function PluginToolMenu(props: {
       }
       const list = result.tools ?? []
       setTools(list)
+      setSources(result.sources ?? {})
       if (list.length === 0) void loadStatus(epoch)
     } catch (cause) {
       if (epoch !== loadEpoch) return
@@ -230,7 +232,13 @@ export function PluginToolMenu(props: {
                   >
                     <span class="addon-menu-item-text">{tool}</span>
                     <span style={{ color: "var(--octo-text-tertiary, #999)", "font-size": "11px" }}>
-                      {language.t("prompt.plugins.tools.sourceUnknown")}
+                      {(() => {
+                        const source = sources()[tool]
+                        if (!source) return language.t("prompt.plugins.tools.sourceUnknown")
+                        return source.kind === "mcp"
+                          ? language.t("prompt.plugins.tools.sourceMcp", { server: source.server })
+                          : language.t("prompt.plugins.tools.sourceBuiltin")
+                      })()}
                     </span>
                     <Show when={props.selection?.name === tool}>
                       <span>✓</span>

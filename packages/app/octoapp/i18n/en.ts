@@ -428,6 +428,8 @@ export const dict = {
   "prompt.plugins.tools.error": "Tools unavailable: {{reason}}",
   "prompt.plugins.tools.empty": "This session has no available tools. They may be uninstalled, not loaded, unauthenticated, disabled by policy, or the runtime is disconnected.",
   "prompt.plugins.tools.sourceUnknown": "Source unknown",
+  "prompt.plugins.tools.sourceMcp": "MCP · {{server}}",
+  "prompt.plugins.tools.sourceBuiltin": "Built-in",
   "prompt.plugins.tools.noSession": "No active session",
   "prompt.plugins.tools.unavailable": "The runtime is not connected",
   "prompt.plugins.tools.chip": "Plugin tool: {{name}}",

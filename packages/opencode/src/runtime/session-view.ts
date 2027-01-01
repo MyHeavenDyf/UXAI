@@ -2863,7 +2863,25 @@ export async function getRuntimeSessionTools(sessionID: string) {
   const mapping = mappingFor(sessionID)
   if (!mapping) return undefined
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
-  return runtime.control.sessionTools(mapping.dshSessionID)
+  const payload = await runtime.control.sessionTools(mapping.dshSessionID)
+  // The control plane answers names only; the source travels beside them so a
+  // caller can tell two same-named tools apart without asking DSH for a field
+  // it does not expose.
+  const sources = Object.fromEntries((payload.tools ?? []).map((name) => [name, toolSourceOf(name)]))
+  return { ...payload, sources }
+}
+
+/**
+ * Where one visible tool comes from.
+ *
+ * DSH names an MCP server's tools `mcp__<server>__<tool>`; every other name is
+ * a DSH built-in or a tool a mounted plugin contributes. The server name is
+ * read up to the first `__` after the prefix, which is exact for server names
+ * without a double underscore.
+ */
+export function toolSourceOf(name: string): { kind: "mcp"; server: string } | { kind: "builtin" } {
+  const match = /^mcp__(.+?)__(.+)$/.exec(name)
+  return match ? { kind: "mcp", server: match[1]! } : { kind: "builtin" }
 }
 
 /** M15 T2.2: the slash commands one live session's Agent can invoke. */

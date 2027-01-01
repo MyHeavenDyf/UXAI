@@ -442,6 +442,8 @@ export const dict = {
   "prompt.plugins.tools.error": "工具不可用：{{reason}}",
   "prompt.plugins.tools.empty": "当前会话没有可用工具。可能未安装、未加载、未认证、被策略禁用，或运行时未连接。",
   "prompt.plugins.tools.sourceUnknown": "来源未知",
+  "prompt.plugins.tools.sourceMcp": "MCP · {{server}}",
+  "prompt.plugins.tools.sourceBuiltin": "内置",
   "prompt.plugins.tools.noSession": "当前没有活动会话",
   "prompt.plugins.tools.unavailable": "运行时未连接",
   "prompt.plugins.tools.chip": "插件工具：{{name}}",

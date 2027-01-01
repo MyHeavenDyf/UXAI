@@ -20,7 +20,9 @@ plugin({
   },
 })
 
-let sessionToolsResult: { live: boolean; tools?: string[] } | Error = {
+let sessionToolsResult:
+  | { live: boolean; tools?: string[]; sources?: Record<string, { kind: "mcp"; server: string } | { kind: "builtin" }> }
+  | Error = {
   live: true,
   tools: ["plugin_tool_a", "plugin_tool_b"],
 }
@@ -101,6 +103,28 @@ beforeEach(() => {
 })
 
 describeM15("M15 T2.2 plugin tool menu", () => {
+  test("shows the source the runtime reports for each tool", async () => {
+    sessionToolsResult = {
+      live: true,
+      tools: ["mcp__uxr-tool__echo", "read"],
+      sources: {
+        "mcp__uxr-tool__echo": { kind: "mcp", server: "uxr-tool" },
+        read: { kind: "builtin" },
+      },
+    }
+    const mounted = mountMenu()
+    try {
+      ;(mounted.root.querySelector("[data-plugin-tool-menu]") as HTMLButtonElement).click()
+      expect(await waitFor(() => mounted.root.querySelectorAll("[data-plugin-tool-option]").length === 2)).toBe(true)
+      const text = mounted.root.textContent ?? ""
+      expect(text).toContain("prompt.plugins.tools.sourceMcp:uxr-tool")
+      expect(text).toContain("prompt.plugins.tools.sourceBuiltin")
+      expect(text).not.toContain("prompt.plugins.tools.sourceUnknown")
+    } finally {
+      mounted.dispose()
+    }
+  })
+
   test("lists the current session tools, labels unknown sources and selects one", async () => {
     const mounted = mountMenu()
     try {

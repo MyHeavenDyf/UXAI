@@ -1,7 +1,24 @@
 import { describe, expect, test } from "bun:test"
 import { toWithParts } from "../../src/runtime/memory"
-import { needsSessionModelSelect } from "../../src/runtime/session-view"
+import { needsSessionModelSelect, toolSourceOf } from "../../src/runtime/session-view"
 import { inspectMessages } from "../../src/server/routes/instance/message-inspect"
+
+describe("tool source", () => {
+  test("an MCP tool names its server", () => {
+    expect(toolSourceOf("mcp__uxr-tool__echo")).toEqual({ kind: "mcp", server: "uxr-tool" })
+    expect(toolSourceOf("mcp__pixso__echo")).toEqual({ kind: "mcp", server: "pixso" })
+  })
+
+  test("a tool name that is not an MCP tool is a built-in", () => {
+    expect(toolSourceOf("read")).toEqual({ kind: "builtin" })
+    expect(toolSourceOf("plugin_tool_a")).toEqual({ kind: "builtin" })
+    expect(toolSourceOf("mcp__only")).toEqual({ kind: "builtin" })
+  })
+
+  test("two servers exposing the same tool name stay distinguishable", () => {
+    expect(toolSourceOf("mcp__a__echo")).not.toEqual(toolSourceOf("mcp__b__echo"))
+  })
+})
 
 const events = [
   { type: "request/header", seq: 1, time: 10, data: { header: { config: { provider: "octo", model: "m1" } } } },

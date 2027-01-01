@@ -723,7 +723,7 @@ if (rows.length > input.limit || from === 0 || windowSize >= MAX_PAGE_WINDOW_EVE
 1. C01：能力判定已统一并在任务详情消费；协作面板的团队/作业区已按"明确未开放才隐藏"门控（§24.3）。其余入口未门控。
 2. C04：会话列表入口已加（§24.2）。Insight 的授权/提问入口已具备。
 4. C10：写入口已开放（§24.1）；转派 / 取消指派、编辑内容、编辑依赖（含循环依赖拒绝）**已实现并提交**（`746c1a767`、`780cace1c`）。
-5. C18：MCP 认证更新 / 待授权状态（既有决策不接线）、同名工具按来源区分（工具列表只有名称）。
+5. C18：**同名工具按来源区分已补齐**（见 §34）；MCP 认证更新 / 待授权状态仍按既有决策不接线。
 6. C22：原始堆栈按需查看（计划步骤的尝试错误与证据已可展开查看；运行时版本与最近成功步骤已补）。
 7. C23：Kobalte presence 根因未修（已缓解）。
 
@@ -1085,3 +1085,31 @@ M3 覆盖：安装包身份与包内资源、首次启动与三类进程、本�
 ### 33.4 未确证
 
 - 该竞态**尚未在真实 UI 复现**（需要"切换 session 后立即跨页导航"的时序）；本轮为代码路径分析 + 行为级单元测试。
+
+---
+
+## 34. C18 补齐：同名工具按来源区分（本轮）
+
+**此前状态**：DSH 控制面只返回工具名（`GET /session/tools` → `{ live, tools?: string[] }`），产品 UI 因此把每个工具都标成「来源未知」（`plugin-tool-menu.tsx` 注释：*Tool ownership is not exposed by the native tool list*）。
+
+**实现（DSH 零改动）**：
+- DSH 的 MCP 工具命名是 `mcp__<server>__<tool>`（如 `mcp__uxr-tool__echo`、`mcp__pixso__echo`），因此**来源可由名称解析**，无需向 DSH 要它不暴露的字段。
+- `session-view.ts` 新增导出纯函数 `toolSourceOf(name)`：匹配 `^mcp__(.+?)__(.+)$` → `{ kind: "mcp", server }`，否则 `{ kind: "builtin" }`（DSH 内置或已挂载插件的工具）。
+- `getRuntimeSessionTools` 在原返回上**新增 `sources` 字段**（`name → source`），不改动既有 `live` / `tools`。
+- App：`runtime-composition.sessionTools` 类型扩展；`plugin-tool-menu.tsx` 用 `sources` 展示「MCP · <server>」或「内置」，**没有来源时仍显示「来源未知」**（兼容旧运行时）。
+- i18n（zh/en）新增 `prompt.plugins.tools.sourceMcp` / `sourceBuiltin`。
+
+**硬约束核对**：
+- **DSH 零改动** ✅（只读 DSH 的工具名）
+- **双栈 parity** ✅：`sessionTools` 仅在 httpapi 栈暴露（无 Hono 对应端点），无需同步
+- **SDK 重生成** ✅：该端点 success schema 是 `UnknownRecord`，未变更 schema，SDK 无需重生成
+- 不输出凭据 ✅（来源只含 server 名）
+
+**证据**：
+- 服务端 `session-view.test.ts`：**17 pass / 0 fail**（新增 3 例：MCP server 解析、非 MCP 为内置、两个 server 的同名工具可区分）
+- App `plugin-tool-menu.test.tsx`：**7 pass / 0 fail**（新增「shows the source the runtime reports for each tool」，并保留「labels unknown sources」兼容用例）
+- 两个包 `bun typecheck` 通过
+
+**限制**：
+- server 名按**第一个** `__` 切分（假设 server 名不含双下划线）；若出现含 `__` 的 server 名会截断。
+- 「MCP 认证更新 / 待授权状态」仍按既有决策不接线；断连重试、工具发现刷新等 C18 其余子项未在本轮处理。
