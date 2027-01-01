@@ -2660,6 +2660,7 @@ export const dict = {
   "native.collab.more": "展开全部 {{count}} 条",
   "native.collab.less": "收起",
   "native.jobs.title": "后台任务",
+  "native.jobs.hint": "后台任务在本进程内运行，重启后不保留；它不是会话，也不是系统定时任务。",
   "native.jobs.none": "暂无后台任务",
   "native.jobs.output": "输出",
   "native.jobs.hideOutput": "收起输出",

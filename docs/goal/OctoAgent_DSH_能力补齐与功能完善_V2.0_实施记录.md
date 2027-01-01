@@ -1343,3 +1343,26 @@ M3 覆盖：安装包身份与包内资源、首次启动与三类进程、本�
 
 - **双击**（同一审阅被快速点击两次）与**多窗口**（两个窗口同时批准同一审阅）：需要 UI 实机取证；运行时层已保证「已结算审阅不可再答复」，但 UI 侧是否可能发出两次请求未验证。
 - 旧版本确认被拒绝并展示最新稿：既有用例已覆盖（staleness）。
+
+---
+
+## 43. C12 补齐：明确作业与会话、系统定时任务的区别（本轮）
+
+**此前状态**（§18）：作业区显示来源（kind/label/owner）、状态、最新输出与「加载更早」分页、停止二次确认与四类结果；重启语义为进程内（重启后列表为空，不误报）。**缺**：DoD 要求的「明确作业与会话、系统定时任务的区别」——原先只有标题「后台任务」，无说明文案。
+
+### 43.1 改动
+
+- `components/collab-panel/job-section.tsx`：作业区顶部新增说明行（`data-native-jobs-hint`）。
+- i18n（zh/en）新增 `native.jobs.hint`：
+  - zh：「后台任务在本进程内运行，重启后不保留；它不是会话，也不是系统定时任务。」
+  - en：「Background jobs run inside this process and do not survive a restart; they are neither sessions nor scheduled tasks.」
+
+### 43.2 证据
+
+- `native-collab-panel.test.tsx`：**28 pass / 0 fail**（新增说明行断言）
+- i18n 对等性 `parity.test.ts`：**3 pass / 0 fail**
+- `packages/app` typecheck 通过
+
+### 43.3 仍限制
+
+- 未在**安装副本**上验证大输出分段与重启后的真实表现（自动化覆盖的是组件行为）。

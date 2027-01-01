@@ -2724,6 +2724,7 @@ export const dict = {
   "native.collab.more": "Show all {{count}}",
   "native.collab.less": "Show less",
   "native.jobs.title": "Background jobs",
+  "native.jobs.hint": "Background jobs run inside this process and do not survive a restart; they are neither sessions nor scheduled tasks.",
   "native.jobs.none": "No background jobs",
   "native.jobs.output": "Output",
   "native.jobs.hideOutput": "Hide output",
