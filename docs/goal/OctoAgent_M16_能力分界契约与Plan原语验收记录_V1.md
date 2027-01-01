@@ -244,3 +244,11 @@ R8 结果:PASS 5(fork 本体 1s 完整复制+标题继承;附件 pill→模型 r
 - **D-8(P1,未修):回退后 UI 不刷新**——服务端正确(tombstone 落库/投影裁剪/journal 不动=设计内)但 UI 不移除已回退消息、revert dock 永不渲染(runtime session info 不含 revert.messageID 指针,前端依赖该指针)。
 - 环境阻塞:分享链接 500(缺 OCTO_SHARE_API_URL,dev 未配分享服务);fork prompt 500(R1 P1 已知,复现一次);文件面板 diff toggle 带 hidden class 不可达(P2);fork runtime events 404 伴生(P3)。
 - 方案 V1.1 §2 回写:✅5/⚠2/◐1+已有 4 项。
+
+### 第二十一批(R9 §3+§4:9 PASS + 1 阻塞,1 中级缺陷)
+
+R9 结果:PASS 9(技能库+@skill 全链含 `<skill_content>` 注入+模型遵守;skill_config 门控;资产/设计系统/优秀实践空态正确;提供商/模型/MCP/记忆管理全渲染+交互正常;发现页添加索引+移除)/ 阻塞 1(插件配置编辑——所有行受保护/必需/内置,无配置入口,环境数据所限)/ FAIL 0。
+
+- **R9-1(中级,未修):@技能 chip 发送间歇性静默锁死 composer**——slash-detect 识别成功后无网络请求/报错/toast,消息不创建,contenteditable=false 永久禁用,仅 reload 恢复(1/3 复现)。root cause 假设:sendMessage 在 SDK 调用前某 await 挂起,handleSubmit 的 finally 永不执行导致 sending 卡死;建议加发送超时自愈。留前端专项。
+- 环境安装的一次性测试技能已完全还原(配置/目录/sidecar/会话全清)。
+- 小瑕疵:模型 tab 刷新按钮源码注释;skill.used 事件未投影 SSE;@弹层无匹配时 Enter 不提交。
