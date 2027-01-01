@@ -1942,3 +1942,43 @@ for (const a of parsedArtifacts) {
 - **U05 的正确修复点不是 `parseAllArtifactsFromText` 的回退**，而是**主消息交付件卡片的渲染路径**（需先定位它如何从消息/工具结果生成 `button.octo-preview-entry` 或 `div[title] > button`）。
 - 建议由产品侧定位该渲染路径后接入"文本路径 → 卡片"，再复测 12 样本。
 - 当前 A 类 T0 成功率维持 **58%**（§57），唯一稳定失败源仍是 U05。
+
+---
+
+## 62. U05 的真正根因与精确修复点（本轮定位）
+
+**根因**（`packages/app/octoapp/pages/make/components/insight-turn.tsx:2157`）：
+
+```ts
+const producedFiles = createMemo(() => {
+  const calls = toolCalls()
+  return calls
+    .filter((c) =>
+      (c.name.toLowerCase().includes("write") || c.name.toLowerCase().includes("edit"))
+      && c.filePath && c.status === "done")
+    .map((c) => ({ path: c.filePath!, name: c.filePath!.split(/[/\\]/).pop()! }))
+    .filter((f, i, arr) => arr.findIndex((x) => x.path === f.path) === i)
+})
+```
+
+**主消息的"产出文件列表"只来自 `write` / `edit` 工具调用**（且 `filePath` 存在、`status === "done"`）。它渲染为 `<ProducedFilesList files={producedFiles()}>`（第 3336 行），DOM 正是 recorder 采集的 `div.mx-3 > div.flex.flex-col > button[title]`。
+
+**因此 U05 失败的两种真实情形**：
+1. 模型用 **bash**（如 `cat > output/x.md`）创建文件 → 工具名不含 write/edit → `producedFiles()` 为空；
+2. 模型只在**回复文本**里给出路径（未产生可识别的工具调用记录）→ 同样为空。
+
+**这也解释了 §61 的尝试为何无效**：回退加在 `parseAllArtifactsFromText`（子任务产物路径），而主消息卡片由 `producedFiles()` 决定，两者不是同一条渲染路径。
+
+### 62.1 精确修复点
+
+在 **`producedFiles()`** 补充非 write/edit 来源（而非 `parseAllArtifactsFromText`）：
+
+- **来源 A（推荐）**：会话的 **workspace changes**（控制面已有 `session/workspace-changes`），取本轮新增/修改的文件 —— 能覆盖 bash 创建的文件，且是"真实产出"而非文本猜测；
+- **来源 B**：assistant 文本中的路径（需**文件存在性**校验 + 明确交付件提示语，避免把引用当产出）；
+- 合并后沿用现有去重与 `ProducedFilesList` 渲染。
+
+### 62.2 未实施的理由
+
+- 涉及"**产出文件**"的产品语义（哪些文件算本轮产出），需产品确认来源 A/B 的取舍与优先级；
+- 属另一任务书（端到端 V1.1/V2.0 的 T0 体验）范围；
+- 本轮已把根因定位到具体函数与行，并给出可实施的两个来源。
