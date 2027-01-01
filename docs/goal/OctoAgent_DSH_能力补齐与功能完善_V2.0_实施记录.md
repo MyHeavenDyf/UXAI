@@ -714,7 +714,7 @@ if (rows.length > input.limit || from === 0 || windowSize >= MAX_PAGE_WINDOW_EVE
 2. C07：0.4 上的计划审批主链路**已复验通过**（§28）；**重连只产生一次有效批准已自动化验证并固化**（§42）；**双击 / 多窗口**仍需 UI 实机取证。
 3. C13：DSH / Service / Electron × 写入前、写入后未确认的六组合取证。
 4. C14 / C15：真实模型与上游响应取证（切模生效点、429/鉴权/超限/断流分类）。
-5. C19：**20,000 与 100,000 事件档端到端均已通过**（40,021 / 104,045 事件，零重零漏、可达最早，见 §32.4–§32.5）；「已落盘大标签不被空内容覆盖」未复核。
+5. C19：**20,000 与 100,000 事件档端到端均已通过**（§32.4–§32.5）；「已落盘大标签不被空内容覆盖」**已复核并修复卸载兜底竞态**（§33）。
 6. C17：无全局 pnpm 的普通用户机器依赖核查——**已实测**（见 §29）：安装包不自带 pnpm，缺失时明确失败并提示安装，未静默改 PATH、未显示安装成功；但**安装包无法自行调用所需包管理器**。
 7. C03 / C05：**已复核**（见 §38）：移除后重连不重复执行 ✅；排队内容与附件绑定 —— DSH 只接受文本编辑（400），UI 已禁用带附件项的编辑并已启用其测试，服务端已加固为「拒绝而非静默丢附件」。
 
@@ -1077,10 +1077,11 @@ M3 覆盖：安装包身份与包内资源、首次启动与三类进程、本�
 
 已用单元测试锁定该行为（`tab-state-store.test.ts` 新增「an empty save overwrites an already landed large archive」）：大存档落盘后调用 `saveSessionTabs(sid, [], null)`，`loadSessionTabs` 读回 **0 个 tab**（套件 **29 pass / 0 fail**）。
 
-### 33.3 修复建议（未实施，需决定）
+### 33.3 修复（**已实施**）
 
-- 卸载兜底仅在 **tabs 非空** 时保存；空态已由 `handleCloseTab` 显式覆盖（用户意图），卸载路径不再写空；
-- 或引入「当前 session 的 tabs 是否已恢复/刚被 reset」的 latch（如复用 `tabsRestoredFor`）——未恢复时跳过卸载兜底保存。
+- **卸载兜底改为空态跳过**：`onCleanup` 里的 `persistTabsFor(params.id, true)` → `persistTabsFor(params.id)`（默认 `allowEmpty=false`）。理由：卸载时 tabs 为空几乎总是**会话切换在途**，而"用户关闭全部 tab"已由 `handleCloseTab` **显式**保存空态；写空会覆盖已落盘的大存档。
+- **切换路径保持不变**：`persistTabsFor(prevSid, true)` 仍在 `tabStore.reset()` **之前**调用，保存的是上一个会话的真实 tabs（含用户确实清空的情形）。
+- 证据：`packages/app` typecheck 通过；`tab-state-store.test.ts` **29 pass / 0 fail**（含「空态保存会覆盖已落盘大存档」的行为锁定用例）。
 
 ### 33.4 未确证
 
