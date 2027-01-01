@@ -725,7 +725,7 @@ if (rows.length > input.limit || from === 0 || windowSize >= MAX_PAGE_WINDOW_EVE
 4. C10：写入口已开放（§24.1）；转派 / 取消指派、编辑内容、编辑依赖（含循环依赖拒绝）**已实现并提交**（`746c1a767`、`780cace1c`）。
 5. C18：**同名工具按来源区分已补齐**（见 §34）；MCP 认证更新 / 待授权状态仍按既有决策不接线。
 6. C22：**详细堆栈按需查看已补齐**（产品侧错误，见 §35）；任务步骤（DSH agent 执行）的堆栈因 DSH 不记录而无法提供。
-7. C23：Kobalte presence 根因未修（已缓解）。
+7. C23：**根因已修**（presence 退出窗口后移除孤儿 overlay，见 §36）；**实机复验待做**。
 
 **C. 交付状态**
 
@@ -1143,3 +1143,28 @@ M3 覆盖：安装包身份与包内资源、首次启动与三类进程、本�
 ### 35.4 硬约束核对
 
 - DSH 零改动 ✅；无服务端 schema 变更（纯 UI）✅；无需 SDK 重生成 ✅；不改 onboarding ✅；诊断不输出凭据/正文 ✅。
+
+---
+
+## 36. C23 根因修复：孤儿遮罩不再滞留 DOM（本轮）
+
+**根因**（`packages/ui/src/context/dialog.tsx`，仓库内，**不越界**）：
+`close()` 先 `setClosing(true)` 让 Kobalte 走 presence 退出，随后 **100ms 后直接 `dispose()` root**。presence 的退出收尾可能尚未完成，overlay 因此滞留 DOM（`aria-hidden="true"` + 内联 `pointer-events: auto`），11 秒以上不自愈（M16 第十批记录）。
+
+**修复**：
+- 保留既有的**立即中和**（`data-orphan` + `pointer-events:none` + `display:none`），保证立刻不再拦截点击。
+- 新增 `removeOrphanDialogOverlays()`，在 **presence 退出窗口（300ms）后移除**仍挂载的孤儿 overlay：
+  - `close()` 路径：确认无 active dialog 时移除全部孤儿；
+  - `show()` 路径：**只移除带 `data-orphan` 标记**的旧 overlay，避免误删新 dialog 自己的 overlay。
+- 依据：Kobalte 自身清理使用 `element.remove()`（`create-focus-scope` 等），对已分离节点是 no-op，因此这里移除不会破坏其后续清理——此前"只中和不移除"的理由已不成立。
+
+**证据**：
+- `packages/app/octoapp/components/dialog-orphan-overlay.test.ts`：**3 pass / 0 fail**（保留中和用例，新增「an orphan overlay is removed once the presence exit window has passed」）。
+- `packages/ui` 与 `packages/app` `bun typecheck` 通过。
+
+**约束核对**：
+- 未通过放宽遮罩命中或延长动画掩盖问题 ✅（是等 presence 收尾窗口后清理，不是延长动画）
+- 未新增关闭路径 ✅（仍在既有 `close` / `show` 内）
+- 未改动 onboarding 弹窗 ✅
+
+**未完成**：**实机复验**——原竞态触发序列与干净「开→Esc」各复验一次（DoD 要求）。本会话的 CUA 访问此前未获授权，未能驱动 UI 复验。
