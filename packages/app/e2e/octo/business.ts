@@ -91,9 +91,12 @@ export class Harness {
         await choose.click({ timeout: 10000 })
         const started = Date.now()
         try {
-          execFileSync("osascript", ["-e", pickerScript(path.basename(path.resolve(this.exe, "../..")), this.f.d1.a)], { encoding: "utf8", timeout: 45000, stdio: ["ignore", "pipe", "pipe"] })
+          // System Events names the process after the executable inside
+          // Contents/MacOS (`Octo Agent Dev`); `resolve(exe, "../..")` is
+          // `Contents`, which no process carries.
+          execFileSync("osascript", ["-e", pickerScript(path.basename(this.exe), this.f.d1.a)], { encoding: "utf8", timeout: 45000, stdio: ["ignore", "pipe", "pipe"] })
         } catch (error) {
-          const detail = String((error as { stderr?: string; message?: string }).stderr ?? (error as Error).message).replace(/\s+/g, " ").slice(0, 300)
+          const detail = String((error as { stderr?: string; message?: string }).stderr || (error as Error).message).replace(/\s+/g, " ").slice(0, 300)
           this.evidence.picker = { mode: "native", ok: false, detail }
           throw new Error("真实系统选择器无法驱动（需要辅助功能权限）：" + detail)
         }
