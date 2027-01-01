@@ -1048,6 +1048,40 @@ M3 覆盖：安装包身份与包内资源、首次启动与三类进程、本�
 
 ### 32.6 未取证与残留
 
-- 「已落盘大标签不被空内容覆盖」本轮未复核。
+- 「已落盘大标签不被空内容覆盖」——**已复核，发现一处竞态风险**（见 §33）。
 - 窗口上限（`MAX_PAGE_WINDOW_EVENTS = 100,000`）在**投影水位接近事件总数且会话显著超过 100k** 时仍可能生效；本轮未构造该极端场景（若需要，可合成"大量非消息事件"的会话复现）。
 - 验证脚本为临时测试（`.tmp-c19*.test.ts`），取证后已删除、未入库。
+
+---
+
+## 33. C19 复核：已落盘大标签不被空内容覆盖（本轮）
+
+### 33.1 事实
+
+- 持久化实现：`packages/app/octoapp/pages/make/utils/tab-state-store.ts`
+  - 小存档（内联 ≤ 64KB）**同步**落盘；**大存档**先同步写「去掉 content 的元数据保底」，完整内容放 `pendingWrites`，由空闲帧补写（`pagehide` 同步 flush）。
+  - `saveSessionTabs(sid, tabs, activeId)` **不做空态保护**：传入空数组即写入空存档。
+- 调用方（`pages/make/index.tsx`）：
+  - `onPersist` 路径 `persistTabsFor(params.id)`（`allowEmpty=false`）：**空态跳过**，防 `activate` 等空态误覆盖 ✅
+  - `handleCloseTab`：用户关闭全部 tab 时**显式**保存空态（用户意图）✅
+  - 切换 session：`persistTabsFor(prevSid, true)` **在 `tabStore.reset()` 之前**调用 → 保存的是上一个 session 的真实 tabs ✅
+  - **卸载兜底**：`onCleanup(() => { persistTabsFor(params.id, true); flushPendingTabWrites() })` —— **允许空态** ⚠️
+
+### 33.2 风险（竞态）
+
+**切换 session 后在同一周期内跨页导航（Make→Insight）触发卸载**时：
+1. 切换 effect 已执行 `persistTabsFor(prevSid, true)` + `tabStore.reset()`（tabs 变空）；
+2. 紧接着组件卸载 → `persistTabsFor(params.id, true)` 用**空 tabs** 写入 `params.id` 指向的 session：
+   - 若 `params.id` 已是**新 session** → **覆盖新 session 已落盘的大标签存档为空**；
+   - 若仍是旧 session → 覆盖刚保存好的真实存档为空。
+
+已用单元测试锁定该行为（`tab-state-store.test.ts` 新增「an empty save overwrites an already landed large archive」）：大存档落盘后调用 `saveSessionTabs(sid, [], null)`，`loadSessionTabs` 读回 **0 个 tab**（套件 **29 pass / 0 fail**）。
+
+### 33.3 修复建议（未实施，需决定）
+
+- 卸载兜底仅在 **tabs 非空** 时保存；空态已由 `handleCloseTab` 显式覆盖（用户意图），卸载路径不再写空；
+- 或引入「当前 session 的 tabs 是否已恢复/刚被 reset」的 latch（如复用 `tabsRestoredFor`）——未恢复时跳过卸载兜底保存。
+
+### 33.4 未确证
+
+- 该竞态**尚未在真实 UI 复现**（需要"切换 session 后立即跨页导航"的时序）；本轮为代码路径分析 + 行为级单元测试。
