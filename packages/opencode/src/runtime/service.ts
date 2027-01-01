@@ -16,6 +16,10 @@ import { Dispatch } from "./dispatch"
 import { collectRuntimeEvents } from "./event-log"
 import { extractForRuntimeSession, releaseMemorySessionState, sweepMemorySessionState } from "./memory"
 import { RuntimeSessionMap } from "./session-map"
+import { Approvals } from "./approval"
+import { Questions } from "./question"
+import { SessionStatus } from "@/session/status"
+import { SessionID } from "@/session/schema"
 import { ensureProfile, isDsh03, readDshVersion } from "./profile"
 import { Global } from "@opencode-ai/core/global"
 import { Config } from "@/config/config"
@@ -1148,6 +1152,24 @@ async function startRuntime(
         detachEventBridge()
         const current = runtimes.get(key)
         if (current?.runtime !== started) return
+        // A turn that was in flight died with the child. Withdraw what it was
+        // waiting on and release the product session, so the UI is never left
+        // "generating" with nobody to answer (H18 DSH-target recovery).
+        for (const dshSessionID of current.turns.keys()) {
+          Approvals.cancelSession(dshSessionID)
+          Questions.cancelSession(dshSessionID)
+          const mapping = RuntimeSessionMap.get(dshSessionID)
+          if (!mapping) continue
+          void WithInstance.provide({
+            directory: mapping.directory,
+            fn: () =>
+              AppRuntime.runPromise(
+                Effect.gen(function* () {
+                  yield* (yield* SessionStatus.Service).set(SessionID.make(mapping.octoSessionID), { type: "idle" })
+                }),
+              ),
+          }).catch((error) => log.warn("releasing a session after the runtime exited failed", { error: String(error) }))
+        }
         runtimes.delete(key)
         forgetOwner(key)
         releaseLeaseSweepIfIdle()

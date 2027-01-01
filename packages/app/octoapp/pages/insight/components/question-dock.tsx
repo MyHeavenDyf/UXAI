@@ -12,6 +12,7 @@ import { useSDK } from "@/context/sdk"
 import { beginInsightOperation } from "../utils/interaction-tracking"
 import { useSync } from "@/context/sync"
 import { sessionQuestionRequest } from "@/pages/session/composer/session-request-tree"
+import { useReconciledQuestions } from "@/utils/pending-questions"
 import "./question-dock.css"
 
 // InsightQuestionDock —— insight 聊天面板的 question 工具答题 UI(SPEC-INS-025)。
@@ -609,8 +610,17 @@ export function InsightQuestionDock(props: { sessionID?: string }) {
   const sync = useSync()
   const language = useLanguage()
 
+  const answered = new Set<string>()
+  const store = useReconciledQuestions({
+    store: () => sync.data.question,
+    sessionID: () => props.sessionID,
+    active: () => !!props.sessionID && sync.data.session_status[props.sessionID]?.type === "busy",
+    answered: () => answered,
+    list: async () => (await sdk.client.question.list()).data,
+  })
+
   const request = createMemo((): QuestionRequest | undefined =>
-    sessionQuestionRequest(sync.data.session, sync.data.question, props.sessionID),
+    sessionQuestionRequest(sync.data.session, store(), props.sessionID),
   )
 
   const source = (req: QuestionRequest) => {
@@ -634,7 +644,10 @@ export function InsightQuestionDock(props: { sessionID?: string }) {
     octoLog("[octo:question] reply", { questionID: req.id, count: answers.length })
     sdk.client.question
       .reply({ requestID: req.id, answers })
-      .then((result) => finish(result.error ? "failure" : "success", result.error ? { reason: "request" } : {}))
+      .then((result) => {
+        if (!result.error) answered.add(req.id)
+        return finish(result.error ? "failure" : "success", result.error ? { reason: "request" } : {})
+      })
       .catch((error) => { finish("failure", { reason: "request" }); fail(error) })
       .finally(() => setState("sending", false))
   }
@@ -646,7 +659,10 @@ export function InsightQuestionDock(props: { sessionID?: string }) {
     octoLog("[octo:question] reject", { questionID: req.id })
     sdk.client.question
       .reject({ requestID: req.id })
-      .then((result) => finish(result.error ? "failure" : "success", result.error ? { reason: "request" } : {}))
+      .then((result) => {
+        if (!result.error) answered.add(req.id)
+        return finish(result.error ? "failure" : "success", result.error ? { reason: "request" } : {})
+      })
       .catch((error) => { finish("failure", { reason: "request" }); fail(error) })
       .finally(() => setState("sending", false))
   }

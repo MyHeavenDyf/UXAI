@@ -57,6 +57,14 @@ function blocked(message) {
   }
 }
 
+/**
+ * Tools the host gates itself in a direct session (see NATIVE_GATED_TOOLS in
+ * packages/opencode/src/runtime/approval.ts): DSH's workspace-write preset runs
+ * these without an approval/request, so the product permission UI is the only
+ * place the user can decide.
+ */
+const NATIVE_GATED_TOOLS = new Set(['bash', 'write', 'edit', 'apply_patch'])
+
 export function recoveryGuard(confirm) {
   const sessions = new WeakMap()
   return async (exec, next) => {
@@ -98,18 +106,21 @@ export function recoveryGuard(confirm) {
           'Previous outcome unknown. Check the external result and obtain explicit confirmation. Do not retry.',
         )
       }
-      // Native workspace-write can run bash without an approval/request.
-      // This additional host gate is for direct sessions. Delegated sessions
-      // have their own preset and may have no host mapping. Replay checks
-      // above apply to both, including delegated tool calls.
-      if (!prior && !session.header?.parentSession && exec.name === 'bash' && !(await confirm(exec))) {
+      // Native workspace-write can run bash and in-workspace file writes without
+      // an approval/request. This additional host gate is for direct sessions
+      // and keeps the host list in sync with NATIVE_GATED_TOOLS in
+      // packages/opencode/src/runtime/approval.ts. Delegated sessions have
+      // their own preset and may have no host mapping. Replay checks above
+      // apply to both, including delegated tool calls.
+      if (!prior && !session.header?.parentSession && NATIVE_GATED_TOOLS.has(exec.name) && !(await confirm(exec))) {
+        const denied = exec.name === 'bash' ? 'Command not authorized' : 'Tool not authorized'
         return {
           isError: true,
           error: {
-            message: 'Command not authorized',
+            message: denied,
             info: { name: 'PermissionDenied', code: 'OCTO_PERMISSION_DENIED' },
           },
-          content: [{ type: 'text', text: 'Command not authorized. Do not retry.' }],
+          content: [{ type: 'text', text: `${denied}. Do not retry.` }],
         }
       }
       exec.signal.throwIfAborted()

@@ -20,7 +20,7 @@ import * as Tool from "@/tool/tool"
 import { toJsonSchema } from "@/util/effect-zod"
 import { RuntimeSessionMap, governedAgent, type RuntimeSessionMapping } from "./session-map"
 import { deniedByRuleset, presetToolMask } from "./permission-alias"
-import { Approvals } from "./approval"
+import { Approvals, NATIVE_GATED_TOOLS } from "./approval"
 import { engineForDshSession } from "./engine"
 
 const log = Log.create({ service: "runtime-tool-bridge" })
@@ -318,7 +318,7 @@ export async function startToolBridge(options: ToolBridgeOptions) {
           typeof sessionId !== "string" || !sessionId ||
           typeof name !== "string" || !name ||
           typeof callId !== "string" || !callId ||
-          (previous === undefined && name !== "bash") ||
+          (previous === undefined && !NATIVE_GATED_TOOLS.has(name)) ||
           (previous !== undefined && (typeof previous !== "string" || !previous || callId === previous)) ||
           (name === "bash" && !command)
         ) {
@@ -329,7 +329,9 @@ export async function startToolBridge(options: ToolBridgeOptions) {
         if (res.destroyed) return
         const outcome = await Approvals.request(
           { sessionId, toolName: name, callId },
-          { previous, signal: abort.signal, command },
+          // A first-time native write goes through the host gate: unless a rule
+          // names the tool explicitly, the user decides.
+          { previous, signal: abort.signal, command, manual: previous === undefined && name !== "bash" },
         )
         if (!res.destroyed) json(res, 200, { confirmed: outcome === "allowed-once" })
         return

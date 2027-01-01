@@ -198,6 +198,7 @@ import { TurnAnchorNav } from "./components/turn-anchor-nav"
 import { type ToolCallInfo, toolFamily } from "./components/tool-call-card"
 import { MakeQuestionDock } from "./components/make-question-dock"
 import { sessionQuestionRequest, sessionPermissionRequest } from "@/pages/session/composer/session-request-tree"
+import { useReconciledQuestions } from "@/utils/pending-questions"
 import type { PermissionRequest, QuestionRequest } from "@opencode-ai/sdk/v2"
 import { usePermission } from "@/context/permission"
 import { SessionPermissionDock } from "@/pages/session/composer/session-permission-dock"
@@ -6822,7 +6823,11 @@ const sessionMessagesLoaded = createMemo(() => {
   }
 
   /** 提交 prompt：自动创建 session → 发送消息 */
+  /** When the last send started; a stop that follows it too closely is a mis-click. */
+  let lastSendAt = 0
+
   async function handleSubmit() {
+    lastSendAt = Date.now()
     // 基于 hasSessionView() 选择正确的编辑器（与渲染逻辑一致）
     let text: string
     let mentions: MentionAttrs[]
@@ -7248,6 +7253,10 @@ const sessionMessagesLoaded = createMemo(() => {
 
   /** 终止当前生成（只停当前轮，队列保留） */
   async function halt() {
+    // The send button becomes the stop button as soon as a turn starts, so the
+    // second click of a double click — or a click right after Enter — used to
+    // abort the turn the user had just sent (F05).
+    if (Date.now() - lastSendAt < 1000) return
     const childId = activePlanForCurrentSession()
     if (childId && childBusy()) {
       tracker.interaction({ module: "design", name: "stop-generation" })
@@ -8929,9 +8938,18 @@ const sessionMessagesLoaded = createMemo(() => {
     void handleSubmit()
   }
 
+  const answeredQuestions = new Set<string>()
+  const questionStore = useReconciledQuestions({
+    store: () => sync.data.question,
+    sessionID: () => params.id,
+    active: () => !!params.id && effectiveBusy(),
+    answered: () => answeredQuestions,
+    list: async () => (await sdk.client.question.list()).data,
+  })
+
   const questionRequest = createMemo<QuestionRequest | undefined>(() => {
     if (!params.id) return
-    return sessionQuestionRequest(sync.data.session, sync.data.question, params.id)
+    return sessionQuestionRequest(sync.data.session, questionStore(), params.id)
   })
 
   const questionPushReported = new Set<string>()
@@ -9836,7 +9854,10 @@ onPreview={(url) => {
                       <MakeQuestionDock
                         request={request}
                         currentSessionID={params.id}
-                        onSubmitted={() => sync.session.sync(params.id!)}
+                        onSubmitted={() => {
+                          answeredQuestions.add(request.id)
+                          sync.session.sync(params.id!)
+                        }}
                       />
                     </div>
                   )}

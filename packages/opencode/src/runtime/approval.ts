@@ -15,6 +15,29 @@ import { deniedByRuleset, permissionKeys, productKey } from "./permission-alias"
 const log = Log.create({ service: "runtime-approval" })
 
 /**
+ * DSH tools the host gates itself in a direct session. DSH's workspace-write
+ * preset runs in-workspace bash and file writes without an approval/request, so
+ * the product's own permission UI is the only place a user decision can happen.
+ */
+export const NATIVE_GATED_TOOLS: ReadonlySet<string> = new Set(["bash", "write", "edit", "apply_patch"])
+
+/**
+ * The ruleset a host-gated native write is asked under (`manual` = the call
+ * came through the host's own tool gate, not through a DSH approval/request).
+ *
+ * A blanket allow (the agent default `*: allow`) must not admit a file write
+ * silently: the product's manual-approval mode would have nothing to answer and
+ * the user could not refuse it. An explicit rule for the tool — an agent's
+ * `write: "allow"`, a session rule, a deny — still decides; only the blanket
+ * case gets an `ask`. Bash and DSH's own approval requests keep the ruleset.
+ */
+export function nativeWriteRuleset(toolName: string, ruleset: Ruleset, manual = false): Ruleset {
+  const key = productKey(toolName)
+  if (!manual || toolName === "bash" || ruleset.some((rule) => rule.permission === key)) return ruleset
+  return [...ruleset, { permission: key, pattern: "*", action: "ask" }]
+}
+
+/**
  * M10-C-5: the alias table and the deny decision live in
  * `./permission-alias` — the host is the only side that judges them; the
  * preset plugin forwards the mask it computes.
@@ -126,7 +149,7 @@ export const Approvals = {
 
   async request(
     params: ApprovalParams,
-    gate?: { previous?: string; command?: string; signal: AbortSignal },
+    gate?: { previous?: string; command?: string; signal: AbortSignal; manual?: boolean },
   ): Promise<ApprovalOutcome> {
     const replay = gate?.previous
     // Unattended session: evaluate the frozen rules instead of the UI. Anything
@@ -207,7 +230,11 @@ export const Approvals = {
           octoSessionID: mapping.octoSessionID,
         })
       }
-      const ruleset = Permission.merge(agent.permission, session?.permission ?? [])
+      const ruleset = nativeWriteRuleset(
+        params.toolName,
+        Permission.merge(agent.permission, session?.permission ?? []),
+        gate?.manual === true,
+      )
       // Deny wins across every name of the tool: an alias on one side of
       // the pair must not be bypassed by an allow on the other.
       const denied = deniedByRuleset(params.toolName, ruleset)
