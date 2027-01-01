@@ -1982,3 +1982,54 @@ const producedFiles = createMemo(() => {
 - 涉及"**产出文件**"的产品语义（哪些文件算本轮产出），需产品确认来源 A/B 的取舍与优先级；
 - 属另一任务书（端到端 V1.1/V2.0 的 T0 体验）范围；
 - 本轮已把根因定位到具体函数与行，并给出可实施的两个来源。
+
+---
+
+## 63. U05 修复的完整实施蓝图（来源 A：workspace changes，本轮）
+
+### 63.1 API 契约（已核实）
+
+`packages/opencode/src/runtime/control.ts`：
+
+```ts
+workspaceChanges(sessionId) → {
+  available: boolean          // false = 宿主未挂载 workspace-changes（需降级）
+  live: boolean
+  changes: Array<{ seq: number; turn: number; summary: WorkspaceChangesSummary | null }>
+}
+
+WorkspaceChangesSummary = {
+  turn: number                // ← per-turn，可按轮次过滤
+  cwd: string
+  files: Array<{ path: string; display: string; added: number; deleted: number; binary?: true; oversized?: true }>
+  total: number; added: number; deleted: number
+  snapshot?: { before: string; after: string }
+}
+```
+
+已有服务封装：`packages/opencode/src/runtime/workspace-diff.ts`（含 `available: false` 的降级处理）。
+
+### 63.2 实施步骤（产品侧）
+
+1. 在 `insight-turn.tsx` 用 `createResource` 拉取当前会话的 `workspaceChanges(sessionID)`；
+2. 取**本轮**（`turn` 与当前消息轮次匹配）的 `summary.files`；
+3. 只保留**新增/修改**的文件（排除纯删除：`deleted > 0 && added === 0`）；
+4. 与现有 `producedFiles()`（write/edit 工具调用）**合并去重**（按 `path`）；
+5. 渲染沿用 `<ProducedFilesList files={...} onOpenFile={...}>`（DOM 已是 recorder 采集的 `button[title]`）；
+6. `available === false` 或加载中时**回退到现有行为**（不隐藏已有卡片）。
+
+### 63.3 覆盖的 U05 情形
+
+- ✅ 模型用 **bash** 创建的文件（workspace changes 能捕获）；
+- ✅ 模型用非 write/edit 工具写入的文件；
+- ⚠️ 模型**只在文本里给出路径**而文件并非本轮变更 → workspace changes 不会列出（这类仍需来源 B：文本路径 + 存在性校验）。
+
+### 63.4 风险与护栏
+
+- **异步**：卡片会晚于消息出现（`createResource` 加载中不渲染，失败回退现有行为）；
+- **语义**：`turn` 过滤需与产品的轮次编号一致；若宿主未提供 per-turn 摘要（`summary === null`）则跳过；
+- **不改变**现有 write/edit 卡片行为（只做并集）。
+
+### 63.5 未实施的理由
+
+涉及"产出文件"的产品语义与异步数据流改动，且属另一任务书范围；本轮已把 API 契约、步骤、覆盖范围与护栏补全，可直接落地。
