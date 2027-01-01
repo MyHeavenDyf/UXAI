@@ -696,7 +696,7 @@ if (rows.length > input.limit || from === 0 || windowSize >= MAX_PAGE_WINDOW_EVE
 - **本轮另外修了两处基线失败**（详见 [`本机基线失败归因`](./OctoAgent_DSH_本机基线失败归因_20261231.md)）：
   - `octo-runtime` 插件在假 ctx 上调用 `ctx.inject` 崩溃 → 19 条断言此前根本没执行（控制面 token/请求体上限、能力 `exposed` 维度、队列动作、10 万事件附件、`session/search`、B17 凭据隔离）；加能力判断后恢复。
   - httpapi 与 Hono 对"旧会话拒绝原生写入"的判断顺序不一致（409 / 404）→ 按 Hono 对齐 4 处；`routes` + `m13-goal-lifecycle` 13 pass。
-- **最终实测（pnpm 安装 + 全部修复 + `OCTO_TEST_DSH_PATH`，无并发）：920 pass / 34 skip / 2 fail**（956 用例 / 820 秒）；修复前为 887 / 27。剩余 2 项 = B17（全量 5 次均失败、与相邻套件同跑通过）+ H05（不稳定）。
+- **最终实测（pnpm 安装 + 全部修复 + `OCTO_TEST_DSH_PATH`，无并发）：920 pass / 34 skip / 2 fail**（956 用例 / 820 秒）；修复前为 887 / 27。剩余 2 项 = B17（全量 5 次均失败、与相邻套件同跑通过）+ H05（不稳定）；**用户裁决记录在案为已知不稳定项，不再追查**（既不算通过、也不算产品缺陷）。
   - M9-05 ×2 已修（用例与 A09 冲突）；H05 本轮通过（前两次各失败一次，不稳定）。
   - 剩余 8 项中的 **plugin control plane 4 项已解决**：根因是测试把 DSH 子进程 `PATH` 写死为系统目录，本机系统 Node 20 跑不动全局 pnpm（要求 ≥22.13）。测试改为可用 `OCTO_TEST_DSH_PATH` 覆盖（默认不变），配合 pnpm 安装的 DSH 与 Node 24 驱动的 pnpm 垫片后 **9 pass / 0 fail**。
   - 剩余 4 项中的 **Goal 生命周期 ×3 已修**（`service.integration.test.ts`）：根因是同文件共享 stub 与运行时——按全局请求数断言会被前面用例残留的会话污染，且暂停用例失败后不清理。改为按目标 objective 计数、加静默等待与 try/finally 清理后 **47 pass / 0 fail**（与 `m9-recovery.test.ts` 同跑 56 pass / 0 fail，含 B17）。
