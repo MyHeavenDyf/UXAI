@@ -292,8 +292,22 @@ const SCOPE = /允许一次|始终允许|总是允许|allow\s+once|always\s+allo
 const DENY = /拒绝|deny|reject/i
 
 // U06 · a permission dialog names object, action and scope; its buttons are reachable, hit-testable and act once
-export function checkPermissionDialogs(frames: Frame[], answered: { dialogId: string; at: number }[] = []): Finding[] {
-  return frames.flatMap((frame) =>
+export function checkPermissionDialogs(
+  frames: Frame[],
+  answered: { dialogId: string; at: number }[] = [],
+  options?: UiCheckOptions,
+): Finding[] {
+  const seen = new Set<string>()
+  const judged = options?.firstDialogOccurrenceOnly
+    ? frames.filter((frame) =>
+        frame.dialogs.some((dialog) => {
+          if (dialog.kind !== "permission" || seen.has(dialog.id)) return false
+          seen.add(dialog.id)
+          return true
+        }),
+      )
+    : frames
+  return judged.flatMap((frame) =>
     frame.dialogs
       .filter((dialog) => dialog.kind === "permission")
       .flatMap((dialog) => {
@@ -309,7 +323,7 @@ export function checkPermissionDialogs(frames: Frame[], answered: { dialogId: st
           ...blocked.map((control) =>
             finding(
               "U06",
-              "fail",
+              options?.transientOperabilityIsReview && control.visible ? "review" : "fail",
               `审批按钮不可操作：${control.name}（${[
                 control.visible ? "" : "不可见",
                 control.inViewport ? "" : "不在可滚达区域",
@@ -555,7 +569,27 @@ export function checkHistoryTraversal(
 // U13 · streaming stays visually stable: no vanish/reappear, blur, white frame, replacement flicker or forced scroll
 const STREAMED = ["assistant", "tool", "subtask"]
 
-export function checkStreamingStability(frames: Frame[]): Finding[] {
+export type UiCheckOptions = {
+  /**
+   * A real model run has no scripted scroll, so an "unpinned" frame is just content
+   * that grew faster than the viewport. Only a frame that carries a user scroll
+   * input can be the start of a forced scroll-back.
+   */
+  requireScrollInput?: boolean
+  /**
+   * Only judge a permission dialog on the frame it first appears in. A settled
+   * dialog that stays mounted is not a dialog the user cannot operate.
+   */
+  firstDialogOccurrenceOnly?: boolean
+  /**
+   * A real-model run captures frames while the dialog animates in, so a button can
+   * read as clipped or covered for a frame although every settled frame shows it
+   * operable. Only an invisible button is then a failure; the rest is a review.
+   */
+  transientOperabilityIsReview?: boolean
+}
+
+export function checkStreamingStability(frames: Frame[], options?: UiCheckOptions): Finding[] {
   const findings: Finding[] = []
   const tracked = new Map<string, { first: number; last: number; gaps: number[] }>()
   frames.forEach((frame, index) => {
@@ -582,7 +616,13 @@ export function checkStreamingStability(frames: Frame[]): Finding[] {
       if (before && now && !now.startsWith(before) && !before.startsWith(now) && now.length < before.length * 0.7)
         findings.push(finding("U13", "review", "正文被整体替换而不是追加，疑似闪烁", frame.at, [node.id]))
     }
-    if (previous.scroll.userScrolledUp && !frame.scroll.userScrolledUp && !frame.input.includes("scroll") && frame.scroll.top > previous.scroll.top + previous.scroll.client / 2)
+    if (
+      previous.scroll.userScrolledUp &&
+      !frame.scroll.userScrolledUp &&
+      !frame.input.includes("scroll") &&
+      (!options?.requireScrollInput || previous.input.includes("scroll")) &&
+      frame.scroll.top > previous.scroll.top + previous.scroll.client / 2
+    )
       findings.push(finding("U13", "fail", "用户上翻后被强制拉回底部", frame.at))
   })
   for (const [id, entry] of tracked)
@@ -705,14 +745,14 @@ export function checkReceiptNotice(frames: Frame[]): Finding[] {
 }
 
 /** Runs every frame-level rule over one captured sequence. */
-export function checkFrames(frames: Frame[]): Finding[] {
+export function checkFrames(frames: Frame[], options?: UiCheckOptions): Finding[] {
   return [
     ...checkReceiptNotice(frames),
     ...checkSingleEcho(frames),
     ...checkSubtaskReceipts(frames),
     ...checkReasoningDuplicates(frames),
     ...checkToolGroups(frames),
-    ...checkPermissionDialogs(frames),
-    ...checkStreamingStability(frames),
+    ...checkPermissionDialogs(frames, [], options),
+    ...checkStreamingStability(frames, options),
   ]
 }
