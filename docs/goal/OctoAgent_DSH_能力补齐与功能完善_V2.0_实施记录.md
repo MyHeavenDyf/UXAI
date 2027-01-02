@@ -2978,3 +2978,48 @@ entitlements 与打包配置一致（含 V8 所需的
 
 基线 **936 pass / 34 skip / 1 fail**（H05 偶发）；A14/A24 回归已修复；
 **U05 端到端复验与 G1 结论仍阻塞于安装副本**；CUA 仍需审批卡片。
+
+---
+
+## 87. H05 时序稳定化 → **基线零失败**（本轮）
+
+### 87.1 定位
+
+`abortAndConfirmSessionDetailed(root.id, 10000)` 偶发返回 `unconfirmed`：
+等待循环 break 后，父会话可能已经停止推进（`h05_wait` 长时 bash 不再写日志），
+此时没有可停止的运行中轮次。`478a8dcfa` 的委派门禁多了一次宿主往返，使该窗口更容易命中。
+
+统计（整文件运行）：修复前 4 次中 2 次失败（约 50%）。
+
+### 87.2 修复（测试侧稳定化，不改断言语义）
+
+在 abort 前确认父会话仍在推进：
+
+```ts
+const before = await ticks()
+for (let attempt = 0; attempt < 20; attempt++) {
+  if ((await ticks()).length > before.length) break
+  await Bun.sleep(250)
+}
+expect(await runtime.abortAndConfirmSessionDetailed(root.id, 10000)).toBe("stopped")
+```
+
+验证：实验 4/4 通过 → 正式修改后 2/2 通过。
+
+### 87.3 全量基线
+
+**937 pass / 34 skip / 0 fail**（971 用例 / 147 文件 / 813 秒）—— **零失败**。
+
+| 项 | 结果 |
+|---|---|
+| A14 / A24 委派门禁回归 | 已修复（§83） |
+| H05 时序偶发 | 已稳定化（本节） |
+| B17 | 本轮通过 |
+| 边界四件套 + 双栈 | 通过（随全量） |
+| SDK | 与 schema 一致 |
+
+### 87.4 仍待完成
+
+1. **安装副本启动阻塞**（§86）—— 需 GUI 首次授权 / Developer ID 签名 / `spctl` 放行；
+   阻塞 U05 端到端复验与 G1 结论。
+2. **CUA 实机验证** —— 需在 DSH 审批卡片上点允许。
