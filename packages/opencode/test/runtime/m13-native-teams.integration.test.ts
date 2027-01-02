@@ -495,6 +495,13 @@ describeM13("M13 native Teams: two real subagents share the native board", () =>
       await Bun.sleep(250)
     }
     const before = await ticks()
+    // The parent must still be running its wait command when it is stopped:
+    // the delegated gate adds a host round trip, so the loop above can break
+    // while the parent has already stopped ticking.
+    for (let attempt = 0; attempt < 20; attempt++) {
+      if ((await ticks()).length > before.length) break
+      await Bun.sleep(250)
+    }
     expect(await runtime.abortAndConfirmSessionDetailed(root.id, 10000)).toBe("stopped")
     await prompt
     expect(before).toContain("tick")
