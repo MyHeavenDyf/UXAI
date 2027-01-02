@@ -950,6 +950,8 @@ async function startRuntime(
       // M10-B-2: 0.3 moved several rows into the bundles and changed their shapes, so
       // the profile is written for the DSH version this runtime actually launches.
       const dshVersion = await readDshVersion(dshBin)
+      // `<resources>/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js` → `<resources>/pnpm/bin/pnpm`
+      const stagedPnpmBin = path.join(path.resolve(dshBin, "..", "..", "..", "..", "..", ".."), "pnpm", "bin", "pnpm")
       lastDshVersion = dshVersion
       const startupWaitMs = parseStartupWaitMs(Flag.OPENCODE_RUNTIME_STARTUP_WAIT_MS)
       const provider = route.provider
@@ -967,6 +969,15 @@ async function startRuntime(
           profile,
           dshVersion,
           ...(startupWaitMs === undefined ? {} : { startupWaitMs }),
+          // C17: the packaged app stages pnpm beside DSH, so the plugin manager
+          // must not depend on a global one. An `id`-targeted entry overrides the
+          // row the base bundle already inserted.
+          extraPatchRows: [
+            "- id: plugin-manager",
+            "  config:",
+            `    pnpmCommand: ${JSON.stringify(existsSync(stagedPnpmBin) ? stagedPnpmBin : "pnpm")}`,
+            "",
+          ],
           ...(delegable.length === 0
             ? {}
             : { agentPresets: { default: delegable[0]!.name, allowed: delegable.map((agent) => agent.name) } }),

@@ -25,6 +25,7 @@ const DESKTOP = resolve(import.meta.dir, "..")
 const RESOURCES = join(DESKTOP, "runtime")
 const DSH_DEST = join(RESOURCES, "dsh")
 const NODE_DEST = join(RESOURCES, "node")
+const PNPM_DEST = join(RESOURCES, "pnpm")
 const MANIFEST = join(RESOURCES, "runtime-manifest.json")
 const LICENSE_SRC = join(DESKTOP, "resources", "licenses")
 const LICENSE_DEST = join(RESOURCES, "licenses")
@@ -54,6 +55,14 @@ if (!existsSync(join(dshSource, "@deepseek-ai", "dsh", "lib", "bin.js"))) {
   console.error(`stage-runtime: no DSH install at ${dshSource} (set OCTO_DSH_SOURCE)`)
   process.exit(1)
 }
+// The packaged app ships its own pnpm: DSH's plugin manager resolves `pnpm`
+// from PATH, and a machine without a global one could not install a plugin.
+const pnpmSource = resolve(process.env.OCTO_PNPM_SOURCE ?? "/usr/local/lib/node_modules/pnpm")
+if (!existsSync(join(pnpmSource, "bin", "pnpm.mjs"))) {
+  console.error(`stage-runtime: no pnpm at ${pnpmSource} (set OCTO_PNPM_SOURCE)`)
+  process.exit(1)
+}
+
 if (!existsSync(nodeSource)) {
   console.error(`stage-runtime: no Node binary at ${nodeSource} (set OCTO_NODE_BIN)`)
   process.exit(1)
@@ -83,6 +92,7 @@ if (!supportedNode) {
 const dshPkg = JSON.parse(readFileSync(join(dshSource, "@deepseek-ai", "dsh", "package.json"), "utf-8")) as {
   version: string
 }
+const pnpmPkg = JSON.parse(readFileSync(join(pnpmSource, "package.json"), "utf-8")) as { version: string }
 // Pin the runtime version/arch so a build machine cannot silently ship a
 // different DSH or a Node built for another architecture (sixth review P0-02).
 const EXPECTED_DSH = process.env.OCTO_DSH_VERSION ?? "0.4.0-rc.2"
@@ -156,6 +166,24 @@ console.log(`stage-runtime: copying DSH ${dshPkg.version} from ${dshSource}`)
 cpSync(dshSource, join(DSH_DEST, "node_modules"), { recursive: true, verbatimSymlinks: true })
 cpSync(nodeSource, join(NODE_DEST, "bin", NODE_BIN_NAME))
 chmodSync(join(NODE_DEST, "bin", NODE_BIN_NAME), 0o755)
+
+// pnpm travels with the app; the wrapper runs it on the staged Node so the
+// plugin manager never has to find a `pnpm` on the user's PATH.
+rmSync(PNPM_DEST, { recursive: true, force: true })
+mkdirSync(PNPM_DEST, { recursive: true })
+cpSync(pnpmSource, PNPM_DEST, { recursive: true, verbatimSymlinks: true })
+const pnpmWrapper = join(PNPM_DEST, "bin", "pnpm")
+writeFileSync(
+  pnpmWrapper,
+  [
+    "#!/bin/sh",
+    'HERE="$(cd "$(dirname "$0")" && pwd)"',
+    'RES="$(cd "$HERE/../.." && pwd)"',
+    'exec "$RES/node/bin/node" "$HERE/pnpm.mjs" "$@"',
+    "",
+  ].join("\n"),
+)
+chmodSync(pnpmWrapper, 0o755)
 cpSync(join(dshSource, "@deepseek-ai", "dsh", "LICENSE"), join(DSH_DEST, "LICENSE"))
 
 // Licence texts for the closed runtime (Node itself, plus LGPL/MPL obligations
@@ -171,6 +199,7 @@ writeFileSync(
     {
       dsh: { version: dshPkg.version, bin: join("dsh", "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js") },
       node: { version: nodeVersion, bin: join("node", "bin", NODE_BIN_NAME), platform: nodeInfo.platform, arch: nodeInfo.arch },
+      pnpm: { version: pnpmPkg.version, bin: join("pnpm", "bin", "pnpm") },
       plugins: bundledPlugins,
       licenses: {
         texts: "licenses",
