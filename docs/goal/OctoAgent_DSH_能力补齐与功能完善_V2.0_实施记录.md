@@ -2565,3 +2565,46 @@ ctx.on('tools/execute', recoveryGuard(async (exec, previous) => {
    （`base`/`token` 是否对子会话可用、`exec.signal` 状态、是否被 `recoveryGuard` 的 `prior` 分支提前拦截）。
 2. 口径二选一：保留「委派不得绕过宿主门禁」并为测试补授权应答；或恢复委派豁免。
 3. 恢复基线「仅 B17 失败」后，继续安装副本签名阻塞（§74.4）与 U05 端到端复验。
+
+---
+
+## 78. 委派门禁回归：授权链路已打通，异常收敛到 `session/tools`（本轮）
+
+在 `tool-bridge.ts` 的 `/runtime/tool/authorize` 入口加临时日志后（已还原），
+配合「全部审批 stub 成 `allowed-once`」跑 A24，得到完整链路：
+
+```
+TB_AUTHORIZE_IN  8efb9276 bash  mapped: false  policy: false
+TB_RESOLVE_DONE  8efb9276  7 ms  true          ← resolveSession 正常返回
+A24_STUB         bash 8efb9276                  ← 审批被允许
+A24_TAIL         22:tool/call 23:tool/result 24:step/end 25:step/start
+                 26:assistant/message 27:tool/call   ← 长时 bash 仍在执行（预期）
+A24_TOOLS        {"live":false,"sources":{}}     ← 异常点
+```
+
+### 78.1 结论修正
+
+- **授权链路是通的**：委派 bash 的 `/runtime/tool/authorize` 到达宿主，`resolveSession`
+  （`ensureSessionMapping`）7ms 完成，审批允许后工具继续执行。
+  §77 中「授权请求未到达宿主」的判断**不成立**（当时是 stub 未覆盖该路径导致的误判）。
+- **bash 没有 `tool/result` 是预期的**：A24 刻意构造 120 次循环的长时命令，仍在执行。
+- **唯一异常**：`GET /session/tools?sessionId=<child>` 返回 `{ live: false, sources: {} }`，
+  而 `478a8dcfa^` 上同一场景返回含 `team_task_create` 的工具列表。
+
+### 78.2 新的可疑点
+
+授权入口日志显示 **`mapped: false`** —— 委派子会话在授权时刻**没有映射**，
+于是新逻辑调用 `ensureSessionMapping` **新建**映射。旧版授权路径不做这件事。
+需要核对：
+
+1. `ensureSessionMapping` 为子会话新建的映射（`directory` / `agent` / `octoSessionID`）与
+   后续 `runtimeForSession(child.dshSessionID, mapping.directory)` 解析到的 runtime 实例是否一致；
+2. DSH 侧 `session/tools` 的 `live` 判定依据（是否 `ctx.sessions.get(sessionId)`），
+   以及新建映射是否影响了会话注册状态；
+3. 旧版路径下子会话映射由谁、何时建立（对比 `478a8dcfa` 前后的建立时机）。
+
+### 78.3 下一步
+
+1. 按 78.2 定位 `session/tools` 对活跃子会话返回 `live: false` 的原因并修复，恢复基线「仅 B17 失败」。
+2. 安装副本签名阻塞（§74.4）与 U05 端到端复验。
+3. CUA 实机验证仍需在 DSH 审批卡片上点允许。
