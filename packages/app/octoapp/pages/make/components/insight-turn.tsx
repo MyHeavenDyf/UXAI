@@ -2159,13 +2159,16 @@ export function InsightTurn(props: {
   // is a produced file too, and only the per-turn workspace summary knows about it.
   const runtimeComposition = optionalRuntimeComposition()
   const [turnChangedFiles] = createResource(
-    () => (isLatestTurn() ? props.sessionID : undefined),
+    () => props.sessionID,
     async (sessionID) => {
       if (!runtimeComposition?.workspaceChanges) return [] as string[]
       const result = await runtimeComposition.workspaceChanges(sessionID).catch(() => undefined)
       if (!result?.available) return [] as string[]
-      const latest = result.changes.at(-1)?.summary
-      return (latest?.files ?? []).filter((file) => file.added > 0).map((file) => file.path)
+      // The summaries are per turn and the message id carries no turn number, so
+      // every turn's changed files are offered; the tool-call list below stays
+      // per message and the two are merged by path.
+      const files = result.changes.flatMap((change) => change.summary?.files ?? [])
+      return files.filter((file) => file.added > 0).map((file) => file.path)
     },
   )
 
