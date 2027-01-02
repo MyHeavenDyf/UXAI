@@ -1,3 +1,4 @@
+import { readExitCode, toolFailed } from "./tool-outcome"
 import { Effect } from "effect"
 import { AppRuntime } from "@/effect/app-runtime"
 import { WithInstance } from "@/project/with-instance"
@@ -422,43 +423,6 @@ function markTransientWait(planId: string, reason: Record<string, unknown>) {
   const retryAt = Date.now() + Math.min(Math.max(asked ?? TRANSIENT_RETRY_MS, TRANSIENT_RETRY_MS), TRANSIENT_MAX_RETRY_MS)
   // The cap on consecutive waits lives in the state machine itself.
   TaskPlan.markWaiting(planId, JSON.stringify(reason).slice(0, 200), retryAt)
-}
-
-/**
- * The exit code the executor really reported (M2).
- *
- * DSH's `tool/result` message carries no structured exit code: the shell tool
- * renders it as a trailing `[exit code: N]` marker, and only for a non-zero
- * exit — a clean run has no marker at all. So, in order of trust:
- *
- *  1. `message.metadata.exitCode` — what host-side tools report;
- *  2. `meta.exitCode` — a tool's structured presentation payload, when present;
- *  3. the bash renderer's own trailing marker. Its absence on a non-error bash
- *     result is DSH's rendering of a clean exit.
- *
- * A command whose output merely *contains* such a line cannot fake success: a
- * non-zero exit appends DSH's own marker last, and a signal kill yields no exit
- * code at all. Anything else stays unknown, so it can never be command evidence.
- */
-function readExitCode(
-  event: { meta?: unknown },
-  toolName: string | undefined,
-  message: { content?: unknown; isError?: boolean; metadata?: Record<string, unknown> },
-): number | undefined {
-  if (typeof message.metadata?.exitCode === "number") return message.metadata.exitCode as number
-  const meta = event.meta
-  if (typeof meta === "object" && meta !== null && typeof (meta as { exitCode?: unknown }).exitCode === "number") {
-    return (meta as { exitCode: number }).exitCode
-  }
-  if (toolName !== "bash" || message.isError === true) return undefined
-  const text = Array.isArray(message.content)
-    ? message.content
-        .map((part) => (typeof (part as { text?: unknown }).text === "string" ? (part as { text: string }).text : ""))
-        .join("\n")
-    : String(message.content ?? "")
-  if (/\[killed by signal: [^\]\n]+\]\s*$/.test(text)) return undefined
-  const marker = /\[exit code: (\d+)\]\s*$/.exec(text)
-  return marker?.[1] === undefined ? 0 : Number(marker[1])
 }
 
   /**
@@ -913,7 +877,7 @@ function readExitCode(
             : typeof content === "string"
               ? [{ type: "text", text: content }]
               : [],
-          isError: record.isError === true,
+          isError: toolFailed(call?.name ?? "tool", { meta: rawMeta }, record),
           ...(record.structuredContent === undefined ? {} : { structuredContent: record.structuredContent }),
         })
       }

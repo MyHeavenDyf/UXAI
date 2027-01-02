@@ -8,6 +8,7 @@ export type { ToolCallStatus }
 export type ToolCallInfo = {
   /** 原始工具调用 part 的稳定身份（优先 part.id / callID），分组与渲染复用都依赖它。 */
   id: string
+  callID?: string
   name: string
   status: ToolCallStatus
   input?: Record<string, unknown>
@@ -186,6 +187,7 @@ function SingleToolCard(props: { call: () => ToolCallInfo }): JSX.Element {
   return (
     <div
       data-tool-call-id={props.call().id}
+      data-runtime-call-id={props.call().callID}
       class="mx-3 px-4 py-2 flex items-center gap-2 text-xs"
       style={{
         "border-radius": "var(--octo-radius-md)",

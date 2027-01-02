@@ -150,7 +150,23 @@ test("protocol tags remain visible as text across chunks in both channels", asyn
 
 test("streaming follows the bottom, pauses on user scroll and resumes at the bottom", async () => {
   const [state, setState] = createStore({ status: "running", parts: [{ ...part, text: "初始正文" }] })
-  const view = mount(state)
+  // Happy DOM has no layout engine. Deliver the simulated content sizes
+  // to the same ResizeObserver used by the browser.
+  const Observer = globalThis.ResizeObserver
+  const observers: ((height: number) => void)[] = []
+  globalThis.ResizeObserver = class extends Observer {
+    constructor(private notify: ResizeObserverCallback) { super(notify) }
+    override observe(target: Element) {
+      if (!target.matches(".studio-prompt-expansion-preview-content")) return
+      observers.push((height) => this.notify([{
+        target, contentRect: new DOMRect(0, 0, 500, height),
+        borderBoxSize: [], contentBoxSize: [], devicePixelContentBoxSize: [],
+      }], this))
+    }
+  }
+  const view = (() => {
+    try { return mount(state) } finally { globalThis.ResizeObserver = Observer }
+  })()
   try {
     const region = view.container.querySelector<HTMLDivElement>(".studio-prompt-expansion-preview .scroll-view__viewport")!
     // Happy DOM does not lay out content; provide viewport geometry while testing real DOM updates/events.
@@ -164,7 +180,10 @@ test("streaming follows the bottom, pauses on user scroll and resumes at the bot
     await waitFor(() => view.container.textContent?.includes("初始正文") === true && top === 400)
     height = 1100
     setState("parts", 0, "text", "初始正文，新增的流式内容")
-    await waitFor(() => view.container.textContent?.includes("新增的流式内容") === true && top === 600)
+    const layout = (value: number) => observers.forEach((resize) => resize(value))
+    await waitFor(() => view.container.textContent?.includes("新增的流式内容") === true)
+    layout(height)
+    await waitFor(() => top === 600)
 
     region.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, bubbles: true }))
     region.scrollTop = 100
@@ -172,6 +191,7 @@ test("streaming follows the bottom, pauses on user scroll and resumes at the bot
     height = 1400
     setState("parts", 0, "text", "初始正文，新增的流式内容，查看历史时继续输出")
     await waitFor(() => view.container.textContent?.includes("查看历史时继续输出") === true)
+    layout(height)
     await Bun.sleep(40)
     expect(top).toBe(100)
 
@@ -179,7 +199,9 @@ test("streaming follows the bottom, pauses on user scroll and resumes at the bot
     region.dispatchEvent(new Event("scroll"))
     height = 1700
     setState("parts", 0, "text", "初始正文，新增的流式内容，查看历史时继续输出，回到底部后恢复跟随")
-    await waitFor(() => view.container.textContent?.includes("恢复跟随") === true && top === 1200)
+    await waitFor(() => view.container.textContent?.includes("恢复跟随") === true)
+    layout(height)
+    await waitFor(() => top === 1200)
     setState("status", "completed")
     expect(view.container.children).toHaveLength(0)
     await Bun.sleep(40)

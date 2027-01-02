@@ -15,7 +15,7 @@ import { deniedByRuleset, permissionKeys, productKey } from "./permission-alias"
 const log = Log.create({ service: "runtime-approval" })
 
 /**
- * DSH tools the host gates itself in a direct session. DSH's workspace-write
+ * DSH tools the host gates itself in every session. DSH's workspace-write
  * preset runs in-workspace bash and file writes without an approval/request, so
  * the product's own permission UI is the only place a user decision can happen.
  */
@@ -55,6 +55,7 @@ export type ApprovalParams = {
 }
 
 type Inflight = {
+  parents: string[]
   dshSessionID: string
   directory: string
   /** Set by `cancelSession` so the resolution reason survives the rejection. */
@@ -154,6 +155,10 @@ export const Approvals = {
     const replay = gate?.previous
     // Unattended session: evaluate the frozen rules instead of the UI. Anything
     // not explicitly allowed fails closed.
+    const mapping = RuntimeSessionMap.get(params.sessionId)
+    const parents = mapping?.parentDSHSessionID && NATIVE_GATED_TOOLS.has(params.toolName)
+      ? RuntimeSessionMap.ancestry(params.sessionId)
+      : []
     const policy = policies.get(params.sessionId)
     if (replay && policy) return "rejected"
     if (policy !== undefined) {
@@ -168,10 +173,10 @@ export const Approvals = {
       const names = permissionKeys(params.toolName)
       if (deniedByRuleset(params.toolName, policy)) return "rejected"
       const allowed = names.some((name) => evaluate(name, gate?.command ?? "*", specific).action === "allow")
-      return allowed ? "allowed-once" : "rejected"
+      if (!allowed) return "rejected"
+      if (!parents.length) return "allowed-once"
     }
 
-    const mapping = RuntimeSessionMap.get(params.sessionId)
     if (!mapping) {
       // Unknown session: never grant an approval silently.
       log.warn("approval for unmapped session", { sessionId: params.sessionId, toolName: params.toolName })
@@ -190,7 +195,7 @@ export const Approvals = {
     }
 
     const id = PermissionID.ascending()
-    inflight.set(id, { dshSessionID: params.sessionId, directory: mapping.directory })
+    inflight.set(id, { dshSessionID: params.sessionId, directory: mapping.directory, parents })
 
     const ask = Effect.gen(function* () {
       // The product ruleset applies exactly as in the in-tree loop
@@ -199,60 +204,55 @@ export const Approvals = {
       // silently and only an unmatched rule waits for the user
       // (ninth review P1-27).
       const agents = yield* Agent.Service
-      // M9-15: a delegated child is governed by the DSH agent preset it
-      // was delegated to, not by the default agent.
-      const recorded = governedAgent(mapping)
-      const named = yield* (
-        recorded === undefined ? agents.defaultAgent() : Effect.succeed(recorded)
-      ).pipe(Effect.catch(() => Effect.succeed(undefined)))
-      const agent =
-        named === undefined
-          ? undefined
-          : yield* agents.get(named).pipe(Effect.catch(() => Effect.succeed(undefined)))
-      // An unknown agent is a configuration error: there is no policy to
-      // evaluate, so the call is refused instead of asking the user (an
-      // empty ruleset must never be read as "nothing configured").
-      if (!agent) {
-        log.warn("approval for a session whose agent is not configured", {
-          sessionId: params.sessionId,
-          agent: named ?? recorded,
-          toolName: params.toolName,
-        })
-        return yield* Effect.fail(new Error(`agent "${named ?? recorded}" is not configured`))
-      }
       const sessions = yield* Session.Service
-      const session = yield* sessions
-        .get(SessionID.make(mapping.octoSessionID))
-        .pipe(Effect.catch(() => Effect.succeed(undefined)))
-      if (!session) {
-        log.warn("approval for a session that no longer exists", {
-          sessionId: params.sessionId,
-          octoSessionID: mapping.octoSessionID,
-        })
+      // A native delegated write must satisfy every ancestor as well as
+      // the child's own preset. Ask once on the visible root session.
+      const chain = [mapping, ...parents.map((id) => RuntimeSessionMap.get(id))]
+      const root = chain.at(-1)
+      if (!root || (parents.length && root.parentDSHSessionID))
+        return yield* Effect.fail(new Error("incomplete approval ancestry"))
+      const key = productKey(params.toolName)
+      const pattern = gate?.command ?? key
+      const decisions: Ruleset = []
+      for (const owner of chain) {
+        if (!owner) return yield* Effect.fail(new Error("unknown approval ancestor"))
+        const recorded = governedAgent(owner)
+        const named = recorded ?? (yield* agents.defaultAgent())
+        const agent = yield* agents.get(named)
+        if (!agent) return yield* Effect.fail(new Error(`agent "${named}" is not configured`))
+        const session = yield* sessions.get(SessionID.make(owner.octoSessionID))
+          .pipe(Effect.catch(() => Effect.succeed(undefined)))
+        const rules = nativeWriteRuleset(
+          params.toolName,
+          Permission.merge(agent.permission, session?.permission ?? []),
+          gate?.manual === true,
+        )
+        const decision = evaluate(key, pattern, rules)
+        if (deniedByRuleset(params.toolName, rules) || decision.action === "deny")
+          return yield* Effect.fail(new Error(`denied by the agent ruleset: ${params.toolName}`))
+        const policy = policies.get(owner.dshSessionID)
+        if (policy && (replay || evaluate(key, pattern, policy.filter((rule) => rule.permission === key)).action !== "allow" ||
+          deniedByRuleset(params.toolName, policy)))
+          return yield* Effect.fail(new Error("denied by unattended parent"))
+        decisions.push(decision)
       }
-      const ruleset = nativeWriteRuleset(
-        params.toolName,
-        Permission.merge(agent.permission, session?.permission ?? []),
-        gate?.manual === true,
-      )
-      // Deny wins across every name of the tool: an alias on one side of
-      // the pair must not be bypassed by an allow on the other.
-      const denied = deniedByRuleset(params.toolName, ruleset)
-      if (denied || (gate?.command && evaluate("bash", gate.command, ruleset).action === "deny"))
-        return yield* Effect.fail(new Error(`denied by the agent ruleset: ${params.toolName}`))
+      const ruleset = [decisions.find((rule) => rule.action === "ask") ?? decisions[0]!]
+      if (parents.length && chain.some((owner) => owner && policies.has(owner.dshSessionID)) && ruleset[0]?.action !== "allow")
+        return yield* Effect.fail(new Error("unattended delegation requires explicit approval"))
       const permission = yield* Permission.Service
       // A cancel that arrived while this request was still being set up
       // must not leave an approval nobody can answer (ninth review P1-13).
       if (inflight.get(id)?.cancelled !== undefined) return yield* Effect.fail(new Error("approval cancelled before it was shown"))
       yield* permission.ask({
         id,
-        sessionID: SessionID.make(mapping.octoSessionID),
+        sessionID: SessionID.make(root.octoSessionID),
         // Asked under the product key so rulesets written with it apply.
         permission: replay ? "retry_interrupted_tool" : productKey(params.toolName),
         patterns: [gate?.command ?? productKey(params.toolName)],
         ...(replay && { manualOnly: true }),
         metadata: {
           runtime: "dsh",
+          ...(parents.length ? { delegatedSessionID: mapping.octoSessionID } : {}),
           ...(replay && { previousCallId: replay }),
           ...(params.callId === undefined ? {} : { callId: params.callId }),
           ...(params.reason === undefined ? {} : { reason: params.reason }),
@@ -332,7 +332,7 @@ export const Approvals = {
    */
   cancelSession(dshSessionID: string, outcome: ApprovalOutcome = "cancelled") {
     for (const [id, entry] of inflight) {
-      if (entry.dshSessionID !== dshSessionID) continue
+      if (entry.dshSessionID !== dshSessionID && !entry.parents.includes(dshSessionID)) continue
       entry.cancelled = outcome
       void withPermission(entry.directory, (permission) =>
         permission.reply({ requestID: id, reply: "reject", message: "runtime closed" }),

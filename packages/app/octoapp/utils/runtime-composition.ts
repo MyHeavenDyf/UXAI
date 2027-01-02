@@ -616,6 +616,36 @@ export function runtimeAuthHeaders(url: string, http: { username?: string; passw
   return { authorization: `Basic ${authTokenFromCredentials({ username: http.username, password: http.password })}` }
 }
 
+type WorkspaceChanges = {
+  available: boolean
+  live: boolean
+  changes: Array<{
+    seq: number
+    turn: number
+    messageID?: string
+    summary: {
+      turn: number
+      cwd: string
+      files: Array<{
+        path: string
+        display: string
+        added: number
+        deleted: number
+        binary?: true
+        oversized?: true
+        present?: boolean
+      }>
+      total: number
+      added: number
+      deleted: number
+    } | null
+  }>
+}
+
+// Turns mounted together share a single scan. A later diff event must
+// start a new request even if the initial scan has not returned yet.
+const scans = new WeakMap<object, Map<string, Promise<WorkspaceChanges>>>()
+
 /**
  * The runtime endpoints of the composition-gap capabilities.
  *
@@ -803,22 +833,17 @@ export function useRuntimeComposition(sdk?: { readonly directory: string }) {
       )
     },
     workspaceChanges(sessionID: string) {
-      return request<{
-        available: boolean
-        live: boolean
-        changes: Array<{
-          seq: number
-          turn: number
-          summary: {
-            turn: number
-            cwd: string
-            files: Array<{ path: string; display: string; added: number; deleted: number; binary?: true; oversized?: true }>
-            total: number
-            added: number
-            deleted: number
-          } | null
-        }>
-      }>(`/experimental/runtime/session/${encodeURIComponent(sessionID)}/workspace-changes`)
+      const current = server.current
+      if (!current) return Promise.reject<WorkspaceChanges>(new Error("no server available"))
+      const key = JSON.stringify([sdk?.directory, sessionID])
+      const changes = scans.get(current) ?? new Map<string, Promise<WorkspaceChanges>>()
+      const pending = changes.get(key)
+      if (pending) return pending
+      const result = request<WorkspaceChanges>(`/experimental/runtime/session/${encodeURIComponent(sessionID)}/workspace-changes`)
+      changes.set(key, result)
+      scans.set(current, changes)
+      queueMicrotask(() => changes.delete(key))
+      return result
     },
     sessionTools(sessionID: string) {
       return request<{

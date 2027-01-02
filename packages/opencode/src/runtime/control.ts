@@ -371,7 +371,7 @@ export class ControlPlane {
     return this.request<{
       available: boolean
       live: boolean
-      changes: Array<{ seq: number; turn: number; summary: WorkspaceChangesSummary | null }>
+      changes: Array<{ seq: number; turn: number; messageID?: string; summary: WorkspaceChangesSummary | null }>
     }>("GET", `/session/workspace-changes?sessionId=${encodeURIComponent(sessionId)}`)
   }
 

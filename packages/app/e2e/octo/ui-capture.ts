@@ -166,7 +166,7 @@ function capture(input: { markers: string[] }): Raw {
       push(el, "assistant", { id: uniq(`turn:${scope}:prose:${index('[data-component="text-part"]')}`), text: text(one('[data-slot="text-part-body"]', el)) || text(el) })
     } else if (el.matches("[data-tool-call-id]")) {
       const group = attr(el.closest("[data-tool-group-key]"), "data-tool-group-key")
-      push(el, "tool", { id: attr(el, "data-tool-call-id") ?? "", title: attr(el, "title") ?? flat(el.firstElementChild), status: badge(el, TOOL_STATUS), group })
+      push(el, "tool", { id: attr(el, "data-runtime-call-id") ?? attr(el, "data-tool-call-id") ?? "", title: attr(el, "title") ?? flat(el.firstElementChild), status: badge(el, TOOL_STATUS), group })
     } else if (el.matches("[data-tool-group-key]")) {
       const toggle = one("[data-tool-group-toggle]", el)
       push(el, "tool-group", { id: attr(el, "data-tool-group-key") ?? "", title: flat(one("span", toggle)), status: groupStatus(toggle), open: attr(toggle, "aria-expanded") === "true", text: spaced(toggle) })

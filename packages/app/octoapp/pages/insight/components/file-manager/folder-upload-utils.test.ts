@@ -123,10 +123,10 @@ describe("index.tsx 结构不变量(源码扫描)", () => {
     expect(SRC).not.toMatch(/\[currentPath, finalFolderName, r\.dirPart\]\.filter\(Boolean\)\.join\("\/"\)/)
   })
 
-  test("部分失败 toast 有 errors.length > 1 三元分支 + console.warn 完整列表", () => {
-    // 只锁结构(三元条件 + console.warn 存在),不锁文案,避免措辞微调配改挂测试。
+  test("部分失败 toast 有 errors.length > 1 三元分支 + octoWarn 完整列表", () => {
+    // 只锁结构(三元条件 + octoWarn 存在),不锁文案,避免措辞微调配改挂测试。
     expect(SRC).toContain("errors.length > 1 ?")
     expect(SRC).toContain(': errors[0]')
-    expect(SRC).toContain('console.warn("[octo:files] folder-upload partial failures"')
+    expect(SRC).toContain('octoWarn("[octo:files] folder-upload partial failures"')
   })
 })

@@ -504,6 +504,7 @@ const describeB17 = process.env.OCTO_DSH_BIN ? describe : describe.skip
 
 describeB17("B17 one bearer token for every bridge, handed to the model side", () => {
   let stub: Server
+  const command = "printenv | cut -d= -f1 > env-dump.txt"
   let envProbed = false
   let planProbed = false
   /** Plan the model-side session is asked to read; owned by another session. */
@@ -538,7 +539,7 @@ describeB17("B17 one bearer token for every bridge, handed to the model side", (
 
       if (!envProbed && body.includes("env-probe")) {
         envProbed = true
-        toolCall("call_env", "bash", { command: "printenv > env-dump.txt", description: "dump the model-side environment" })
+        toolCall("call_env", "bash", { command, description: "list model-side variable names" })
         finishToolCalls()
         return
       }
@@ -589,19 +590,18 @@ describeB17("B17 one bearer token for every bridge, handed to the model side", (
       const runtime = await getRuntime(runtimeWorkspace, { provider: "octo-repro", model: "repro-model" })
 
       const sessionId = `ses_repro_b17_${Date.now().toString(36)}`
-      await runtime.submit(sessionId, [{ type: "text", text: "env-probe" }])
-      await runtime.wait(sessionId)
-
-      const dump = path.join(runtimeWorkspace, "env-dump.txt")
-      for (let attempt = 0; attempt < 50 && !(await Bun.file(dump).exists()); attempt++) {
-        await new Promise((resolve) => setTimeout(resolve, 200))
+      const { Approvals } = await import("../../src/runtime/approval")
+      Approvals.registerPolicy(sessionId, [{ permission: "bash", pattern: command, action: "allow" }])
+      try {
+        await runtime.submit(sessionId, [{ type: "text", text: "env-probe" }])
+        await runtime.wait(sessionId)
+        const names = (await Bun.file(path.join(runtimeWorkspace, "env-dump.txt")).text()).split(/\r?\n/)
+        expect(names).toContain("OCTO_MODEL_BRIDGE_URL")
+        expect(names).not.toContain("OCTO_TASK_BRIDGE_URL")
+        expect(names).not.toContain("OCTO_TASK_BRIDGE_TOKEN")
+      } finally {
+        Approvals.clearPolicy(sessionId)
       }
-      const env = await Bun.file(dump).text()
-      // Sanity: this really is the model-side process environment.
-      expect(env).toContain("OCTO_MODEL_BRIDGE_URL=")
-      // The task bridge must not be addressed directly from the model side.
-      expect(env).not.toContain("OCTO_TASK_BRIDGE_URL=")
-      expect(env).not.toContain("OCTO_TASK_BRIDGE_TOKEN=")
     },
     240_000,
   )
@@ -628,6 +628,7 @@ describeB17("B17 one bearer token for every bridge, handed to the model side", (
       unsubscribe()
 
       const result = seen.find((event) => event.type === "tool.result")
+      expect(result).toBeDefined()
       // The model side must not get the plan back from its own credential.
       expect(JSON.stringify(result ?? {})).not.toContain("b17 confidential plan")
       TaskPlan.cancel(plan.planId)

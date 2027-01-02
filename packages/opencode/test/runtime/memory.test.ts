@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { readExitCode } from "../../src/runtime/tool-outcome"
 import { toWithParts } from "../../src/runtime/memory"
 import { continueRecoveryPrompt } from "../../src/runtime/continue-recovery"
 
@@ -621,4 +622,30 @@ describe("DSH continue recovery projection", () => {
     expect((failed.at(-1)?.info as { error?: unknown }).error).toBeDefined()
     expect((failed.at(-1)?.info as { finish?: string }).finish).toBeUndefined()
   })
+})
+
+test("F16 correlates out-of-order bash results and trusts structured exit codes", () => {
+  const calls = ["a", "b", "c"].map((id) => ({ type: "tool-call", id, name: "bash", arguments: "{}" }))
+  const result = (toolCallId: string, text: string, meta = {}) => ({
+    type: "tool/result",
+    data: { message: { toolCallId, content: [{ type: "text", text }] }, meta },
+  })
+  const rows = toWithParts([
+    { type: "assistant/message", data: { message: { id: "a", content: calls } } },
+    result("c", "failed\n[exit code: 1]\n"),
+    result("b", "[exit code: 2]", { exitCode: 0 }),
+    result("a", "[exit code: 1]\nmore output"),
+  ], "ses_f16")
+  expect(rows.flatMap((row) => row.parts)).toMatchObject([
+    { callID: "a", state: { status: "completed" } },
+    { callID: "b", state: { status: "completed", metadata: { exit: 0 } } },
+    { callID: "c", state: { status: "error", error: "failed\n[exit code: 1]\n", metadata: { exit: 1 } } },
+  ])
+})
+
+test("F16 interrupted bash calls cannot report clean exit evidence", () => {
+  const message = { content: "[exit code: 0]" }
+  expect(readExitCode({}, "bash", { ...message, isError: true })).toBeUndefined()
+  expect(readExitCode({ meta: { timedOut: true, exitCode: 0 } }, "bash", message)).toBeUndefined()
+  expect(readExitCode({ meta: { exit: null } }, "bash", message)).toBeUndefined()
 })

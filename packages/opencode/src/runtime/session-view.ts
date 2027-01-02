@@ -1,4 +1,4 @@
-import { copyFile, mkdir, readdir, readFile, stat } from "node:fs/promises"
+import { copyFile, mkdir, readdir, readFile, realpath, stat } from "node:fs/promises"
 import { existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync } from "node:fs"
 import { randomUUID } from "node:crypto"
 import path from "node:path"
@@ -2903,7 +2903,29 @@ export async function getRuntimeSessionWorkspaceChanges(sessionID: string) {
   const mapping = mappingFor(sessionID)
   if (!mapping) return undefined
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
-  return runtime.control.workspaceChanges(mapping.dshSessionID)
+  const result = await runtime.control.workspaceChanges(mapping.dshSessionID)
+  // DSH counts cannot distinguish deleted, empty and binary files. Offer
+  // only current regular files inside this workspace, even for older turns.
+  const root = await realpath(mapping.directory)
+  const files = new Map<string, Promise<boolean>>()
+  for (const change of result.changes) {
+    if (!change.summary) continue
+    const summary = change.summary
+    const present = await Promise.all(summary.files.map((file) => {
+      const target = path.resolve(summary.cwd, file.path)
+      const cached = files.get(target)
+      if (cached) return cached
+      const check = realpath(target).then(async (resolved) => {
+        const relative = path.relative(root, resolved)
+        if (relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) return false
+        return (await stat(resolved)).isFile()
+      }).catch(() => false)
+      files.set(target, check)
+      return check
+    }))
+    summary.files = summary.files.map((file, index) => ({ ...file, present: present[index] }))
+  }
+  return result
 }
 
 export async function getRuntimeSessionTools(sessionID: string) {

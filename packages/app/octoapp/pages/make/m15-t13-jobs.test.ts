@@ -13,8 +13,11 @@ describe("M15 T13 background jobs", () => {
   })
 
   test("the collaboration job list deduplicates by native job id and shows owner and detail", async () => {
-    const panel = await read("../../components/native-agent-panel.tsx")
-    expect(panel).toContain("seenJobs")
+    const panel = (await Promise.all([
+      read("../../components/collab-panel/index.tsx"),
+      read("../../components/collab-panel/job-section.tsx"),
+    ])).join("\n")
+    expect(panel).toContain("dedupeJobs(merged)")
     expect(panel).toContain("native.jobs.owner")
     expect(panel).toContain("native.jobs.detail")
     expect(panel).toContain("jobRead(")

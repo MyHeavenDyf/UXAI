@@ -1393,6 +1393,7 @@ export function InsightTurn(props: {
 
       return [{
         id,
+        callID: nonEmptyId(raw.callID),
         name: toolName,
         status: resolveToolStatus({
           stateStatus: typeof state.status === "string" ? state.status : undefined,
@@ -1401,7 +1402,7 @@ export function InsightTurn(props: {
           context: toolStatusContext(message),
         }),
         input: input ?? undefined,
-        output: hasOutput ? (state.output as string) : undefined,
+        output: hasOutput ? (state.output as string) : typeof state.error === "string" ? state.error : undefined,
         filePath: filePath || undefined,
         displayName,
         exitCode,
@@ -2159,28 +2160,42 @@ export function InsightTurn(props: {
   // is a produced file too, and only the per-turn workspace summary knows about it.
   const runtimeComposition = optionalRuntimeComposition()
   const [turnChangedFiles] = createResource(
-    () => props.sessionID,
-    async (sessionID) => {
-      if (!runtimeComposition?.workspaceChanges) return [] as string[]
-      const result = await runtimeComposition.workspaceChanges(sessionID).catch(() => undefined)
-      if (!result?.available) return [] as string[]
-      // The summaries are per turn and the message id carries no turn number, so
-      // every turn's changed files are offered; the tool-call list below stays
-      // per message and the two are merged by path.
-      const files = result.changes.flatMap((change) => change.summary?.files ?? [])
-      return files.filter((file) => file.added > 0).map((file) => file.path)
+    () => {
+      if (showGenerating() || !runtimeComposition?.workspaceChanges) return
+      // The workspace announcement may arrive after the final assistant row.
+      const diff = isLatestTurn() ? data.store.session_diff?.[props.sessionID] : undefined
+      return {
+        sessionID: props.sessionID,
+        messageID: props.messageID,
+        revision: diff?.map((file) => [file.file, file.patch, file.status]),
+      }
+    },
+    async (key) => {
+      const result = await runtimeComposition?.workspaceChanges(key.sessionID).catch(() => undefined)
+      const files = result?.available ? result.changes.flatMap((change) => {
+        const summary = change.summary
+        if (!summary || change.messageID !== key.messageID) return []
+        return summary.files.map((file) => ({
+          path: absoluteLinkPath(file.path.replace(/^\.\//, ""), summary.cwd),
+          present: file.present !== false,
+        }))
+      }) : []
+      return { ...key, files }
     },
   )
 
   const producedFiles = createMemo(() => {
-    const calls = toolCalls()
-    const fromTools = calls
-      .filter((c) =>
-        (c.name.toLowerCase().includes("write") || c.name.toLowerCase().includes("edit"))
-        && c.filePath && c.status === "done")
-      .map((c) => ({ path: c.filePath!, name: c.filePath!.split(/[/\\]/).pop()! }))
-    const fromChanges = (turnChangedFiles() ?? []).map((path) => ({ path, name: path.split(/[/\\]/).pop()! }))
-    return [...fromTools, ...fromChanges].filter((f, i, arr) => arr.findIndex((x) => x.path === f.path) === i)
+    const change = turnChangedFiles()
+    const files = change?.sessionID === props.sessionID && change.messageID === props.messageID ? change.files : []
+    const tools = toolCalls().flatMap((call) =>
+      /write|edit/i.test(call.name) && call.filePath && call.status === "done" ? [call.filePath] : [],
+    )
+    const paths = new Set(tools.map((path) => props.projectDir
+      ? absoluteLinkPath(path.replace(/^\.\//, ""), props.projectDir)
+      : path.replace(/\\/g, "/")))
+    // A successful write can be followed by a deletion in the same turn.
+    files.forEach((file) => file.present ? paths.add(file.path) : paths.delete(file.path))
+    return [...paths].map((path) => ({ path, name: path.split("/").pop()! }))
   })
 
   // 回退面板只在用户点开时才需要产物清单。这里先算成一个稳定字符串，

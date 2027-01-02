@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { plugin } from "bun"
 import solid from "vite-plugin-solid"
 import { createComponent, createMemo, createSignal } from "solid-js"
@@ -670,6 +670,7 @@ function mount(
     onOpenResult?: (card: OutputCard) => void
     onFormSubmit?: (text: string) => void
     projectDir?: string
+    onOpenLocalFile?: (filePath: string) => void
     onArtifactSaved?: (filePath: string) => void
     onHtmlArtifactSaved?: (card: OutputCard, filePath: string, sessionID: string) => void
     active?: boolean
@@ -761,6 +762,7 @@ function mount(
                         onFormSubmit: options.onFormSubmit ?? (() => {}),
                         onChildSession: options.onChildSession,
                         projectDir: options.projectDir,
+                        onOpenLocalFile: options.onOpenLocalFile,
                         onArtifactSaved: options.onArtifactSaved,
                         onHtmlArtifactSaved: options.onHtmlArtifactSaved,
                         deltaLog: options.deltaLog,
@@ -1460,6 +1462,7 @@ test("tool group expansion survives parent details collapse and shows mixed stat
     group!.click()
     expect(group!.getAttribute("aria-expanded")).toBe("true")
     expect(mounted.container.querySelectorAll("[data-tool-call-id]").length).toBe(19)
+    expect(mounted.container.querySelector('[data-tool-call-id="prt_parent_bash_0"]')?.getAttribute("data-runtime-call-id")).toBe("call_parent_bash_0")
 
     details!.click()
     await Bun.sleep(10)
@@ -2313,6 +2316,40 @@ test("branched session keeps a trailing code block", async () => {
     expect(body).toContain("InferHub.002002010.429")
   } finally {
     mounted.observer.disconnect()
+    mounted.dispose()
+    mounted.container.remove()
+  }
+})
+
+test("U05 late workspace changes open once on the producing turn only", async () => {
+  const topology = await import("@/components/agent-task-center/agent-topology")
+  const opened: string[] = []
+  const changes = (messageID: string, path: string, turn: number, present = true) => ({
+    seq: turn * 10,
+    turn,
+    messageID,
+    summary: { turn, cwd: "/tmp", files: [{ path, present, display: path, added: 0, deleted: 1 }], total: 1, added: 0, deleted: 1 },
+  })
+  const history = [changes(otherUserID, "previous.md", 1)]
+  const runtime = spyOn(topology, "optionalRuntimeComposition").mockReturnValue({
+    workspaceChanges: async () => ({ available: true, live: true, changes: history }),
+  } as unknown as ReturnType<typeof topology.optionalRuntimeComposition>)
+  const mounted = mount("", { data: makeParentToolData(), projectDir: "/tmp", onOpenLocalFile: (file) => opened.push(file) })
+  try {
+    await Bun.sleep(10)
+    expect(mounted.container.textContent).not.toContain("previous.md")
+    history.push(changes(parentUserID, "gone.md", 7, false))
+    history.push(changes(parentUserID, "output/report.md", 8), changes(parentUserID, "output/report.md", 9))
+    mounted.setStore("session_diff", parentSessionID, [{ file: "output/report.md" }])
+    await Bun.sleep(20)
+    const buttons = mounted.container.querySelectorAll<HTMLButtonElement>('button[title="/tmp/output/report.md"]')
+    expect(buttons.length).toBe(1)
+    buttons[0].click()
+    expect(opened).toEqual(["/tmp/output/report.md"])
+    expect(mounted.container.textContent).not.toContain("gone.md")
+    expect(mounted.container.textContent).not.toContain("previous.md")
+  } finally {
+    runtime.mockRestore()
     mounted.dispose()
     mounted.container.remove()
   }

@@ -29,7 +29,10 @@ describe("M15 T10 teams first turn and member references", () => {
   test("the parent composer receives a stable member reference from the panel", async () => {
     const make = await read("./index.tsx")
     const insight = await read("../insight/index.tsx")
-    const panel = await read("../../components/native-agent-panel.tsx")
+    const panel = (await Promise.all([
+      read("../../components/collab-panel/index.tsx"),
+      read("../../components/collab-panel/member-section.tsx"),
+    ])).join("\n")
     expect(make).toContain("onReferenceMember={referenceMember}")
     expect(make).toContain("member: ${member.sessionID}")
     expect(insight).toContain("onReferenceMember={referenceMember}")

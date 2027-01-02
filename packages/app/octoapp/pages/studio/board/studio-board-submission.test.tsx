@@ -41,7 +41,15 @@ const { StudioBoardCardView } = await import("./studio-board-card")
 const { StudioBoardResults } = await import("./studio-board-results")
 const { boardResultsLayout } = await import("./studio-board-results-layout")
 const { StudioResultCard } = await import("../studio-result-card")
+const { LanguageProvider } = await import("@/context/language")
 const { PlatformProvider } = await import("@/context/platform")
+
+function LocalizedStudioBoard(props: Parameters<typeof StudioBoard>[0]) {
+  return createComponent(LanguageProvider, {
+    locale: "zh",
+    get children() { return createComponent(StudioBoard, props) },
+  })
+}
 const { FloatingNoticeHost, showFloatingNotice } = await import("@/components/floating-notice")
 
 // Happy DOM has SVG points but does not implement their matrix transform.
@@ -416,7 +424,7 @@ async function setup(
           notify: async () => {},
         },
         get children() {
-          return createComponent(StudioBoard, {
+          return createComponent(LocalizedStudioBoard, {
             ...options.header,
             onListStyleTemplates: options.templates,
             directory: "/test",
@@ -1431,7 +1439,7 @@ test.each(
       expect(writes).toEqual(outcome === "saved" ? [{ path: `/downloads/${filename}`, bytes: [1, 2, 3] }] : [])
       expect(links).toEqual(
         outcome === "fetch-failed" || outcome === "write-failed"
-          ? [{ href: source, label: outcome === "fetch-failed" ? `original-preview.${extension}` : filename }]
+          ? [{ href: outcome === "fetch-failed" ? source : expect.stringMatching(/^blob:/), label: outcome === "fetch-failed" ? `original-preview.${extension}` : filename }]
           : [],
       )
       expect(value.container.querySelector(".studio-board-notice")?.textContent ?? "").toBe(

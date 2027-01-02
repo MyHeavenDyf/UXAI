@@ -82,7 +82,7 @@ describe("createRefreshQueue", () => {
     queue.push("/b")
     queue.push("/c", undefined, "high")
 
-    await tick()
+    for (let attempt = 0; calls.length < 3 && attempt < 50; attempt++) await tick()
 
     expect(calls).toEqual(["/c", "/a", "/b"])
     queue.dispose()
@@ -286,7 +286,7 @@ describe("createRefreshQueue", () => {
     queue.push("/b")
     queue.push("/c", undefined, "high")
 
-    await tick()
+    for (let attempt = 0; calls.length < 3 && attempt < 50; attempt++) await tick()
 
     expect(calls).toEqual(["/c", "/a", "/b"])
     queue.dispose()
