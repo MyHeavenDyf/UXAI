@@ -2164,18 +2164,34 @@ export function InsightTurn(props: {
     () => [props.sessionID, props.status?.type, assistantSegments().flat().length] as const,
     async ([sessionID]) => {
       if (!runtimeComposition?.workspaceChanges) return [] as string[]
-      const result = await runtimeComposition.workspaceChanges(sessionID).catch(() => undefined)
-      if (!result?.available) return [] as string[]
-      const paths = result.changes
-        .flatMap((change) => change.summary?.files ?? [])
-        .filter((file) => file.added > 0)
-        .map((file) => file.path)
+      const read = async () => {
+        const result = await runtimeComposition.workspaceChanges(sessionID).catch(() => undefined)
+        const origins = (await runtimeComposition.fileOrigins?.(sessionID).catch(() => undefined))?.origins
+        return {
+          paths: (result?.available ? result.changes : [])
+            .flatMap((change) => change.summary?.files ?? [])
+            .filter((file) => file.added > 0)
+            .map((file) => file.path),
+          origins,
+        }
+      }
+      // DSH appends the summary at `turn/end` and the runtime may still be
+      // attaching after a restart, so an early read can answer empty; a second
+      // read after a pause, and one more once the turn has settled, cover both.
+      let data = await read()
+      if (data.paths.length === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 1_500))
+        data = await read()
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1_500))
+      const settled = await read()
+      const paths = [...new Set([...data.paths, ...settled.paths])]
+      const origins = settled.origins ?? data.origins
       // DSH summarizes a whole DSH turn and splices every queued prompt into
       // it, so neither the turn number nor the event sequence separates one
       // product turn from the next. The file's own modification time does:
       // it falls between the user message that opened this turn and the one
       // that opened the next.
-      const origins = (await runtimeComposition.fileOrigins?.(sessionID).catch(() => undefined))?.origins
       if (!origins || Object.keys(origins).length === 0) return paths
       const ordered = orderedMessages()
       const index = ordered.findIndex((message) => message.id === props.messageID)
