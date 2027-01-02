@@ -2477,3 +2477,42 @@ if (!owner) return yield* Effect.fail(new Error("unknown approval ancestor"))
 1. 定位 `session/tools` 对活跃子会话返回 `live: false` 的原因（DSH 侧会话注册 / `runtimeForSession` 实例解析）。
 2. 修复 75.4 的祖先链 id 形态问题（否则委派写在产品中会全部被拒）。
 3. 恢复基线「仅 B17 失败」后，再继续安装副本验收（签名阻塞见 §74.4）。
+
+---
+
+## 76. 祖先链 id 形态修复 + 委派门禁回归的根因定位（本轮）
+
+### 76.1 已修复：祖先链解析（独立于回归的真实隐患）
+
+`RuntimeSessionMap` **本来就有** `resolve(sessionID)`（同时按 DSH id 与产品 id 解析），
+但 `ancestry()` 与 `approval.ts` 的链构造用的是 `get()`（**只按 DSH id**），
+而映射里的 `parentDSHSessionID` 实际存的是产品会话 id（`ses_…`）→ 祖先链第一跳即断，
+新门禁会因此让**委派会话的每一次原生写入审批直接失败**（`unknown approval ancestor`）。
+
+修复：`ancestry()` 与 `approval.ts` 的 `chain` 改用 `RuntimeSessionMap.resolve(id)`。
+`approval.test.ts` + `repro-authz.test.ts`：**22 pass / 1 fail（B17，已裁决在案）**。
+
+### 76.2 回归根因：委派工具执行现在要过宿主授权端点
+
+| 证据 | 结论 |
+|---|---|
+| 子会话事件尾部停在 `27:tool/call`（无 `tool/result`），实例 `status: "waiting_tool"`、任务 `in_progress` | 子会话**活跃但卡在一次工具调用** |
+| 把 `Approvals.request` 全部 stub 成 `allowed-once` | **仍卡住** → 不是 `Approvals` 路径 |
+| `octo-tool-bridge/index.js` 的 `recoveryGuard` confirm 实现 | 走 `POST /runtime/tool/authorize`（宿主 tool-bridge），**不是** `Approvals.request` |
+| `478a8dcfa` 对 `recovery.js` 的改动 | 删掉了 `!session.header?.parentSession` 条件 —— **委派会话的 gated 工具现在也要 confirm** |
+
+即：委派子会话的 `bash`/`write`/`edit`/`apply_patch` 现在必须在宿主 `/runtime/tool/authorize` 上得到确认，
+`m13-native-teams` 测试没有该应答 → 子会话挂起 → `session/tools` 报 `live: false` → A14/A24 断言失败。
+
+### 76.3 处理建议（需与该提交作者确认口径）
+
+- 若保留「委派也不得绕过宿主门禁」：**测试需为委派提供授权应答**（stub `/runtime/tool/authorize` 或设置无人值守 policy）；
+- 若要保留既有委派行为：恢复 `recovery.js` 中对委派会话的豁免条件（但会削弱新门禁）。
+
+本轮**不擅自改动该安全语义**，仅提交 76.1 的 id 形态修复。
+
+### 76.4 下一步
+
+1. 按 76.3 决定口径并恢复基线「仅 B17 失败」。
+2. 安装副本签名阻塞（§74.4）与 U05 端到端复验。
+3. CUA 实机验证仍需在 DSH 审批卡片上点允许。
