@@ -2516,3 +2516,52 @@ if (!owner) return yield* Effect.fail(new Error("unknown approval ancestor"))
 1. 按 76.3 决定口径并恢复基线「仅 B17 失败」。
 2. 安装副本签名阻塞（§74.4）与 U05 端到端复验。
 3. CUA 实机验证仍需在 DSH 审批卡片上点允许。
+
+---
+
+## 77. 委派门禁回归：挂起点已定位到具体工具调用（本轮）
+
+### 77.1 挂起的工具调用
+
+子会话事件尾部（`turn 1 / step 3`）：
+
+```
+17: team_task_list   {"status":"pending"}
+22: team_task_update {"task_id":"task-1","expected_revision":1,"action":"claim"}
+27: bash             {"description":"active long command",
+                      "command":"i=0; while [ $i -lt 120 ]; do echo tick-$i >> a24-long.log; …"}
+```
+
+`27: bash` 之后**没有 `tool/result`** —— 这正是 A24 刻意构造的「长时间运行的子任务 bash」，
+实例状态 `waiting_tool`、任务 `in_progress`。所以「没有结果」本身是预期的，
+真正异常的是同一时刻 `GET /session/tools?sessionId=<child>` 返回 `{ live: false, sources: {} }`。
+
+### 77.2 委派 bash 的授权请求没有到达宿主
+
+在临时测试里把 `Approvals.request` 全部 stub 成 `allowed-once` 并打印每次调用，
+整轮只记录到 **根会话** 的一次 `bash@d176741e`；**子会话（`fb0c7cee…`）的 bash 授权请求从未到达宿主**。
+
+结合 `octo-tool-bridge/index.js`：
+
+```js
+ctx.on('tools/execute', recoveryGuard(async (exec, previous) => {
+  const response = await bridgeRequest(base, token, 'POST', '/runtime/tool/authorize', {...}, exec.signal)
+  return (await response.json()).confirmed === true
+}), { prepend: true })
+```
+
+`478a8dcfa` 删掉了 `recovery.js` 里对委派会话的豁免（`!session.header?.parentSession`），
+于是委派 bash 也要走这条 `bridgeRequest`。请求没到宿主，说明卡点在 **DSH 插件侧**
+（`bridgeRequest` 未发出/未返回，或 `exec.signal` 已中止），而不是宿主审批逻辑。
+
+### 77.3 与 76.1 修复的关系
+
+§76.1 的祖先链 id 形态修复**独立成立**（委派写审批不再因 id 形态直接失败），
+但它不解决本回归：本回归卡在授权请求到达宿主之前。
+
+### 77.4 下一步（需与该提交作者确认口径）
+
+1. 在 DSH 插件侧确认委派 bash 的 `bridgeRequest('/runtime/tool/authorize')` 为何未到达宿主
+   （`base`/`token` 是否对子会话可用、`exec.signal` 状态、是否被 `recoveryGuard` 的 `prior` 分支提前拦截）。
+2. 口径二选一：保留「委派不得绕过宿主门禁」并为测试补授权应答；或恢复委派豁免。
+3. 恢复基线「仅 B17 失败」后，继续安装副本签名阻塞（§74.4）与 U05 端到端复验。
