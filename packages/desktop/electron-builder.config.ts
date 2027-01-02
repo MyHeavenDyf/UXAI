@@ -83,7 +83,7 @@ const getBase = (): Configuration => ({
       process.platform === "darwin"
         ? path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`, "Contents", "Resources")
         : path.join(context.appOutDir, "resources")
-    for (const dir of ["dsh", "node", "licenses"]) {
+    for (const dir of ["dsh", "node", "pnpm", "licenses"]) {
       cpSync(path.join(runtime, dir), path.join(resources, dir), { recursive: true, verbatimSymlinks: true })
     }
     copyFileSync(path.join(runtime, "runtime-manifest.json"), path.join(resources, "runtime-manifest.json"))
