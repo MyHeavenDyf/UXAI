@@ -2166,17 +2166,11 @@ export function InsightTurn(props: {
       if (!runtimeComposition?.workspaceChanges) return [] as string[]
       const result = await runtimeComposition.workspaceChanges(sessionID).catch(() => undefined)
       if (!result?.available) return [] as string[]
-      // DSH reports one summary per turn; the server maps message ids to turns,
-      // so only this turn's files are offered. A row DSH never stamped (a
-      // synthetic tool row) falls back to the user message that opened its turn,
-      // and an unknown turn still offers every summary rather than nothing.
-      const turns = (await runtimeComposition.messageTurns?.(sessionID).catch(() => undefined))?.turns ?? {}
-      const ordered = orderedMessages()
-      const index = ordered.findIndex((message) => message.id === props.messageID)
-      const owner = ordered.slice(0, index + 1).filter((message) => message.role === "user").at(-1)
-      const turn = turns[props.messageID] ?? (owner ? turns[owner.id] : undefined)
-      const changes = turn === undefined ? result.changes : result.changes.filter((change) => change.turn === turn)
-      return changes
+      // DSH summarizes a whole DSH turn and splices every queued prompt into
+      // it, so neither the turn number nor the event sequence separates one
+      // product turn from the next. The files are offered here and attributed
+      // below by the tool calls that actually mention them.
+      return result.changes
         .flatMap((change) => change.summary?.files ?? [])
         .filter((file) => file.added > 0)
         .map((file) => file.path)
@@ -2191,6 +2185,16 @@ export function InsightTurn(props: {
     onCleanup(() => clearTimeout(timer))
   })
 
+  /** Every tool call of this turn, serialized, so a changed file can be traced to it. */
+  const turnToolText = createMemo(() =>
+    toolEntries()
+      .map(({ part }) => {
+        const state = (part as { state?: unknown }).state
+        return state === undefined ? "" : JSON.stringify(state)
+      })
+      .join("\n"),
+  )
+
   const producedFiles = createMemo(() => {
     const calls = toolCalls()
     const fromTools = calls
@@ -2198,8 +2202,17 @@ export function InsightTurn(props: {
         (c.name.toLowerCase().includes("write") || c.name.toLowerCase().includes("edit"))
         && c.filePath && c.status === "done")
       .map((c) => ({ path: c.filePath!, name: c.filePath!.split(/[/\\]/).pop()! }))
-    const fromChanges = (turnChangedFiles() ?? []).map((path) => ({ path, name: path.split(/[/\\]/).pop()! }))
-    return [...fromTools, ...fromChanges].filter((f, i, arr) => arr.findIndex((x) => x.path === f.path) === i)
+    // A changed file belongs to the turn whose tool calls name it; the summary
+    // itself covers every turn DSH ran.
+    const text = turnToolText()
+    const fromChanges = (turnChangedFiles() ?? [])
+      .filter((path) => text.includes(path) || text.includes(path.split(/[/\\]/).pop()!))
+      .map((path) => ({ path, name: path.split(/[/\\]/).pop()! }))
+    const all = [...fromTools, ...fromChanges]
+    // A tool path is absolute and a summary path is relative to the workspace,
+    // so the same file must be recognised by suffix.
+    const same = (a: string, b: string) => a === b || a.endsWith("/" + b) || b.endsWith("/" + a)
+    return all.filter((f, i, arr) => arr.findIndex((x) => same(x.path, f.path)) === i)
   })
 
   // 回退面板只在用户点开时才需要产物清单。这里先算成一个稳定字符串，
