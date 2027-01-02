@@ -2091,3 +2091,40 @@ DSH 零改动 ✅ · 边界四件套绿 ✅ · 引擎互斥单一权威（未改
 2. **G1 成功率阈值**（当前 58%，任务书未定义通过阈值）；
 3. **是否内置 pnpm**（C17，安装包不自带，普通用户需自行安装）；
 4. **C01 其余入口**：隐藏 vs 标注不可用。
+
+---
+
+## 66. U05 修复实施（来源 A）与实测（本轮，用户授权"按建议"）
+
+### 66.1 实施内容
+
+| 层 | 改动 |
+|---|---|
+| `session-view.ts` | 新增 `getRuntimeSessionWorkspaceChanges(sessionID)` |
+| httpapi | 新增 `GET /experimental/runtime/session/:sessionID/workspace-changes`（success 为 `UnknownRecord`，不引入复杂 schema） |
+| SDK | 重生成（+69 行，含新端点） |
+| app `runtime-composition` | 新增 `workspaceChanges(sessionID)` |
+| `insight-turn.tsx` | `createResource` 拉取会话变更，并入 `producedFiles()`（按 `path` 与 write/edit 工具结果去重），沿用 `ProducedFilesList` 渲染 |
+
+**诊断确认**（临时探针，已删除）：审批允许后文件创建，`workspaceChanges` 返回
+`{"available":true,"live":true,"changes":[{"seq":23,"turn":1,"summary":{"files":[{"path":"output/probe.md","added":1,"deleted":0}]}}]}`，事件含 `workspace/changes` —— **API 可用**。
+
+### 66.2 关键修正
+
+- **首版用 `isLatestTurn()` 触发 resource** → 该 memo 比较的是**最后一个 user 消息 id** 与 `props.messageID`（可能是 assistant 消息）→ **恒为 false**，resource 从未触发（12 样本 33%）。
+- **改为按会话拉取**（一次请求）+ 客户端过滤 → 12 样本 **42%**（passed 5 / review 4 / failed 3）。
+- **尝试按"消息所属轮次"过滤**（`messageTurn()` = 该消息之前的 user 消息数）→ 与 DSH 的 `turn` 编号映射不准，batch 1 **三轮全 failed** → **已回退**（`9f4e776aa`）。
+
+### 66.3 当前效果（取全部轮次）
+
+- **U05 从"唯一稳定失败源"降为偶发**：12 样本中 2 次"找不到卡片"（模型未把文件写入本轮变更或时序）+ 1 次**新副作用**——会话累计产出让 T0 判定"主区出现不在本次交付清单中的卡片"。
+- 成功率 58%（修复前）→ **42%**（修复后，含副作用）—— **未达预期**。
+
+### 66.4 结论与待决
+
+- 端点与接入**已就绪且验证可用**（诊断证明 API 返回正确文件）。
+- **未解决**：
+  1. 轮次映射不准（DSH `turn` 与产品消息序号不是同一编号体系），无法精确按轮次过滤；
+  2. 会话累计语义与 T0 的"本次交付清单"判定冲突（副作用）；
+  3. 仍偶发"找不到卡片"（时序或模型未产生变更记录）。
+- **需产品决定**："产出文件列表"是**本轮**还是**会话累计**语义；若是前者，需提供可靠的 turn↔消息映射（建议由服务端在消息上直接给出 turn 编号）。
