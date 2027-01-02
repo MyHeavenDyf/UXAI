@@ -2758,3 +2758,51 @@ CONFIRM_OUT bash status=200 confirmed=true
 1. 作者按 81.2 修复授权路径的映射写入 → 恢复基线「仅 B17 失败」。
 2. 安装副本签名阻塞（§74.4）与 U05 端到端复验。
 3. CUA 实机验证仍需在 DSH 审批卡片上点允许。
+
+---
+
+## 82. 委派门禁回归：元凶收敛到 `RuntimeSessionMap.upsert`（本轮）
+
+### 82.1 二分结果
+
+| 实验 | A24 |
+|---|---|
+| 授权路径调用 `ensureSessionMapping`，但跳过 `setRoute`（仍 `upsert`） | **fail** |
+| 授权路径调用 `ensureSessionMapping`，但只 `listAllSessions`、不 `upsert` | **pass** |
+
+→ 元凶是 **`RuntimeSessionMap.upsert(...)`**（纯 DB 写入：`insert … onConflictDoUpdate(target: dsh_session_id)`），
+不是 `setRoute`、不是 `listAllSessions`、不是 preset 探测。
+
+### 82.2 授权前后的映射表（实测）
+
+```
+AUTH_IN 97ce6015-3d46-4b9f-8a3a-7372a1c54fdd name=bash mapped=false
+BEFORE ["ses_d2a4→ses_d2a477"]                       ← 只有根会话
+AFTER  ["ses_d2a4→ses_d2a477","97ce6015→ses_d2a477"] ← 授权时新建了子会话映射
+
+TEST_CHILD 97ce6015-3d46-4b9f-8a3a-7372a1c54fdd      ← 插件侧 id 与产品侧 id 一致
+TEST_MAP   根 + 97ce6015(parent=根) + 527933cc(parent=根)，directory 相同
+```
+
+即：id 形态**一致**（§81.1 的怀疑不成立），映射本身也**正确**（parent、directory 都对）。
+但写入映射这一动作之后，产品侧 `GET /session/tools` 对该子会话返回 `live: false`。
+
+### 82.3 推测的冲突机制
+
+`ensureSessionMapping` 新建时使用 `octoSessionID: SessionID.descending()`（**新生成的产品会话 id**）。
+若该子会话稍后由 event-bridge 建立映射（另一个 octo id），`upsert` 的
+`onConflictDoUpdate` 会**互相覆盖** `octo_session_id` / `engine` / `materialized` 等字段，
+使产品会话与 DSH 会话的对应关系出现两个版本，进而让
+`mappingFor → runtimeForSession → GET /session/tools` 解析到与 DSH 注册表不一致的会话。
+
+### 82.4 修复方向
+
+1. **授权路径只解析、不落库**：`ensureSessionMapping` 拆成「解析（`listAllSessions` + preset）」与「落库」两步，
+   授权只用前者构造临时映射供 `Approvals.request` 使用，不写 `RuntimeSessionMap`；
+2. **或** `upsert` 在已存在映射时**不覆盖** `octo_session_id` / `engine` 等身份字段（只补缺失字段）；
+3. 映射的建立仍由会话创建 / event-bridge 路径负责。
+
+### 82.5 本轮处理
+
+实验全部还原（`tool-bridge.ts`、`session-resolve.ts`、临时测试已删除），工作区干净；
+**未提交对他人安全语义的改动**。基线仍为 934 pass / 3 fail。
