@@ -3332,3 +3332,71 @@ export type SessionCreateData = {
 1. 按 94.3 完成 U05 端到端复验，产出 G1 结论（当前 A 类 T0 成功率 42%，阈值 ≥80%）。
 2. 安装副本启动阻塞（§86）仍需外部介入。
 3. CUA 实机验证仍需在 DSH 审批卡片上点允许。
+
+---
+
+## 95. U05 端到端复验：服务端正常，前端**从未请求**变更摘要（本轮）
+
+### 95.1 实验设置（git 工作区，全部前提满足）
+
+1. 后端 + app dev；`POST /session?directory=/tmp/octo-u05-git`（**git 仓库**）创建会话；
+2. 打开 `/insight/<sessionID>`，移除遮挡层，发送 prompt（要求主代理直接写文件，不派发子代理）；
+3. 等待完成后同时检查 API 与 UI。
+
+### 95.2 服务端完全正常
+
+```json
+GET /experimental/runtime/session/<id>/workspace-changes
+{ "available": true, "live": true,
+  "changes": [{ "seq": 26, "turn": 1,
+    "messageID": "msg_f89d5a22-14f9-4d2e-a784-fd9dd670070e",
+    "summary": { "turn": 1, "cwd": "/private/tmp/octo-u05-git",
+      "files": [{ "path": "output/u05-e2e.md", "display": "output/u05-e2e.md",
+                  "added": 1, "deleted": 0, "present": true }],
+      "snapshot": { "before": "cc1bdfa…", "after": "2f59076…" } } }] }
+```
+
+助手消息与工具卡片（Shell）**均已渲染**（截图确认：`已创建 output/u05-e2e.md…`、`已深度思考（用时3s）`）。
+
+### 95.3 决定性发现：前端从未请求变更摘要
+
+捕获页面全部响应：
+
+```
+WS_REQS       []                              ← 没有任何 workspace-changes 请求
+RUNTIME_REQS  200 warm / commands / tools / engine / queued-route / projection /
+                   goal / events / agent-instances / capabilities / team-tasks / jobs
+```
+
+即：其他 runtime 端点都被调用，**唯独 `workspace-changes` 从未被请求** → 主区自然没有卡片。
+
+### 95.4 两个可疑点（下一轮定位）
+
+`insight-turn` 的 resource key：
+
+```ts
+const showGenerating = createMemo(() => props.active && isLatestTurn())
+…
+() => {
+  if (showGenerating() || !runtimeComposition?.workspaceChanges) return   // ← 任一成立即不拉取
+  const diff = isLatestTurn() ? data.store.session_diff?.[props.sessionID] : undefined
+  return { sessionID, messageID, revision: diff?.map((f) => [f.file, f.patch, f.status]) }
+}
+```
+
+1. **`showGenerating()` 是否恒为 true** —— `props.active` 由父组件按会话状态传入，
+   而 `/experimental/runtime/sessions` 显示 `running: false`；若 app 侧 `active` 未及时复位，resource 永不拉取。
+2. **`optionalRuntimeComposition()` 是否返回 undefined** —— 它是 `useRuntimeComposition()` 的 try/catch 包装，
+   `insight-turn` 调用时**不传 sdk**；若该子树没有 server context，则 `workspaceChanges` 不存在。
+   （注意：其他组件调用 runtime 端点成功，说明 hook 在别处可用。）
+
+### 95.5 清理
+
+服务已停止；临时 `opencode.json`（含密钥）、`/tmp/octo-dsh-home`、`/tmp/octo-u05-git`、脚本与截图已清理；工作区干净。
+
+### 95.6 下一步
+
+1. 精确判定 95.4 的两个可疑点（页面内注入探针或读 `props.active` 的来源），
+   修复后复验卡片渲染（绝对路径 + 唯一）。
+2. 产出 G1 结论（当前 A 类 T0 成功率 42%，阈值 ≥80%）。
+3. CUA 实机验证仍需在 DSH 审批卡片上点允许。
