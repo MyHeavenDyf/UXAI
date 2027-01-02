@@ -118,4 +118,50 @@ export async function ensureSessionMapping(
   return RuntimeSessionMap.get(dshSessionID)
 }
 
+/**
+ * The mapping one approval needs, resolved without writing it.
+ *
+ * An approval must not create the product mapping: a mapping written here
+ * competes with the one the session-list path writes later, and the two
+ * `upsert`s overwrite each other's identity fields (`octo_session_id`,
+ * `engine`, `materialized`), which leaves the product resolving the session
+ * differently from DSH's own registry.
+ */
+export async function resolveSessionMappingForApproval(
+  runtime: AgentRuntime | undefined,
+  dshSessionID: string,
+  fallbackDirectory: string,
+): Promise<RuntimeSessionMapping | undefined> {
+  const existing = RuntimeSessionMap.get(dshSessionID)
+  if (existing) return existing
+  if (!runtime) return undefined
+
+  let item: Record<string, unknown> | undefined
+  try {
+    const items = await runtime.control.listAllSessions()
+    item = items.map((entry) => entry as Record<string, unknown>).find((entry) => entry.sessionId === dshSessionID)
+  } catch {
+    // The control plane may be shutting down; an unknown session stays unknown.
+    return undefined
+  }
+  if (!item) return undefined
+
+  const directory = typeof item.cwd === "string" && item.cwd.length > 0 ? item.cwd : fallbackDirectory
+  const parent = typeof item.parentSessionId === "string" && item.parentSessionId.length > 0 ? item.parentSessionId : undefined
+  const preset = await resolveAgentPreset(runtime, dshSessionID, item)
+  const now = Date.now()
+  return {
+    dshSessionID,
+    octoSessionID: SessionID.descending(),
+    directory,
+    migrated: false,
+    engine: engineForNewChild(parent),
+    ...(parent === undefined ? {} : { parentDSHSessionID: parent }),
+    ...(preset === undefined ? {} : { agentPreset: preset }),
+    createdAt: now,
+    updatedAt: now,
+    materialized: false,
+  }
+}
+
 export * as RuntimeSessionResolve from "./session-resolve"

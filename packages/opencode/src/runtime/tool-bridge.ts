@@ -44,6 +44,8 @@ export type ToolBridgeOptions = {
    * (delegated child sessions). Returning undefined keeps the call refused.
    */
   resolveSession?: (dshSessionID: string) => Promise<RuntimeSessionMapping | undefined>
+  /** Resolve a mapping for one approval without writing it to the registry. */
+  resolveSessionForApproval?: (dshSessionID: string) => Promise<RuntimeSessionMapping | undefined>
 }
 
 /**
@@ -327,11 +329,12 @@ export async function startToolBridge(options: ToolBridgeOptions) {
         }
         const abort = createCallAbort(res)
         if (res.destroyed) return
-        if (!RuntimeSessionMap.get(sessionId) && !Approvals.policyFor(sessionId)) {
-          await options.resolveSession?.(sessionId).catch(() => undefined)
-        }
+        const approvalMapping =
+          !RuntimeSessionMap.get(sessionId) && !Approvals.policyFor(sessionId)
+            ? await options.resolveSessionForApproval?.(sessionId).catch(() => undefined)
+            : undefined
         const outcome = await Approvals.request(
-          { sessionId, toolName: name, callId },
+          { sessionId, toolName: name, callId, ...(approvalMapping === undefined ? {} : { mapping: approvalMapping }) },
           // A first-time native write goes through the host gate: unless a rule
           // names the tool explicitly, the user decides.
           { previous, signal: abort.signal, command, manual: previous === undefined && name !== "bash" },

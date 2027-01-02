@@ -7,7 +7,7 @@ import { PermissionID } from "@/permission/schema"
 import { SessionID } from "@/session/schema"
 import { Session } from "@/session/session"
 import * as Log from "@opencode-ai/core/util/log"
-import { RuntimeSessionMap, governedAgent } from "./session-map"
+import { RuntimeSessionMap, governedAgent, type RuntimeSessionMapping } from "./session-map"
 import { evaluate } from "@/permission/evaluate"
 import type { Ruleset } from "@/permission"
 import { deniedByRuleset, permissionKeys, productKey } from "./permission-alias"
@@ -52,6 +52,8 @@ export type ApprovalParams = {
   toolName: string
   callId?: string
   reason?: string
+  /** A mapping resolved for this call only; it is never written to the registry. */
+  mapping?: RuntimeSessionMapping
 }
 
 type Inflight = {
@@ -155,9 +157,9 @@ export const Approvals = {
     const replay = gate?.previous
     // Unattended session: evaluate the frozen rules instead of the UI. Anything
     // not explicitly allowed fails closed.
-    const mapping = RuntimeSessionMap.get(params.sessionId)
+    const mapping = params.mapping ?? RuntimeSessionMap.get(params.sessionId)
     const parents = mapping?.parentDSHSessionID && NATIVE_GATED_TOOLS.has(params.toolName)
-      ? RuntimeSessionMap.ancestry(params.sessionId)
+      ? [mapping.parentDSHSessionID, ...RuntimeSessionMap.ancestry(mapping.parentDSHSessionID)]
       : []
     const policy = policies.get(params.sessionId)
     if (replay && policy) return "rejected"
