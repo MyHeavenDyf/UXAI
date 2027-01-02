@@ -3400,3 +3400,56 @@ const showGenerating = createMemo(() => props.active && isLatestTurn())
    修复后复验卡片渲染（绝对路径 + 唯一）。
 2. 产出 G1 结论（当前 A 类 T0 成功率 42%，阈值 ≥80%）。
 3. CUA 实机验证仍需在 DSH 审批卡片上点允许。
+
+---
+
+## 96. U05 前端链路：`createResource` 的 key 从未执行（本轮）
+
+### 96.1 探针结果
+
+在 `insight-turn` 的 resource key 入口写 `globalThis.__wsKeyLog`（记录 `showGenerating` / `props.active` /
+`isLatestTurn()` / 是否有 composition / 是否有 `workspaceChanges` / sessionID / messageID），然后打开会话页面：
+
+```
+KEYLOG "no-log"        ← key 函数一次都没有执行
+```
+
+→ `createResource` 从未运行 → **该次会话里 `InsightTurn` 根本没有渲染**，
+所以既没有 `workspace-changes` 请求，也没有卡片。
+
+### 96.2 渲染条件
+
+`octoapp/pages/insight/index.tsx`：
+
+```tsx
+<For each={userMessageIDs()}>
+  {(msgID) => <InsightTurn sessionID={params.id!} messageID={msgID} status={sessionStatus()} active={isBusy()} … />}
+</For>
+```
+
+`userMessageIDs = userMessages().map((m) => m.id)` —— 依赖 store 中的**用户消息**；
+本次实验中 DOM 虽显示了用户气泡，但 `InsightTurn` 未挂载（key 未执行）。
+
+### 96.3 与 §95 的关系
+
+§95 那次会话**助手消息与工具卡片已渲染**（说明 `InsightTurn` 挂载过），但 `WS_REQS` 仍为空 ——
+因此那次需要的是**在 key 内**判定 `showGenerating()` / `runtimeComposition?.workspaceChanges` 哪一个阻断了拉取。
+本轮的探针恰好落在「组件未挂载」的会话上，没有取到该判定输入。
+
+### 96.4 其他已确认事实
+
+- `useRuntimeComposition()` 返回的对象**包含** `workspaceChanges`（`runtime-composition.ts:835`）；
+- `ServerProvider` 包裹整个应用（`octoapp/octo.tsx:769-819`），`optionalRuntimeComposition()` 理论上可用；
+- 页面无 spinner / 停止按钮，`showGenerating()` 的 UI 表现未出现；
+- `insight-turn` 中存在一处**重复注释**（合并残留，两行相同），可顺手清理。
+
+### 96.5 清理
+
+探针已还原（`insight-turn.tsx` 与 HEAD 一致）；服务已停止；临时 provider 配置、DSH home、git 工作区与脚本均已删除；工作区干净。
+
+### 96.6 下一步
+
+1. 复现「助手消息已渲染」的会话（§95 条件），在 key 内加探针，判定是 `showGenerating()` 还是
+   `runtimeComposition?.workspaceChanges` 阻断了拉取；
+2. 修复后复验卡片（绝对路径 + 唯一），产出 G1 结论（当前 A 类 T0 成功率 42%，阈值 ≥80%）；
+3. CUA 实机验证仍需在 DSH 审批卡片上点允许。
