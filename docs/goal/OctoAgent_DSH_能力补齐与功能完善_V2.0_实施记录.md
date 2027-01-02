@@ -2227,3 +2227,42 @@ DSH 零改动 ✅ · 边界四件套绿 ✅ · 引擎互斥单一权威（未改
 2. **U05 的轮次映射**（需服务端在消息上给出 turn 编号，或产品决定"会话累计"语义）；
 3. **CUA 实机验证**（C07 双击/多窗口、C23 触发序列、C05 停止 UI、C12 大输出）—— 需在 DSH 弹出的审批卡片上点允许；
 4. **G1 结论**：A 类 T0 成功率 42%，未达 80% 阈值。
+
+---
+
+## 71. 内置 pnpm 的端到端验证（本轮，**通过**）
+
+### 71.1 验证方式
+
+复制 `plugin-manager.integration.test.ts`（保留其**完整的 profile 构造**：bundles + session-controller / workspace-controller / octo-runtime / fake-llm / hmr patch），仅做两处改动：
+
+1. 在 `cordis.patch.yml` **顶层**追加 id-targeted override：
+   ```yaml
+   - id: plugin-manager
+     config:
+       pnpmCommand: "<repo>/packages/desktop/runtime/pnpm/bin/pnpm"
+   ```
+2. `OCTO_TEST_DSH_PATH="/usr/bin:/bin"` —— **PATH 中既无 pnpm 也无 node**（`/usr/bin/pnpm`、`/usr/bin/node` 均不存在），DSH 的 node 由 `nodeBin` 显式提供。
+
+### 71.2 结果
+
+**9 pass / 0 fail**，其中包含真实 pnpm 安装路径的用例：
+
+- `installs the local bundle without a restart` ✅（2.7s，真实执行包内 pnpm）
+- `inspects a local bundle before anything is installed` ✅
+- `toggles and removes the local bundle without a restart` ✅
+- `edits the row's complete raw config` / `edits the row's live fields through its DSH form` ✅
+- 市场索引 / 注册表探测 ✅
+
+**对照实验**：同一文件在**未加 override**、PATH 指向系统 pnpm（本机 pnpm 11 要求 Node ≥22.13，而 PATH 上的 node 为 v20）时为 **5 pass / 4 fail** —— 证明失败源是 pnpm 解析，而 override + 包内 pnpm 消除了它。
+
+### 71.3 产品路径验证
+
+`service.ts` 的 `stagedPnpmBin`（`resolve(dshBin, "..×6") + pnpm/bin/pnpm`）在两处均**存在**：
+
+- 安装副本：`/tmp/octo-h18/Octo Agent Dev.app/Contents/Resources/pnpm/bin/pnpm` ✅
+- 源码暂存：`packages/desktop/runtime/pnpm/bin/pnpm` ✅
+
+### 71.4 结论
+
+**C17（内置 pnpm）已完成**：普通用户无需安装全局 pnpm 即可在应用内安装/卸载插件；安装包体积 +18MB（469MB）。临时测试文件已删除，工作区干净。
