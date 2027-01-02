@@ -145,11 +145,11 @@ export const RuntimeSessionMap = {
   ancestry(dshSessionID: string | undefined, maxDepth = 32) {
     const chain: string[] = []
     const seen = new Set<string>()
-    let current = dshSessionID === undefined ? undefined : RuntimeSessionMap.get(dshSessionID)?.parentDSHSessionID
+    let current = dshSessionID === undefined ? undefined : RuntimeSessionMap.resolve(dshSessionID)?.parentDSHSessionID
     while (current && chain.length < maxDepth && !seen.has(current)) {
       seen.add(current)
       chain.push(current)
-      current = RuntimeSessionMap.get(current)?.parentDSHSessionID
+      current = RuntimeSessionMap.resolve(current)?.parentDSHSessionID
     }
     return chain
   },

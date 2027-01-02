@@ -207,7 +207,7 @@ export const Approvals = {
       const sessions = yield* Session.Service
       // A native delegated write must satisfy every ancestor as well as
       // the child's own preset. Ask once on the visible root session.
-      const chain = [mapping, ...parents.map((id) => RuntimeSessionMap.get(id))]
+      const chain = [mapping, ...parents.map((id) => RuntimeSessionMap.resolve(id))]
       const root = chain.at(-1)
       if (!root || (parents.length && root.parentDSHSessionID))
         return yield* Effect.fail(new Error("incomplete approval ancestry"))
