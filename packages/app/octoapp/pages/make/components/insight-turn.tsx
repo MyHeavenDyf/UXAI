@@ -2158,29 +2158,19 @@ export function InsightTurn(props: {
   // A file this turn created through a tool other than write/edit — bash, for one —
   // is a produced file too, and only the per-turn workspace summary knows about it.
   const runtimeComposition = optionalRuntimeComposition()
-  const [sessionChanges] = createResource(
+  const [turnChangedFiles] = createResource(
     () => props.sessionID,
     async (sessionID) => {
-      if (!runtimeComposition?.workspaceChanges) return []
+      if (!runtimeComposition?.workspaceChanges) return [] as string[]
       const result = await runtimeComposition.workspaceChanges(sessionID).catch(() => undefined)
-      return result?.available ? result.changes : []
+      if (!result?.available) return [] as string[]
+      // The summaries are per turn and the message id carries no turn number, so
+      // every turn's changed files are offered; the tool-call list below stays
+      // per message and the two are merged by path.
+      const files = result.changes.flatMap((change) => change.summary?.files ?? [])
+      return files.filter((file) => file.added > 0).map((file) => file.path)
     },
   )
-
-  /** The DSH turn this message belongs to: the user messages up to and including it. */
-  const messageTurn = createMemo(() => {
-    const ordered = orderedMessages()
-    const index = ordered.findIndex((message) => message.id === props.messageID)
-    if (index < 0) return undefined
-    return ordered.slice(0, index + 1).filter((message) => message.role === "user").length
-  })
-
-  const turnChangedFiles = createMemo(() => {
-    const turn = messageTurn()
-    if (turn === undefined) return [] as string[]
-    const summary = (sessionChanges() ?? []).find((change) => change.turn === turn)?.summary
-    return (summary?.files ?? []).filter((file) => file.added > 0).map((file) => file.path)
-  })
 
   const producedFiles = createMemo(() => {
     const calls = toolCalls()
@@ -2189,7 +2179,7 @@ export function InsightTurn(props: {
         (c.name.toLowerCase().includes("write") || c.name.toLowerCase().includes("edit"))
         && c.filePath && c.status === "done")
       .map((c) => ({ path: c.filePath!, name: c.filePath!.split(/[/\\]/).pop()! }))
-    const fromChanges = turnChangedFiles().map((path) => ({ path, name: path.split(/[/\\]/).pop()! }))
+    const fromChanges = (turnChangedFiles() ?? []).map((path) => ({ path, name: path.split(/[/\\]/).pop()! }))
     return [...fromTools, ...fromChanges].filter((f, i, arr) => arr.findIndex((x) => x.path === f.path) === i)
   })
 
