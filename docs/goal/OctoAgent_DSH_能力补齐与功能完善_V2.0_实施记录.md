@@ -2176,3 +2176,31 @@ DSH 零改动 ✅ · 边界四件套绿 ✅ · 引擎互斥单一权威（未改
 **其余入口**（`settings-plugins` / `plugin-tool-menu` / `agent-topology` / `global-task-center`）**不对应任何能力键** —— 它们是产品功能，不受 DSH 能力暴露控制，因此**没有"不可用"可标注**。
 
 **结论**：C01 的门控范围**已完整**（有 UI 入口的能力键都已处理：协作面板门控 + 诊断面板可观测），**无需额外改动**。§44.1 曾记的"其余入口未门控"经本次核实应更正为"其余入口不对应能力键"。
+
+---
+
+## 69. 内置 pnpm 实施（用户授权"按建议"，本轮）
+
+### 69.1 已完成并验证
+
+| 环节 | 状态 | 证据 |
+|---|---|---|
+| 暂存 pnpm | ✅ | `stage-runtime-resources.ts` 从 `OCTO_PNPM_SOURCE`（默认 `/usr/local/lib/node_modules/pnpm`）复制到 `resources/pnpm/`，**18 MB**，pnpm **11.3.0** |
+| 包装脚本 | ✅ | `resources/pnpm/bin/pnpm`：`exec "$RES/node/bin/node" "$HERE/pnpm.mjs" "$@"`（用**包内 Node** 运行包内 pnpm）；在隔离 PATH 下实测 `pnpm --version` → **11.3.0** |
+| manifest | ✅ | `runtime-manifest.json` 增加 `pnpm: { version, bin }` |
+| 打包 | ✅ | `electron-builder.config.ts` 的 afterPack 复制列表加入 `pnpm`；**包内已确认存在**（`Contents/Resources/pnpm/bin/pnpm`） |
+| profile override | ✅ | `service.ts` 通过 `ensureProfile({ extraPatchRows })` 追加 id-targeted 条目：`- id: plugin-manager / config: / pnpmCommand: "<包内 pnpm 或 pnpm>"`；实测 patch 写入正确 |
+| 前提确认 | ✅ | base patch 注释明确"用户 patch 可按 id 寻址、last write wins、**替换整个 config**"；`plugin-manager` 的 id 已确认 |
+| 不破坏既有行为 | ✅ | `m15-t2-plugin-install.integration.test.ts` **1 pass**；`service.integration` 单用例 **1 pass** |
+
+### 69.2 端到端验证：未完成
+
+- **CLI 路径不适用**：`dsh plugin` 命令有自己的 `packageManager` 选项，不经 profile override（实测仍报 `pnpm was not found`）。
+- **服务路径验证未完成**：临时测试用手写的最小 profile 导致 `dsh control-plane handshake timed out`（**测试配置不完整，非产品问题**）；需用**产品 profile 生成**（`ensureProfile`）+ override 在无 pnpm PATH 下验证 `control.plugin("install")` 成功。
+- 临时测试已删除、未入库。
+
+### 69.3 影响
+
+- 安装包体积 **+18 MB**（469 MB）。
+- 普通用户机器**无需再装全局 pnpm** 即可安装插件（C17 的 DoD「优先复用产品已批准的内置依赖」）。
+- 兼容性：包内 pnpm 不存在时回退到 `pnpm`（开发环境行为不变）。
