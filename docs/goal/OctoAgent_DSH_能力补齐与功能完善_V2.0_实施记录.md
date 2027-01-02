@@ -2608,3 +2608,55 @@ A24_TOOLS        {"live":false,"sources":{}}     ← 异常点
 1. 按 78.2 定位 `session/tools` 对活跃子会话返回 `live: false` 的原因并修复，恢复基线「仅 B17 失败」。
 2. 安装副本签名阻塞（§74.4）与 U05 端到端复验。
 3. CUA 实机验证仍需在 DSH 审批卡片上点允许。
+
+---
+
+## 79. 委派门禁回归：归因完成（本轮）
+
+### 79.1 归因实验（决定性）
+
+临时把 `octo-tool-bridge/recovery.js` 的委派豁免恢复：
+
+```js
+- if (!prior && NATIVE_GATED_TOOLS.has(exec.name) && !(await confirm(exec))) {
++ if (!prior && !session.header?.parentSession && NATIVE_GATED_TOOLS.has(exec.name) && !(await confirm(exec))) {
+```
+
+→ **A24 1 pass / 0 fail**（实验已还原，未提交）。
+
+对照 DSH 侧 `GET /session/tools` 的 `live`（`registry.get(sessionId)`）：
+
+| 版本 | 根会话 | 委派子会话 |
+|---|---|---|
+| `39b33d276`（回归前） | live=true | **live=true** |
+| 当前 HEAD | live=true | **live=false** |
+
+### 79.2 授权本身是成功的
+
+在插件侧给 `recoveryGuard` 的 confirm 加日志（已还原）：
+
+```
+CONFIRM_IN  bash session=91954f61-746 parent=yes aborted=false
+CONFIRM_OUT bash status=200 confirmed=true
+```
+
+宿主 `/runtime/tool/authorize` **返回 200 且 confirmed=true**，审批链路正常。
+但委派子会话的 agent 仍然从 DSH `agents` 注册表中消失（`session/tools` live=false）。
+
+→ 因此 §76.3 里「为测试补授权应答即可」**不成立**：缺陷在 `recoveryGuard` /
+`tools/execute` 钩子对**委派会话**的副作用（调用 confirm 之后 agent 不再可查），
+而不是缺少审批应答。
+
+### 79.3 结论与建议
+
+- 回归根因：`478a8dcfa` 删除 `recovery.js` 中 `!session.header?.parentSession` 豁免后，
+  委派会话的 gated 工具即使**获得宿主确认**也会让子会话 agent 从注册表消失。
+- 建议由该提交作者修复委派路径（保留门禁语义的同时不破坏 agent 生命周期），
+  或临时恢复豁免并把委派门禁放到宿主侧（`approval.ts` 的祖先链 + `tool-bridge` 的 authorize 已覆盖）。
+- 本轮**不擅自改动该安全语义**，仅还原实验并记录。
+
+### 79.4 下一步
+
+1. 作者侧修复委派路径 → 恢复基线「仅 B17 失败」。
+2. 安装副本签名阻塞（§74.4）与 U05 端到端复验。
+3. CUA 实机验证仍需在 DSH 审批卡片上点允许。
