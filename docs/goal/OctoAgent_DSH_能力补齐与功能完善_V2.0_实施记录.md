@@ -2806,3 +2806,39 @@ TEST_MAP   根 + 97ce6015(parent=根) + 527933cc(parent=根)，directory 相同
 
 实验全部还原（`tool-bridge.ts`、`session-resolve.ts`、临时测试已删除），工作区干净；
 **未提交对他人安全语义的改动**。基线仍为 934 pass / 3 fail。
+
+---
+
+## 83. 委派门禁回归：**已修复**（本轮）
+
+### 83.1 修复内容
+
+根因（§82）：授权路径调用 `ensureSessionMapping` 会**新建产品映射**，
+它与 session-list 路径稍后写入的映射互相 `upsert` 覆盖身份字段
+（`octo_session_id` / `engine` / `materialized`），使产品侧解析到的会话与 DSH 注册表不一致，
+`GET /session/tools` 对活跃子会话返回 `live: false`。
+
+修复（**保留门禁语义**：委派写仍需宿主审批，只是不再落库）：
+
+| 文件 | 改动 |
+|---|---|
+| `session-resolve.ts` | 新增 `resolveSessionMappingForApproval()` —— 只解析（`listAllSessions` + preset），**不写** `RuntimeSessionMap` |
+| `approval.ts` | `ApprovalParams` 增加可选 `mapping`（仅本次调用使用，不写入注册表）；`parents` 由该映射的 `parentDSHSessionID` 向上解析 |
+| `tool-bridge.ts` | `/runtime/tool/authorize` 改用 `resolveSessionForApproval`，不再调用会落库的 `resolveSession` |
+| `service.ts` | 为 tool bridge 注入 `resolveSessionForApproval` |
+
+### 83.2 验证
+
+| 范围 | 结果 |
+|---|---|
+| `approval.test.ts` + `repro-authz.test.ts` + `m13-native-teams` | **27 pass / 1 fail**（A24 ✅ pass、A14 ✅ pass、D1 委派拒绝 ✅ pass） |
+| H05 单独重跑 | **pass**（同批失败为顺序/负载偶发） |
+| **全量基线** | **936 pass / 34 skip / 1 fail**（971 用例 / 147 文件 / 804 秒） |
+
+唯一失败为 H05（单独运行通过）。A14/A24 的回归**已消除**；B17 本轮通过。
+
+### 83.3 下一步
+
+1. 观察 H05 的偶发失败是否与本修复相关（当前判断为负载/顺序）。
+2. 安装副本签名阻塞（§74.4）与 U05 端到端复验。
+3. CUA 实机验证仍需在 DSH 审批卡片上点允许。
