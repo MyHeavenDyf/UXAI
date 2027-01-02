@@ -2159,3 +2159,20 @@ DSH 零改动 ✅ · 边界四件套绿 ✅ · 引擎互斥单一权威（未改
 5. **验证**：在 PATH 不含 pnpm 的隔离环境用安装副本的 DSH 实际安装一个插件（此前 C17 已验证"无 pnpm 时明确失败"，此处验证"内置后成功"）。
 
 **本轮未实施**：前提 1 未解决前动手会留下半成品（要么 config 设不进去、要么路径不可用），故记录路径与未知，待前提确认后实施。
+
+---
+
+## 68. C01 门控范围核实（本轮，用户授权"按建议"后的结论）
+
+**建议原文**：C01 其余入口「标注不可用」（DoD 原文是"不显示为可用"，而非隐藏入口）。
+
+**核实结果**：`RUNTIME_CAPABILITY_KEYS`（8 个：subagents / agentTeams / jobs / agentPresets / mcpManager / compaction / toolResultPruner / tokenMeter）的 **UI 消费点只有两处**：
+
+| 消费点 | 行为 |
+|---|---|
+| `collab-panel/index.tsx` | 读取 capabilities（带 epoch + sessionID 票据），按 `exposedDeclared === true && exposed[key] !== true` **隐藏**任务/成员区（`agentTeams`）与作业区（`jobs`）—— 用户此前裁决 |
+| `agent-inspector.tsx` | 诊断面板显示全部 8 个键的**状态**（`key=state`），可观测 |
+
+**其余入口**（`settings-plugins` / `plugin-tool-menu` / `agent-topology` / `global-task-center`）**不对应任何能力键** —— 它们是产品功能，不受 DSH 能力暴露控制，因此**没有"不可用"可标注**。
+
+**结论**：C01 的门控范围**已完整**（有 UI 入口的能力键都已处理：协作面板门控 + 诊断面板可观测），**无需额外改动**。§44.1 曾记的"其余入口未门控"经本次核实应更正为"其余入口不对应能力键"。
