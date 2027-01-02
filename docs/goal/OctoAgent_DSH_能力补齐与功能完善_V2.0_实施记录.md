@@ -3187,3 +3187,51 @@ dev server 路径**技术上可行**，可绕过 §86 的安装副本启动阻�
 2. 核对 `session_diff` store 是否收到 `workspace/changes` 事件；
 3. 修复后产出 U05 端到端证据与 G1 结论；
 4. CUA 实机验证仍需在 DSH 审批卡片上点允许。
+
+---
+
+## 92. dev server 验证的设置障碍：会话工作目录不是 git 仓库（本轮）
+
+### 92.1 决定性数据
+
+在 dev server 上跑完一次真实会话（主代理直接写文件）后查询端点：
+
+```json
+// GET /session
+{ "id": "ses_d29e76bb3…", "directory": "/Users/blue-zone-mac" }
+
+// GET /experimental/runtime/session/:id/workspace-changes
+{ "available": true, "live": true, "changes": [] }
+
+// GET /experimental/runtime/sessions
+{ "items": [{ "sessionId": "…", "cwd": "/Users/blue-zone-mac", "running": false, "agentAvailable": false }] }
+```
+
+**`changes` 为空**：DSH 的 `dsh-workspace-changes` 基于 **git working-tree 快照**，
+而 dev server 会话的 `cwd` 是 **home 目录**（未关联本地文件夹），**不是 git 仓库** →
+不产生变更摘要 → 前端自然没有卡片。
+
+→ §90/§91 观察到的「文件生成但主区无卡片」在 dev server 上**主要是设置问题**，
+不能据此判定产品缺陷。
+
+### 92.2 为什么无法在 dev server 上关联 git 工作区
+
+| 尝试 | 结果 |
+|---|---|
+| 「选择文件夹」 | 浏览器模式下是 `input[type=file]`，**不支持目录**（`File input does not support directories`）；设为目录内文件只会被当作**上传文件** |
+| `POST /session { directory }` | `directory` 被忽略（返回后端 cwd `packages/opencode`，**是 git 仓库**） |
+| API 创建的会话在 UI 打开 | 侧栏**不显示**该会话（`SESSION_ITEM_MISSING`），且未 materialize（`session not found`） |
+
+### 92.3 清理
+
+服务已停止；临时 `opencode.json`（含密钥）、`/tmp/octo-dsh-home`、`/tmp/octo-u05-git`、
+脚本与截图已清理；仓库与 home 均无残留探针文件；工作区干净。
+
+### 92.4 下一步（二选一）
+
+1. **服务路径验证**（不依赖 UI）：在 opencode 集成测试里用 **git 工作区**创建 runtime 会话、
+   写文件，然后断言 `workspaceChanges` 返回的 `changes[].messageID` 存在且与该轮 user 消息一致
+   —— 这能直接验证 U05 的服务端前提（远端实现按 `messageID` 归属）；
+2. **恢复安装副本**（§86 需外部介入）后用 e2e 的 BIZ 场景（`项目 A 测试`，git 工作区）复验端到端。
+
+CUA 实机验证仍需在 DSH 审批卡片上点允许。
