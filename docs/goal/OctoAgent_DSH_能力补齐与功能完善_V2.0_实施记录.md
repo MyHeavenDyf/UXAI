@@ -2660,3 +2660,53 @@ CONFIRM_OUT bash status=200 confirmed=true
 1. 作者侧修复委派路径 → 恢复基线「仅 B17 失败」。
 2. 安装副本签名阻塞（§74.4）与 U05 端到端复验。
 3. CUA 实机验证仍需在 DSH 审批卡片上点允许。
+
+---
+
+## 80. 委派门禁回归：根因锁定为「钩子内 await 外部 HTTP」（本轮）
+
+### 80.1 三组对照实验（同一 A24 用例）
+
+| 实验 | 结果 |
+|---|---|
+| 现状（委派 gated 工具走 `bridgeRequest('/runtime/tool/authorize')`） | **fail** |
+| 恢复 `recovery.js` 的委派豁免（不调用 confirm） | **pass** |
+| confirm 保留但**不发网络请求**（钩子内直接 `return true`） | **pass** |
+| 保留 confirm 与请求，但跳过 authorize 路径的 `resolveSession` | fail（68s，未映射会话走 cancelled） |
+| 宿主侧 `Approvals.request` 全部 stub 成 `allowed-once` | fail |
+
+→ 决定性差异是 **在委派会话的 `tools/execute` 钩子里 await 一次外部 HTTP**，
+而不是审批结果（宿主返回 200 `confirmed=true`）、也不是映射解析、也不是审批是否被应答。
+
+### 80.2 现象链
+
+```
+委派 bash → recoveryGuard → confirm → bridgeRequest(/runtime/tool/authorize)  ← await 外部 HTTP
+        → 宿主 200 confirmed=true → next() → bash 继续执行
+        → 但 DSH agents 注册表 registry.get(childId) === undefined
+        → GET /session/tools 返回 { live: false, sources: {} }
+        → A14/A24 断言失败
+```
+
+`39b33d276` 上同一子会话 `registry.get` 为 **live=true**。
+
+### 80.3 修复方向（需作者实施）
+
+`tools/execute` 钩子对委派会话做**异步外部往返**会破坏子会话 agent 的可查性。可选：
+
+1. **预先建立策略**：委派会话创建时就在宿主侧固化其门禁策略（`Approvals.policyFor` / 无人值守 policy），
+   钩子内只做**同步**判定，不发网络请求；
+2. **宿主侧门禁**：委派写已经由 `approval.ts` 的祖先链 + `tool-bridge` 的 `/runtime/tool/execute` 覆盖，
+   插件侧可恢复委派豁免，避免在钩子内引入外部 await；
+3. 若必须保留钩子内确认，需查明 DSH 为何在钩子 await 期间把 agent 从注册表移除。
+
+### 80.4 本轮处理
+
+实验全部还原（`octo-tool-bridge/index.js`、`recovery.js`、`tool-bridge.ts` 均已恢复），
+**未提交任何对他人安全语义的改动**。基线仍为 934 pass / 3 fail（A14、A24 稳定失败 + H05 偶发）。
+
+### 80.5 下一步
+
+1. 作者按 80.3 修复委派路径 → 恢复基线「仅 B17 失败」。
+2. 安装副本签名阻塞（§74.4）与 U05 端到端复验。
+3. CUA 实机验证仍需在 DSH 审批卡片上点允许。
