@@ -14,6 +14,7 @@ import { createEffect, createMemo, createResource, createRoot, createSignal, on,
 import { createStore } from "solid-js/store"
 import { IconCardTable, IconCardMindmap, IconCardJson, IconCardFile, IconCardMarkdown, IconCardHtml, IconCardDeck, IconCardSvg, IconCardReact, IconCardDiagram, IconUndo, IconTrash, IconEdit, IconWarn, IconCopy, IconCheckmark, IconRedo } from "../icons"
 import { sortMessagesByTime } from "../utils/message-order"
+import { workspaceChangeFiles } from "../utils/workspace-change-files"
 import { optionalRuntimeComposition } from "@/components/agent-task-center/agent-topology"
 import branchIcon from "../icons/branch.svg"
 import { createArtifactParser, isTruncatedHtml, repairTruncatedHtml } from "../utils/artifact-parser"
@@ -2159,14 +2160,8 @@ export function InsightTurn(props: {
   // A file this turn created through a tool other than write/edit — bash, for one —
   // is a produced file too, and only the per-turn workspace summary knows about it.
   const runtimeComposition = optionalRuntimeComposition()
-  // The changed files belong to the newest turn only: DSH summarizes a whole
-  // DSH turn and splices every queued prompt into it, so an earlier turn cannot
-  // tell its own files apart, and one card per file must stay unique in the
-  // main area.
-  // The changed files of a session are shown once, on the turn that opened it:
-  // DSH summarizes a whole DSH turn and splices every queued prompt into it, so
-  // no later turn can tell its own files apart, and one card per file has to
-  // stay unique in the main area.
+  // A file this turn created through a tool other than write/edit — bash, for one —
+  // is a produced file too, and only the per-turn workspace summary knows about it.
   const [turnChangedFiles] = createResource(
     () => {
       if (showGenerating() || !runtimeComposition?.workspaceChanges) return
@@ -2180,14 +2175,7 @@ export function InsightTurn(props: {
     },
     async (key) => {
       const result = await runtimeComposition?.workspaceChanges(key.sessionID).catch(() => undefined)
-      const files = result?.available ? result.changes.flatMap((change) => {
-        const summary = change.summary
-        if (!summary || change.messageID !== key.messageID) return []
-        return summary.files.map((file) => ({
-          path: absoluteLinkPath(file.path.replace(/^\.\//, ""), summary.cwd),
-          present: file.present !== false,
-        }))
-      }) : []
+      const files = result?.available ? workspaceChangeFiles(result.changes, key.messageID) : []
       return { ...key, files }
     },
   )
