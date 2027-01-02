@@ -2885,3 +2885,45 @@ A14 / A24 的回归已由 §83 修复消除，B17 本轮通过。
 1. 采集 H05 失败时根会话状态，确认是否需要为该用例补等待或修时序（属 `478a8dcfa` 的时序影响）。
 2. 安装副本签名阻塞（§74.4）与 U05 端到端复验。
 3. CUA 实机验证仍需在 DSH 审批卡片上点允许。
+
+---
+
+## 85. H05 正常路径状态 + 启动阻塞的排除项（本轮）
+
+### 85.1 H05 探针（两次运行均通过，未复现失败）
+
+在 abort 前采集根会话状态：
+
+```
+ticks: 5                                  ← 父会话的 h05_wait bash 在写日志
+tail:  … 36:assistant/message 37:tool/call 38:job/registered
+       39:team/task 40:team/task 41:team/task 42:agent/inbox/spliced
+approvals: bash@ses_d2a3→allowed-once
+           bash@f046509c→allowed-once     ← 两个子会话的 bash 也已放行
+           bash@5a618c49→allowed-once
+```
+
+即正常路径下父会话活跃、`abortAndConfirmSessionDetailed` 返回 `stopped`。
+§84 的 `unconfirmed` 仍是**偶发**（整文件运行约 50%），本次两次探针运行均通过。
+
+### 85.2 启动阻塞：排除「Electron 单例锁」
+
+`~/Library/Application Support/ai.octo.desktop.dev` 下**没有** `Singleton*` 锁文件，
+单例锁假设不成立；应用复制后仍以 **exit 0 静默退出**（无 crash 报告、无 stderr）。
+
+### 85.3 当前状态
+
+| 项 | 结果 |
+|---|---|
+| 基线 | **936 pass / 34 skip / 1 fail**（H05 偶发，单独运行通过） |
+| A14 / A24 委派门禁回归 | **已修复**（§83） |
+| B17 | 本轮通过 |
+| 安装副本 | 仍无法启动（§74.4），需 Developer ID 签名或等价方案 |
+| U05 端到端 / G1 | 阻塞于安装副本 |
+| CUA | 需在 DSH 审批卡片上点允许 |
+
+### 85.4 下一步
+
+1. H05 偶发：若再次复现，采集失败瞬间的根会话 turn/step 与 `h05-wait.log` 增长速率。
+2. 安装副本签名阻塞（§74.4）→ 恢复后复验 U05 并给出 G1 结论。
+3. CUA 实机验证。
