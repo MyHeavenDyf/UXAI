@@ -1963,6 +1963,55 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     }
   }, 240_000)
 
+  test("a turn's workspace summary names the user message it belongs to", async () => {
+    const { createRuntimeSession, promptRuntimeSession, getRuntimeSessionWorkspaceChanges, getRuntimeSessionMessages } =
+      await import("../../src/runtime/session-view")
+    const { spawn } = await import("node:child_process")
+    const { rm } = await import("node:fs/promises")
+
+    // The product renders a changed file as a card of the turn that wrote it,
+    // and DSH merges every queued prompt into one turn, so the summary has to
+    // say which user message it belongs to.
+    const git = (args: string[]) =>
+      new Promise<void>((resolve, reject) => {
+        const child = spawn("git", args, { cwd: workspace, stdio: "ignore" })
+        child.on("exit", (code) => (code === 0 ? resolve() : reject(new Error(`git ${args.join(" ")} exited ${code}`))))
+        child.on("error", reject)
+      })
+    await git(["init", "-q"])
+    await git(["config", "user.email", "probe@example.com"])
+    await git(["config", "user.name", "probe"])
+    await git(["add", "."])
+    await git(["commit", "-q", "-m", "baseline"])
+
+    try {
+      // The stub writes the file only once per run; the earlier workspace-change
+      // probe may already have spent it.
+      changed = false
+      const sessionId = (await createRuntimeSession({ directory: workspace, title: "workspace message" })).id
+      changeTarget = path.join(workspace, "changed.txt")
+      await promptRuntimeSession(sessionId, [{ type: "text", text: "workspace-change-probe" }])
+      await new Promise((resolve) => setTimeout(resolve, 1_500))
+      changeTarget = undefined
+
+      const payload = (await getRuntimeSessionWorkspaceChanges(sessionId)) as
+        | { changes?: Array<{ messageID?: string; summary: { files: Array<{ path: string }> } | null }> }
+        | undefined
+      const changes = payload?.changes ?? []
+      expect(changes.length).toBeGreaterThan(0)
+      expect(changes[0]!.summary?.files.map((file) => file.path)).toContain("changed.txt")
+
+      const rows = (await getRuntimeSessionMessages(sessionId)) ?? []
+      const userIDs = rows.filter((row) => row.info.role === "user").map((row) => row.info.id)
+      expect(changes[0]!.messageID).toBeDefined()
+      expect(userIDs).toContain(changes[0]!.messageID!)
+    } finally {
+      changeTarget = undefined
+      await rm(path.join(workspace, ".git"), { recursive: true, force: true }).catch(() => {})
+      await rm(path.join(workspace, "changed.txt"), { force: true }).catch(() => {})
+    }
+  }, 240_000)
+
   test("M10-C-4 S1: the native task board, goal, jobs and subagent tree are readable", async () => {
     const { getRuntime } = await import("../../src/runtime/service")
     const runtime = await getRuntime()
