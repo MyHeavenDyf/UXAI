@@ -13039,6 +13039,42 @@ export type RuntimeWorkspaceChangesResponses = {
 
 export type RuntimeWorkspaceChangesResponse = RuntimeWorkspaceChangesResponses[keyof RuntimeWorkspaceChangesResponses]
 
+export type RuntimeMessageTurnsData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/runtime/session/{sessionID}/message-turns"
+}
+
+export type RuntimeMessageTurnsErrors = {
+  /**
+   * RuntimeSessionNotMappedError
+   */
+  404: RuntimeSessionNotMappedError
+  /**
+   * RuntimeDisabledError
+   */
+  503: RuntimeDisabledError
+}
+
+export type RuntimeMessageTurnsError = RuntimeMessageTurnsErrors[keyof RuntimeMessageTurnsErrors]
+
+export type RuntimeMessageTurnsResponses = {
+  /**
+   * The DSH turn each message of one session belongs to
+   */
+  200: {
+    [key: string]: unknown
+  }
+}
+
+export type RuntimeMessageTurnsResponse = RuntimeMessageTurnsResponses[keyof RuntimeMessageTurnsResponses]
+
 export type RuntimeSessionCommandsData = {
   body?: never
   path: {

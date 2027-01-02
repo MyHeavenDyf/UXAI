@@ -253,7 +253,7 @@ export function isConversationUserEvent(event: unknown) {
 }
 
 /** DSH message ids are free-form; the product contract expects OctoAgent's `msg_` prefix. */
-function messageIDOf(raw: unknown, fallback: string) {
+export function messageIDOf(raw: unknown, fallback: string) {
   const id = typeof raw === "string" && raw.length > 0 ? raw : fallback
   return id.startsWith("msg") ? id : `msg_${id}`
 }

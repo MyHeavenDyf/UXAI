@@ -2159,7 +2159,7 @@ export function InsightTurn(props: {
   // A file this turn created through a tool other than write/edit — bash, for one —
   // is a produced file too, and only the per-turn workspace summary knows about it.
   const runtimeComposition = optionalRuntimeComposition()
-  const [turnChangedFiles] = createResource(
+  const [turnChangedFiles, { refetch: refetchTurnChangedFiles }] = createResource(
     () => {
       if (showGenerating() || !runtimeComposition?.workspaceChanges) return
       // The workspace announcement may arrive after the final assistant row.
@@ -2183,6 +2183,14 @@ export function InsightTurn(props: {
       return { ...key, files }
     },
   )
+
+  // DSH appends `workspace/changes` at `turn/end`, after the assistant message
+  // that ends the turn, so one delayed read once the turn goes idle catches it.
+  createEffect(() => {
+    if (props.status?.type !== "idle") return
+    const timer = setTimeout(() => refetchTurnChangedFiles(), 1200)
+    onCleanup(() => clearTimeout(timer))
+  })
 
   const producedFiles = createMemo(() => {
     const change = turnChangedFiles()

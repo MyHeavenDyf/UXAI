@@ -845,6 +845,11 @@ export function useRuntimeComposition(sdk?: { readonly directory: string }) {
       queueMicrotask(() => changes.delete(key))
       return result
     },
+    messageTurns(sessionID: string) {
+      return request<{ turns: Record<string, number> }>(
+        `/experimental/runtime/session/${encodeURIComponent(sessionID)}/message-turns`,
+      )
+    },
     sessionTools(sessionID: string) {
       return request<{
         live: boolean
