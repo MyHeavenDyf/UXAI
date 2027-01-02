@@ -2128,3 +2128,34 @@ DSH 零改动 ✅ · 边界四件套绿 ✅ · 引擎互斥单一权威（未改
   2. 会话累计语义与 T0 的"本次交付清单"判定冲突（副作用）；
   3. 仍偶发"找不到卡片"（时序或模型未产生变更记录）。
 - **需产品决定**："产出文件列表"是**本轮**还是**会话累计**语义；若是前者，需提供可靠的 turn↔消息映射（建议由服务端在消息上直接给出 turn 编号）。
+
+---
+
+## 67. 内置 pnpm 的实施路径与关键未知（本轮，未实施）
+
+用户裁决"按建议"（内置 pnpm）。本轮核实的**已知**与**未知**：
+
+### 67.1 已知
+
+- DSH 插件管理器的 pnpm 来源：`this.profile.packageManager ?? { command: this.pnpmCommand }`；`pnpmCommand` 是插件 config（`dsh-plugin-manager` 的 `Config`，默认 `"pnpm"`）。
+- `profile.packageManager` 支持 `command` 与 `env`（可注入 PATH）。
+- 我们的 profile patch 语法是**新增 row**（`- id: … / name: … / config: …`）。
+- 本机 pnpm 在 `/usr/local/lib/node_modules/pnpm`（`bin/pnpm.mjs`），要求 Node ≥22.13；安装包内已有 Node 24。
+
+### 67.2 关键未知（需先解决才能实施）
+
+1. **plugin-manager 是否已在 base profile 挂载**：若是，新增同名 row 会冲突，而 patch 语法**只能新增、不能覆盖已有 row 的 config** → `pnpmCommand` 可能设不进去。需确认 DSH 的 patch 合并语义（或改用 profile 级 `packageManager`）。
+2. **profile 级 `packageManager` 的配置位置**：`profile.packageManager` 由 profile 上下文提供，需确认它从 profile 配置的哪个字段读取、我们的 patch 能否设置。
+3. **路径解析**：patch 是静态字符串，运行时安装路径可变 → 需 `{env:…}` 引用（DSH 支持，如 `real-model.ts` 用 `{env:OCTO_REAL_API_KEY}`），并由产品在启动 DSH 时注入 `OCTO_PNPM_BIN`。
+4. **可执行形式**：`pnpmCommand` 由 spawn 执行，指向 `.mjs` 需 shebang 且会用系统 node → 应生成**包装脚本**（用包内 Node 运行包内 `pnpm.mjs`）。
+5. **体积与许可**：pnpm 完整包需暂存（体积待测），并需更新 `THIRD_PARTY_NOTICES.md` / `THIRD_PARTY_PACKAGES.md`。
+
+### 67.3 建议的落地顺序
+
+1. 先用 DSH 确认 patch 能否设置 plugin-manager 的 `pnpmCommand`（或 profile 级 `packageManager`）；
+2. `stage-runtime-resources.ts` 暂存 pnpm + 生成包装脚本（用 `$(dirname "$0")` 定位包内 Node），并纳入 `runtime-manifest.json` 与 notices；
+3. `service.ts` 启动 DSH 时注入 `OCTO_PNPM_BIN`；
+4. profile patch 设置 `pnpmCommand: '{env:OCTO_PNPM_BIN}'`；
+5. **验证**：在 PATH 不含 pnpm 的隔离环境用安装副本的 DSH 实际安装一个插件（此前 C17 已验证"无 pnpm 时明确失败"，此处验证"内置后成功"）。
+
+**本轮未实施**：前提 1 未解决前动手会留下半成品（要么 config 设不进去、要么路径不可用），故记录路径与未知，待前提确认后实施。
