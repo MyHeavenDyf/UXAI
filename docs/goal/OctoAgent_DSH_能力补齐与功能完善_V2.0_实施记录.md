@@ -3137,3 +3137,53 @@ dev server 路径**技术上可行**，可绕过 §86 的安装副本启动阻�
 2. 若确认是子代理归属问题，需要产品决定：子代理产出是否应显示在主轮次卡片中；
 3. 产出 U05 端到端证据与 G1 结论（当前 A 类 T0 成功率 42%，阈值 ≥80%）；
 4. CUA 实机验证仍需在 DSH 审批卡片上点允许。
+
+---
+
+## 91. U05 症状在两种模式 × 两种写入方式下均复现（本轮）
+
+### 91.1 实验矩阵
+
+| 模式 | 写入方式 | 文件是否生成 | 主区交付件卡片 |
+|---|---|---|---|
+| Design（`/make`） | 子代理写入（`started subagent u05-probe`） | ✅ `u05-probe.md` 13 B | **无** |
+| Insight（`/insight`） | **主代理直接** bash 写入（明确要求不派发子代理） | ✅ `u05-direct.md` 14 B | **无** |
+
+→ 排除「Design 模式不渲染」与「子代理 messageID 归属不匹配」两种解释：
+**主代理直接写入同样没有卡片**。
+
+### 91.2 现象细节
+
+- Insight 模式下主区甚至未显示对话气泡（页面仍是「请描述您的需求...」空态），
+  而右侧「文件管理 → 生成文件」已列出 `u05-direct.md`（14 B，刚刚）；
+- 无控制台错误；审批未触发（脚本未点到允许按钮，可能该次写入未触发门禁或已自动放行）。
+
+### 91.3 远端实现的前提条件（下一步核对）
+
+`insight-turn` 的 resource key：
+
+```ts
+() => {
+  if (showGenerating() || !runtimeComposition?.workspaceChanges) return
+  const diff = isLatestTurn() ? data.store.session_diff?.[props.sessionID] : undefined
+  return { sessionID, messageID, revision: diff?.map((f) => [f.file, f.patch, f.status]) }
+}
+```
+
+需要核对：
+
+1. dev 后端的 `GET /experimental/runtime/session/:id/workspace-changes` 是否返回 **`messageID`**
+   （远端实现按 `change.messageID === props.messageID` 过滤，缺失则永远无卡片）；
+2. `data.store.session_diff` 是否被 event-bridge 更新（revision 不变则不会重新拉取）；
+3. `showGenerating()` 在会话结束后是否及时变为 false。
+
+### 91.4 清理
+
+服务已停止；临时 `opencode.json`（含密钥）、`/tmp/octo-dsh-home`、脚本与截图已清理；工作区干净。
+
+### 91.5 下一步
+
+1. 在页面内直接调用 `workspace-changes` 与 `message-turns` 端点，核对 `messageID` 是否存在及其取值；
+2. 核对 `session_diff` store 是否收到 `workspace/changes` 事件；
+3. 修复后产出 U05 端到端证据与 G1 结论；
+4. CUA 实机验证仍需在 DSH 审批卡片上点允许。
