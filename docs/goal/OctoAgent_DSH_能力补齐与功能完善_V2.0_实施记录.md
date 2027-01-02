@@ -2360,3 +2360,66 @@ spctl --assess --type execute  →  code has no resources but signature indicate
 - 从挂载点跑 e2e：窗口出现但 `prompt-submit` 30s 不可见。
 
 因此**远端 U05 实现同样尚未在本机完成端到端复验**；需先恢复安装副本的可启动状态（配置 Developer ID 签名，或改用可写且通过校验的安装方式）。临时真实模型配置、安装副本与挂载点均已清理，工作区干净。
+
+---
+
+## 74. 本轮：U05 归属逻辑单测、基线复验与两处阻塞
+
+### 74.1 U05 归属逻辑抽成纯函数并加单测（已完成）
+
+`insight-turn` 内联的「摘要 → 卡片」逻辑抽到 `octoapp/pages/make/utils/workspace-change-files.ts`：
+
+```ts
+workspaceChangeFiles(changes, messageID) → Array<{ path: string; present: boolean }>
+```
+
+- 只保留 `change.messageID === messageID` 的摘要（DSH 把排队 prompt 合并进同一 turn，摘要覆盖多个产品轮次）；
+- 相对路径按 `summary.cwd` 转绝对（`absoluteLinkPath`）；
+- `present: false` 表示本轮写入后又删除，调用方可撤回卡片。
+
+单测 `workspace-change-files.test.ts`：**6 pass / 0 fail**（归属、相对/绝对路径、`./` 前缀、`present`、空摘要、无匹配轮次）。`insight-turn` 改为调用该函数，并清理了合并残留的重复注释。
+
+### 74.2 基线复验（合并后）
+
+**934 pass / 34 skip / 3 fail**（971 用例 / 147 文件 / 794 秒）。
+
+失败全部在 `m13-native-teams.integration.test.ts`：
+
+| 用例 | 单独重跑 |
+|---|---|
+| A14 overlapping write scopes warn; a stopped child leaves its task unfinished | fail（稳定） |
+| A24 closing Teams keeps the active child; stopping one child stops its bash | fail（稳定） |
+| H05 a failed child and a parent stop preserve the successful sibling's file | pass（负载偶发） |
+
+### 74.3 回归定位：**由远端提交 `478a8dcfa` 引入，不是本轮改动**
+
+| 证据 | 结果 |
+|---|---|
+| 在 `478a8dcfa^`（`39b33d276`）的 worktree 上跑 A24 / A14 | **1 pass / 0 fail**（两者均通过） |
+| 在当前 HEAD 上跑 A24 / A14 | fail |
+| 探针：`getRuntimeSessionTools(child.dshSessionID)` | `{ live: false, sources: {} }`，轮询 40×250ms 始终为空；`RuntimeSessionMap.get(child)` 存在 |
+| 该提交说明 | 「原生写入门禁覆盖委派会话：子会话需满足祖先链上每个会话的预设与无人值守策略」 |
+
+即：委派会话现在也要走写入门禁，而 `m13-native-teams` 测试没有审批应答（该文件不 stub `Approvals.request`），子会话因此没有真正运行（`live: false`）。这是**有意的行为变更导致的既有测试回归**，需要由该提交的作者或后续批次决定是「更新测试以显式允许委派写」还是「为无人值守委派提供策略路径」。本轮**不擅自修改他人功能**。
+
+### 74.4 安装副本无法启动（环境阻塞，诊断已穷尽）
+
+| 尝试 | 结果 |
+|---|---|
+| `spctl --assess --type execute` | `code has no resources but signature indicates they must be present` |
+| 打包日志 | `skipped macOS application code signing … 0 identities found` |
+| 包内 `_CodeSignature` | **主 app 与 Electron Framework 均缺失**（未签名，仅二进制 embedded adhoc） |
+| 从 DMG 挂载点直接运行 | **可以启动**（只读卷） |
+| 复制到 `/tmp`、`~`、`/Applications`、可写 APFS/HFS 磁盘映像 | 全部拒绝启动 |
+| 逐层 `codesign --force --sign -`（含 `--deep`、`--options runtime`、entitlements） | 签名生成成功（`_CodeSignature` 存在、`codesign -v --deep --strict` 通过），**启动仍失败**；`--options runtime` 还会触发 dyld `Library not loaded` |
+| 清除 quarantine（`xattr -cr`） | 无效 |
+| 旧包（`OctoAgent-dev-arm64-unsigned-20261219.dmg`） | 复制后**同样无法启动** → 与本轮代码无关，是当前系统状态 |
+| 从挂载点跑 e2e | 窗口出现，但 `prompt-submit` 30s 不可见（只读卷上 UI 未完成初始化） |
+
+结论：需要**配置 Developer ID 签名**（`mac.identity`）或提供可写且通过校验的安装方式，才能恢复安装副本验收。
+
+### 74.5 下一步
+
+1. 处理 74.3 的委派写入门禁回归（更新测试或补无人值守策略路径），恢复基线「仅 B17 失败」。
+2. 恢复安装副本可启动后复验 U05（远端 `messageID` 实现 + 本轮抽取的纯函数）。
+3. CUA 实机验证仍需在 DSH 审批卡片上点允许。
