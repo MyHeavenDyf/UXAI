@@ -3286,3 +3286,49 @@ A14/A24 委派门禁回归已修复，H05 时序已稳定化。
    解决 dev server 的工作区关联（浏览器模式不支持目录选择）；
 2. G1 结论（当前 A 类 T0 成功率 42%，阈值 ≥80%）；
 3. CUA 实机验证仍需在 DSH 审批卡片上点允许。
+
+---
+
+## 94. dev server 端到端验证的关键缺口已定位（本轮）
+
+### 94.1 会话目录的正确参数
+
+`SessionCreateData`（`packages/sdk/js/src/v2/gen/types.gen.ts`）：
+
+```ts
+export type SessionCreateData = {
+  body?: { parentID?, title?, agent?, studio_mode?, model?, permission?, workspaceID? }
+  query?: { directory?: string; workspace?: string }   // ← 目录在 query，不在 body
+  url: "/session"
+}
+```
+
+§92 里 `POST /session { directory }`（**body**）被忽略是参数位置错误 —— 正确写法是
+`POST /session?directory=<git 工作区>`。
+
+### 94.2 会话路由
+
+`octoapp/pages/insight/index.tsx` 用 `params.id` 作为会话 id，
+因此可以直接用 URL 打开 API 创建的会话（形如 `/insight/<sessionID>`），
+不必依赖侧栏列表（§92 中 API 创建的会话在侧栏不显示）。
+
+### 94.3 下一步的完整路径
+
+1. 启动后端（`OPENCODE_RUNTIME_DSH_HOME` + DSH/Node + 临时 provider 配置）与 app dev；
+2. `POST /session?directory=/tmp/octo-u05-git`（git 工作区）创建会话；
+3. 打开 `http://localhost:4444/insight/<sessionID>`，移除遮挡层，发送 prompt 让主代理直接写文件；
+4. 等待完成后断言：
+   - `GET /experimental/runtime/session/<id>/workspace-changes` 返回 `changes`（**非空**，含 `messageID`）；
+   - 主区出现交付件卡片，且 `node.path` 为**绝对路径**（`${summary.cwd}/${file.path}`）、**唯一**。
+
+服务端前提已由 §93 的正式测试保证（`changes[].messageID` 存在且等于该轮 user 消息 id）。
+
+### 94.4 清理
+
+本轮无代码改动；临时 git 工作区已删除；工作区干净。
+
+### 94.5 仍待完成
+
+1. 按 94.3 完成 U05 端到端复验，产出 G1 结论（当前 A 类 T0 成功率 42%，阈值 ≥80%）。
+2. 安装副本启动阻塞（§86）仍需外部介入。
+3. CUA 实机验证仍需在 DSH 审批卡片上点允许。
