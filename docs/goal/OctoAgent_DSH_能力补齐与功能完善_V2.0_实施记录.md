@@ -3235,3 +3235,54 @@ dev server 路径**技术上可行**，可绕过 §86 的安装副本启动阻�
 2. **恢复安装副本**（§86 需外部介入）后用 e2e 的 BIZ 场景（`项目 A 测试`，git 工作区）复验端到端。
 
 CUA 实机验证仍需在 DSH 审批卡片上点允许。
+
+---
+
+## 93. U05 服务端前提验证通过（本轮）
+
+### 93.1 验证内容
+
+在 `service.integration.test.ts` 新增用例「a turn's workspace summary names the user message it belongs to」：
+git 工作区 + 一次写入轮次，然后断言：
+
+```ts
+const changes = (await getRuntimeSessionWorkspaceChanges(sessionId))?.changes ?? []
+expect(changes.length).toBeGreaterThan(0)
+expect(changes[0]!.summary?.files.map((f) => f.path)).toContain("changed.txt")
+expect(changes[0]!.messageID).toBeDefined()
+expect(userIDs).toContain(changes[0]!.messageID!)   // 与该轮 user 消息 id 一致
+```
+
+实测输出：
+
+```
+changes: [{ turn: 1, messageID: "msg_a3042e2a-5fce-4103-bb65-620d64ce2fd7", files: ["changed.txt"] }]
+users:   ["msg_a3042e2a-5fce-4103-bb65-620d64ce2fd7"]
+```
+
+### 93.2 结论
+
+- **`changes[].messageID` 存在**，且**等于该轮 user 消息 id** —— 远端 U05 实现按
+  `change.messageID === props.messageID` 归属的前提**成立**；
+- 摘要的 `files[].path` 是**相对路径**（`changed.txt`），前端需按 `summary.cwd` 转绝对
+  （`absoluteLinkPath`，已有单测）；
+- §90/§91 在 dev server 上观察到的「无卡片」确认为**设置问题**（会话 cwd 非 git 仓库 → 摘要为空），
+  不是 messageID 缺失。
+
+### 93.3 一个测试细节
+
+全量运行时该用例首次失败（`changes` 为空）：stub 的 `changed` 标志是 beforeAll 级共享的，
+先跑的 workspace-change 探针已把它置为 true。修复为在用例开头重置 `changed = false`。
+整文件复验：**48 pass / 0 fail**。
+
+### 93.4 基线
+
+**937 pass / 34 skip / 1 fail**（972 用例 / 147 文件 / 818 秒）—— 唯一失败仍是 **B17**（已裁决在案）。
+A14/A24 委派门禁回归已修复，H05 时序已稳定化。
+
+### 93.5 下一步
+
+1. U05 **端到端**（卡片渲染）仍需在 git 工作区的产品会话中验证 —— 需恢复安装副本（§86）或
+   解决 dev server 的工作区关联（浏览器模式不支持目录选择）；
+2. G1 结论（当前 A 类 T0 成功率 42%，阈值 ≥80%）；
+3. CUA 实机验证仍需在 DSH 审批卡片上点允许。
