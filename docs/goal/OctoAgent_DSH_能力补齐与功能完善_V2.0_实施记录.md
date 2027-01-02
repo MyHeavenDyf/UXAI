@@ -3059,3 +3059,39 @@ dev server 路径**技术上可行**，可绕过 §86 的安装副本启动阻�
    产出 U05 端到端证据与 G1 结论。
 2. 安装副本启动阻塞（§86）仍需外部介入，但已不再是 U05 验证的唯一路径。
 3. CUA 实机验证仍需在 DSH 审批卡片上点允许。
+
+---
+
+## 89. dev server 版 U05 验证：进展与剩余障碍（本轮）
+
+### 89.1 已打通
+
+| 环节 | 结果 |
+|---|---|
+| 后端加载 `ai-gateway` provider | **成功** —— 临时写 `~/.config/opencode/opencode.json`（只含 `provider.ai-gateway`）后，`GET /provider` 返回 `ai-gateway` 及 `volcengine/deepseek-v4.1-flash` 等模型 |
+| 模型切换 | **可行** —— 点击 `prompt-model` 后可切换（本次落到 `Zhipu GLM 5.4`） |
+| 产品/版本对话框 | 「选择产品」→「不选择」→「确定」后**不再阻塞输入** |
+| prompt 输入 | **可行** —— 文本进入输入框，`prompt-submit` 由 disabled 变为可用 |
+
+### 89.2 剩余障碍
+
+1. **欢迎层遮挡提交**：发送后页面出现「欢迎使用 Octo Agent / 立即体验」引导层，
+   `prompt-submit` 点击 30s 超时（`waiting for locator`）——需先关闭引导层。
+2. **模型选择器定位**：`text=/deepseek-v4.1-flash/i` 未命中（列表项文本形态与预期不同），
+   实际选中了 `Zhipu GLM 5.4`；需要按列表项结构精确选择 `ai-gateway/volcengine/deepseek-v4.1-flash`。
+3. **工作区关联**：「选择文件夹」不触发标准 `filechooser`（自定义目录浏览器），
+   未关联时 DSH 会话的工作目录不确定。
+4. **权限审批**：「手动批准」模式下写文件需要脚本点击批准弹窗。
+5. **卡片断言**：需复用 `checkArtifacts` 口径（`node.path === artifact.path` 严格相等 + 唯一性）。
+
+### 89.3 清理
+
+后端与 app dev server 已停止；临时 `~/.config/opencode/opencode.json`（含明文密钥）**已删除**；
+临时脚本与工作目录已清理；仓库工作区干净。
+
+### 89.4 下一步
+
+1. 关闭欢迎引导层 → 精确选择 `ai-gateway/volcengine/deepseek-v4.1-flash` → 关联工作区 →
+   发送 prompt → 批准写工具 → 断言交付件卡片（绝对路径、唯一）。
+2. 产出 U05 端到端证据与 G1 结论（当前 A 类 T0 成功率 42%，阈值 ≥80%）。
+3. CUA 实机验证仍需在 DSH 审批卡片上点允许。
