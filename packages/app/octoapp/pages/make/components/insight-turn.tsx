@@ -2164,11 +2164,20 @@ export function InsightTurn(props: {
       if (!runtimeComposition?.workspaceChanges) return [] as string[]
       const result = await runtimeComposition.workspaceChanges(sessionID).catch(() => undefined)
       if (!result?.available) return [] as string[]
-      // The summaries are per turn and the message id carries no turn number, so
-      // every turn's changed files are offered; the tool-call list below stays
-      // per message and the two are merged by path.
-      const files = result.changes.flatMap((change) => change.summary?.files ?? [])
-      return files.filter((file) => file.added > 0).map((file) => file.path)
+      // DSH reports one summary per turn; the server maps message ids to turns,
+      // so only this turn's files are offered. A row DSH never stamped (a
+      // synthetic tool row) falls back to the user message that opened its turn,
+      // and an unknown turn still offers every summary rather than nothing.
+      const turns = (await runtimeComposition.messageTurns?.(sessionID).catch(() => undefined))?.turns ?? {}
+      const ordered = orderedMessages()
+      const index = ordered.findIndex((message) => message.id === props.messageID)
+      const owner = ordered.slice(0, index + 1).filter((message) => message.role === "user").at(-1)
+      const turn = turns[props.messageID] ?? (owner ? turns[owner.id] : undefined)
+      const changes = turn === undefined ? result.changes : result.changes.filter((change) => change.turn === turn)
+      return changes
+        .flatMap((change) => change.summary?.files ?? [])
+        .filter((file) => file.added > 0)
+        .map((file) => file.path)
     },
   )
 

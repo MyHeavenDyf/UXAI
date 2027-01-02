@@ -820,6 +820,11 @@ export function useRuntimeComposition(sdk?: { readonly directory: string }) {
         }>
       }>(`/experimental/runtime/session/${encodeURIComponent(sessionID)}/workspace-changes`)
     },
+    messageTurns(sessionID: string) {
+      return request<{ turns: Record<string, number> }>(
+        `/experimental/runtime/session/${encodeURIComponent(sessionID)}/message-turns`,
+      )
+    },
     sessionTools(sessionID: string) {
       return request<{
         live: boolean

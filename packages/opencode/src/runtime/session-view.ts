@@ -17,7 +17,7 @@ import { Snapshot } from "@/snapshot"
 import { readSessionDiff } from "./workspace-diff"
 import { createSessionRunQueue } from "./session-run-queue"
 import { materializeStudioSessionParts } from "@/studio/studio-history-service"
-import { toWithParts } from "./memory"
+import { messageIDOf, toWithParts } from "./memory"
 import { HISTORY_PAGE, collectRuntimeEvents, readSessionEvents } from "./event-log"
 import {
   buildMessageViews,
@@ -2904,6 +2904,36 @@ export async function getRuntimeSessionWorkspaceChanges(sessionID: string) {
   if (!mapping) return undefined
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
   return runtime.control.workspaceChanges(mapping.dshSessionID)
+}
+
+/**
+ * Which DSH turn each message of one session belongs to.
+ *
+ * `workspace/changes` summaries are per DSH turn while the product addresses
+ * rows by message id, so a client cannot tell which summary belongs to the turn
+ * it renders. DSH stamps `turn` on `turn/start` and `assistant/message`; a user
+ * message belongs to the turn that started before it.
+ */
+export async function getRuntimeSessionMessageTurns(sessionID: string) {
+  const mapping = mappingFor(sessionID)
+  if (!mapping) return undefined
+  const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  const events = await collectRuntimeEvents(runtime.control, mapping.dshSessionID)
+  const turns: Record<string, number> = {}
+  let current: number | undefined
+  for (const raw of events) {
+    const event = raw as { type?: string; data?: unknown }
+    const data = asRecord(event.data)
+    if (event.type === "turn/start" && typeof data.turn === "number") current = data.turn
+    if (event.type === "user/message" && current !== undefined && typeof data.id === "string" && data.id.length > 0) {
+      turns[messageIDOf(data.id, "")] = current
+    }
+    if (event.type === "assistant/message" && typeof data.turn === "number") {
+      const id = asRecord(data.message).id
+      if (typeof id === "string" && id.length > 0) turns[messageIDOf(id, "")] = data.turn
+    }
+  }
+  return { turns }
 }
 
 export async function getRuntimeSessionTools(sessionID: string) {

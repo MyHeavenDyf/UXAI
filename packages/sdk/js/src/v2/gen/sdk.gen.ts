@@ -235,6 +235,8 @@ import type {
   RuntimeLogExportResponses,
   RuntimeMessagesErrors,
   RuntimeMessagesResponses,
+  RuntimeMessageTurnsErrors,
+  RuntimeMessageTurnsResponses,
   RuntimePluginEventsResponses,
   RuntimePluginsErrors,
   RuntimePluginsResponses,
@@ -9921,6 +9923,33 @@ export class Runtime2 extends HeyApiClient {
       ThrowOnError
     >({
       url: "/experimental/runtime/session/{sessionID}/workspace-changes",
+      ...options,
+      ...params,
+    })
+  }
+
+  public messageTurns<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<RuntimeMessageTurnsResponses, RuntimeMessageTurnsErrors, ThrowOnError>({
+      url: "/experimental/runtime/session/{sessionID}/message-turns",
       ...options,
       ...params,
     })
