@@ -2842,3 +2842,46 @@ TEST_MAP   根 + 97ce6015(parent=根) + 527933cc(parent=根)，directory 相同
 1. 观察 H05 的偶发失败是否与本修复相关（当前判断为负载/顺序）。
 2. 安装副本签名阻塞（§74.4）与 U05 端到端复验。
 3. CUA 实机验证仍需在 DSH 审批卡片上点允许。
+
+---
+
+## 84. H05 偶发失败的归属（本轮）
+
+### 84.1 稳定性对比（`m13-native-teams.integration.test.ts` 整文件运行）
+
+| 代码状态 | 运行 | 结果 |
+|---|---|---|
+| `39b33d276`（回归前） | 2 次 | **5 pass / 0 fail** × 2 |
+| 当前 HEAD（含 `478a8dcfa` + §83 修复） | 3 次 | 1 次 5 pass，**2 次 H05 fail** |
+| 当前 HEAD 单独跑 H05 | 多次 | **pass** |
+
+→ H05 的不稳定性由 **`478a8dcfa` 引入**，不是 §83 的修复造成的（回归前基线稳定通过）。
+
+### 84.2 失败现场
+
+```
+expect(await runtime.abortAndConfirmSessionDetailed(root.id, 10000)).toBe("stopped")
+Expected: "stopped"
+Received: "unconfirmed"
+```
+
+探针显示失败时**没有未决审批**（`pendingBefore: []`、`pendingAfter: []`），
+且用例在 ~700ms 就失败 —— 说明前置等待循环提前满足、此时根会话已没有可停止的运行中轮次，
+`abortAndConfirmSessionDetailed` 因此返回 `unconfirmed`。
+
+### 84.3 推测
+
+`478a8dcfa` 的委派门禁改变了子会话工具调用的时序（委派写现在要经宿主授权往返），
+使 H05 中「failed child + parent stop」的竞态窗口发生变化：父会话在断言前就已结束。
+需进一步采集 H05 失败时根会话的活跃状态（turn/step、是否有 running tool）来确认。
+
+### 84.4 当前基线
+
+**936 pass / 34 skip / 1 fail**（H05，整文件运行时约 50% 偶发；单独运行通过）。
+A14 / A24 的回归已由 §83 修复消除，B17 本轮通过。
+
+### 84.5 下一步
+
+1. 采集 H05 失败时根会话状态，确认是否需要为该用例补等待或修时序（属 `478a8dcfa` 的时序影响）。
+2. 安装副本签名阻塞（§74.4）与 U05 端到端复验。
+3. CUA 实机验证仍需在 DSH 审批卡片上点允许。
