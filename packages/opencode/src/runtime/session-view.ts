@@ -2920,20 +2920,29 @@ export async function getRuntimeSessionMessageTurns(sessionID: string) {
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
   const events = await collectRuntimeEvents(runtime.control, mapping.dshSessionID)
   const turns: Record<string, number> = {}
+  /** Event-log position of each message, so a caller can window summaries by it. */
+  const seqs: Record<string, number> = {}
   let current: number | undefined
   for (const raw of events) {
-    const event = raw as { type?: string; data?: unknown }
+    const event = raw as { type?: string; data?: unknown; seq?: number }
     const data = asRecord(event.data)
+    const seq = typeof event.seq === "number" ? event.seq : undefined
     if (event.type === "turn/start" && typeof data.turn === "number") current = data.turn
-    if (event.type === "user/message" && current !== undefined && typeof data.id === "string" && data.id.length > 0) {
-      turns[messageIDOf(data.id, "")] = current
+    if (event.type === "user/message" && typeof data.id === "string" && data.id.length > 0) {
+      const id = messageIDOf(data.id, "")
+      if (current !== undefined) turns[id] = current
+      if (seq !== undefined) seqs[id] = seq
     }
-    if (event.type === "assistant/message" && typeof data.turn === "number") {
+    if (event.type === "assistant/message") {
       const id = asRecord(data.message).id
-      if (typeof id === "string" && id.length > 0) turns[messageIDOf(id, "")] = data.turn
+      if (typeof id === "string" && id.length > 0) {
+        const messageID = messageIDOf(id, "")
+        if (typeof data.turn === "number") turns[messageID] = data.turn
+        if (seq !== undefined) seqs[messageID] = seq
+      }
     }
   }
-  return { turns }
+  return { turns, seqs }
 }
 
 export async function getRuntimeSessionTools(sessionID: string) {
