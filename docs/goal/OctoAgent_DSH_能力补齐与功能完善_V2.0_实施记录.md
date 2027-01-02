@@ -2710,3 +2710,51 @@ CONFIRM_OUT bash status=200 confirmed=true
 1. 作者按 80.3 修复委派路径 → 恢复基线「仅 B17 失败」。
 2. 安装副本签名阻塞（§74.4）与 U05 端到端复验。
 3. CUA 实机验证仍需在 DSH 审批卡片上点允许。
+
+---
+
+## 81. 委派门禁回归：元凶锁定为授权路径新建映射（本轮，二分完成）
+
+在宿主 `/runtime/tool/authorize` 端点做逐步二分（每步跑 A24，全部实验已还原）：
+
+| 端点处理范围 | A24 |
+|---|---|
+| 立即应答（不做任何处理） | **pass** |
+| `readBody` + 立即应答 | **pass** |
+| `readBody` + `createCallAbort` + 立即应答 | **pass** |
+| 再加 `Approvals.policyFor` | **pass** |
+| 再加 `resolveSession`（`ensureSessionMapping`），仍立即应答 | **fail** |
+| `ensureSessionMapping` 只调 `listAllSessions`、**不写映射** | **pass** |
+| `ensureSessionMapping` 跳过 preset 探测、但**写映射** | **fail** |
+| `ensureSessionMapping` 直接返回 undefined | **pass** |
+
+→ 元凶是 **`ensureSessionMapping` 写入映射**（`RuntimeSessionMap.upsert` / `setRoute`），
+不是 `listAllSessions`、不是 preset 探测、不是 `Approvals.request`、不是插件侧的 await。
+
+### 81.1 可疑的 id 形态不一致
+
+- 插件侧 confirm 传入的 `sessionId = exec.agent.session.id`，实测形如 `91954f61-746…`；
+- 产品侧 agent instance 视图里的 `longChild.dshSessionID` 形如 `c0224b65-e21…` / `fb0c7cee…`；
+- 授权入口日志显示该 id **`mapped: false`** → 于是新建映射。
+
+若 `upsert` 用插件侧 id 新建/覆盖了映射（`octoSessionID: SessionID.descending()`），
+产品侧随后按自己的 id 解析会话（`mappingFor` → `runtimeForSession` → `GET /session/tools`）就可能落空，
+表现为 `live: false`、工具列表为空 —— 与观察一致。
+
+### 81.2 修复方向
+
+1. **授权路径不新建映射**：映射应由会话创建 / event-bridge 路径建立，授权只读取既有映射
+   （未映射时按既有语义拒绝或走 `Approvals.policyFor`）；
+2. 若确需在授权时补建映射，必须先确认插件侧 `exec.agent.session.id` 与产品侧 `dshSessionID`
+   是同一 id 形态，并避免覆盖既有映射。
+
+### 81.3 本轮处理
+
+所有实验已还原（`tool-bridge.ts`、`session-resolve.ts`、`octo-tool-bridge/*`、`octo-runtime/index.js`），
+工作区干净；**未提交对他人安全语义的改动**。基线仍为 934 pass / 3 fail。
+
+### 81.4 下一步
+
+1. 作者按 81.2 修复授权路径的映射写入 → 恢复基线「仅 B17 失败」。
+2. 安装副本签名阻塞（§74.4）与 U05 端到端复验。
+3. CUA 实机验证仍需在 DSH 审批卡片上点允许。
