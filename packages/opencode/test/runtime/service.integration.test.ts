@@ -2002,7 +2002,7 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
       expect(changes[0]!.summary?.files.map((file) => file.path)).toContain("changed.txt")
 
       const rows = (await getRuntimeSessionMessages(sessionId)) ?? []
-      const userIDs = rows.filter((row) => row.info.role === "user").map((row) => row.info.id)
+      const userIDs = rows.filter((row) => row.info.role === "user").map((row) => String(row.info.id))
       expect(changes[0]!.messageID).toBeDefined()
       expect(userIDs).toContain(changes[0]!.messageID!)
     } finally {
