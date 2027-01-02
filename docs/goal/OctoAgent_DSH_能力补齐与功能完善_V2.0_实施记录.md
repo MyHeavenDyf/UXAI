@@ -3023,3 +3023,39 @@ expect(await runtime.abortAndConfirmSessionDetailed(root.id, 10000)).toBe("stopp
 1. **安装副本启动阻塞**（§86）—— 需 GUI 首次授权 / Developer ID 签名 / `spctl` 放行；
    阻塞 U05 端到端复验与 G1 结论。
 2. **CUA 实机验证** —— 需在 DSH 审批卡片上点允许。
+
+---
+
+## 88. 绕过安装副本的 U05 验证路径：dev server + Playwright（本轮探路）
+
+### 88.1 可行性（已验证）
+
+| 环节 | 结果 |
+|---|---|
+| 后端 `bun run --conditions=browser ./src/index.ts serve --port 4096`（带 `OPENCODE_RUNTIME_DSH_BIN` / `OPENCODE_RUNTIME_NODE_BIN`） | **启动成功**，`opencode server listening on http://127.0.0.1:4096` |
+| app `bun dev -- --port 4444` | **启动成功**（Vite 7.1.4） |
+| Playwright（`node_modules/.bun/playwright@1.59.1`，用 `bun` 解析）打开页面 | **UI 正常渲染**（侧边栏 Insight/Design/Studio、输入框、`data-action="prompt-submit"` 均在） |
+| 路由 | `/make` → Design 原型页；`/insight` → Insight 页（输入框「请描述您的需求...」） |
+
+### 88.2 剩余障碍
+
+1. **「选择项目&版本」对话框**在每个路由都弹出，要求先选**产品**与**版本**（当前「未设置产品/版本」），
+   未选择时无法创建会话；e2e 是通过预置数据绕过这一步的。
+2. 模型显示为默认的 `Qwen4-Max`，需要切到 `ai-gateway/volcengine/deepseek-v4.1-flash`
+   （`~/.config/opencode/opencode.jsonc` 已有该 provider 的凭据）。
+3. 权限模式为「手动批准」，写文件需要脚本点击批准弹窗。
+4. 卡片断言需要复用 e2e 的 `checkArtifacts` 口径（`node.path === artifact.path` 严格相等、唯一性）。
+
+### 88.3 结论
+
+dev server 路径**技术上可行**，可绕过 §86 的安装副本启动阻塞完成 U05 端到端复验，
+但需要补「产品/版本预置 + 模型切换 + 审批点击 + 卡片断言」的一小段脚本（预计 1–2 轮迭代）。
+
+本轮只做探路，服务已停止、临时脚本已清理，工作区干净。
+
+### 88.4 下一步
+
+1. 写 dev-server 版 U05 验证脚本（预置产品/版本 → 切模型 → 发 prompt → 批准 → 断言卡片），
+   产出 U05 端到端证据与 G1 结论。
+2. 安装副本启动阻塞（§86）仍需外部介入，但已不再是 U05 验证的唯一路径。
+3. CUA 实机验证仍需在 DSH 审批卡片上点允许。
