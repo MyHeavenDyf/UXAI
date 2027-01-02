@@ -2927,3 +2927,54 @@ approvals: bash@ses_d2a3→allowed-once
 1. H05 偶发：若再次复现，采集失败瞬间的根会话 turn/step 与 `h05-wait.log` 增长速率。
 2. 安装副本签名阻塞（§74.4）→ 恢复后复验 U05 并给出 G1 结论。
 3. CUA 实机验证。
+
+---
+
+## 86. 安装副本启动阻塞：完整签名仍无效（本轮）
+
+### 86.1 严格按 Apple 顺序完整签名（本次最彻底的一次）
+
+```
+unpacked natives（*.node / *.dylib / *.so）      28 个已签
+Electron Framework.framework/Versions/A/Libraries/*.dylib + Helpers/*
+Electron Framework.framework（+ entitlements）
+其余 *.framework
+4 个 Helper .app（+ entitlements）
+主 app（--options runtime + entitlements）
+codesign -v --deep --strict                      → 通过（无输出）
+```
+
+entitlements 与打包配置一致（含 V8 所需的
+`allow-jit` / `allow-unsigned-executable-memory` / `disable-executable-page-protection` /
+`allow-dyld-environment-variables` / `disable-library-validation`）。
+
+**结果：启动仍失败**（进程数 0，仅 `codesign_util.cc:79 task_name_for_pid failure (5)`，
+直接运行 **exit 0**、无 crash 报告）。
+
+### 86.2 至此排除的原因
+
+| 假设 | 状态 |
+|---|---|
+| 签名缺失 / resources seal 不完整 | **排除**（完整签名 + strict 校验通过仍失败） |
+| entitlements 缺少 V8 必需项 | **排除**（与打包配置一致） |
+| unpacked 原生模块未签名 | **排除**（28 个已签） |
+| Electron 单例锁 | **排除**（无 `Singleton*`） |
+| 包内容损坏 | **排除**（DMG 挂载点可运行；12 月旧包同样失败） |
+| quarantine 属性 | **排除**（`xattr -cr` 无效） |
+
+**仍未解释**：同一份 app 在 **DMG 只读挂载点**可运行，复制到任何可写位置
+（`/tmp`、`~`、`/Applications`、可写 APFS/HFS 映像）均 exit 0 静默退出。
+
+### 86.3 需要外部介入
+
+该阻塞已超出代码层面，建议任选其一：
+
+1. **在 GUI 中手动打开一次**应用（Finder 双击 / `open -a`），让 Gatekeeper 完成首次授权；
+2. 提供 **Developer ID Application** 证书并在 `electron-builder.config.ts` 配置 `mac.identity`，
+   使打包产物带正式签名；
+3. 若本机策略允许，执行 `sudo spctl --master-disable`（需管理员权限）。
+
+### 86.4 当前状态
+
+基线 **936 pass / 34 skip / 1 fail**（H05 偶发）；A14/A24 回归已修复；
+**U05 端到端复验与 G1 结论仍阻塞于安装副本**；CUA 仍需审批卡片。
