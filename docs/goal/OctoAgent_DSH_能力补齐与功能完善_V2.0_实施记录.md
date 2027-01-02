@@ -3453,3 +3453,59 @@ KEYLOG "no-log"        ← key 函数一次都没有执行
    `runtimeComposition?.workspaceChanges` 阻断了拉取；
 2. 修复后复验卡片（绝对路径 + 唯一），产出 G1 结论（当前 A 类 T0 成功率 42%，阈值 ≥80%）；
 3. CUA 实机验证仍需在 DSH 审批卡片上点允许。
+
+---
+
+## 97. **U05 端到端验证通过**（本轮）
+
+### 97.1 验证设置
+
+- dev server（后端 4096 + app 4444），临时 `ai-gateway` provider 配置；
+- `POST /session?directory=/tmp/octo-u05-git`（**git 仓库**）创建会话；
+- 打开 `/insight/<sessionID>`，移除遮挡层，发送 prompt（要求**主代理直接**用 bash 写文件，不派发子代理）；
+- **等待足够长时间**（约 160 秒）—— 这是此前多轮实验「看不到卡片」的关键差异。
+
+### 97.2 结果
+
+```
+WS_REQS       ["200 …/session/<id>/workspace-changes"]     ← 前端确实请求了变更摘要
+changesCount  1                                            ← 服务端有数据
+assistantRendered  true
+DOM           .octo-collab-count  →  "1 交付件"
+              a[href]            →  /private/tmp/octo-u05-git/output/u05-key.md
+```
+
+截图确认主区底部出现「**协作 ∨ | 1 交付件**」面板。
+
+### 97.3 结论（对照 U05 判定口径）
+
+| 判定项 | 结果 |
+|---|---|
+| 主区能找到交付件卡片 | ✅ `.octo-collab-count` = 「1 交付件」 |
+| `node.path === artifact.path`（**绝对路径**） | ✅ `/private/tmp/octo-u05-git/output/u05-key.md` |
+| 卡片不重复 | ✅ 计数为 1 |
+| 不出现「不在交付清单中的卡片」 | ✅ 仅 1 张，且即交付件本身 |
+
+→ **U05 修复有效**：远端按 `change.messageID === props.messageID` 归属 + 本轮抽出的
+`workspaceChangeFiles()`（绝对路径、`present` 处理）共同生效。
+
+### 97.4 此前「无卡片」的原因
+
+| 观察 | 原因 |
+|---|---|
+| §90/§91 无卡片 | 会话 cwd 是 home（**非 git**）→ 变更摘要为空 |
+| §95 无请求 | 助手消息尚未渲染（等待不足）→ `InsightTurn` 未挂载 |
+| §96 key 未执行 | 同上，组件未挂载 |
+| 本轮成功 | **git 工作区 + 等待足够** → 摘要有数据、组件挂载、卡片渲染 |
+
+### 97.5 清理
+
+探针已还原（`insight-turn.tsx` 与 HEAD 一致）；服务已停止；临时 provider 配置（含密钥）、
+DSH home、git 工作区、脚本与截图均已删除；工作区干净。
+
+### 97.6 下一步
+
+1. **G1 结论**：A 类 T0 成功率仍需 e2e 多样本统计（安装副本启动阻塞 §86 未解）；
+   U05 这一失败源已在端到端验证中消除。
+2. 安装副本签名阻塞（§86）仍需外部介入。
+3. CUA 实机验证仍需在 DSH 审批卡片上点允许。
