@@ -2266,3 +2266,70 @@ DSH 零改动 ✅ · 边界四件套绿 ✅ · 引擎互斥单一权威（未改
 ### 71.4 结论
 
 **C17（内置 pnpm）已完成**：普通用户无需安装全局 pnpm 即可在应用内安装/卸载插件；安装包体积 +18MB（469MB）。临时测试文件已删除，工作区干净。
+
+---
+
+## 72. U05 根因定位与实现演进（本轮）
+
+### 72.1 根因（读 `e2e/octo/ui-checks.ts` 的 `checkArtifacts` 得到）
+
+```ts
+const matches = cards.filter((node) => node.path === artifact.path)   // 严格相等
+```
+
+- `expected[].path` 是**磁盘绝对路径**（`/private/var/folders/.../output/T0-xxx.md`）；
+- `workspace/changes` 摘要里的 `files[].path` 是**相对路径**（`output/T0-xxx.md`）。
+
+因此**由变更摘要产生的卡片永远匹配不上交付清单**，并且会被后面的
+`cards.filter((node) => node.path && !expected.some(...))` 判成
+「主区出现不在本次交付清单中的卡片」。同时「交付件卡片重复」来自多个轮次组件各自渲染同一文件。
+
+之前所有「取全部轮次 / 按轮次过滤」的尝试都在这两个规则上打转，没有触及路径形态。
+
+### 72.2 关键事实（实证）
+
+| 事实 | 证据 |
+|---|---|
+| DSH 把排队 prompt 合并进**同一个 turn** | 事件含 `agent/inbox/spliced`；`message-turns` 探针显示全会话消息 `turn` 均为 1 |
+| 变更摘要在 `turn/end` 追加 | 探针：消息 seq 8–111，change `seq=113` |
+| 因此 **turn 编号与事件序号都无法区分产品轮次** | 同上 |
+| 文件 mtime 可归属轮次，但排队 prompt 会让后续轮次的 user 消息早于文件写入 | v11 实测仍有失败 |
+
+### 72.3 实施演进与实测（每版 12 样本 = 4 批 × r1/r2/r3）
+
+| 版本 | 方案 | passed / review / failed | 主要失败 |
+|---|---|---|---|
+| v8 | 按会话取全部轮次 | 5 / 4 / 3 | 找不到卡片 + 不在清单 |
+| v9 | 按消息所属轮次过滤 | 1 / 2 / 9 | 跨轮污染、重复 |
+| v10 | 按本轮工具调用文本归属 | 3 / 3 / 6 | 读类工具提及导致跨轮 |
+| v11 | 按文件 mtime 归属 | 5 / 2 / 5 | 找不到卡片（排队导致窗口错位） |
+| v12 | mtime + 读取重试 | — | 批次耗时 3 倍（每轮 3 次读取），已弃用 |
+| v13 | **绝对路径** + 仅最新轮次 | 3 / 2 / 7 | 判定帧里首轮已非最新 → 无卡片 |
+| **v14（当前 HEAD `16036bddd`）** | **绝对路径 + 仅首个用户轮次渲染** | **未验证**（见 72.4） | — |
+
+当前实现要点：
+- 卡片路径改为 `${summary.cwd}/${file.path}`（与交付清单同形态）；
+- 只由**首个 root user 轮次**的 `insight-turn` 拉取并渲染摘要文件，保证主区每文件唯一；
+- source 依赖 `[sessionID, status.type, orderedMessages().length]`，会话增长即重取；轮次 idle 后 1.2s 再补取一次；
+- 与 write/edit 工具结果按**后缀**去重（工具路径绝对、摘要路径相对）。
+
+### 72.4 验证阻塞（环境，非代码）
+
+v14 打包完成（`16036bddd`，dirty=false）后，安装副本**无法启动**：
+
+```
+spctl --assess --type execute  →  code has no resources but signature indicates they must be present
+```
+
+- 打包日志：`skipped macOS application code signing … 0 identities found`（无 Developer ID），应用只有 linker-signed adhoc 签名；
+- **从 DMG 挂载点直接运行可以启动**（只读卷），复制到 `/tmp`、`~`、`/Applications` 后均被拒绝；
+- 逐层 `codesign --force --sign -`、`--deep`、`--options runtime` 重签均无效（runtime 还会触发 dyld `Library not loaded`）；
+- 从挂载点跑 e2e：窗口出现，但 `prompt-submit` 30s 不可见（只读环境下 UI 未完成初始化），无法完成 T0。
+
+同一流程在 v13（15:03–15:13）尚可运行，因此这是**签名/系统状态**问题，不是 v14 代码导致（v14 从挂载点可启动）。
+
+### 72.5 遗留
+
+1. **v14 的 U05 修复未端到端验证** —— 需先恢复安装副本的可启动状态（配置 Developer ID 签名，或改用可写且通过校验的安装方式）。
+2. 服务端新增的 `message-turns` 与 `file-origins` 端点在 v14 客户端已不再使用（保留作诊断；后续可清理）。
+3. 临时真实模型配置与安装副本已清理，工作区干净。
