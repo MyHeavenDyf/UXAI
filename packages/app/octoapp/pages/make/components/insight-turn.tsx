@@ -2162,10 +2162,22 @@ export function InsightTurn(props: {
   // DSH turn and splices every queued prompt into it, so an earlier turn cannot
   // tell its own files apart, and one card per file must stay unique in the
   // main area.
+  // The changed files of a session are shown once, on the turn that opened it:
+  // DSH summarizes a whole DSH turn and splices every queued prompt into it, so
+  // no later turn can tell its own files apart, and one card per file has to
+  // stay unique in the main area.
+  const isFirstTurn = createMemo(() => {
+    const roots = selectLogicalUserMessages(
+      orderedMessages().filter((message) => message.role === "user"),
+      (messageID) => partStore?.[messageID] ?? [],
+    )
+    return roots.at(0)?.id === props.messageID
+  })
+
   const [turnChangedFiles, { refetch: refetchTurnChangedFiles }] = createResource(
-    // The summaries arrive while the turn runs, so the read repeats when the
-    // turn's assistant rows grow or the session status changes.
-    () => (isLatestTurn() ? ([props.sessionID, props.status?.type, assistantSegments().flat().length] as const) : undefined),
+    // The summaries arrive while the session runs, so the read repeats when the
+    // transcript grows or the session status changes.
+    () => (isFirstTurn() ? ([props.sessionID, props.status?.type, orderedMessages().length] as const) : undefined),
     async ([sessionID]) => {
       if (!runtimeComposition?.workspaceChanges) return [] as string[]
       const read = async () => {
@@ -2189,7 +2201,7 @@ export function InsightTurn(props: {
 
   // One more read once the turn goes idle, in case the summary landed later.
   createEffect(() => {
-    if (props.status?.type !== "idle" || !isLatestTurn()) return
+    if (props.status?.type !== "idle" || !isFirstTurn()) return
     const timer = setTimeout(() => refetchTurnChangedFiles(), 1_200)
     onCleanup(() => clearTimeout(timer))
   })
