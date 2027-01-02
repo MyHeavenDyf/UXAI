@@ -14,6 +14,7 @@ import { createEffect, createMemo, createResource, createRoot, createSignal, on,
 import { createStore } from "solid-js/store"
 import { IconCardTable, IconCardMindmap, IconCardJson, IconCardFile, IconCardMarkdown, IconCardHtml, IconCardDeck, IconCardSvg, IconCardReact, IconCardDiagram, IconUndo, IconTrash, IconEdit, IconWarn, IconCopy, IconCheckmark, IconRedo } from "../icons"
 import { sortMessagesByTime } from "../utils/message-order"
+import { optionalRuntimeComposition } from "@/components/agent-task-center/agent-topology"
 import branchIcon from "../icons/branch.svg"
 import { createArtifactParser, isTruncatedHtml, repairTruncatedHtml } from "../utils/artifact-parser"
 import { splitOnQuestionForms, type FormSegment, type QuestionForm } from "../utils/question-form"
@@ -2154,15 +2155,29 @@ export function InsightTurn(props: {
   })
 
   // ── NEW: produced files ──
+  // A file this turn created through a tool other than write/edit — bash, for one —
+  // is a produced file too, and only the per-turn workspace summary knows about it.
+  const runtimeComposition = optionalRuntimeComposition()
+  const [turnChangedFiles] = createResource(
+    () => (isLatestTurn() ? props.sessionID : undefined),
+    async (sessionID) => {
+      if (!runtimeComposition?.workspaceChanges) return [] as string[]
+      const result = await runtimeComposition.workspaceChanges(sessionID).catch(() => undefined)
+      if (!result?.available) return [] as string[]
+      const latest = result.changes.at(-1)?.summary
+      return (latest?.files ?? []).filter((file) => file.added > 0).map((file) => file.path)
+    },
+  )
+
   const producedFiles = createMemo(() => {
     const calls = toolCalls()
-    return calls
+    const fromTools = calls
       .filter((c) =>
         (c.name.toLowerCase().includes("write") || c.name.toLowerCase().includes("edit"))
-        && c.filePath && c.status === "done"
-      )
+        && c.filePath && c.status === "done")
       .map((c) => ({ path: c.filePath!, name: c.filePath!.split(/[/\\]/).pop()! }))
-      .filter((f, i, arr) => arr.findIndex((x) => x.path === f.path) === i)
+    const fromChanges = (turnChangedFiles() ?? []).map((path) => ({ path, name: path.split(/[/\\]/).pop()! }))
+    return [...fromTools, ...fromChanges].filter((f, i, arr) => arr.findIndex((x) => x.path === f.path) === i)
   })
 
   // 回退面板只在用户点开时才需要产物清单。这里先算成一个稳定字符串，

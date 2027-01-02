@@ -13003,6 +13003,42 @@ export type RuntimeSessionToolsResponses = {
 
 export type RuntimeSessionToolsResponse = RuntimeSessionToolsResponses[keyof RuntimeSessionToolsResponses]
 
+export type RuntimeWorkspaceChangesData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/runtime/session/{sessionID}/workspace-changes"
+}
+
+export type RuntimeWorkspaceChangesErrors = {
+  /**
+   * RuntimeSessionNotMappedError
+   */
+  404: RuntimeSessionNotMappedError
+  /**
+   * RuntimeDisabledError
+   */
+  503: RuntimeDisabledError
+}
+
+export type RuntimeWorkspaceChangesError = RuntimeWorkspaceChangesErrors[keyof RuntimeWorkspaceChangesErrors]
+
+export type RuntimeWorkspaceChangesResponses = {
+  /**
+   * Per-turn workspace change summaries of one session
+   */
+  200: {
+    [key: string]: unknown
+  }
+}
+
+export type RuntimeWorkspaceChangesResponse = RuntimeWorkspaceChangesResponses[keyof RuntimeWorkspaceChangesResponses]
+
 export type RuntimeSessionCommandsData = {
   body?: never
   path: {

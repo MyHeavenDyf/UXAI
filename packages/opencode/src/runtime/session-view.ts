@@ -2893,6 +2893,19 @@ export function getRuntimeSessionEngine(sessionID: string) {
 }
 
 /** M13: tools visible to one live session's Agent after its engine mask. */
+/**
+ * Per-turn workspace change summaries of one session (M10-C-1).
+ *
+ * The product's produced-file list only knows about `write` / `edit` tool calls;
+ * a file a turn created through another tool (bash, for one) shows up here.
+ */
+export async function getRuntimeSessionWorkspaceChanges(sessionID: string) {
+  const mapping = mappingFor(sessionID)
+  if (!mapping) return undefined
+  const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  return runtime.control.workspaceChanges(mapping.dshSessionID)
+}
+
 export async function getRuntimeSessionTools(sessionID: string) {
   const mapping = mappingFor(sessionID)
   if (!mapping) return undefined

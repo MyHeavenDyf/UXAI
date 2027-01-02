@@ -802,6 +802,24 @@ export function useRuntimeComposition(sdk?: { readonly directory: string }) {
         `/experimental/runtime/session/${encodeURIComponent(sessionID)}/agent-instances`,
       )
     },
+    workspaceChanges(sessionID: string) {
+      return request<{
+        available: boolean
+        live: boolean
+        changes: Array<{
+          seq: number
+          turn: number
+          summary: {
+            turn: number
+            cwd: string
+            files: Array<{ path: string; display: string; added: number; deleted: number; binary?: true; oversized?: true }>
+            total: number
+            added: number
+            deleted: number
+          } | null
+        }>
+      }>(`/experimental/runtime/session/${encodeURIComponent(sessionID)}/workspace-changes`)
+    },
     sessionTools(sessionID: string) {
       return request<{
         live: boolean

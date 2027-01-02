@@ -43,6 +43,7 @@ export const RuntimePaths = {
   queuedRoute: "/experimental/runtime/session/:sessionID/queued-route",
   agentInstances: "/experimental/runtime/session/:sessionID/agent-instances",
   sessionTools: "/experimental/runtime/session/:sessionID/tools",
+  workspaceChanges: "/experimental/runtime/session/:sessionID/workspace-changes",
   sessionCommands: "/experimental/runtime/session/:sessionID/commands",
 } as const
 
@@ -387,6 +388,11 @@ export const RuntimeApi = HttpApi.make("runtime").add(
         params: { sessionID: Schema.String },
         success: described(UnknownRecord, "Tools one live session can see after its engine mask"),
         error: [RuntimeDisabledError, RuntimeSessionNotMappedError, RuntimeNotMountedError],
+      }),
+      HttpApiEndpoint.get("workspaceChanges", RuntimePaths.workspaceChanges, {
+        params: { sessionID: Schema.String },
+        success: described(UnknownRecord, "Per-turn workspace change summaries of one session"),
+        error: [RuntimeDisabledError, RuntimeSessionNotMappedError],
       }),
       HttpApiEndpoint.get("sessionCommands", RuntimePaths.sessionCommands, {
         params: { sessionID: Schema.String },

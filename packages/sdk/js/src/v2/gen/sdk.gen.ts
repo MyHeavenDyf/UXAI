@@ -273,6 +273,8 @@ import type {
   RuntimeWarmResponses,
   RuntimeWorkflowTraceErrors,
   RuntimeWorkflowTraceResponses,
+  RuntimeWorkspaceChangesErrors,
+  RuntimeWorkspaceChangesResponses,
   RuntimeWorkspacesResponses,
   ScheduleCreateErrors,
   ScheduleCreatePayload,
@@ -9888,6 +9890,37 @@ export class Runtime2 extends HeyApiClient {
     )
     return (options?.client ?? this.client).get<RuntimeSessionToolsResponses, RuntimeSessionToolsErrors, ThrowOnError>({
       url: "/experimental/runtime/session/{sessionID}/tools",
+      ...options,
+      ...params,
+    })
+  }
+
+  public workspaceChanges<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<
+      RuntimeWorkspaceChangesResponses,
+      RuntimeWorkspaceChangesErrors,
+      ThrowOnError
+    >({
+      url: "/experimental/runtime/session/{sessionID}/workspace-changes",
       ...options,
       ...params,
     })
