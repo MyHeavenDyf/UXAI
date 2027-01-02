@@ -28,7 +28,15 @@ plugin({
 const { StudioComposer } = await import("./studio-composer")
 const { StudioUserBubbleText } = await import("./studio-conversation")
 const { StudioDoodleEditDialog, fitImageSize, strokeCursor, toolCursor } = await import("./studio-doodle-edit-dialog")
+const { LanguageProvider } = await import("@/context/language")
 const { PlatformProvider } = await import("@/context/platform")
+
+function LocalizedStudioComposer(props: Parameters<typeof StudioComposer>[0]) {
+  return createComponent(LanguageProvider, {
+    locale: "zh",
+    get children() { return createComponent(StudioComposer, props) },
+  })
+}
 const { tracker } = await import("@/utils/tracker")
 
 function setup(model = "seedream-5-lite", template?: Parameters<typeof StudioComposer>[0]["selectedStyleTemplate"]) {
@@ -56,7 +64,7 @@ function setup(model = "seedream-5-lite", template?: Parameters<typeof StudioCom
     const unmount = render(() => createComponent(PlatformProvider, {
       value: { platform: "web", openLink: noop, restart: async () => {}, back: noop, forward: noop, notify: async () => {} },
       get children() {
-        return createComponent(StudioComposer, {
+        return createComponent(LocalizedStudioComposer, {
           get entryMode() { return state.entryMode },
           selectedStyleTemplate: template,
           inputApi, prompt: "一只猫", get capability() { return mode.capability() },

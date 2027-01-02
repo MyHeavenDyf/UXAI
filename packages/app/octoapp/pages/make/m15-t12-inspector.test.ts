@@ -4,7 +4,10 @@ const read = (relative: string) => Bun.file(new URL(relative, import.meta.url)).
 
 describe("M15 T12 inspector, usage and compaction", () => {
   test("the current session collab panel opens an on-demand inspector and usage", async () => {
-    const panel = await read("../../components/native-agent-panel.tsx")
+    const panel = (await Promise.all([
+      read("../../components/collab-panel/index.tsx"),
+      read("../../components/collab-panel/member-section.tsx"),
+    ])).join("\n")
     expect(panel).toContain("data-native-team-inspect")
     expect(panel).toContain("AgentInspector")
     expect(panel).toContain("AgentUsage")

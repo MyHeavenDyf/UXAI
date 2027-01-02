@@ -173,7 +173,7 @@ describe("产品资产按地址发送", () => {
       projectDir: () => source.directory,
       local: { model: { request: () => ({ model: undefined, variant: undefined }) } },
       globalSync: { data: { path: { home: undefined } } },
-      workflowIntent: () => null,
+      activeWorkflowIntent: () => null,
       workflowIntentText: () => undefined,
       assembleInsightParts: (value: Parameters<typeof assembleInsightParts>[0]) => { parts.push(assembleInsightParts(value).parts); throw stop },
     }

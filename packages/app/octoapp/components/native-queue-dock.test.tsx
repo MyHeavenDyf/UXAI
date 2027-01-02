@@ -54,7 +54,7 @@ const agentInstances = async () => ({
   ],
 })
 
-if (process.env.OCTO_M13_UI_TEST) {
+{
   mock.module("@/utils/runtime-composition", () => ({
     downloadArtifact: () => {},
     useRuntimeComposition: () => ({
@@ -111,9 +111,8 @@ afterEach(() => {
 })
 
 describe("M13 native queue dock", () => {
-  const skip = process.env.OCTO_M13_UI_TEST ? test : test.skip
 
-  skip("renders DSH queue rows and hides internal goal prompts", async () => {
+  test("renders DSH queue rows and hides internal goal prompts", async () => {
     queue = [
       { id: "user-1", source: { kind: "user" }, content: [{ type: "text", text: "先检查首页" }] },
       { id: "goal-1", source: { kind: "goal" }, content: [{ type: "text", text: "<goal_round>internal</goal_round>" }] },
@@ -136,7 +135,7 @@ describe("M13 native queue dock", () => {
     }
   })
 
-  skip("removes a host queue item through the runtime route", async () => {
+  test("removes a host queue item through the runtime route", async () => {
     queue = [
       { id: "user-1", source: { kind: "user" }, content: [{ type: "text", text: "first" }] },
       { id: "user-2", source: { kind: "user" }, content: [{ type: "text", text: "second" }] },
@@ -165,7 +164,7 @@ describe("M13 native queue dock", () => {
     }
   })
 
-  skip("renders the local in-flight submission echo and edit action", async () => {
+  test("renders the local in-flight submission echo and edit action", async () => {
     queue = [{ id: "user-1", source: { kind: "user" }, content: [{ type: "text", text: "original" }] }]
     SubmitReceipts.start("ses_q", "msg-pending", undefined, "new in-flight text")
     const root = document.createElement("div")
@@ -208,7 +207,7 @@ describe("M13 native queue dock", () => {
     }
   })
 
-  skip("keeps ambiguous same-text receipts pending instead of guessing by order", async () => {
+  test("keeps ambiguous same-text receipts pending instead of guessing by order", async () => {
     queue = [{ id: "host-1", source: { kind: "user" }, content: [{ type: "text", text: "same" }] }]
     SubmitReceipts.start("ses_q", "msg-1", undefined, "same")
     SubmitReceipts.start("ses_q", "msg-2", undefined, "same")
@@ -233,7 +232,7 @@ describe("M13 native queue dock", () => {
     }
   })
 
-  skip("keeps an accepted submission visible until the host row arrives", async () => {
+  test("keeps an accepted submission visible until the host row arrives", async () => {
     SubmitReceipts.start("ses_q", "msg-queued", undefined, "still queued", false)
     SubmitReceipts.queued("ses_q", "msg-queued")
     const root = document.createElement("div")
@@ -288,7 +287,7 @@ describe("M13 native queue dock", () => {
     }
   })
 
-  skip("enables steering from the live agent even when sync status lags", async () => {
+  test("enables steering from the live agent even when sync status lags", async () => {
     queue = [{ id: "user-1", source: { kind: "user" }, content: [{ type: "text", text: "queued" }] }]
     setRunning(false)
     setAgentRunning(true)

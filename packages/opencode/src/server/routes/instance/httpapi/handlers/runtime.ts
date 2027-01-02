@@ -37,8 +37,6 @@ import {
   getRuntimeSessionCommands,
   getRuntimeSessionTools,
   getRuntimeSessionWorkspaceChanges,
-  getRuntimeSessionMessageTurns,
-  getRuntimeSessionFileOrigins,
   getRuntimeSessionTrace,
   getRuntimeWorkflowTrace,
   getRuntimeSubagentTree,
@@ -336,22 +334,6 @@ export const runtimeHandlers = HttpApiBuilder.group(InstanceHttpApi, "runtime", 
         Effect.gen(function* () {
           if (!runtimeEnabled()) return yield* Effect.fail(disabled())
           const payload = yield* bridged(() => getRuntimeSessionWorkspaceChanges(ctx.params.sessionID))
-          if (!payload) return yield* Effect.fail(notMapped(ctx.params.sessionID))
-          return payload as unknown as Record<string, unknown>
-        }),
-      )
-      .handle("messageTurns", (ctx) =>
-        Effect.gen(function* () {
-          if (!runtimeEnabled()) return yield* Effect.fail(disabled())
-          const payload = yield* bridged(() => getRuntimeSessionMessageTurns(ctx.params.sessionID))
-          if (!payload) return yield* Effect.fail(notMapped(ctx.params.sessionID))
-          return payload as unknown as Record<string, unknown>
-        }),
-      )
-      .handle("fileOrigins", (ctx) =>
-        Effect.gen(function* () {
-          if (!runtimeEnabled()) return yield* Effect.fail(disabled())
-          const payload = yield* bridged(() => getRuntimeSessionFileOrigins(ctx.params.sessionID))
           if (!payload) return yield* Effect.fail(notMapped(ctx.params.sessionID))
           return payload as unknown as Record<string, unknown>
         }),

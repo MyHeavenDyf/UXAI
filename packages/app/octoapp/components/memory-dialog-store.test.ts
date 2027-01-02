@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { unwrap } from "solid-js/store"
 import {
   MEMORY_PAGE_SIZE,
   createMemoryDialog,
@@ -93,6 +94,8 @@ function harness(initialDirectory = "A") {
 
   return {
     dialog,
+    // Browser stores ignore direct assignments through the read-only proxy.
+    initial: unwrap(dialog.store),
     loadCalls,
     removeCalls,
     saveCalls,
@@ -170,11 +173,11 @@ describe("memory dialog store", () => {
 
   test("remove: 乐观删除并扣减总数,成功后重新取当前页;失败时恢复该条与总数并上报", async () => {
     const h = harness()
-    h.dialog.store.directory = "A"
+    h.initial.directory = "A"
     const gone = row("gone", { time_updated: 2 })
     const kept = row("kept", { time_updated: 1 })
-    h.dialog.store.rows = [gone, kept]
-    h.dialog.store.total = 2
+    h.initial.rows = [gone, kept]
+    h.initial.total = 2
     const pending = h.dialog.remove(gone)
     expect(h.dialog.store.rows.map((item) => item.topic)).toEqual(["kept"])
     expect(h.dialog.store.total).toBe(1)
@@ -201,22 +204,22 @@ describe("memory dialog store", () => {
   test("remove: 有在途写操作或加载中时不发起请求", async () => {
     const h = harness()
     const target = row("a")
-    h.dialog.store.directory = "A"
-    h.dialog.store.rows = [target]
-    h.dialog.store.loading = true
+    h.initial.directory = "A"
+    h.initial.rows = [target]
+    h.initial.loading = true
     expect(await h.dialog.remove(target)).toBe(false)
-    h.dialog.store.loading = false
-    h.dialog.store.busy = true
+    h.initial.loading = false
+    h.initial.busy = true
     expect(await h.dialog.remove(target)).toBe(false)
     expect(h.removeCalls).toEqual([])
   })
 
   test("save: 保存成功后回到第一页重新取数(沿用当前搜索词),列表以服务端结果为准", async () => {
     const h = harness()
-    h.dialog.store.directory = "A"
-    h.dialog.store.rows = [row("old", { time_updated: 1 })]
-    h.dialog.store.offset = MEMORY_PAGE_SIZE
-    h.dialog.store.query = "规则"
+    h.initial.directory = "A"
+    h.initial.rows = [row("old", { time_updated: 1 })]
+    h.initial.offset = MEMORY_PAGE_SIZE
+    h.initial.query = "规则"
     const form = { ...emptyForm(), title: "新记忆", content: "内容" }
     const pending = h.dialog.save(form)
     expect(h.saveCalls[0]).toMatchObject({ directory: "A", form, current: undefined })
@@ -234,9 +237,9 @@ describe("memory dialog store", () => {
 
   test("save: 编辑时的入参携带原条目;失败时上报且列表不变", async () => {
     const h = harness()
-    h.dialog.store.directory = "A"
+    h.initial.directory = "A"
     const current = row("moving", { time_updated: 3 })
-    h.dialog.store.rows = [current, row("other", { time_updated: 4 })]
+    h.initial.rows = [current, row("other", { time_updated: 4 })]
     const pending = h.dialog.save(formOf(current), current)
     expect(h.saveCalls[0]).toMatchObject({ directory: "A", current, form: formOf(current) })
     h.saveCalls[0].deferred.reject(new Error("invalid-title"))
@@ -633,15 +636,17 @@ describe("memory table pagination(服务端分页:每次只取一页,搜索在�
   test("总数变少后页位置收敛:重新取数时不停留在空页上", async () => {
     const h = harness()
     void h.dialog.refresh()
-    h.loadCalls[0].deferred.resolve({ rows: [], total: 25 })
+    h.loadCalls[0].deferred.resolve({ rows: [], total: 21 })
     await flush()
     void h.dialog.goPage(2)
-    h.loadCalls.at(-1)!.deferred.resolve({ rows: [row("last")], total: 25 })
+    h.loadCalls.at(-1)!.deferred.resolve({ rows: [row("last")], total: 21 })
     await flush()
     expect(h.dialog.store.offset).toBe(20)
     // 删除后总数变为 20:只剩两页,重新取数时页位置收敛到第二页
-    h.dialog.store.total = 20
-    void h.dialog.refresh()
+    const removing = h.dialog.remove(h.dialog.store.rows[0])
+    h.removeCalls[0].deferred.resolve()
+    expect(await removing).toBe(true)
+    expect(h.dialog.store.total).toBe(20)
     expect(h.loadCalls.at(-1)?.page).toEqual({ q: "", offset: 10 })
   })
 

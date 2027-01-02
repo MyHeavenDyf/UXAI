@@ -327,6 +327,9 @@ export async function startToolBridge(options: ToolBridgeOptions) {
         }
         const abort = createCallAbort(res)
         if (res.destroyed) return
+        if (!RuntimeSessionMap.get(sessionId) && !Approvals.policyFor(sessionId)) {
+          await options.resolveSession?.(sessionId).catch(() => undefined)
+        }
         const outcome = await Approvals.request(
           { sessionId, toolName: name, callId },
           // A first-time native write goes through the host gate: unless a rule

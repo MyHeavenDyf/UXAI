@@ -1,3 +1,4 @@
+import { readExitCode, toolFailed } from "./tool-outcome"
 import { transportPrefix } from "./events"
 import { Effect } from "effect"
 import { Flag } from "@opencode-ai/core/flag/flag"
@@ -146,13 +147,10 @@ function normalizeToolMetadata(
   name: string,
   input: Record<string, unknown>,
   meta: Record<string, unknown>,
-  output: string,
 ) {
   const metadata: Record<string, unknown> = { ...meta }
   if (name === "bash") {
     if (typeof input.command === "string") metadata.command = input.command
-    const exit = /\[exit code:\s*(-?\d+)\]/.exec(output)
-    if (exit) metadata.exit = Number(exit[1])
   }
   if (name === "write" || name === "edit") {
     const path =
@@ -380,7 +378,7 @@ export function toWithParts(
   const metadataFor = (tool: PendingTool) => {
     const result = tool.result
     if (result === undefined) return {}
-    const metadata = normalizeToolMetadata(tool.name, tool.input, result.meta, result.output)
+    const metadata = normalizeToolMetadata(tool.name, tool.input, result.meta)
     if (tool.name === "task") {
       const name = typeof result.meta.name === "string" ? result.meta.name : ""
       if (name.length > 0) {
@@ -826,11 +824,13 @@ export function toWithParts(
       const message = asRecord(data.message)
       const tool = tools.get(String(message.toolCallId ?? data.callId ?? ""))
       if (!tool) continue
+      const meta = asRecord(data.meta)
+      const exit = tool.name === "bash" ? readExitCode({ meta }, tool.name, message) : undefined
       const result = {
         output: contentToText(message.content),
-        isError: message.isError === true,
+        isError: toolFailed(tool.name, data, message),
         time,
-        meta: asRecord(data.meta),
+        meta: exit === undefined || meta.exit === null ? meta : { ...meta, exit },
       }
       tool.result = result
       boundary = time

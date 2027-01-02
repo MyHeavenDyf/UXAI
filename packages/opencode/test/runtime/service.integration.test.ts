@@ -16,6 +16,8 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
   const stubRequests: Array<Record<string, unknown>> = []
   /** The delegate-probe turn may only request one subagent; later turns answer. */
   let delegated = false
+  let requestedWrite = false
+  let rejectedChild: string | undefined
   /** M13 slow goal: hold one goal round open until the user pauses it. */
   let slowGoalResponse: ServerResponse | undefined
   let slowGoalRequests = 0
@@ -59,6 +61,10 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
     const { Approvals } = await import("../../src/runtime/approval")
     const original = Approvals.request.bind(Approvals)
     Approvals.request = async (params, gate) => {
+      if (params.callId === "call_child_write") {
+        rejectedChild = params.sessionId
+        return "rejected"
+      }
       if (["bash", "write", "edit", "apply_patch"].includes(params.toolName)) return "allowed-once"
       return original(params, gate)
     }
@@ -217,6 +223,22 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
         return
       }
 
+      if (!requestedWrite && JSON.stringify(body).includes("child-write-probe") && !JSON.stringify(body).includes("delegate-probe")) {
+        requestedWrite = true
+        send({
+          id: "c",
+          object: "chat.completion.chunk",
+          choices: [{ index: 0, delta: { role: "assistant", tool_calls: [{
+            index: 0, id: "call_child_write", type: "function",
+            function: { name: "write", arguments: JSON.stringify({ file_path: path.join(workspace, "denied.txt"), content: "unexpected" }) },
+          }] } }],
+        })
+        send({ id: "c", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] })
+        res.write("data: [DONE]\n\n")
+        res.end()
+        return
+      }
+
       // A prompt marked `delegate-probe` makes the model call DSH's `subagent`
       // tool with an OctoAgent agent preset; every other turn answers plainly.
       if (!delegated && JSON.stringify(body).includes("delegate-probe")) {
@@ -238,7 +260,7 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
                       name: "subagent",
                       arguments: JSON.stringify({
                         description: "delegation probe",
-                        prompt: "child task",
+                        prompt: "child-write-probe",
                         agent_preset: "octo_make",
                       }),
                     },
@@ -1594,6 +1616,14 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
       if (!personaSeen) await new Promise((resolve) => setTimeout(resolve, 500))
     }
     expect(personaSeen).toBe(true)
+    for (let attempt = 0; attempt < 50 && !rejectedChild; attempt++) await Bun.sleep(200)
+    expect(rejectedChild).toBeDefined()
+    expect(rejectedChild).toBe(child!.sessionId as string)
+    const denied = async () => (await runtime.control.events(rejectedChild!, 0, 500)).events
+      .some((event) => JSON.stringify(event).includes("OCTO_PERMISSION_DENIED"))
+    for (let attempt = 0; attempt < 50 && !(await denied()); attempt++) await Bun.sleep(100)
+    expect(await denied()).toBe(true)
+    expect(await Bun.file(path.join(workspace, "denied.txt")).exists()).toBe(false)
   }, 240_000)
 
   test("registers the durable plan tools for model-driven execution", async () => {
@@ -1866,7 +1896,7 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
   }, 240_000)
 
   test("M10-C-1: session.diff answers with the files the turn really changed", async () => {
-    const { createRuntimeSession, getRuntimeSessionDiff, promptRuntimeSession } = await import("../../src/runtime/session-view")
+    const { createRuntimeSession, getRuntimeSessionDiff, getRuntimeSessionMessages, getRuntimeSessionWorkspaceChanges, promptRuntimeSession } = await import("../../src/runtime/session-view")
     const { rm } = await import("node:fs/promises")
 
     // `dsh-workspace-changes` summarizes git working-tree snapshots of the
@@ -1915,6 +1945,17 @@ describeService("runtime service starts the DSH runtime from env alone", () => {
       expect(changed!.additions).toBeGreaterThan(0)
       expect(changed!.patch).toContain("changed by the probe turn")
       expect(changed!.status).toBe("added")
+      const user = (await getRuntimeSessionMessages(sessionId))?.find((row) => row.info.role === "user")
+      expect(user).toBeDefined()
+      const changes = await getRuntimeSessionWorkspaceChanges(sessionId)
+      expect(changes?.changes.find((item) => item.summary?.files.some((file) => file.path === "changed.txt"))?.messageID)
+        .toBe(user!.info.id)
+      expect(changes?.changes.flatMap((item) => item.summary?.files ?? []))
+        .toContainEqual(expect.objectContaining({ path: "changed.txt", present: true }))
+      await promptRuntimeSession(sessionId, [{ type: "text", text: "unchanged followup" }])
+      const later = await getRuntimeSessionWorkspaceChanges(sessionId)
+      expect(later?.changes.filter((item) => item.summary?.files.some((file) => file.path === "changed.txt"))
+        .map((item) => item.messageID)).toEqual([user!.info.id])
     } finally {
       changeTarget = undefined
       await rm(path.join(workspace, ".git"), { recursive: true, force: true }).catch(() => {})

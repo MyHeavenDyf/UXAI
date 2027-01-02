@@ -140,6 +140,15 @@ describe("DSH approvals (P0-06)", () => {
       migrated: false,
     })
     await expect(Approvals.request({ sessionId: "dsh-locked", toolName: "bash" })).resolves.toBe("rejected")
+    RuntimeSessionMap.upsert({
+      dshSessionID: "dsh-child",
+      parentDSHSessionID: "dsh-locked",
+      octoSessionID: "ses_child",
+      directory,
+      agent: "approval",
+      migrated: false,
+    })
+    await expect(Approvals.request({ sessionId: "dsh-child", toolName: "bash" })).resolves.toBe("rejected")
     expect(await listPending(directory)).toHaveLength(0)
   }, 60_000)
 
@@ -148,3 +157,34 @@ describe("DSH approvals (P0-06)", () => {
     expect(await listPending(directory)).toHaveLength(0)
   }, 60_000)
 })
+
+test("D1 delegated native operations cannot write after the parent rejects", async () => {
+  const { recoveryGuard } = await import(path.resolve(import.meta.dir, "../../../octo-tool-bridge/recovery.js"))
+  RuntimeSessionMap.upsert({
+    dshSessionID: "dsh-child",
+    parentDSHSessionID: "dsh-approval",
+    octoSessionID: "ses_child",
+    directory,
+    migrated: false,
+  })
+  const session = { id: "dsh-child", header: { parentSession: "dsh-approval" }, seq: 0 }
+  const target = path.join(directory, "denied.txt")
+  for (const name of ["bash", "write", "edit", "apply_patch"]) {
+    const signal = AbortSignal.timeout(15000)
+    const guard = recoveryGuard(async () => (await Approvals.request(
+      { sessionId: session.id, toolName: name, callId: name },
+      { signal, manual: name !== "bash", command: name === "bash" ? "touch denied.txt" : undefined },
+    )) === "allowed-once")
+    const result = guard({ agent: { session }, signal, callId: name, name }, () => Bun.write(target, "unexpected"))
+    const pending = await waitForPending(directory, 1)
+    expect(pending[0]).toMatchObject({ sessionID: "ses_approval", metadata: { delegatedSessionID: "ses_child" } })
+    await answer(directory, pending[0]!.id, "reject")
+    expect(await result).toMatchObject({ isError: true, error: { info: { code: "OCTO_PERMISSION_DENIED" } } })
+    expect(await Bun.file(target).exists()).toBe(false)
+  }
+  const pending = Approvals.request({ sessionId: session.id, toolName: "bash" })
+  expect(await waitForPending(directory, 1)).toHaveLength(1)
+  Approvals.cancelSession("dsh-approval")
+  await expect(pending).resolves.toBe("cancelled")
+  expect(await listPending(directory)).toHaveLength(0)
+}, 60000)

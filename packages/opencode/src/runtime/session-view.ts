@@ -1,5 +1,5 @@
-import { copyFile, mkdir, readdir, readFile, stat } from "node:fs/promises"
-import { existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from "node:fs"
+import { copyFile, mkdir, readdir, readFile, realpath, stat } from "node:fs/promises"
+import { existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync } from "node:fs"
 import { randomUUID } from "node:crypto"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -17,7 +17,7 @@ import { Snapshot } from "@/snapshot"
 import { readSessionDiff } from "./workspace-diff"
 import { createSessionRunQueue } from "./session-run-queue"
 import { materializeStudioSessionParts } from "@/studio/studio-history-service"
-import { messageIDOf, toWithParts } from "./memory"
+import { toWithParts } from "./memory"
 import { HISTORY_PAGE, collectRuntimeEvents, readSessionEvents } from "./event-log"
 import {
   buildMessageViews,
@@ -2903,7 +2903,29 @@ export async function getRuntimeSessionWorkspaceChanges(sessionID: string) {
   const mapping = mappingFor(sessionID)
   if (!mapping) return undefined
   const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
-  return runtime.control.workspaceChanges(mapping.dshSessionID)
+  const result = await runtime.control.workspaceChanges(mapping.dshSessionID)
+  // DSH counts cannot distinguish deleted, empty and binary files. Offer
+  // only current regular files inside this workspace, even for older turns.
+  const root = await realpath(mapping.directory)
+  const files = new Map<string, Promise<boolean>>()
+  for (const change of result.changes) {
+    if (!change.summary) continue
+    const summary = change.summary
+    const present = await Promise.all(summary.files.map((file) => {
+      const target = path.resolve(summary.cwd, file.path)
+      const cached = files.get(target)
+      if (cached) return cached
+      const check = realpath(target).then(async (resolved) => {
+        const relative = path.relative(root, resolved)
+        if (relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) return false
+        return (await stat(resolved)).isFile()
+      }).catch(() => false)
+      files.set(target, check)
+      return check
+    }))
+    summary.files = summary.files.map((file, index) => ({ ...file, present: present[index] }))
+  }
+  return result
 }
 
 /**
@@ -2914,65 +2936,6 @@ export async function getRuntimeSessionWorkspaceChanges(sessionID: string) {
  * it renders. DSH stamps `turn` on `turn/start` and `assistant/message`; a user
  * message belongs to the turn that started before it.
  */
-/**
- * When each changed file of one session was last written.
- *
- * `workspace/changes` summarizes a whole DSH turn, and DSH splices every queued
- * prompt into that turn, so the summary cannot say which product turn wrote a
- * file. The file's own modification time can: a caller compares it with the
- * `created` of the user messages around it.
- */
-export async function getRuntimeSessionFileOrigins(sessionID: string) {
-  const mapping = mappingFor(sessionID)
-  if (!mapping) return undefined
-  const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
-  const payload = await runtime.control.workspaceChanges(mapping.dshSessionID)
-  const origins: Record<string, number> = {}
-  for (const change of payload.changes ?? []) {
-    const cwd = change.summary?.cwd
-    if (!cwd) continue
-    for (const file of change.summary?.files ?? []) {
-      try {
-        origins[file.path] = statSync(path.join(cwd, file.path)).mtimeMs
-      } catch {
-        // A file the summary names but that is gone now has no origin to report.
-      }
-    }
-  }
-  return { origins }
-}
-
-export async function getRuntimeSessionMessageTurns(sessionID: string) {
-  const mapping = mappingFor(sessionID)
-  if (!mapping) return undefined
-  const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
-  const events = await collectRuntimeEvents(runtime.control, mapping.dshSessionID)
-  const turns: Record<string, number> = {}
-  /** Event-log position of each message, so a caller can window summaries by it. */
-  const seqs: Record<string, number> = {}
-  let current: number | undefined
-  for (const raw of events) {
-    const event = raw as { type?: string; data?: unknown; seq?: number }
-    const data = asRecord(event.data)
-    const seq = typeof event.seq === "number" ? event.seq : undefined
-    if (event.type === "turn/start" && typeof data.turn === "number") current = data.turn
-    if (event.type === "user/message" && typeof data.id === "string" && data.id.length > 0) {
-      const id = messageIDOf(data.id, "")
-      if (current !== undefined) turns[id] = current
-      if (seq !== undefined) seqs[id] = seq
-    }
-    if (event.type === "assistant/message") {
-      const id = asRecord(data.message).id
-      if (typeof id === "string" && id.length > 0) {
-        const messageID = messageIDOf(id, "")
-        if (typeof data.turn === "number") turns[messageID] = data.turn
-        if (seq !== undefined) seqs[messageID] = seq
-      }
-    }
-  }
-  return { turns, seqs }
-}
-
 export async function getRuntimeSessionTools(sessionID: string) {
   const mapping = mappingFor(sessionID)
   if (!mapping) return undefined

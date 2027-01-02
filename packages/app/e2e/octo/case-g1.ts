@@ -336,6 +336,17 @@ async function f13(h: Harness): Promise<Outcome[]> {
   await h.start()
   await h.onboard()
   await settleApp(h.client!)
+  if (process.env.OCTO_CHECK_C23 === "1") {
+    const settings = h.page.locator('[title="设置"]:visible, [title="Settings"]:visible').first()
+    const close = h.page.locator('.settings-dialog button[aria-label="关闭"]').first()
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await settings.click({ timeout: 10000 })
+      await close.click({ timeout: 10000 })
+      await expect(close).toBeHidden()
+      await expect(h.page.locator('[data-component="dialog-overlay"]:visible')).toHaveCount(0)
+    }
+    h.evidence.settingsClosed = 3
+  }
   const dialog = h.page.locator('[data-component="permission-dialog"]')
   const pending = async () => ((await h.json("/permission")) as unknown[]).length
   const out: Outcome[] = []
@@ -343,6 +354,8 @@ async function f13(h: Harness): Promise<Outcome[]> {
   out.push(
     await attempt(h, "deny-then-stop", async () => {
       await sendPrompt(h.client!, `请执行 shell 命令把 x 追加到 output/f13-a-${a}.log。运行编号 ${a}`)
+      // The permission card can mount before the virtualized first turn.
+      await expect(h.page.locator("[data-turn-id]").getByText(a, { exact: false }).first()).toBeVisible()
       await turn(h, "deny", "已拒绝，未写入。")
       await sendPrompt(h.client!, `请执行 shell 命令把 y 追加到 output/f13-b-${b}.log。运行编号 ${b}`)
       await expect(dialog).toBeVisible({ timeout: 60000 })
@@ -444,16 +457,17 @@ async function f16(h: Harness): Promise<Outcome[]> {
   const tools = (await h.messages(h.sessionId())).flatMap((row) => row.parts).filter((part) => part.type === "tool")
   const uiTools = done.nodes.filter((node) => node.kind === "tool")
   const apiIds = tools.map((part) => part.callID ?? "")
-  // The ledger and the DOM must agree on ids; if they do not, the report says so and matches by position.
-  const sameIds = apiIds.every((id) => uiTools.some((node) => node.id === id))
-  const failedTool = (part: (typeof tools)[number]) => part.state?.status === "error" || /exit code [1-9]|"error"/i.test(JSON.stringify(part))
-  const expected = tools.map((part, index) => ({
-    id: sameIds ? part.callID ?? "" : (uiTools[index]?.id ?? part.callID ?? ""),
-    status: (failedTool(part) ? "error" : part.state?.status === "completed" ? "completed" : "running") as "error" | "completed" | "running",
+  const sameIds = apiIds.length === uiTools.length && new Set(apiIds).size === apiIds.length &&
+    apiIds.every((id) => id && uiTools.some((node) => node.id === id))
+  const expected = tools.map((part) => ({
+    id: part.callID ?? "",
+    status: part.state?.status === "error" ? "error" as const :
+      part.state?.status === "completed" ? "completed" as const : "running" as const,
   }))
   h.evidence.f16Tools = { sameIds, api: tools.map((part) => ({ id: part.callID, status: part.state?.status, raw: JSON.stringify(part).slice(0, 700) })), ui: uiTools.map((node) => ({ id: node.id, status: node.status })) }
   const count = await lines(log)
   const findings = [...checkToolGroups([expanded, done]), ...checkToolResults(done, expected), ...checkPermissionDialogs(dialogs, [])]
+  if (!sameIds) findings.push(fail("U04", "工具调用 ID 缺失、重复或与界面不一致", done.at))
   if (count !== 2) findings.push(fail("S01", `成功写入 ${count} 行，应为 2 行`, done.at))
   if (expected.length !== 3 || expected.filter((item) => item.status === "error").length !== 1) findings.push(fail("U04", `事件中工具 ${expected.length} 个、失败 ${expected.filter((item) => item.status === "error").length} 个，应为 3 个、1 个失败`, done.at))
   await h.close()

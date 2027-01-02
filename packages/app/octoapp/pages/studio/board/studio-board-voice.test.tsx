@@ -21,6 +21,22 @@ plugin({
   },
 })
 const { StudioBoardComposer } = await import("./studio-board-composer")
+const { LanguageProvider } = await import("@/context/language")
+const { PlatformProvider } = await import("@/context/platform")
+
+function LocalizedComposer(props: Parameters<typeof StudioBoardComposer>[0]) {
+  const noop = () => {}
+  return createComponent(PlatformProvider, {
+    value: { platform: "web", openLink: noop, restart: async () => {}, back: noop, forward: noop, notify: async () => {} },
+    get children() {
+      return createComponent(LanguageProvider, {
+        locale: "zh",
+        get children() { return createComponent(StudioBoardComposer, props) },
+      })
+    },
+  })
+}
+
 type Transcript = { type: "transcript"; sn: number; sentenceType: number; text: string }
 const handlers = new Set<(event: Transcript) => void>()
 const cleanups: (() => void)[] = []
@@ -70,7 +86,7 @@ function setup(card = newBoardCard("card", "image"), mentions = false) {
   document.body.append(container)
   const references: BoardReference[] = [{ sourceID: "ref", generationID: "generation", mediaID: "media", title: "参考图", image: "https://example.test/ref.png", role: "reference" }]
   const noop = () => {}
-  const dispose = render(() => createComponent(StudioBoardComposer, {
+  const dispose = render(() => createComponent(LocalizedComposer, {
     get card() { return state.card },
     document: emptyBoard(), references, anchor: { left: 0, top: 0, width: 554 },
     get hidden() { return state.hidden },

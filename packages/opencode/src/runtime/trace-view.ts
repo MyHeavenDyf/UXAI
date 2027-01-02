@@ -1,3 +1,4 @@
+import { toolFailed } from "./tool-outcome"
 import { asRecord, blocksToText } from "./read-model"
 
 export type TraceStep = {
@@ -141,7 +142,7 @@ export function buildTraceView(events: readonly unknown[]): TraceView {
       const call = toolCalls.get(callId) ?? { callId, name: "", arguments: "" }
       if (seq !== undefined) call.resultSeq = seq
       call.output = blocksToText(message.content)
-      call.isError = message.isError === true
+      call.isError = toolFailed(call.name, data, message)
       if (data.error !== undefined) call.error = data.error
       toolCalls.set(callId, call)
     }

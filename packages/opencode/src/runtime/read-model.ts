@@ -1,3 +1,4 @@
+import { toolFailed } from "./tool-outcome"
 import { desc, eq } from "drizzle-orm"
 import { Database } from "@/storage/db"
 import { ControlPlaneError } from "./control"
@@ -184,7 +185,7 @@ export function buildMessageViews(events: readonly unknown[]): MessageView[] {
       const view = toolIndex.get(callId)
       if (!view?.tool) continue
       view.tool.output = blocksToText(message.content)
-      view.tool.isError = message.isError === true
+      view.tool.isError = toolFailed(view.tool.name, data, message)
       view.time = time
     }
   }

@@ -1393,6 +1393,7 @@ export function InsightTurn(props: {
 
       return [{
         id,
+        callID: nonEmptyId(raw.callID),
         name: toolName,
         status: resolveToolStatus({
           stateStatus: typeof state.status === "string" ? state.status : undefined,
@@ -1401,7 +1402,7 @@ export function InsightTurn(props: {
           context: toolStatusContext(message),
         }),
         input: input ?? undefined,
-        output: hasOutput ? (state.output as string) : undefined,
+        output: hasOutput ? (state.output as string) : typeof state.error === "string" ? state.error : undefined,
         filePath: filePath || undefined,
         displayName,
         exitCode,
@@ -2166,59 +2167,43 @@ export function InsightTurn(props: {
   // DSH summarizes a whole DSH turn and splices every queued prompt into it, so
   // no later turn can tell its own files apart, and one card per file has to
   // stay unique in the main area.
-  const isFirstTurn = createMemo(() => {
-    const roots = selectLogicalUserMessages(
-      orderedMessages().filter((message) => message.role === "user"),
-      (messageID) => partStore?.[messageID] ?? [],
-    )
-    return roots.at(0)?.id === props.messageID
-  })
-
-  const [turnChangedFiles, { refetch: refetchTurnChangedFiles }] = createResource(
-    // The summaries arrive while the session runs, so the read repeats when the
-    // transcript grows or the session status changes.
-    () => (isFirstTurn() ? ([props.sessionID, props.status?.type, orderedMessages().length] as const) : undefined),
-    async ([sessionID]) => {
-      if (!runtimeComposition?.workspaceChanges) return [] as string[]
-      const read = async () => {
-        const result = await runtimeComposition.workspaceChanges(sessionID).catch(() => undefined)
-        return (result?.available ? result.changes : []).flatMap((change) =>
-          (change.summary?.files ?? [])
-            .filter((file) => file.added > 0)
-            // The summary paths are relative to the workspace; the product's file
-            // cards carry absolute paths.
-            .map((file) => `${change.summary?.cwd ?? ""}/${file.path}`.replace("//", "/")),
-        )
+  const [turnChangedFiles] = createResource(
+    () => {
+      if (showGenerating() || !runtimeComposition?.workspaceChanges) return
+      // The workspace announcement may arrive after the final assistant row.
+      const diff = isLatestTurn() ? data.store.session_diff?.[props.sessionID] : undefined
+      return {
+        sessionID: props.sessionID,
+        messageID: props.messageID,
+        revision: diff?.map((file) => [file.file, file.patch, file.status]),
       }
-      // DSH appends the summary at `turn/end`, after the assistant message that
-      // ends the turn, so one read after a pause catches it.
-      const first = await read()
-      await new Promise((resolve) => setTimeout(resolve, 800))
-      const second = await read()
-      return [...new Set([...first, ...second])]
+    },
+    async (key) => {
+      const result = await runtimeComposition?.workspaceChanges(key.sessionID).catch(() => undefined)
+      const files = result?.available ? result.changes.flatMap((change) => {
+        const summary = change.summary
+        if (!summary || change.messageID !== key.messageID) return []
+        return summary.files.map((file) => ({
+          path: absoluteLinkPath(file.path.replace(/^\.\//, ""), summary.cwd),
+          present: file.present !== false,
+        }))
+      }) : []
+      return { ...key, files }
     },
   )
 
-  // One more read once the turn goes idle, in case the summary landed later.
-  createEffect(() => {
-    if (props.status?.type !== "idle" || !isFirstTurn()) return
-    const timer = setTimeout(() => refetchTurnChangedFiles(), 1_200)
-    onCleanup(() => clearTimeout(timer))
-  })
-
   const producedFiles = createMemo(() => {
-    const calls = toolCalls()
-    const fromTools = calls
-      .filter((c) =>
-        (c.name.toLowerCase().includes("write") || c.name.toLowerCase().includes("edit"))
-        && c.filePath && c.status === "done")
-      .map((c) => ({ path: c.filePath!, name: c.filePath!.split(/[/\\]/).pop()! }))
-    const fromChanges = (turnChangedFiles() ?? []).map((path) => ({ path, name: path.split(/[/\\]/).pop()! }))
-    const all = [...fromTools, ...fromChanges]
-    // A tool path is absolute and a summary path is relative to the workspace,
-    // so the same file must be recognised by suffix.
-    const same = (a: string, b: string) => a === b || a.endsWith("/" + b) || b.endsWith("/" + a)
-    return all.filter((f, i, arr) => arr.findIndex((x) => same(x.path, f.path)) === i)
+    const change = turnChangedFiles()
+    const files = change?.sessionID === props.sessionID && change.messageID === props.messageID ? change.files : []
+    const tools = toolCalls().flatMap((call) =>
+      /write|edit/i.test(call.name) && call.filePath && call.status === "done" ? [call.filePath] : [],
+    )
+    const paths = new Set(tools.map((path) => props.projectDir
+      ? absoluteLinkPath(path.replace(/^\.\//, ""), props.projectDir)
+      : path.replace(/\\/g, "/")))
+    // A successful write can be followed by a deletion in the same turn.
+    files.forEach((file) => file.present ? paths.add(file.path) : paths.delete(file.path))
+    return [...paths].map((path) => ({ path, name: path.split("/").pop()! }))
   })
 
   // 回退面板只在用户点开时才需要产物清单。这里先算成一个稳定字符串，

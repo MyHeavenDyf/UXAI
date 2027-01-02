@@ -1391,17 +1391,30 @@ export function apply(ctx, config = {}) {
       const sessionId = sessionIdOf(url.searchParams.get('sessionId'))
       const service = ctx.get('workspaceChanges')
       if (service === undefined) return { available: false, live: false, changes: [] }
-      /** @type {Map<number, { seq: number, turn: number }>} */
+      // Keep the original user identity during the existing paginated scan.
+      // Synthetic context and delayed announcements must not steal a turn.
+      const owners = new Map()
+      let current
+      /** @type {Map<number, { seq: number, turn: number, messageID?: string }>} */
       const announced = new Map()
       await scanEvents(ctx, sessionId, (event) => {
+        if (event?.type === 'turn/start') current = event.data?.turn
+        if (event?.type === 'user/message' && typeof current === 'number') {
+          const kind = event.data?.source?.kind
+          if (kind === undefined || ['user', 'agent-message', 'team-message'].includes(kind)) {
+            const raw = event.data?.id
+            const id = typeof raw === 'string' && raw ? raw : `user_${event.seq}`
+            owners.set(current, id.startsWith('msg') ? id : `msg_${id}`)
+          }
+        }
         if (event?.type !== 'workspace/changes' || typeof event.seq !== 'number') return
         const turn = Number(event.data?.turn ?? 0)
         // The latest event of one turn replaces the earlier ones.
-        announced.set(turn, { seq: event.seq, turn })
+        announced.set(turn, { seq: event.seq, turn, messageID: owners.get(turn) })
       })
       const changes = [...announced.values()]
         .sort((left, right) => left.seq - right.seq)
-        .map((entry) => ({ seq: entry.seq, turn: entry.turn, summary: service.summary(sessionId, entry.seq) ?? null }))
+        .map((entry) => ({ ...entry, summary: service.summary(sessionId, entry.seq) ?? null }))
       return { available: true, live: ctx.sessions.get(sessionId) !== undefined, changes }
     },
     // M10-C-1: one listed file's turn-start/turn-end comparison.

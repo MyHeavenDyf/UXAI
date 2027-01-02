@@ -9,9 +9,9 @@ describe("M15 T4 insight workflow queue snapshot", () => {
     expect(start).toBeGreaterThan(0)
     expect(end).toBeGreaterThan(start)
     const body = source.slice(start, end)
-    expect(body).toContain("workflow: workflowIntent(),")
+    expect(body).toContain("workflow: activeWorkflowIntent(),")
     expect(body).toContain("setWorkflowIntent(null)")
-    expect(body.indexOf("workflow: workflowIntent()")).toBeLessThan(body.indexOf("setWorkflowIntent(null)"))
+    expect(body.indexOf("workflow: activeWorkflowIntent()")).toBeLessThan(body.indexOf("setWorkflowIntent(null)"))
   })
 
   test("editing a queued item restores workflow and plugin intent into an empty composer", () => {

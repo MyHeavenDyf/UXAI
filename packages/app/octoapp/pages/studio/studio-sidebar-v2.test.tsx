@@ -168,7 +168,11 @@ function groupHarness(
     Array.from(document.querySelectorAll<HTMLElement>('.studio-sidebar-group-menu [data-slot="dropdown-menu-item"]'))
       .find((item) => item.textContent?.includes(action))!
       .dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0, pointerType: "mouse" }))
-    await Bun.sleep(30)
+    if (action !== "移除") return Bun.sleep(30)
+    // The removal dialog mounts on the frame after the dropdown closes.
+    const deadline = Date.now() + 1500
+    while (!document.getElementById("studio-remove-group-risk-title") && Date.now() < deadline)
+      await Bun.sleep(10)
   }
   return {
     container,
