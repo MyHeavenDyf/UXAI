@@ -13075,6 +13075,42 @@ export type RuntimeMessageTurnsResponses = {
 
 export type RuntimeMessageTurnsResponse = RuntimeMessageTurnsResponses[keyof RuntimeMessageTurnsResponses]
 
+export type RuntimeFileOriginsData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/experimental/runtime/session/{sessionID}/file-origins"
+}
+
+export type RuntimeFileOriginsErrors = {
+  /**
+   * RuntimeSessionNotMappedError
+   */
+  404: RuntimeSessionNotMappedError
+  /**
+   * RuntimeDisabledError
+   */
+  503: RuntimeDisabledError
+}
+
+export type RuntimeFileOriginsError = RuntimeFileOriginsErrors[keyof RuntimeFileOriginsErrors]
+
+export type RuntimeFileOriginsResponses = {
+  /**
+   * Modification time of each changed file of one session
+   */
+  200: {
+    [key: string]: unknown
+  }
+}
+
+export type RuntimeFileOriginsResponse = RuntimeFileOriginsResponses[keyof RuntimeFileOriginsResponses]
+
 export type RuntimeSessionCommandsData = {
   body?: never
   path: {

@@ -825,6 +825,11 @@ export function useRuntimeComposition(sdk?: { readonly directory: string }) {
         `/experimental/runtime/session/${encodeURIComponent(sessionID)}/message-turns`,
       )
     },
+    fileOrigins(sessionID: string) {
+      return request<{ origins: Record<string, number> }>(
+        `/experimental/runtime/session/${encodeURIComponent(sessionID)}/file-origins`,
+      )
+    },
     sessionTools(sessionID: string) {
       return request<{
         live: boolean

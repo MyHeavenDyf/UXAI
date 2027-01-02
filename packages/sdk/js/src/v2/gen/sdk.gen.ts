@@ -217,6 +217,8 @@ import type {
   RuntimeEngineErrors,
   RuntimeEngineResponses,
   RuntimeEventsResponses,
+  RuntimeFileOriginsErrors,
+  RuntimeFileOriginsResponses,
   RuntimeGoalActionErrors,
   RuntimeGoalActionResponses,
   RuntimeGoalErrors,
@@ -9950,6 +9952,33 @@ export class Runtime2 extends HeyApiClient {
     )
     return (options?.client ?? this.client).get<RuntimeMessageTurnsResponses, RuntimeMessageTurnsErrors, ThrowOnError>({
       url: "/experimental/runtime/session/{sessionID}/message-turns",
+      ...options,
+      ...params,
+    })
+  }
+
+  public fileOrigins<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<RuntimeFileOriginsResponses, RuntimeFileOriginsErrors, ThrowOnError>({
+      url: "/experimental/runtime/session/{sessionID}/file-origins",
       ...options,
       ...params,
     })

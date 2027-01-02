@@ -2166,14 +2166,28 @@ export function InsightTurn(props: {
       if (!runtimeComposition?.workspaceChanges) return [] as string[]
       const result = await runtimeComposition.workspaceChanges(sessionID).catch(() => undefined)
       if (!result?.available) return [] as string[]
-      // DSH summarizes a whole DSH turn and splices every queued prompt into
-      // it, so neither the turn number nor the event sequence separates one
-      // product turn from the next. The files are offered here and attributed
-      // below by the tool calls that actually mention them.
-      return result.changes
+      const paths = result.changes
         .flatMap((change) => change.summary?.files ?? [])
         .filter((file) => file.added > 0)
         .map((file) => file.path)
+      // DSH summarizes a whole DSH turn and splices every queued prompt into
+      // it, so neither the turn number nor the event sequence separates one
+      // product turn from the next. The file's own modification time does:
+      // it falls between the user message that opened this turn and the one
+      // that opened the next.
+      const origins = (await runtimeComposition.fileOrigins?.(sessionID).catch(() => undefined))?.origins
+      if (!origins || Object.keys(origins).length === 0) return paths
+      const ordered = orderedMessages()
+      const index = ordered.findIndex((message) => message.id === props.messageID)
+      const before = index === -1 ? ordered : ordered.slice(0, index + 1)
+      const owner = before.filter((message) => message.role === "user").at(-1)
+      const next = ordered.slice(index + 1).find((message) => message.role === "user")
+      const start = owner?.time?.created ?? 0
+      const end = next?.time?.created ?? Number.POSITIVE_INFINITY
+      return paths.filter((path) => {
+        const written = origins[path]
+        return written !== undefined && written >= start && written < end
+      })
     },
   )
 
@@ -2185,16 +2199,6 @@ export function InsightTurn(props: {
     onCleanup(() => clearTimeout(timer))
   })
 
-  /** Every tool call of this turn, serialized, so a changed file can be traced to it. */
-  const turnToolText = createMemo(() =>
-    toolEntries()
-      .map(({ part }) => {
-        const state = (part as { state?: unknown }).state
-        return state === undefined ? "" : JSON.stringify(state)
-      })
-      .join("\n"),
-  )
-
   const producedFiles = createMemo(() => {
     const calls = toolCalls()
     const fromTools = calls
@@ -2202,12 +2206,7 @@ export function InsightTurn(props: {
         (c.name.toLowerCase().includes("write") || c.name.toLowerCase().includes("edit"))
         && c.filePath && c.status === "done")
       .map((c) => ({ path: c.filePath!, name: c.filePath!.split(/[/\\]/).pop()! }))
-    // A changed file belongs to the turn whose tool calls name it; the summary
-    // itself covers every turn DSH ran.
-    const text = turnToolText()
-    const fromChanges = (turnChangedFiles() ?? [])
-      .filter((path) => text.includes(path) || text.includes(path.split(/[/\\]/).pop()!))
-      .map((path) => ({ path, name: path.split(/[/\\]/).pop()! }))
+    const fromChanges = (turnChangedFiles() ?? []).map((path) => ({ path, name: path.split(/[/\\]/).pop()! }))
     const all = [...fromTools, ...fromChanges]
     // A tool path is absolute and a summary path is relative to the workspace,
     // so the same file must be recognised by suffix.

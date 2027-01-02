@@ -45,6 +45,7 @@ export const RuntimePaths = {
   sessionTools: "/experimental/runtime/session/:sessionID/tools",
   workspaceChanges: "/experimental/runtime/session/:sessionID/workspace-changes",
   messageTurns: "/experimental/runtime/session/:sessionID/message-turns",
+  fileOrigins: "/experimental/runtime/session/:sessionID/file-origins",
   sessionCommands: "/experimental/runtime/session/:sessionID/commands",
 } as const
 
@@ -398,6 +399,11 @@ export const RuntimeApi = HttpApi.make("runtime").add(
       HttpApiEndpoint.get("messageTurns", RuntimePaths.messageTurns, {
         params: { sessionID: Schema.String },
         success: described(UnknownRecord, "The DSH turn each message of one session belongs to"),
+        error: [RuntimeDisabledError, RuntimeSessionNotMappedError],
+      }),
+      HttpApiEndpoint.get("fileOrigins", RuntimePaths.fileOrigins, {
+        params: { sessionID: Schema.String },
+        success: described(UnknownRecord, "Modification time of each changed file of one session"),
         error: [RuntimeDisabledError, RuntimeSessionNotMappedError],
       }),
       HttpApiEndpoint.get("sessionCommands", RuntimePaths.sessionCommands, {

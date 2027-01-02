@@ -1,5 +1,5 @@
 import { copyFile, mkdir, readdir, readFile, stat } from "node:fs/promises"
-import { existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from "node:fs"
 import { randomUUID } from "node:crypto"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -2914,6 +2914,34 @@ export async function getRuntimeSessionWorkspaceChanges(sessionID: string) {
  * it renders. DSH stamps `turn` on `turn/start` and `assistant/message`; a user
  * message belongs to the turn that started before it.
  */
+/**
+ * When each changed file of one session was last written.
+ *
+ * `workspace/changes` summarizes a whole DSH turn, and DSH splices every queued
+ * prompt into that turn, so the summary cannot say which product turn wrote a
+ * file. The file's own modification time can: a caller compares it with the
+ * `created` of the user messages around it.
+ */
+export async function getRuntimeSessionFileOrigins(sessionID: string) {
+  const mapping = mappingFor(sessionID)
+  if (!mapping) return undefined
+  const runtime = await runtimeForSession(mapping.dshSessionID, mapping.directory)
+  const payload = await runtime.control.workspaceChanges(mapping.dshSessionID)
+  const origins: Record<string, number> = {}
+  for (const change of payload.changes ?? []) {
+    const cwd = change.summary?.cwd
+    if (!cwd) continue
+    for (const file of change.summary?.files ?? []) {
+      try {
+        origins[file.path] = statSync(path.join(cwd, file.path)).mtimeMs
+      } catch {
+        // A file the summary names but that is gone now has no origin to report.
+      }
+    }
+  }
+  return { origins }
+}
+
 export async function getRuntimeSessionMessageTurns(sessionID: string) {
   const mapping = mappingFor(sessionID)
   if (!mapping) return undefined
