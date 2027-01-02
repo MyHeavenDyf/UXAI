@@ -2333,3 +2333,30 @@ spctl --assess --type execute  →  code has no resources but signature indicate
 1. **v14 的 U05 修复未端到端验证** —— 需先恢复安装副本的可启动状态（配置 Developer ID 签名，或改用可写且通过校验的安装方式）。
 2. 服务端新增的 `message-turns` 与 `file-origins` 端点在 v14 客户端已不再使用（保留作诊断；后续可清理）。
 3. 临时真实模型配置与安装副本已清理，工作区干净。
+
+---
+
+## 73. U05 收敛到远端实现（本轮末）
+
+合并 `origin/exp/harness-base-switch` 时发现**另一会话已实现并推送了更完善的 U05 方案**（`becf5ef5d` 之后）：
+
+- DSH 0.4 的 `workspace/changes` **事件本身携带 `messageID`**（`control.ts` 的 `workspaceChanges` 类型含 `messageID?: string`）——这是本轮我未能发现的权威归属字段；
+- 远端 `insight-turn` 用 `change.messageID === props.messageID` **精确归属**，用 `absoluteLinkPath(file.path, summary.cwd)` 转绝对路径，并用 `file.present` 处理「写入后又被删除」；
+- resource key 以 `data.store.session_diff` 的 revision 触发重读。
+
+**处理**：冲突解决**采用远端实现**，并删除本轮新增的冗余端点（`message-turns`、`file-origins`）与对应的 composition 方法、SDK 片段；`memory.ts` 的 `messageIDOf` 保持导出（无外部引用后亦无害）。
+
+### 73.1 本轮仍有效的结论
+
+1. **U05 判定的路径形态**：`checkArtifacts` 用 `node.path === artifact.path` 严格比较，摘要路径必须转成 `${summary.cwd}/${file.path}` 才能匹配交付清单（远端实现已采用 `absoluteLinkPath`）。
+2. **卡片唯一性**：主区同一 path 出现两次即判「交付件卡片重复」，因此每文件只能由一个轮次渲染（远端用 `messageID` 精确归属，优于本轮的「首轮渲染」兜底）。
+3. **DSH turn 不可用于区分产品轮次**：排队 prompt 被 `agent/inbox/spliced` 合并进同一 turn，全会话 `turn` 均为 1；`workspace/changes` 在 `turn/end` 追加（消息 seq 8–111，change seq 113）。
+
+### 73.2 验证阻塞（未解除）
+
+安装副本**无法启动**（`spctl`：`code has no resources but signature indicates they must be present`；打包日志 `skipped macOS application code signing … 0 identities found`）：
+- DMG 挂载点可直接运行，复制到 `/tmp`、`~`、`/Applications` 后均被拒绝；
+- 逐层 `codesign --force --sign -` / `--deep` / `--options runtime` 重签无效（runtime 还会触发 dyld `Library not loaded`）；
+- 从挂载点跑 e2e：窗口出现但 `prompt-submit` 30s 不可见。
+
+因此**远端 U05 实现同样尚未在本机完成端到端复验**；需先恢复安装副本的可启动状态（配置 Developer ID 签名，或改用可写且通过校验的安装方式）。临时真实模型配置、安装副本与挂载点均已清理，工作区干净。
