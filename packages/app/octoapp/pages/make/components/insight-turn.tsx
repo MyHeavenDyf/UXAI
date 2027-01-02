@@ -2158,60 +2158,39 @@ export function InsightTurn(props: {
   // A file this turn created through a tool other than write/edit — bash, for one —
   // is a produced file too, and only the per-turn workspace summary knows about it.
   const runtimeComposition = optionalRuntimeComposition()
+  // The changed files belong to the newest turn only: DSH summarizes a whole
+  // DSH turn and splices every queued prompt into it, so an earlier turn cannot
+  // tell its own files apart, and one card per file must stay unique in the
+  // main area.
   const [turnChangedFiles, { refetch: refetchTurnChangedFiles }] = createResource(
     // The summaries arrive while the turn runs, so the read repeats when the
     // turn's assistant rows grow or the session status changes.
-    () => [props.sessionID, props.status?.type, assistantSegments().flat().length] as const,
+    () => (isLatestTurn() ? ([props.sessionID, props.status?.type, assistantSegments().flat().length] as const) : undefined),
     async ([sessionID]) => {
       if (!runtimeComposition?.workspaceChanges) return [] as string[]
       const read = async () => {
         const result = await runtimeComposition.workspaceChanges(sessionID).catch(() => undefined)
-        const origins = (await runtimeComposition.fileOrigins?.(sessionID).catch(() => undefined))?.origins
-        return {
-          paths: (result?.available ? result.changes : [])
-            .flatMap((change) => change.summary?.files ?? [])
+        return (result?.available ? result.changes : []).flatMap((change) =>
+          (change.summary?.files ?? [])
             .filter((file) => file.added > 0)
-            .map((file) => file.path),
-          origins,
-        }
+            // The summary paths are relative to the workspace; the product's file
+            // cards carry absolute paths.
+            .map((file) => `${change.summary?.cwd ?? ""}/${file.path}`.replace("//", "/")),
+        )
       }
-      // DSH appends the summary at `turn/end` and the runtime may still be
-      // attaching after a restart, so an early read can answer empty; a second
-      // read after a pause, and one more once the turn has settled, cover both.
-      let data = await read()
-      if (data.paths.length === 0) {
-        await new Promise((resolve) => setTimeout(resolve, 1_500))
-        data = await read()
-      }
-      await new Promise((resolve) => setTimeout(resolve, 1_500))
-      const settled = await read()
-      const paths = [...new Set([...data.paths, ...settled.paths])]
-      const origins = settled.origins ?? data.origins
-      // DSH summarizes a whole DSH turn and splices every queued prompt into
-      // it, so neither the turn number nor the event sequence separates one
-      // product turn from the next. The file's own modification time does:
-      // it falls between the user message that opened this turn and the one
-      // that opened the next.
-      if (!origins || Object.keys(origins).length === 0) return paths
-      const ordered = orderedMessages()
-      const index = ordered.findIndex((message) => message.id === props.messageID)
-      const before = index === -1 ? ordered : ordered.slice(0, index + 1)
-      const owner = before.filter((message) => message.role === "user").at(-1)
-      const next = ordered.slice(index + 1).find((message) => message.role === "user")
-      const start = owner?.time?.created ?? 0
-      const end = next?.time?.created ?? Number.POSITIVE_INFINITY
-      return paths.filter((path) => {
-        const written = origins[path]
-        return written !== undefined && written >= start && written < end
-      })
+      // DSH appends the summary at `turn/end`, after the assistant message that
+      // ends the turn, so one read after a pause catches it.
+      const first = await read()
+      await new Promise((resolve) => setTimeout(resolve, 800))
+      const second = await read()
+      return [...new Set([...first, ...second])]
     },
   )
 
-  // DSH appends `workspace/changes` at `turn/end`, after the assistant message
-  // that ends the turn, so one delayed read once the turn goes idle catches it.
+  // One more read once the turn goes idle, in case the summary landed later.
   createEffect(() => {
-    if (props.status?.type !== "idle") return
-    const timer = setTimeout(() => refetchTurnChangedFiles(), 1200)
+    if (props.status?.type !== "idle" || !isLatestTurn()) return
+    const timer = setTimeout(() => refetchTurnChangedFiles(), 1_200)
     onCleanup(() => clearTimeout(timer))
   })
 
