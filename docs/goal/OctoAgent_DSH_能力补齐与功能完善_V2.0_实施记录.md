@@ -2423,3 +2423,57 @@ workspaceChangeFiles(changes, messageID) → Array<{ path: string; present: bool
 1. 处理 74.3 的委派写入门禁回归（更新测试或补无人值守策略路径），恢复基线「仅 B17 失败」。
 2. 恢复安装副本可启动后复验 U05（远端 `messageID` 实现 + 本轮抽取的纯函数）。
 3. CUA 实机验证仍需在 DSH 审批卡片上点允许。
+
+---
+
+## 75. 委派写入门禁回归的深入诊断（本轮）
+
+### 75.1 归属确认（在提交本身上复现）
+
+| 代码状态 | A24 | A14 |
+|---|---|---|
+| `478a8dcfa^` = `39b33d276`（worktree） | **pass** | **pass** |
+| `478a8dcfa` 本身（worktree，不含本轮合并） | **fail** | — |
+| 当前 HEAD | fail | fail |
+
+→ 回归**完全由远端提交 `478a8dcfa` 引入**，与本轮的合并/删除端点/单测无关。
+
+### 75.2 已排除的假设
+
+| 假设 | 实验 | 结果 |
+|---|---|---|
+| 委派写被审批拒绝导致子会话不运行 | 临时测试把 `Approvals.request` 全部 stub 成 `allowed-once` | **仍失败** → 排除 |
+| `toolFailed` 把未知退出码当失败 | 临时改为「仅明确非 0 才判失败」 | **仍失败**（已还原） → 排除 |
+| 子会话根本没有运行 | 审批日志出现 `bash@fb0c7cee→…`（子会话 DSH id） | 子会话**确实在调用工具** |
+
+### 75.3 观察到的数据
+
+```
+instance: { id: "dsh:fb0c7cee-…", dsh: "fb0c7cee-…", origin: "subagent" }
+mappedOcto:   ses_d2a5b18e1ffefrN4zmhMFvQeTo
+mappedParent: ses_d2a5b252dffeuvFWZGNp9LkCGd     ← octo id，不是 DSH id
+getRuntimeSessionTools(child.dshSessionID) → { live: false, sources: {} }
+```
+
+失败断言：`expect(childToolsBefore).toContain("team_task_create")` → `Received: []`，
+轮询 40×250ms 始终为空，而同一时刻根会话的 `session/tools` 正常返回。
+
+### 75.4 一个真实产品隐患（非本回归，但会被新门禁放大）
+
+`RuntimeSessionMap.ancestry()` 用 **`RuntimeSessionMap.get(id)`（按 DSH id）** 向上遍历，
+而映射里的 `parentDSHSessionID` 实际存的是 **octo session id**（`ses_…`）。
+因此祖先链在第一跳就断掉，`approval.ts` 里
+
+```ts
+const chain = [mapping, ...parents.map((id) => RuntimeSessionMap.get(id))]
+if (!owner) return yield* Effect.fail(new Error("unknown approval ancestor"))
+```
+
+会让**委派会话的每一次原生写入审批直接失败**。这是 `478a8dcfa` 新增门禁与既有映射数据形态不匹配，
+建议在 `ancestry`/链解析处同时尝试 `byOctoSession(id)`，或在写入 `parentDSHSessionID` 时统一存 DSH id。
+
+### 75.5 下一步
+
+1. 定位 `session/tools` 对活跃子会话返回 `live: false` 的原因（DSH 侧会话注册 / `runtimeForSession` 实例解析）。
+2. 修复 75.4 的祖先链 id 形态问题（否则委派写在产品中会全部被拒）。
+3. 恢复基线「仅 B17 失败」后，再继续安装副本验收（签名阻塞见 §74.4）。
